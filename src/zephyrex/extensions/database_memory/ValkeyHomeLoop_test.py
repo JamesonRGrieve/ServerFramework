@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The Valkey backends keep the async client on its own loop, cache only the
+tables configured for it, and can be switched off."""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import threading
+import time
+from types import SimpleNamespace
+from typing import Any, Iterator, Optional
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+import zephyrex.extensions.database_memory.ValkeyHomeLoop as home_module
+import zephyrex.logic.AbstractLogicManager.manager as manager_module
+from zephyrex.extensions.database_memory.ValkeyEntityCache import ValkeyEntityCache
+from zephyrex.extensions.database_memory.ValkeyHomeLoop import on_home_loop
+from zephyrex.logic.AbstractLogicManager import AbstractBLLManager, _cache_sync_run
+
+
+class _Pool:
+    connection_class = object
+
+    def __init__(self, connection_class: Any = None, **kwargs: Any) -> None:
+        self.connection_kwargs = dict(kwargs)
+
+
+class _Client:
+    """Records the loop each call ran on, like a loop-bound redis client."""
+
+    made: list["_Client"] = []
+
+    def __init__(
+        self,
+        connection_pool: Optional[_Pool] = None,
+        auto_close_connection_pool: bool = False,
+    ) -> None:
+        self.connection_pool = connection_pool or _Pool(host="valkey")
+        self.loops: list[asyncio.AbstractEventLoop] = []
+        self.closed = False
+        _Client.made.append(self)
+
+    async def get(self, key: str) -> str:
+        self.loops.append(asyncio.get_running_loop())
+        return key
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class _Backend:
+    def __init__(self, client: _Client) -> None:
+        self._client = client
+
+    @on_home_loop
+    async def read(self, key: str) -> str:
+        return await self._client.get(key)
+
+
+@pytest.fixture
+def home_loop() -> Iterator[asyncio.AbstractEventLoop]:
+    """A running loop on its own thread, recorded as the client's home."""
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    home_module.set_home_loop(loop)
+    try:
+        yield loop
+    finally:
+        home_module.set_home_loop(None)
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+        loop.close()
+
+
+class TestOnHomeLoop:
+    def test_call_from_a_worker_thread_runs_on_the_home_loop(self, home_loop):
+        client = _Client()
+        backend = _Backend(client)
+
+        # A threadpool thread with no loop: the bridge runs asyncio.run here.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(_cache_sync_run, backend.read("k")).result(5)
+
+        assert result == "k"
+        assert client.loops == [home_loop]
+
+    def test_call_bridged_from_the_home_thread_uses_a_one_off_client(self, home_loop):
+        _Client.made.clear()
+        client = _Client()
+        backend = _Backend(client)
+
+        async def sync_code_on_the_home_loop() -> str:
+            # Sync code on the loop thread blocks it while the bridge runs:
+            # handing the call back to this loop would deadlock.
+            return str(_cache_sync_run(backend.read("k"), timeout=2))
+
+        started = time.monotonic()
+        result = asyncio.run_coroutine_threadsafe(
+            sync_code_on_the_home_loop(), home_loop
+        ).result(5)
+
+        assert result == "k"
+        assert time.monotonic() - started < 1.5
+        assert client.loops == []
+        (one_off,) = [made for made in _Client.made if made is not client]
+        assert one_off.connection_pool.connection_kwargs == {"host": "valkey"}
+        assert one_off.closed and one_off.loops[0] is not home_loop
+
+    def test_without_a_home_loop_the_call_runs_where_it_is(self):
+        client = _Client()
+        assert asyncio.run(_Backend(client).read("k")) == "k"
+        assert len(client.loops) == 1
+
+
+class TestBridgeTimeout:
+    def test_a_timed_out_call_does_not_wait_for_the_worker(self):
+        async def slow() -> None:
+            await asyncio.sleep(1.5)
+
+        async def on_a_loop() -> float:
+            started = time.monotonic()
+            with pytest.raises(concurrent.futures.TimeoutError):
+                _cache_sync_run(slow(), timeout=0.1)
+            return time.monotonic() - started
+
+        assert asyncio.run(on_a_loop()) < 1.0
+
+
+class TestOnlyConfiguredTables:
+    @pytest.mark.asyncio
+    async def test_unconfigured_table_is_a_miss_and_a_no_op(self):
+        client = AsyncMock()
+        client.pipeline = MagicMock()
+        cache = ValkeyEntityCache(client)
+        cache.configure_entity("user")
+
+        assert cache.caches("user") and not cache.caches("encounters")
+        assert await cache.get_by_id("encounters", "e1") is None
+        assert await cache.get_by_field("encounters", "name", "x") is None
+        await cache.put("encounters", "e1", {"id": "e1"})
+
+        client.get.assert_not_awaited()
+        client.pipeline.assert_not_called()
+
+    def test_manager_caches_only_configured_tables(self, monkeypatch):
+        cache = ValkeyEntityCache(AsyncMock())
+        cache.configure_entity("user")
+        monkeypatch.setattr(manager_module, "_entity_cache", cache)
+
+        def manager_for(table: str) -> Any:
+            return SimpleNamespace(
+                _cache_disabled=False,
+                Model=SimpleNamespace(model_fields={}),
+                DB=SimpleNamespace(__tablename__=table),
+            )
+
+        caches = AbstractBLLManager._caches_entities.fget
+        assert caches(manager_for("user")) is True
+        assert caches(manager_for("encounters")) is False
+
+
+class TestWiring:
+    @pytest.fixture(autouse=True)
+    def _restore(self):
+        import zephyrex.lib.InboundSecurity as inbound
+        import zephyrex.lib.ReplayCache as replay
+        import zephyrex.lib.ResponseCache as response
+        import zephyrex.logic.EventBus as eventbus
+
+        saved = (
+            (manager_module, "_entity_cache", manager_module._entity_cache),
+            (eventbus, "_active_bus", eventbus._active_bus),
+            (replay, "_GLOBAL_REPLAY_CACHE", replay._GLOBAL_REPLAY_CACHE),
+            (response, "_response_cache", response._response_cache),
+            (inbound, "_rate_limit_counter", inbound._rate_limit_counter),
+            (home_module, "_home_loop", home_module._home_loop),
+        )
+        try:
+            yield
+        finally:
+            for module, name, value in saved:
+                setattr(module, name, value)
+
+    def test_entity_cache_switch_off(self, monkeypatch):
+        from zephyrex.extensions.database_memory.EXT_DatabaseMemory import (
+            EXT_DatabaseMemory,
+        )
+        from zephyrex.lib import Environment
+
+        monkeypatch.setattr(Environment.settings, "VALKEY_ENTITY_CACHE", "false")
+        with patch("zephyrex.logic.AbstractLogicManager.set_entity_cache") as setter:
+            EXT_DatabaseMemory.wire_framework_backends(AsyncMock())
+        setter.assert_not_called()
+
+    def test_wiring_records_the_home_loop(self):
+        from zephyrex.extensions.database_memory.EXT_DatabaseMemory import (
+            EXT_DatabaseMemory,
+        )
+
+        async def wire() -> asyncio.AbstractEventLoop:
+            EXT_DatabaseMemory.wire_framework_backends(AsyncMock())
+            return asyncio.get_running_loop()
+
+        loop = asyncio.run(wire())
+        assert home_module.get_home_loop() is loop

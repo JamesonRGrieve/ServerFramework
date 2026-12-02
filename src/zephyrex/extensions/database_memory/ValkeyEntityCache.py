@@ -9,6 +9,13 @@ Cache topology:
     - ``entity:{table}:{id}``                → JSON-serialized DTO dict
     - ``idx:{table}:{field}:{value}``         → entity id (pointer for field lookups)
 
+Only configured tables are cached (``configure_entity``). A table is cached
+only when every write to it goes through the BLL's create/update/delete,
+which refresh or drop the cached row; a table written any other way (bulk or
+raw SQL, ``update_trusted`` paths of other services) would serve other
+workers stale rows. Reads and writes for an unconfigured table are a miss
+and a no-op.
+
 LIST results are NOT cached — the permutation space of filters, sort, and
 pagination is too large to key deterministically. Only by-id and by-indexed-
 field lookups hit the cache.
@@ -25,6 +32,8 @@ import logging
 import os
 from typing import Any, Optional, cast
 
+from zephyrex.extensions.database_memory.ValkeyHomeLoop import on_home_loop
+
 _logger = logging.getLogger(__name__)
 
 _DEFAULT_TTL = 300
@@ -38,6 +47,7 @@ class ValkeyEntityCache:
         self._default_ttl = default_ttl
         self._ttl_overrides: dict[str, int] = {}
         self._index_fields: dict[str, set[str]] = {}
+        self._configured: set[str] = set()
 
     def configure_entity(
         self,
@@ -45,7 +55,8 @@ class ValkeyEntityCache:
         ttl: int | None = None,
         index_fields: set[str] | None = None,
     ) -> None:
-        """Configure caching behaviour for an entity type."""
+        """Cache ``table_name`` (nothing else is cached) with this behaviour."""
+        self._configured.add(table_name)
         if ttl is not None:
             self._ttl_overrides[table_name] = ttl
         env_ttl = os.environ.get(f"VALKEY_ENTITY_TTL_{table_name.upper()}")
@@ -56,6 +67,10 @@ class ValkeyEntityCache:
                 pass
         if index_fields:
             self._index_fields.setdefault(table_name, set()).update(index_fields)
+
+    def caches(self, table: str) -> bool:
+        """Whether ``table`` is cached at all."""
+        return table in self._configured
 
     def _ttl_for(self, table: str) -> int:
         return self._ttl_overrides.get(table, self._default_ttl)
@@ -68,8 +83,11 @@ class ValkeyEntityCache:
     def _index_key(table: str, field: str, value: str) -> str:
         return f"idx:{table}:{field}:{value}"
 
+    @on_home_loop
     async def get_by_id(self, table: str, entity_id: str) -> dict | None:
         """Return the cached DTO dict for ``table:entity_id``, or None on miss."""
+        if table not in self._configured:
+            return None
         try:
             raw = await self._client.get(self._entity_key(table, entity_id))
             if raw is None:
@@ -79,8 +97,11 @@ class ValkeyEntityCache:
             _logger.debug("ValkeyEntityCache.get_by_id miss/error: %s", exc)
             return None
 
+    @on_home_loop
     async def get_by_field(self, table: str, field: str, value: str) -> str | None:
         """Return the entity id pointed to by the index key, or None."""
+        if table not in self._configured:
+            return None
         try:
             raw = await self._client.get(self._index_key(table, field, value))
             if raw is None:
@@ -99,6 +120,7 @@ class ValkeyEntityCache:
             return None
         return await self.get_by_id(table, entity_id)
 
+    @on_home_loop
     async def put(
         self,
         table: str,
@@ -107,6 +129,8 @@ class ValkeyEntityCache:
         index_fields: dict[str, str] | None = None,
     ) -> None:
         """Cache an entity DTO and its index pointers. Uses a pipeline."""
+        if table not in self._configured:
+            return
         ttl = self._ttl_for(table)
         try:
             pipe = self._client.pipeline(transaction=False)
@@ -127,6 +151,7 @@ class ValkeyEntityCache:
         except Exception as exc:
             _logger.debug("ValkeyEntityCache.put error: %s", exc)
 
+    @on_home_loop
     async def invalidate(
         self,
         table: str,
@@ -145,6 +170,7 @@ class ValkeyEntityCache:
         except Exception as exc:
             _logger.warning("ValkeyEntityCache.invalidate error: %s", exc)
 
+    @on_home_loop
     async def invalidate_table(self, table: str) -> None:
         """Nuclear invalidation: delete all keys for a table. For migrations."""
         try:

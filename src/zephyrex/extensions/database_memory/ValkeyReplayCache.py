@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 from typing import Any, cast
 
+from zephyrex.extensions.database_memory.ValkeyHomeLoop import on_home_loop
 from zephyrex.logic.AbstractLogicManager import _cache_sync_run
 from zephyrex.lib.ReplayCache import ReplayCache
 
@@ -33,12 +34,15 @@ class ValkeyReplayCache(ReplayCache):
     def _full_key(self, key: str) -> str:
         return f"{self._prefix}{key}"
 
+    @on_home_loop
     async def _async_mark_used(self, key: str, ttl_seconds: int) -> None:
         await self._client.set(self._full_key(key), b"1", ex=ttl_seconds)
 
+    @on_home_loop
     async def _async_is_used(self, key: str) -> bool:
         return bool(await self._client.exists(self._full_key(key)))
 
+    @on_home_loop
     async def _async_mark_if_unused(self, key: str, ttl_seconds: int) -> bool:
         result = await self._client.set(
             self._full_key(key), b"1", nx=True, ex=ttl_seconds

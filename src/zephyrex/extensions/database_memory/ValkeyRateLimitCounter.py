@@ -17,6 +17,7 @@ import logging
 import time
 from typing import Any, Optional
 
+from zephyrex.extensions.database_memory.ValkeyHomeLoop import on_home_loop
 from zephyrex.logic.AbstractLogicManager import _cache_sync_run
 
 _logger = logging.getLogger(__name__)
@@ -58,6 +59,7 @@ class ValkeyRateLimitCounter:
             self._script_sha = await self._client.script_load(_LUA_INCR)
         return self._script_sha
 
+    @on_home_loop
     async def _async_incr(self, key: str, window_seconds: int) -> int:
         full_key = self._full_key(key)
         now = time.time()
@@ -76,6 +78,7 @@ class ValkeyRateLimitCounter:
         """Synchronous sliding-window increment. Returns post-increment count."""
         return int(_cache_sync_run(self._async_incr(key, window_seconds)))
 
+    @on_home_loop
     async def _async_reset(self, key: Optional[str]) -> None:
         if key is None:
             async for k in self._client.scan_iter(match=f"{self._prefix}*"):

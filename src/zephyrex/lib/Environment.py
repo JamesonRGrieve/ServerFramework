@@ -113,6 +113,9 @@ class AppSettings(BaseModel):
     GQL_DEPTH: int = 10
     MCP: str = "false"
     VALKEY_URI: str = ""
+    # With VALKEY_URI set, cache user/team/role/permission/session rows in
+    # Valkey; "false" leaves every read to the database.
+    VALKEY_ENTITY_CACHE: str = "true"
     LOG_FORMAT: str = "%(asctime)s | %(levelname)s | %(message)s"
     LOG_LEVEL: str = "INFO"
     EXPOSE_DOCS: str = "false"

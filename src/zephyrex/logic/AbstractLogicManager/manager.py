@@ -2,6 +2,7 @@
 import base64
 import binascii
 import json
+import threading
 from abc import ABC
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -209,9 +210,36 @@ def _cache_sync_run(coro, timeout: float | None = 2):
     if loop is not None and loop.is_running():
         import concurrent.futures
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(asyncio.run, coro).result(timeout=timeout)
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        try:
+            return pool.submit(_run_bridged, coro, loop).result(timeout=timeout)
+        finally:
+            # On a timeout the worker may still be running: never wait for it,
+            # or the bounded call becomes an unbounded one on the caller's loop.
+            pool.shutdown(wait=False)
     return asyncio.run(coro)
+
+
+_bridge_state = threading.local()
+
+
+def _run_bridged(coro, blocked_loop):
+    """Run ``coro`` on a fresh loop in this worker thread, recording which loop
+    sits blocked waiting for it (see :func:`bridged_from_loop`)."""
+    import asyncio
+
+    _bridge_state.blocked_loop = blocked_loop
+    try:
+        return asyncio.run(coro)
+    finally:
+        _bridge_state.blocked_loop = None
+
+
+def bridged_from_loop():
+    """The event loop whose thread is blocked in :func:`_cache_sync_run`
+    waiting on the current thread, or None. A coroutine running here must not
+    hand work back to that loop: it cannot run until this thread returns."""
+    return getattr(_bridge_state, "blocked_loop", None)
 
 
 def _fire_and_forget(coro) -> None:
@@ -308,13 +336,18 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
 
     @property
     def _caches_entities(self) -> bool:
-        """Whether entities go through the entity cache: unless the manager
-        opts out, or its model has write-only fields (``Field(exclude=True)``)
+        """Whether entities go through the entity cache: only for a table the
+        cache is configured for, and unless the manager opts out, or its model has write-only fields (``Field(exclude=True)``)
         — a cached dump omits them, so a cache hit would return an entity
         without the secret its readers need."""
-        return not self._cache_disabled and not any(
+        if self._cache_disabled or any(
             field.exclude for field in self.Model.model_fields.values()
-        )
+        ):
+            return False
+        # Only the tables the cache was configured for: others may be written
+        # around the BLL, and a cached row would then go stale.
+        caches = getattr(_entity_cache, "caches", None)
+        return caches is None or bool(caches(self.DB.__tablename__))
 
     @property
     def requester(self) -> Requester:

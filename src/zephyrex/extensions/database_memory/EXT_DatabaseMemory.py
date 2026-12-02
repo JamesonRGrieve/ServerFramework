@@ -192,7 +192,8 @@ class EXT_DatabaseMemory(AbstractStaticExtension):
 
         - Rate-limit counter (``InboundSecurity``)
         - Replay cache (``ReplayCache``)
-        - Entity cache (``AbstractLogicManager``)
+        - Entity cache (``AbstractLogicManager``), for the configured
+          tables only, unless ``VALKEY_ENTITY_CACHE`` is false
         - Response cache (``ResponseCache``)
         - EventBus streams transport (if still InMemory)
         """
@@ -223,17 +224,37 @@ class EXT_DatabaseMemory(AbstractStaticExtension):
         set_replay_cache(ValkeyReplayCache(client))
         _wire_logger.info("Valkey: replay cache wired")
 
-        entity_cache = ValkeyEntityCache(client)
-        entity_cache.configure_entity("user", ttl=600, index_fields={"email"})
-        entity_cache.configure_entity("team", ttl=600)
-        entity_cache.configure_entity("role", ttl=3600)
-        entity_cache.configure_entity("permission", ttl=3600)
-        entity_cache.configure_entity("session", ttl=120, index_fields={"session_key"})
+        import asyncio
 
-        from zephyrex.logic.AbstractLogicManager import set_entity_cache
+        from zephyrex.extensions.database_memory.ValkeyHomeLoop import set_home_loop
 
-        set_entity_cache(entity_cache)
-        _wire_logger.info("Valkey: entity cache wired")
+        # The async client belongs to the loop it was connected on; the
+        # backends hand their calls back to it from the threadpool.
+        try:
+            set_home_loop(asyncio.get_running_loop())
+        except RuntimeError:
+            set_home_loop(None)
+
+        from zephyrex.lib.Environment import env_bool
+
+        if env_bool("VALKEY_ENTITY_CACHE", default=True):
+            # Only these tables: every write to them goes through the BLL,
+            # which refreshes the cached row. Any other table is left uncached.
+            entity_cache = ValkeyEntityCache(client)
+            entity_cache.configure_entity("user", ttl=600, index_fields={"email"})
+            entity_cache.configure_entity("team", ttl=600)
+            entity_cache.configure_entity("role", ttl=3600)
+            entity_cache.configure_entity("permission", ttl=3600)
+            entity_cache.configure_entity(
+                "session", ttl=120, index_fields={"session_key"}
+            )
+
+            from zephyrex.logic.AbstractLogicManager import set_entity_cache
+
+            set_entity_cache(entity_cache)
+            _wire_logger.info("Valkey: entity cache wired")
+        else:
+            _wire_logger.info("Valkey: entity cache off (VALKEY_ENTITY_CACHE)")
 
         set_response_cache(ValkeyResponseCache(client))
         _wire_logger.info("Valkey: response cache wired")

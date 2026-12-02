@@ -90,6 +90,7 @@ class TestValkeyEntityCacheSecurity:
 
         client = _InMemoryValkeyClient()
         cache = ValkeyEntityCache(client)
+        cache.configure_entity("users")
 
         import asyncio
 
@@ -329,6 +330,7 @@ class TestValkeyEntityPoisoning:
 
         client = _InMemoryValkeyClient()
         cache = ValkeyEntityCache(client)
+        cache.configure_entity("users")
 
         async def _test():
             forged = json.dumps(

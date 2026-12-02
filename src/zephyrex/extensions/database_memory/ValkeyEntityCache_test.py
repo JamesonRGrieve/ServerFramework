@@ -20,6 +20,13 @@ def _make_mock_client():
     return client, pipe
 
 
+def _configured(cache: ValkeyEntityCache) -> ValkeyEntityCache:
+    """A cache for the ``user`` and ``team`` tables the tests below use."""
+    cache.configure_entity("user", index_fields={"email"})
+    cache.configure_entity("team")
+    return cache
+
+
 class TestValkeyEntityCache:
     def test_entity_key(self):
         assert ValkeyEntityCache._entity_key("user", "abc") == "entity:user:abc"
@@ -52,7 +59,7 @@ class TestValkeyEntityCache:
         client = AsyncMock()
         dto = {"id": "123", "name": "Alice"}
         client.get = AsyncMock(return_value=json.dumps(dto).encode())
-        cache = ValkeyEntityCache(client)
+        cache = _configured(ValkeyEntityCache(client))
 
         result = await cache.get_by_id("user", "123")
 
@@ -63,7 +70,7 @@ class TestValkeyEntityCache:
     async def test_get_by_id_miss(self):
         client = AsyncMock()
         client.get = AsyncMock(return_value=None)
-        cache = ValkeyEntityCache(client)
+        cache = _configured(ValkeyEntityCache(client))
 
         result = await cache.get_by_id("user", "456")
 
@@ -73,7 +80,7 @@ class TestValkeyEntityCache:
     async def test_get_by_id_error_returns_none(self):
         client = AsyncMock()
         client.get = AsyncMock(side_effect=ConnectionError("down"))
-        cache = ValkeyEntityCache(client)
+        cache = _configured(ValkeyEntityCache(client))
 
         result = await cache.get_by_id("user", "123")
 
@@ -83,7 +90,7 @@ class TestValkeyEntityCache:
     async def test_get_by_field(self):
         client = AsyncMock()
         client.get = AsyncMock(return_value=b"uuid-123")
-        cache = ValkeyEntityCache(client)
+        cache = _configured(ValkeyEntityCache(client))
 
         result = await cache.get_by_field("user", "email", "a@b.com")
 
@@ -93,7 +100,7 @@ class TestValkeyEntityCache:
     @pytest.mark.asyncio
     async def test_put_with_index_fields(self):
         client, pipe = _make_mock_client()
-        cache = ValkeyEntityCache(client, default_ttl=120)
+        cache = _configured(ValkeyEntityCache(client, default_ttl=120))
 
         await cache.put(
             "user", "id1", {"id": "id1", "email": "a@b.com"}, {"email": "a@b.com"}
@@ -106,7 +113,7 @@ class TestValkeyEntityCache:
     @pytest.mark.asyncio
     async def test_put_without_index(self):
         client, pipe = _make_mock_client()
-        cache = ValkeyEntityCache(client)
+        cache = _configured(ValkeyEntityCache(client))
 
         await cache.put("team", "t1", {"id": "t1", "name": "Team A"})
 
@@ -115,7 +122,7 @@ class TestValkeyEntityCache:
     @pytest.mark.asyncio
     async def test_invalidate(self):
         client = AsyncMock()
-        cache = ValkeyEntityCache(client)
+        cache = _configured(ValkeyEntityCache(client))
 
         await cache.invalidate("user", "id1", {"email": "old@b.com"})
 
@@ -126,7 +133,7 @@ class TestValkeyEntityCache:
     @pytest.mark.asyncio
     async def test_invalidate_no_index(self):
         client = AsyncMock()
-        cache = ValkeyEntityCache(client)
+        cache = _configured(ValkeyEntityCache(client))
 
         await cache.invalidate("user", "id1")
 
@@ -136,7 +143,7 @@ class TestValkeyEntityCache:
     async def test_invalidate_error_logs_warning(self):
         client = AsyncMock()
         client.delete = AsyncMock(side_effect=ConnectionError("down"))
-        cache = ValkeyEntityCache(client)
+        cache = _configured(ValkeyEntityCache(client))
 
         await cache.invalidate("user", "id1")
 
@@ -150,7 +157,7 @@ class TestValkeyEntityCache:
 
         client.scan_iter = fake_scan
         client.delete = AsyncMock()
-        cache = ValkeyEntityCache(client)
+        cache = _configured(ValkeyEntityCache(client))
 
         await cache.invalidate_table("user")
 
@@ -166,7 +173,7 @@ class TestValkeyEntityCache:
                 json.dumps(dto).encode(),
             ]
         )
-        cache = ValkeyEntityCache(client)
+        cache = _configured(ValkeyEntityCache(client))
 
         result = await cache.get_by_field_full("user", "email", "a@b.com")
 
@@ -177,7 +184,7 @@ class TestValkeyEntityCache:
     async def test_get_by_field_full_index_miss(self):
         client = AsyncMock()
         client.get = AsyncMock(return_value=None)
-        cache = ValkeyEntityCache(client)
+        cache = _configured(ValkeyEntityCache(client))
 
         result = await cache.get_by_field_full("user", "email", "nonexistent")
 
