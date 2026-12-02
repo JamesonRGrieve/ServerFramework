@@ -138,6 +138,19 @@ def set_extensions_root(
     _set_root(path)
 
 
+KEEP_ALIVE_DEFAULT_SECONDS = 75
+
+
+def keep_alive_seconds() -> int:
+    """``UVICORN_TIMEOUT_KEEP_ALIVE`` in seconds, else 75: longer than the
+    idle timeouts of the proxies apps sit behind (Node's agents, nginx's 60 s
+    upstream keepalive), so the proxy always drops an idle connection first."""
+    from zephyrex.lib.Environment import env
+
+    raw = (env("UVICORN_TIMEOUT_KEEP_ALIVE") or "").strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else KEEP_ALIVE_DEFAULT_SECONDS
+
+
 def run(
     extensions: Optional[str] = None,
     extensions_path: Optional[
@@ -213,6 +226,12 @@ def run(
 
     if reload is None:
         reload = env("UVICORN_RELOAD").lower() == "true"
+
+    # A proxy in front (Next.js, nginx, a load balancer) reuses idle
+    # connections; at uvicorn's own 5 s default the server closes one while
+    # the proxy is sending on it, and the proxy answers 502/500 (ECONNRESET).
+    # The server must outlast the proxy's idle timeout.
+    uvicorn_kwargs.setdefault("timeout_keep_alive", keep_alive_seconds())
 
     uvicorn.run(
         "zephyrex.app:instance",
