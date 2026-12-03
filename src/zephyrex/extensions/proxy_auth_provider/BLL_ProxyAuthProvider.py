@@ -57,7 +57,7 @@ from zephyrex.lib.ProviderHTTPClient import (
     ClientPolicy,
     SSRFGuardError,
     get_async_client,
-    validate_outbound_url,
+    validate_outbound_url_async,
 )
 from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 from zephyrex.logic.BLL_Auth import TeamModel, UserModel, UserTeamModel
@@ -273,7 +273,7 @@ class ProxyAuthManager(AbstractBLLManager, RouterMixin):
         )
         client = get_async_client(ClientPolicy(timeout=upstream.timeout_seconds))
         try:
-            validate_outbound_url(url)
+            await validate_outbound_url_async(url)
             answer = await client.send(
                 client.build_request(
                     request.method,

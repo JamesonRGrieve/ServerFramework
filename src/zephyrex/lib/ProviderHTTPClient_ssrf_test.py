@@ -89,3 +89,76 @@ def test_ssrf_disabled_via_kill_switch(monkeypatch):
     # Even literal loopback is allowed when the guard is disabled — the
     # documented escape hatch for tests and proxy-fronted deployments.
     validate("http://127.0.0.1/")
+
+
+class TestAsyncValidation:
+    """Async callers resolve hostnames off the event loop: a slow DNS answer
+    holds only the request that asked, not the whole server."""
+
+    @staticmethod
+    def _slow_resolver(answer: str, delay: float = 0.3):
+        import socket
+        import time
+
+        def getaddrinfo(host, port, *args, **kwargs):
+            time.sleep(delay)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (answer, port))]
+
+        return getaddrinfo
+
+    def test_slow_lookup_does_not_stall_the_loop(self, monkeypatch):
+        import asyncio
+        import socket
+
+        from zephyrex.lib.ProviderHTTPClient import validate_outbound_url_async
+
+        monkeypatch.setattr(socket, "getaddrinfo", self._slow_resolver("93.184.216.34"))
+
+        async def run() -> int:
+            ticks = 0
+
+            async def ticker() -> None:
+                nonlocal ticks
+                while True:
+                    await asyncio.sleep(0.01)
+                    ticks += 1
+
+            task = asyncio.create_task(ticker())
+            await validate_outbound_url_async("https://auth.example.test/.well-known/x")
+            task.cancel()
+            return ticks
+
+        # A blocking lookup would leave the ticker at 0 for the whole 0.3 s.
+        assert asyncio.run(run()) >= 5
+
+    def test_async_refuses_a_host_resolving_to_a_blocked_address(self, monkeypatch):
+        import asyncio
+        import socket
+
+        from zephyrex.lib.ProviderHTTPClient import (
+            SSRFGuardError,
+            validate_outbound_url_async,
+        )
+
+        monkeypatch.setattr(socket, "getaddrinfo", self._slow_resolver("10.0.0.5", 0))
+        with pytest.raises(SSRFGuardError):
+            asyncio.run(validate_outbound_url_async("https://internal.example.test/"))
+
+    def test_async_settles_literals_and_allowlist_without_a_lookup(self, monkeypatch):
+        import asyncio
+        import socket
+
+        from zephyrex.lib.ProviderHTTPClient import (
+            SSRFGuardError,
+            validate_outbound_url_async,
+        )
+
+        def no_lookup(*args, **kwargs):
+            raise AssertionError("no DNS lookup expected")
+
+        monkeypatch.setattr(socket, "getaddrinfo", no_lookup)
+        monkeypatch.setenv("EGRESS_ALLOWED_HOSTS", "auth.example.test")
+        asyncio.run(validate_outbound_url_async("https://auth.example.test/"))
+        asyncio.run(validate_outbound_url_async("https://93.184.216.34/"))
+        with pytest.raises(SSRFGuardError):
+            asyncio.run(validate_outbound_url_async("http://127.0.0.1/"))

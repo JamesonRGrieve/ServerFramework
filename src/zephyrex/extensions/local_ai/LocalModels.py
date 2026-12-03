@@ -47,7 +47,7 @@ from zephyrex.lib.ProviderHTTPClient import (
     SSRFGuardError,
     get_async_client,
     user_agent,
-    validate_outbound_url,
+    validate_outbound_url_async,
 )
 
 DEFAULT_SOURCE = "https://huggingface.co"
@@ -243,7 +243,7 @@ async def download_verified(
         for _ in range(MAX_DOWNLOAD_REDIRECTS + 1):
             where = httpx.URL(current).host
             try:
-                validate_outbound_url(current)
+                await validate_outbound_url_async(current)
             except SSRFGuardError as exc:
                 raise PermanentExternalError(
                     f"download refused by the SSRF guard: {where}", provider=provider

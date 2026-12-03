@@ -150,23 +150,12 @@ def _ip_is_blocked(addr: str) -> bool:
     return False
 
 
-def validate_outbound_url(url: str) -> None:
-    """Refuse outbound requests to internal / disallowed destinations.
-
-    Validates scheme is http/https, parses the host, and (if the host
-    is a literal IP or resolves to one) checks every resolved address
-    against the blocked-network set. ``EGRESS_ALLOWED_HOSTS`` (env)
-    short-circuits the check on exact host match. Setting
-    ``DISABLE_SSRF_GUARD=1`` disables the whole guard; this is the
-    documented escape hatch for tests and deployments where a network
-    egress proxy already enforces the policy upstream.
-
-    Raises :class:`SSRFGuardError` on rejection so the caller's
-    ``except`` branches stay typed (the framework's outbound paths
-    surface this as ``InvalidInputExternalError``).
-    """
+def _outbound_host_to_resolve(url: str) -> Optional[Tuple[str, int]]:
+    """Every check of :func:`validate_outbound_url` short of DNS: raises
+    :class:`SSRFGuardError` on a refused URL, returns None when the URL is
+    settled without a lookup, else the ``(host, port)`` to resolve."""
     if os.environ.get(_SSRF_DEFAULT_DISABLED_ENV, "").lower() in ("1", "true", "yes"):
-        return
+        return None
     parsed = urlparse(url)
     scheme = (parsed.scheme or "").lower()
     if scheme not in ("http", "https"):
@@ -184,34 +173,76 @@ def validate_outbound_url(url: str) -> None:
     allow_key_with_port = f"{host}:{port}" if port else host
     allow = _allowed_hosts()
     if host in allow or allow_key_with_port in allow:
-        return
+        return None
 
     # Literal-IP fast path.
     try:
         ipaddress.ip_address(host)
-        if _ip_is_blocked(host):
-            raise SSRFGuardError(
-                f"Refusing outbound URL {url!r}: literal IP {host} in "
-                "blocked network range"
-            )
-        return
     except ValueError:
-        pass
+        return host, port or 80
+    if _ip_is_blocked(host):
+        raise SSRFGuardError(
+            f"Refusing outbound URL {url!r}: literal IP {host} in "
+            "blocked network range"
+        )
+    return None
 
-    # Hostname path — resolve and reject if any resolved address is blocked.
-    # Best-effort: if resolution fails, fall through and let httpx raise.
-    try:
-        infos = socket.getaddrinfo(host, port or 80, type=socket.SOCK_STREAM)
-    except socket.gaierror:
-        return
+
+def _refuse_blocked_addresses(url: str, host: str, infos: Any) -> None:
     for info in infos:
-        sockaddr = info[4]
-        addr = sockaddr[0]
-        if _ip_is_blocked(addr):  # type: ignore[arg-type]
+        addr = info[4][0]
+        if _ip_is_blocked(addr):
             raise SSRFGuardError(
                 f"Refusing outbound URL {url!r}: host {host!r} resolves to "
                 f"blocked address {addr}"
             )
+
+
+def validate_outbound_url(url: str) -> None:
+    """Refuse outbound requests to internal / disallowed destinations.
+
+    Validates scheme is http/https, parses the host, and (if the host
+    is a literal IP or resolves to one) checks every resolved address
+    against the blocked-network set. ``EGRESS_ALLOWED_HOSTS`` (env)
+    short-circuits the check on exact host match. Setting
+    ``DISABLE_SSRF_GUARD=1`` disables the whole guard; this is the
+    documented escape hatch for tests and deployments where a network
+    egress proxy already enforces the policy upstream.
+
+    Raises :class:`SSRFGuardError` on rejection so the caller's
+    ``except`` branches stay typed (the framework's outbound paths
+    surface this as ``InvalidInputExternalError``).
+
+    The hostname lookup blocks: async code awaits
+    :func:`validate_outbound_url_async`, which resolves off the event loop.
+    """
+    target = _outbound_host_to_resolve(url)
+    if target is None:
+        return
+    host, port = target
+    # Best-effort: if resolution fails, fall through and let httpx raise.
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return
+    _refuse_blocked_addresses(url, host, infos)
+
+
+async def validate_outbound_url_async(url: str) -> None:
+    """:func:`validate_outbound_url` for async code: the hostname lookup runs
+    on the loop's resolver thread, so a slow DNS answer holds this request
+    only, not every request the event loop serves."""
+    target = _outbound_host_to_resolve(url)
+    if target is None:
+        return
+    host, port = target
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(
+            host, port, type=socket.SOCK_STREAM
+        )
+    except socket.gaierror:
+        return
+    _refuse_blocked_addresses(url, host, infos)
 
 
 # ----- Trace context --------------------------------------------------------
@@ -308,7 +339,7 @@ async def _ssrf_request_hook_async(request: httpx.Request) -> None:
     target a public address to evade. Operators in regulated
     deployments should enforce egress through a proxy that pins DNS.
     """
-    validate_outbound_url(str(request.url))
+    await validate_outbound_url_async(str(request.url))
 
 
 def _ssrf_request_hook_sync(request: httpx.Request) -> None:
@@ -590,7 +621,7 @@ class ProviderHTTPClient:
         client = get_async_client(self.policy)
         for _ in range(max_redirects + 1):
             try:
-                validate_outbound_url(current)
+                await validate_outbound_url_async(current)
             except SSRFGuardError as exc:
                 raise InvalidInputExternalError(
                     f"Outbound URL refused by SSRF guard: {exc}",
@@ -667,7 +698,7 @@ class ProviderHTTPClient:
         # H-2 — refuse outbound to internal/loopback/link-local before we
         # spend pool slots, time budget, or auth headers on the request.
         try:
-            validate_outbound_url(url)
+            await validate_outbound_url_async(url)
         except SSRFGuardError as exc:
             raise InvalidInputExternalError(
                 f"Outbound URL refused by SSRF guard: {exc}",
@@ -725,7 +756,7 @@ class ProviderHTTPClient:
         read timeout mid-stream raises ``TransientExternalError`` there. The
         timeout applies to each wait for data, not to the whole stream."""
         try:
-            validate_outbound_url(url)
+            await validate_outbound_url_async(url)
         except SSRFGuardError as exc:
             raise InvalidInputExternalError(
                 f"Outbound URL refused by SSRF guard: {exc}",
@@ -908,5 +939,6 @@ __all__ = [
     "get_async_client",
     "get_sync_client",
     "validate_outbound_url",
+    "validate_outbound_url_async",
     "SSRFGuardError",
 ]
