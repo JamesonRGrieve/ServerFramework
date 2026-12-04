@@ -16,6 +16,8 @@ def test_sso_leaves_magic_link_out(monkeypatch):
     registry = ExtensionRegistry("auth_magic_link")
     assert "auth_magic_link" not in registry.extension_names
     assert "sso" in registry.declined_extensions["auth_magic_link"]
+    # Its email dependency stays out with it: the app lists only magic-link.
+    assert "email" not in registry.extension_names
 
 
 def test_other_modes_load_it(monkeypatch):
@@ -23,6 +25,7 @@ def test_other_modes_load_it(monkeypatch):
     monkeypatch.setattr(Environment.settings, "REGISTRATION_MODE", "open")
     registry = ExtensionRegistry("auth_magic_link")
     assert "auth_magic_link" in registry.extension_names
+    assert "email" in registry.extension_names
     assert registry.declined_extensions == {}
 
 

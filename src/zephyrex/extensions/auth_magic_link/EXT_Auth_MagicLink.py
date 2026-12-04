@@ -32,7 +32,9 @@ class EXT_Auth_MagicLink(AbstractStaticExtension):
             EXT_Dependency(
                 name="email",
                 friendly_name="Email",
-                optional=True,
+                optional=False,
+                # Required, so an app lists only auth_magic_link: email comes
+                # with it, and stays out with it when it declines (sso).
                 reason="Delivers the links; without it none reach their users",
             )
         ]
