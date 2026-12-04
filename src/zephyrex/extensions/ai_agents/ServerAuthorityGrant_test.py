@@ -71,7 +71,9 @@ PROBES = {SERVER_PROBE: _server_probe, USER_PROBE: _user_probe}
 @pytest.fixture
 def probes(monkeypatch):
     """Resolve the probe abilities (and only them) as loaded abilities."""
-    real = bll_module.loaded_ability
+    # The invoker module has always imported it; the agents' manager only
+    # since the fix.
+    real = invoker_module.loaded_ability
 
     def resolve(model_registry, extension, name):
         if extension == PROBE_EXTENSION and name in PROBES:

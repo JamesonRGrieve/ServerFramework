@@ -230,7 +230,8 @@ class TestGate:
             "def test_never():\n    pass\n"
         )
         done = _run_pytest(tmp_path, "died of SIGILL")
-        assert done.returncode == 0, done.stdout + done.stderr
+        # 5: nothing collected but the skip, as for a whole gated format.
+        assert done.returncode == 5, done.stdout + done.stderr
         assert "1 skipped" in done.stdout
         assert "llama.cpp cannot run on this machine (died of SIGILL)" in done.stdout
 
