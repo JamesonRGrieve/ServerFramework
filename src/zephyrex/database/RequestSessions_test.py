@@ -171,3 +171,54 @@ def test_a_task_that_outlives_its_request_keeps_its_sessions():
     assert seen["own_closed"]
     assert seen["open_after_request"]  # untouched while the turn ran
     assert not seen["turn"].in_transaction()  # closed when the turn ended
+
+
+def test_a_worker_thread_of_an_outliving_task_is_its_task_s():
+    """rpg-ai's turns read through asyncio.to_thread: the thread has no task of
+    its own, so its sessions were closed at the request's end. The thread
+    copies its task's context, which names the task as their owner."""
+    engine = create_engine("sqlite://")
+    seen: dict = {}
+
+    async def main() -> None:
+        go_on = asyncio.Event()
+        opened = asyncio.Event()
+        own: list = []
+
+        def read() -> Session:
+            session = Session(engine)
+            register_request_session(session)
+            session.execute(text("select 1"))
+            return session
+
+        async def turn() -> None:
+            seen["turn"] = await asyncio.to_thread(read)
+            opened.set()
+            await go_on.wait()
+            seen["open_after_request"] = seen["turn"].in_transaction()
+
+        async def app(scope, receive, send):
+            own.append(await run_in_threadpool(read))  # the request's own
+            seen["task"] = asyncio.ensure_future(turn())
+            await opened.wait()
+
+        async def receive():
+            return {"type": "http.request"}
+
+        async def send(message):
+            pass
+
+        await RequestSessionScope(app)({"type": "http"}, receive, send)
+        seen["own_closed"] = not own[0].in_transaction()
+        go_on.set()
+        await seen["task"]
+        for _ in range(50):
+            if not seen["turn"].in_transaction():
+                break
+            await asyncio.sleep(0.02)
+
+    asyncio.run(main())
+
+    assert seen["own_closed"]
+    assert seen["open_after_request"]
+    assert not seen["turn"].in_transaction()

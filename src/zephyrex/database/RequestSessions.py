@@ -24,12 +24,19 @@ request ends belongs to work that outlives the request (an rpg-ai turn that
 answers 204 and runs on), so it is handed to that task and closed when the
 task finishes, not mid-work. No ``detach_request_sessions()`` call is needed
 in such a task.
+
+A worker thread (``asyncio.to_thread``, ``run_in_threadpool``) has no task of
+its own, so each task created inside a request scope carries its owner in its
+context (a task factory the scope installs on the loop, chained to any
+existing one), and the threads it starts copy that context: a session a
+turn's ``to_thread`` read opens belongs to the turn too.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextvars
+import weakref
 from typing import Any, List, Optional, Tuple
 
 from zephyrex.lib.Logging import logger
@@ -42,11 +49,49 @@ _request_sessions: contextvars.ContextVar[Optional[List[_Registered]]] = (
 )
 
 
+# The task whose context this is, set by _owning_task_factory: a one-item
+# holder, since the context is made before the task it belongs to.
+_owner_task: contextvars.ContextVar[Optional[List[Any]]] = contextvars.ContextVar(
+    "zephyrex_request_session_owner", default=None
+)
+_factory_loops: "weakref.WeakSet[asyncio.AbstractEventLoop]" = weakref.WeakSet()
+
+
 def _current_task() -> Optional["asyncio.Task[Any]"]:
     try:
         return asyncio.current_task()
-    except RuntimeError:  # a threadpool thread: no loop of its own
-        return None
+    except RuntimeError:  # a worker thread: its owner is in its context
+        holder = _owner_task.get()
+        return holder[0] if holder else None
+
+
+def _install_owning_task_factory(loop: asyncio.AbstractEventLoop) -> None:
+    """Make each task created inside a request scope record itself as the
+    owner in its own context, so worker threads it starts know their task."""
+    if loop in _factory_loops:
+        return
+    previous = loop.get_task_factory()
+
+    def factory(loop: asyncio.AbstractEventLoop, coro: Any, **kwargs: Any) -> Any:
+        context = kwargs.get("context")
+        if context is None:
+            context = contextvars.copy_context()
+        if context.get(_request_sessions) is None:
+            if previous is not None:
+                return previous(loop, coro, **kwargs)
+            return asyncio.Task(coro, loop=loop, **kwargs)
+        holder: List[Any] = [None]
+        context.run(_owner_task.set, holder)
+        kwargs["context"] = context
+        if previous is not None:
+            task = previous(loop, coro, **kwargs)
+        else:
+            task = asyncio.Task(coro, loop=loop, **kwargs)
+        holder[0] = task
+        return task
+
+    loop.set_task_factory(factory)
+    _factory_loops.add(loop)
 
 
 def register_request_session(session: Any) -> None:
@@ -131,6 +176,7 @@ class RequestSessionScope:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
+        _install_owning_task_factory(asyncio.get_running_loop())
         registered: List[_Registered] = []
         token = _request_sessions.set(registered)
         try:
