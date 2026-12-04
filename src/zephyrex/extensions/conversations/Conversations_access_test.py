@@ -18,6 +18,7 @@ from fastapi import HTTPException
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.conversations.BLL_Conversations import (
     MAX_THREAD_DEPTH,
+    ConversationManager,
     ConversationUserManager,
     MessageManager,
 )
@@ -26,6 +27,7 @@ from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.lib import Environment
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Preconditions import IF_MATCH_REQUIRED_SETTING
+from zephyrex.lib.Scalability import QueryCounter
 from zephyrex.pydantic2.registry import ModelRegistry
 from zephyrex.testing.factories import (
     add_user_to_team,
@@ -471,3 +473,124 @@ class TestAbilities(AcquaintedServer):
         with pytest.raises(HTTPException) as raised:
             await EXT_Conversations.list_conversations("")
         assert raised.value.status_code == 400
+
+
+class TestReadCosts(AcquaintedServer):
+    """The direct-message lookup and a thread read: what they answer (pinned
+    from before they were batched) and a statement count that does not grow
+    with the number of conversations or replies."""
+
+    def _managers(self, server, user):
+        registry = server.app.state.model_registry
+        return (
+            ConversationManager(requester_id=user.id, model_registry=registry),
+            MessageManager(requester_id=user.id, model_registry=registry),
+            registry,
+        )
+
+    @staticmethod
+    def _counted(registry, call):
+        with QueryCounter(registry.DB.manager.engine) as counter:
+            result = call()
+        return counter.count, result
+
+    def test_the_direct_message_is_found_however_many_conversations(
+        self, server, admin_a, admin_b, user_b
+    ):
+        conversations, _, registry = self._managers(server, admin_a)
+        opened = conversations.create_direct_message(admin_b.id)["conversation"]
+        before, again = self._counted(
+            registry, lambda: conversations.create_direct_message(admin_b.id)
+        )
+        assert again["conversation"].id == opened.id
+        # More one-to-one candidates: empty ones, and one with a third member,
+        # which is not the direct message between the two.
+        for _ in range(4):
+            conversations.create(name="Direct Message", is_group_chat=False)
+        crowded = conversations.create(name="Direct Message", is_group_chat=False)
+        conversations.add_participant(conversation_id=crowded.id, user_id=admin_b.id)
+        conversations.add_participant(conversation_id=crowded.id, user_id=user_b.id)
+        after, still = self._counted(
+            registry, lambda: conversations.create_direct_message(admin_b.id)
+        )
+        assert still["conversation"].id == opened.id
+        assert after == before
+
+    def test_a_direct_message_with_someone_new_is_opened_once(
+        self, server, admin_b, user_b
+    ):
+        conversations, _, _ = self._managers(server, admin_b)
+        first = conversations.create_direct_message(user_b.id)["conversation"]
+        second = conversations.create_direct_message(user_b.id)["conversation"]
+        assert first.id == second.id
+        theirs, _, _ = self._managers(server, user_b)
+        assert theirs.create_direct_message(admin_b.id)["conversation"].id == first.id
+
+    def _thread(self, server, user, shape):
+        """A thread under a new root: ``shape`` maps a parent's content to its
+        replies' contents, created in the order given."""
+        conversations, messages, _ = self._managers(server, user)
+        conversation = conversations.create(name="Threads", is_group_chat=True)
+        made = {}
+
+        def post(content, parent=None):
+            made[content] = messages.create(
+                conversation_id=conversation.id,
+                content=content,
+                parent_id=made[parent].id if parent else None,
+            )
+
+        post("root")
+        for parent, replies in shape:
+            for reply in replies:
+                post(reply, parent)
+        return messages, made["root"]
+
+    def test_a_thread_keeps_replies_under_their_parents(self, server, admin_a):
+        # "under second" is older than both replies to "first", and still
+        # comes after them: each level runs parent by parent.
+        messages, root = self._thread(
+            server,
+            admin_a,
+            [
+                ("root", ["first", "second"]),
+                ("second", ["under second"]),
+                ("first", ["under first a", "under first b"]),
+                ("under first b", ["deepest"]),
+            ],
+        )
+        assert [m.content for m in messages.get_thread(root.id)] == [
+            "root",
+            "first",
+            "second",
+            "under first a",
+            "under first b",
+            "under second",
+            "deepest",
+        ]
+        assert [m.content for m in messages.get_thread(root.id, depth=1)] == [
+            "root",
+            "first",
+            "second",
+        ]
+        assert [m.content for m in messages.get_thread(root.id, depth=0)] == ["root"]
+
+    def test_a_thread_read_costs_the_same_however_wide(self, server, admin_a):
+        narrow, narrow_root = self._thread(
+            server, admin_a, [("root", ["a"]), ("a", ["a1"])]
+        )
+        wide, wide_root = self._thread(
+            server,
+            admin_a,
+            [("root", ["a", "b", "c", "d"])]
+            + [(reply, [f"{reply}1"]) for reply in ("a", "b", "c", "d")],
+        )
+        registry = server.app.state.model_registry
+        narrow_cost, narrow_thread = self._counted(
+            registry, lambda: narrow.get_thread(narrow_root.id)
+        )
+        wide_cost, wide_thread = self._counted(
+            registry, lambda: wide.get_thread(wide_root.id)
+        )
+        assert len(narrow_thread) == 3 and len(wide_thread) == 9
+        assert wide_cost == narrow_cost
