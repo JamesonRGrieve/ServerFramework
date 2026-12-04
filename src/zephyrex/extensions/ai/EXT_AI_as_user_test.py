@@ -174,6 +174,7 @@ class TestAsUser(ExtensionServerMixin):
             ("speak", EXT_AI.speak),
             ("complete_text", EXT_AI.complete_text),
             ("decide", EXT_AI.decide),
+            ("count_tokens", EXT_AI.count_tokens),
         ):
             properties = ability_to_tool_schema(name, ability)["function"][
                 "parameters"

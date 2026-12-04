@@ -39,6 +39,8 @@ from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
+from fastapi import HTTPException, status
+
 from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractProviderInstance,
     AbstractStaticExtension,
@@ -75,6 +77,8 @@ TRANSCRIPTION, SPEECH = "transcription", "text_to_speech"
 TIMED_TRANSCRIPTION = "timed_transcription"
 # One prompt continued as it stands (an OpenAI-style /completions, a Horde job).
 TEXT_COMPLETION = "text_completion"
+# A count of a text's tokens by the model server's own tokenizer.
+TOKEN_COUNT = "token_count"
 IMAGE_SIZES = ("1024x1024", "1024x1536", "1536x1024", "auto")
 # Request fields a caller's ``params`` never replace: what is asked, of which
 # model, and how it is answered are the provider's to set.
@@ -553,6 +557,15 @@ class AbstractAIProvider(AbstractStaticProvider):
         return answer
 
     @classmethod
+    async def count_tokens(
+        cls, instance: ProviderInstanceModel, text: str
+    ) -> int | None:
+        """``text``'s length in tokens by the model's own tokenizer, or None
+        when the server offers no count (the caller estimates). A provider
+        that counts declares :data:`TOKEN_COUNT`."""
+        return None
+
+    @classmethod
     async def embed(
         cls, instance: ProviderInstanceModel, texts: list[str]
     ) -> dict[str, Any]:
@@ -642,6 +655,7 @@ class EXT_AI(AbstractStaticExtension):
     dependencies: ClassVar[Dependencies] = Dependencies([])
     _abilities: ClassVar[set[str]] = {
         "list_ai_models",
+        "count_tokens",
         "chat",
         "chat_stream",
         "complete_text",
@@ -661,6 +675,34 @@ class EXT_AI(AbstractStaticExtension):
     async def list_ai_models(cls) -> list[dict[str, Any]]:
         """The configured model instances: id, name and provider."""
         return cls.instances_of()
+
+    @classmethod
+    @ability("count_tokens")
+    async def count_tokens(
+        cls,
+        text: str,
+        as_user: str | None = None,
+        instance_ids: list[str] | None = None,
+    ) -> int | None:
+        """``text``'s length in tokens by the tokenizer of the model that
+        would serve the call (the first instance of the chain that counts:
+        llama.cpp, vLLM, KoboldCpp), or None when none can, and the caller
+        estimates. ``as_user`` and ``instance_ids`` are as for :meth:`chat`."""
+        if not isinstance(text, str):
+            raise InvalidInputExternalError("text is text")
+        try:
+            count: int | None = await cls.rotate_capable(
+                TOKEN_COUNT,
+                "count_tokens",
+                text,
+                as_user=as_user,
+                instance_ids=instance_ids,
+            )
+        except HTTPException as exc:
+            if exc.status_code != status.HTTP_503_SERVICE_UNAVAILABLE:
+                raise
+            return None
+        return count
 
     @classmethod
     @ability("chat")

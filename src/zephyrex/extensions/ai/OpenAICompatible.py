@@ -14,11 +14,17 @@ from zephyrex.extensions.ai.EXT_AI import (
     AbstractAIProvider,
     arguments_text,
     chat_answer,
-    sse_data,
     completion_answer,
+    sse_data,
+)
+from zephyrex.extensions.ai.Tokenize import (
+    TOKENIZE_TIMEOUT_MS,
+    token_count_from,
+    tokenize_requests,
 )
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
+    BaseExternalError,
     InvalidInputExternalError,
     PermanentExternalError,
     TransientExternalError,
@@ -312,6 +318,29 @@ class OpenAICompatibleProvider(AbstractAIProvider):
             body["temperature"] = temperature
         body.update(cls.request_params(instance, params))
         return body
+
+    @classmethod
+    async def count_tokens(
+        cls, instance: ProviderInstanceModel, text: str
+    ) -> int | None:
+        """The server's own count (:mod:`zephyrex.extensions.ai.Tokenize`):
+        llama.cpp's, vLLM's or KoboldCpp's tokenize route at the server's
+        root, the first that answers a count; None when none does."""
+        headers = cls.auth_headers(instance)
+        for request in tokenize_requests(cls.base(instance), cls.model(instance), text):
+            try:
+                answer = await cls.http().post(
+                    request["url"],
+                    json=request["body"],
+                    headers=headers,
+                    deadline_ms=TOKENIZE_TIMEOUT_MS,
+                )
+            except BaseExternalError:
+                continue
+            count = token_count_from(answer)
+            if count is not None:
+                return count
+        return None
 
     @classmethod
     def text_body(

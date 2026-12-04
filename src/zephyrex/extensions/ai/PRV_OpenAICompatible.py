@@ -12,6 +12,7 @@ from zephyrex.extensions.ai.EXT_AI import (
     EMBEDDINGS,
     EXTRA_BODY_SETTING,
     TEXT_COMPLETION,
+    TOKEN_COUNT,
 )
 from zephyrex.extensions.ai.OpenAICompatible import OpenAICompatibleProvider
 
@@ -20,7 +21,7 @@ class PRV_OpenAICompatible_AI(OpenAICompatibleProvider):
     name: ClassVar[str] = "openai_compatible"
     friendly_name: ClassVar[str] = "OpenAI-compatible server"
     description: ClassVar[str] = "A model server that speaks the OpenAI API"
-    _abilities: ClassVar[Set[str]] = {CHAT, EMBEDDINGS, TEXT_COMPLETION}
+    _abilities: ClassVar[Set[str]] = {CHAT, EMBEDDINGS, TEXT_COMPLETION, TOKEN_COUNT}
     _env: ClassVar[Dict[str, Any]] = {}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting("base_url", "API address, ending /v1"),
