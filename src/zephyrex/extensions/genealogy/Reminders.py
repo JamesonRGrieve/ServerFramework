@@ -11,7 +11,17 @@ second pass finds it and sends nothing.
 import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Literal,
+    Optional,
+    Set,
+    Tuple,
+)
 
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
@@ -23,6 +33,9 @@ SERVICE_ID = "genealogy_reminders"
 # The service looks every few hours; a reminder is sent once, so a busy day is harmless.
 TICK_SECONDS = 6 * 60 * 60
 REFERENCE_TYPE = "genealogy_reminder"
+# Reminders checked per read: their owners and keys stay under SQLite's
+# 999-parameter bound.
+REMINDER_LOOKUP_BATCH = 400
 FEBRUARY, LEAP_DAY, LAST_FEBRUARY_DAY = 2, 29, 28
 
 Kind = Literal["birthday", "anniversary"]
@@ -131,12 +144,14 @@ def occasions_for_all(model_registry: Any, today: date) -> Dict[str, List[Occasi
     )
     from zephyrex.extensions.genealogy.Relationships import PARTNERSHIP
 
-    people = _rows(PersonModel, model_registry, lambda db: [db.birth_date.isnot(None)])
+    # Every live person in one read: names, birthdays and self persons all
+    # come from it.
+    everyone = _rows(PersonModel, model_registry, lambda db: [])
     found: Dict[str, List[Occasion]] = {}
-    names: Dict[str, str] = {}
-    for person in _rows(PersonModel, model_registry, lambda db: []):
-        names[person.id] = person.name or "Someone"
-    for person in people:
+    names: Dict[str, str] = {person.id: person.name or "Someone" for person in everyone}
+    for person in everyone:
+        if person.birth_date is None:
+            continue
         owner = person.created_by_user_id
         born = _as_date(person.birth_date)
         if owner is None or born is None or person.linked_user_id == owner:
@@ -146,10 +161,9 @@ def occasions_for_all(model_registry: Any, today: date) -> Dict[str, List[Occasi
         )
     selves = {
         person.id
-        for person in _rows(
-            PersonModel, model_registry, lambda db: [db.linked_user_id.isnot(None)]
-        )
-        if person.linked_user_id == person.created_by_user_id
+        for person in everyone
+        if person.linked_user_id is not None
+        and person.linked_user_id == person.created_by_user_id
     }
     ties = _rows(
         RelationshipModel,
@@ -183,24 +197,42 @@ def send_reminders(model_registry: Any, today: date) -> int:
 
     root = env("ROOT_ID")
     notifications = NotificationModel.DB(model_registry.DB.manager.Base)
-    sent = 0
-    for owner, occasions in occasions_for_all(model_registry, today).items():
-        for found in due(occasions):
-            key = reference(found)
-            already = notifications.list(
+    pending = [
+        (owner, found)
+        for owner, occasions in occasions_for_all(model_registry, today).items()
+        for found in due(occasions)
+    ]
+    # What was sent before: one read per REMINDER_LOOKUP_BATCH reminders, not
+    # one per reminder (a deleted notification still counts as sent).
+    already: Set[Tuple[str, str]] = set()
+    for start in range(0, len(pending), REMINDER_LOOKUP_BATCH):
+        batch = pending[start : start + REMINDER_LOOKUP_BATCH]
+        for row in (
+            notifications.list(
                 requester_id=root,
                 model_registry=model_registry,
                 filters=[
-                    notifications.user_id == owner,
+                    notifications.user_id.in_(sorted({o for o, _ in batch})),
                     notifications.reference_type == REFERENCE_TYPE,
-                    notifications.reference_id == key,
+                    notifications.reference_id.in_(
+                        sorted({reference(f) for _, f in batch})
+                    ),
                 ],
+                return_type="dto",
+                override_dto=NotificationModel,
             )
-            if already:
-                continue
-            title, content = message(found)
-            notify(model_registry, owner, title, content, REFERENCE_TYPE, key)
-            sent += 1
+            or []
+        ):
+            already.add((str(row.user_id), str(row.reference_id)))
+    sent = 0
+    for owner, found in pending:
+        key = reference(found)
+        if (str(owner), key) in already:
+            continue
+        title, content = message(found)
+        notify(model_registry, owner, title, content, REFERENCE_TYPE, key)
+        already.add((str(owner), key))
+        sent += 1
     return sent
 
 
