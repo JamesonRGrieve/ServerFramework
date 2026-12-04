@@ -2,7 +2,7 @@
 """Every app a shared fixture builds is disposed when it goes out of scope,
 and every app builder gives each xdist worker its own database."""
 
-from typing import Any, Iterator, List
+from typing import Any, Iterator, List, cast
 
 import pytest
 
@@ -54,3 +54,33 @@ def test_extension_server_database_is_per_worker(
     factories.create_test_extension_server(["email", "metadata"])
     factories.create_test_extension_server("email,metadata")
     assert built == ["test.email.gw7", "test.email.gw7"]
+
+
+def test_extension_app_is_disposed_with_its_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from zephyrex.extensions.conftest import extension_app_lifetime
+
+    calls: List[Any] = []
+    real_dispose_all = DatabaseManager.dispose_all
+
+    def recording_dispose_all(self: DatabaseManager) -> None:
+        calls.append(self)
+        real_dispose_all(self)
+
+    monkeypatch.setattr(DatabaseManager, "dispose_all", recording_dispose_all)
+    # extension_app builds the app of the extension whose folder holds the
+    # requesting module: here, a module of the email extension.
+    module = Path(__file__).resolve().parents[1] / "extensions/email/probe_test.py"
+    request = cast(
+        pytest.FixtureRequest, SimpleNamespace(node=SimpleNamespace(path=module))
+    )
+    lifetime = extension_app_lifetime(request)
+    app = next(lifetime)
+    assert calls == []
+    with pytest.raises(StopIteration):
+        next(lifetime)
+    assert calls == [app.state.model_registry.database_manager]
