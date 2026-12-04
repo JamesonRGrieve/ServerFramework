@@ -1533,7 +1533,8 @@ class GraphQLManager(ErrorHandlerMixin):
     ) -> FrozenSet[RouteType]:
         """The CRUD operations REST serves for ``manager_class`` (see
         ``create_router_from_manager``): none for a manager without
-        RouterMixin, its ``routes_to_register`` otherwise (all when unset).
+        RouterMixin, its ``routes_to_register`` otherwise (when unset: all,
+        less updates where ``serves_updates`` says the model has none).
         The self-scoped user manager keeps its own current-user resolvers."""
         if self._is_self_scoped(manager_class):
             return frozenset(RouteType)
@@ -1541,7 +1542,11 @@ class GraphQLManager(ErrorHandlerMixin):
             return frozenset()
         declared = manager_class.routes_to_register
         if declared is None:
-            return frozenset(RouteType)
+            from zephyrex.pydantic2.fastapi.router import serves_updates
+
+            if serves_updates(manager_class, self.model_registry):
+                return frozenset(RouteType)
+            return frozenset(RouteType) - {RouteType.UPDATE, RouteType.BATCH_UPDATE}
         return frozenset(RouteType(route) for route in declared)
 
     @staticmethod
