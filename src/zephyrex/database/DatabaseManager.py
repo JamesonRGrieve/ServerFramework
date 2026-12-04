@@ -401,19 +401,19 @@ class DatabaseManager:
                 "max_overflow": 20,
             }
         else:
-            _pool_size = int(os.getenv("DATABASE_POOL_SIZE", "20"))
-            _pool_overflow = int(os.getenv("DATABASE_POOL_MAX_OVERFLOW", "30"))
+            # The setup engine needs few connections; the worker pools are
+            # sized from the server's limit once it can be read (below).
             self.engine_config = {
                 "url": database_uri,
-                "pool_size": _pool_size,
-                "max_overflow": _pool_overflow,
+                "pool_size": 2,
+                "max_overflow": 2,
                 "pool_pre_ping": True,
                 "pool_recycle": 3600,
             }
             self.async_engine_config = {
                 "url": _sync_to_async_url(database_uri),
-                "pool_size": _pool_size,
-                "max_overflow": _pool_overflow,
+                "pool_size": 2,
+                "max_overflow": 2,
                 "pool_pre_ping": True,
                 "pool_recycle": 3600,
             }
@@ -432,6 +432,14 @@ class DatabaseManager:
 
         # Create setup engine for parent process initialization
         self._setup_engine = create_engine(**self.engine_config)
+
+        if database_type != "sqlite":
+            from zephyrex.database.PoolSizing import size_pools
+
+            plan = size_pools(self._setup_engine, database_type)
+            for config in (self.engine_config, self.async_engine_config):
+                config["pool_size"] = plan.pool_size
+                config["max_overflow"] = plan.max_overflow
 
         # Set up SQLite REGEXP function and concurrency optimizations if needed
         if database_type == "sqlite":
@@ -723,6 +731,12 @@ class DatabaseManager:
         # Track the session for cleanup
         with self._sessions_lock:
             self._active_sessions.add(session)
+
+        # Inside a request, the request's end closes it if the caller does
+        # not (zephyrex.database.RequestSessions).
+        from zephyrex.database.RequestSessions import register_request_session
+
+        register_request_session(session)
 
         return session  # type: ignore[no-any-return]
 

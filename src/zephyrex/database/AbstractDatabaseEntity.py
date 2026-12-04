@@ -518,49 +518,69 @@ def _process_nested_objects(data_dict, parent_dto_type):
     return result
 
 
+def _hint_shape_uncached(type_hint: Any) -> Tuple[str, Any]:
+    if type_hint is Any:
+        return ("any", None)
+    if is_optional(type_hint):
+        members = non_none_args(type_hint)
+        return ("optional", members[0] if members else None)
+    origin = get_origin(type_hint)
+    if origin is list:
+        args = get_args(type_hint)
+        return ("list", args[0] if args else Any)
+    if origin is dict:
+        return ("dict", None)
+    if hasattr(type_hint, "__mro__") and "Enum" in [
+        c.__name__ for c in type_hint.__mro__
+    ]:
+        return ("enum", None)
+    if type_hint in (str, int, float, bool):
+        return ("primitive", None)
+    return ("model", None)
+
+
+_hint_shapes: dict[Any, Tuple[str, Any]] = {}
+
+
+def _hint_shape(type_hint: Any) -> Tuple[str, Any]:
+    """What kind of hint ``type_hint`` is, worked out once per hint: the
+    conversion runs per value of every row (tens of thousands of times per
+    request), and re-deriving Optional/list/enum each time was most of its
+    cost (rpg-ai turn-context profile, 2026-12-04)."""
+    try:
+        shape = _hint_shapes.get(type_hint)
+    except TypeError:  # an unhashable hint
+        return _hint_shape_uncached(type_hint)
+    if shape is None:
+        shape = _hint_shape_uncached(type_hint)
+        _hint_shapes[type_hint] = shape
+    return shape
+
+
 def _convert_based_on_type_hint(value, type_hint):
     """
     Convert a value based on its type hint.
     Handles primitive types, lists, optionals, nested objects, and enums.
     """
-    # Handle None values
     if value is None:
         return None
 
-    # If the type hint is typing.Any, just return the value as-is.
-    # Attempting to instantiate typing.Any (or calling Any(**value)) causes
-    # TypeError: "Any cannot be instantiated". Guard here to keep behavior
-    # resilient when DTO annotations use `Any` or Optional[Any].
-    if type_hint is Any:
+    kind, arg = _hint_shape(type_hint)
+    # typing.Any cannot be instantiated: the value stays as it is.
+    if kind == "any":
         return value
-
-    # Get the origin type (for generics like List, Optional)
-    origin = get_origin(type_hint)
-
-    # Handle Optional types (``Optional[X]`` and ``X | None``)
-    if is_optional(type_hint):
-        members = non_none_args(type_hint)
-        return _convert_based_on_type_hint(value, members[0]) if members else value
-
-    # Handle List types
-    if origin is list:
+    if kind == "optional":
+        return _convert_based_on_type_hint(value, arg) if arg is not None else value
+    if kind == "list":
         if not isinstance(value, list):
             return []
-
-        # Get the list item type
-        item_type = get_args(type_hint)[0]
-        return [_convert_based_on_type_hint(item, item_type) for item in value]
-
-    # Handle Dict types
-    if origin is dict:
-        if not isinstance(value, dict):
-            return {}
+        return [_convert_based_on_type_hint(item, arg) for item in value]
+    if kind == "dict":
+        return value if isinstance(value, dict) else {}
+    if kind == "primitive":
         return value
 
-    # Handle Enum types specifically
-    if hasattr(type_hint, "__mro__") and "Enum" in [
-        c.__name__ for c in type_hint.__mro__
-    ]:
+    if kind == "enum":
         # For enum types, handle differently
         if isinstance(value, type_hint):
             return value
@@ -580,10 +600,6 @@ def _convert_based_on_type_hint(value, type_hint):
                 pass
 
         # Return as-is if conversion fails
-        return value
-
-    # Handle primitive types
-    if type_hint in (str, int, float, bool):
         return value
 
     # Check if the value is a SQLAlchemy object and type_hint is a BLL model

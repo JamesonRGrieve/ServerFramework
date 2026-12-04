@@ -589,6 +589,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close_db()
         db_manager = getattr(self.model_registry.DB, "manager", None)
         if db_manager and hasattr(db_manager, "cleanup_thread"):
             try:
@@ -1337,8 +1338,29 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
 
     @property
     def db(self) -> Session:
-        """Property that returns an active database session from ModelRegistry."""
-        return self.model_registry.DB.session()  # type: ignore[no-any-return]
+        """This manager's own database session, for queries the manager's
+        methods do not cover (``self.db.execute(text(...))``).
+
+        Every access returns the same session, so ``self.db.add(...)`` and a
+        later ``self.db.commit()`` act on one transaction. The session is
+        closed when the manager's ``with`` block ends, when the request that
+        made it ends (``RequestSessions``), or by :meth:`close_db`; closing
+        rolls back what was not committed."""
+        session = self.__dict__.get("_db_session")
+        if session is None:
+            session = self.model_registry.DB.session()
+            self.__dict__["_db_session"] = session
+        return session  # type: ignore[no-any-return]
+
+    def close_db(self) -> None:
+        """Close the session :attr:`db` handed out, if any (rolling back what
+        was not committed); the next ``db`` opens a fresh one."""
+        session = self.__dict__.pop("_db_session", None)
+        if session is not None:
+            try:
+                session.close()
+            except Exception as exc:
+                logger.debug("Closing %s.db failed: %s", self.__class__.__name__, exc)
 
     def create_validation(self, entity):
         """Override this method to add validation logic for entity creation."""

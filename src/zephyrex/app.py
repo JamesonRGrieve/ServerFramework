@@ -754,6 +754,12 @@ def build_app(model_registry: ModelRegistry):
 
     app.add_middleware(DrainingMiddleware)
 
+    # Close the raw sessions a request opened and left open (manager.db), so
+    # none holds a pooled connection idle in a transaction.
+    from zephyrex.database.RequestSessions import RequestSessionScope
+
+    app.add_middleware(RequestSessionScope)
+
     # Multi-format content negotiation (JSON, TOON, YAML, TOML, XML).
     # Transcodes non-JSON request bodies to JSON for Pydantic/FastAPI and
     # re-serializes JSON responses to the format requested via Accept header

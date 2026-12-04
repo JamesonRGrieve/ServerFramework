@@ -139,6 +139,7 @@ def set_extensions_root(
 
 
 KEEP_ALIVE_DEFAULT_SECONDS = 75
+WORKER_HEALTHCHECK_DEFAULT_SECONDS = 30
 
 
 def keep_alive_seconds() -> int:
@@ -149,6 +150,23 @@ def keep_alive_seconds() -> int:
 
     raw = (env("UVICORN_TIMEOUT_KEEP_ALIVE") or "").strip()
     return int(raw) if raw.isdigit() and int(raw) > 0 else KEEP_ALIVE_DEFAULT_SECONDS
+
+
+def worker_healthcheck_seconds() -> int:
+    """``UVICORN_TIMEOUT_WORKER_HEALTHCHECK`` in seconds, else 30. With
+    several workers, uvicorn's supervisor pings each one and kills one that
+    does not answer in time. At uvicorn's 5 s default a worker busy on
+    CPU-heavy requests (the answer needs the GIL) was killed with every
+    request it held (rpg-ai dev, 8 workers, 2026-12-04); a hung worker is
+    still replaced, only later."""
+    from zephyrex.lib.Environment import env
+
+    raw = (env("UVICORN_TIMEOUT_WORKER_HEALTHCHECK") or "").strip()
+    return (
+        int(raw)
+        if raw.isdigit() and int(raw) > 0
+        else WORKER_HEALTHCHECK_DEFAULT_SECONDS
+    )
 
 
 def run(
@@ -215,6 +233,9 @@ def run(
     if workers is None:
         workers_str = env("UVICORN_WORKERS")
         workers = int(workers_str) if workers_str.isnumeric() else 1
+    # Each worker sizes its database pools by the worker count
+    # (zephyrex.database.PoolSizing), so it must see the count actually run.
+    os.environ["UVICORN_WORKERS"] = str(workers)
 
     if log_level is None:
         env_log_level = env("LOG_LEVEL").lower()
@@ -232,6 +253,9 @@ def run(
     # the proxy is sending on it, and the proxy answers 502/500 (ECONNRESET).
     # The server must outlast the proxy's idle timeout.
     uvicorn_kwargs.setdefault("timeout_keep_alive", keep_alive_seconds())
+    uvicorn_kwargs.setdefault(
+        "timeout_worker_healthcheck", worker_healthcheck_seconds()
+    )
 
     uvicorn.run(
         "zephyrex.app:instance",
