@@ -959,9 +959,8 @@ async def fire_turn(
     finished (succeeded or failed). HTTPException when the turn cannot be
     made (the agent is gone, or its owner may no longer run it)."""
     root = env("ROOT_ID")
-    agent = AgentManager(requester_id=root, model_registry=model_registry).get(
-        id=agent_id
-    )
+    # A deleted agent is gone (404), even to the monitor, which acts as ROOT.
+    agent = AgentManager.trusted(model_registry).get(id=agent_id)
     owner = agent.user_id or root
     instances = InvocationInstanceManager(
         requester_id=owner, model_registry=model_registry
