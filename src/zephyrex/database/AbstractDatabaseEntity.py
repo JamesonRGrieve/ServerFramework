@@ -730,6 +730,9 @@ class BaseMixin:
         valid_column_kwargs = {
             k: v for k, v in kwargs.items() if k not in ["db_manager", "model_registry"]
         }
+        # A reference is read by its value (list by it, get by it): indexed
+        # unless the caller says otherwise.
+        valid_column_kwargs.setdefault("index", True)
         return Column(pk_type, fk, **valid_column_kwargs)
 
     @declared_attr

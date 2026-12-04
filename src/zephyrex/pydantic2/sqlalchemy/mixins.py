@@ -100,6 +100,7 @@ class ParentRelationshipMixin:
             String,
             ForeignKey(f"{cls.__tablename__}.id"),
             nullable=True,
+            index=True,
             comment="ID of the parent record",
         )
 

@@ -1068,7 +1068,6 @@ def _get_admin_accessible_team_ids_cte(
     db: Optional[Session],
     declarative_base,
     max_depth: int = 5,
-    unique_suffix: str = "",
     memberships_only: bool = False,
 ) -> CTE:
     """
@@ -1080,7 +1079,6 @@ def _get_admin_accessible_team_ids_cte(
         db: Database session (the CTE is built without one; may be None)
         declarative_base: The declarative base to use for accessing SQLAlchemy models
         max_depth: Maximum depth for recursion (default: 5)
-        unique_suffix: Optional suffix to make CTE name unique (default: "")
         memberships_only: Only the user's live memberships count; a pending
             invitation is not a membership.
 
@@ -1106,12 +1104,9 @@ def _get_admin_accessible_team_ids_cte(
     team_db_cls = TeamModel.DB(declarative_base)
     user_team_db_cls = UserTeamModel.DB(declarative_base)
 
-    # Create a unique CTE name using the suffix if provided
-    cte_name = f"admin_accessible_teams_cte{unique_suffix}"
-
     # Aliased, so the subquery never correlates to a teams table the
     # enclosing query reads.
-    live_team = aliased(team_db_cls, name=f"{cte_name}_live")
+    live_team = aliased(team_db_cls)
     live_team_ids = select(live_team.id).where(live_team.deleted_at.is_(None))
     membership_select = (
         select(
@@ -1192,12 +1187,15 @@ def _get_admin_accessible_team_ids_cte(
             base_union.c.id, base_union.c.role_id, base_union.c.depth
         )
 
-    recursive_cte = combined_base.cte(cte_name, recursive=True)
+    recursive_cte = combined_base.cte(recursive=True)
 
-    # Named after the CTE, so filters nested through permission references
-    # (each with its own CTE) do not collide.
-    cte_alias = aliased(recursive_cte, name=f"{cte_name}_alias")
-    team_alias = aliased(team_db_cls, name=f"{cte_name}_team")
+    # Every CTE and alias here is anonymous: SQLAlchemy numbers them per
+    # statement (anon_1, anon_2...), so filters nested through permission
+    # references never collide, and the same query compiles to the same SQL
+    # each time (one statement-cache entry, one plan) instead of carrying a
+    # random name.
+    cte_alias = aliased(recursive_cte)
+    team_alias = aliased(team_db_cls)
 
     recursive_term = (
         select(
@@ -1210,7 +1208,7 @@ def _get_admin_accessible_team_ids_cte(
         .where(team_alias.parent_id.isnot(None))
         .where(cte_alias.c.depth < max_depth)
     )
-    parent_alias = aliased(team_db_cls, name=f"{cte_name}_parent")
+    parent_alias = aliased(team_db_cls)
     recursive_term = recursive_term.where(
         team_alias.parent_id.in_(
             select(parent_alias.id).where(parent_alias.deleted_at.is_(None))
@@ -1222,9 +1220,7 @@ def _get_admin_accessible_team_ids_cte(
     return recursive_cte
 
 
-def _live_sub_team_ids_cte(
-    user_id: str, declarative_base: Any, unique_suffix: str
-) -> CTE:
+def _live_sub_team_ids_cte(user_id: str, declarative_base: Any) -> CTE:
     """A recursive CTE of the teams at or below the user's live memberships:
     each team the user holds an enabled, unexpired, undeleted membership in
     (when that team is not deleted), and every sub-team beneath one at any
@@ -1238,9 +1234,8 @@ def _live_sub_team_ids_cte(
 
     team_db_cls = TeamModel.DB(declarative_base)
     user_team_db_cls = UserTeamModel.DB(declarative_base)
-    cte_name = f"live_sub_teams_cte{unique_suffix}"
 
-    live_team = aliased(team_db_cls, name=f"{cte_name}_live")
+    live_team = aliased(team_db_cls)
     memberships = (
         select(user_team_db_cls.team_id.label("id"))
         .where(user_team_db_cls.user_id == user_id)
@@ -1252,10 +1247,10 @@ def _live_sub_team_ids_cte(
             )
         )
     )
-    sub_teams = memberships.cte(cte_name, recursive=True)
+    sub_teams = memberships.cte(recursive=True)
 
-    reached = aliased(sub_teams, name=f"{cte_name}_alias")
-    child = aliased(team_db_cls, name=f"{cte_name}_child")
+    reached = aliased(sub_teams)
+    child = aliased(team_db_cls)
     return sub_teams.union(
         select(child.id.label("id"))
         .select_from(child)
@@ -1265,7 +1260,7 @@ def _live_sub_team_ids_cte(
 
 
 def _in_live_team_hierarchy(
-    team_id_column: Any, user_id: str, declarative_base: Any, unique_suffix: str
+    team_id_column: Any, user_id: str, declarative_base: Any
 ) -> Any:
     """Whether ``team_id_column`` names a team the user reaches through their
     live memberships, in either direction: a team they belong to, its live
@@ -1281,19 +1276,16 @@ def _in_live_team_hierarchy(
         None,
         declarative_base,
         max_depth=5,
-        unique_suffix=f"{unique_suffix}_up",
         memberships_only=True,
     )
-    sub_teams = _live_sub_team_ids_cte(
-        user_id, declarative_base, unique_suffix=f"{unique_suffix}_down"
-    )
+    sub_teams = _live_sub_team_ids_cte(user_id, declarative_base)
     return or_(
         team_id_column.in_(select(parents.c.id)),
         team_id_column.in_(select(sub_teams.c.id)),
     )
 
 
-def admin_role_ids(declarative_base: Any, unique_suffix: str = "") -> CTE:
+def admin_role_ids(declarative_base: Any) -> CTE:
     """A recursive CTE of the roles that administer a team: the admin role
     (``ADMIN_ROLE_ID``) and every role that extends it, by ``parent_id``
     ancestry by id (superadmin among them). This is the one admin rule:
@@ -1312,16 +1304,15 @@ def admin_role_ids(declarative_base: Any, unique_suffix: str = "") -> CTE:
     from zephyrex.logic.BLL_Auth import RoleModel
 
     role_db_cls = RoleModel.DB(declarative_base)
-    cte_name = f"admin_roles_cte{unique_suffix}"
-    admin = aliased(role_db_cls, name=f"{cte_name}_admin")
+    admin = aliased(role_db_cls)
     admin_roles = (
         select(admin.id.label("id"))
         .where(admin.id == env("ADMIN_ROLE_ID"))
         .where(_active(admin))
-        .cte(cte_name, recursive=True)
+        .cte(recursive=True)
     )
-    reached = aliased(admin_roles, name=f"{cte_name}_alias")
-    child = aliased(role_db_cls, name=f"{cte_name}_child")
+    reached = aliased(admin_roles)
+    child = aliased(role_db_cls)
     return admin_roles.union(
         select(child.id.label("id"))
         .select_from(child)
@@ -1343,7 +1334,6 @@ def _live_membership_in(
     team_id_column: Any,
     user_id: str,
     declarative_base: Any,
-    unique_suffix: str,
     role_ids: Optional[CTE] = None,
 ) -> Any:
     """Whether ``user_id`` belongs to the team ``team_id_column`` names
@@ -1354,7 +1344,7 @@ def _live_membership_in(
 
     team_db_cls = TeamModel.DB(declarative_base)
     user_team_db_cls = UserTeamModel.DB(declarative_base)
-    live_team = aliased(team_db_cls, name=f"live_membership_team{unique_suffix}")
+    live_team = aliased(team_db_cls)
     conditions = [
         user_team_db_cls.user_id == user_id,
         user_team_db_cls.team_id == team_id_column,
@@ -1393,7 +1383,6 @@ def _role_filter(
     role_db_cls: Any,
     declarative_base: Any,
     required_permission_level: PermissionType,
-    unique_suffix: str,
 ) -> Any:
     """The rule for roles, for a requester who is neither ROOT nor SYSTEM.
 
@@ -1416,9 +1405,7 @@ def _role_filter(
                         [ROOT_ID, SYSTEM_ID, TEMPLATE_ID]
                     ),
                 ),
-                _live_membership_in(
-                    role_db_cls.team_id, user_id, declarative_base, unique_suffix
-                ),
+                _live_membership_in(role_db_cls.team_id, user_id, declarative_base),
             )
         ]
     elif required_permission_level in (
@@ -1431,8 +1418,7 @@ def _role_filter(
                 role_db_cls.team_id,
                 user_id,
                 declarative_base,
-                unique_suffix,
-                role_ids=admin_role_ids(declarative_base, unique_suffix),
+                role_ids=admin_role_ids(declarative_base),
             ),
             *_server_rows_kept(role_db_cls, required_permission_level),
         ]
@@ -1702,28 +1688,20 @@ def generate_permission_filter(
         if not (is_root_id(user_id) or is_system_id(user_id)):
             return false()  # Non-system users can't modify system-flagged tables
 
-    # Create a unique suffix for the CTE based on resource class name and a unique identifier
-    # This prevents naming conflicts when multiple CTEs are used in the same query
-    import uuid
-
-    unique_suffix = f"_{resource_cls.__name__}_{str(uuid.uuid4())[-8:]}"
-
     if resource_db_cls.__tablename__ == ROLES_TABLE:
         return _role_filter(
             user_id,
             resource_db_cls,
             declarative_base,
             required_permission_level,
-            unique_suffix,
         )
 
-    # Get accessible teams CTE with depth limit and unique name
+    # Get accessible teams CTE with depth limit
     accessible_team_ids_cte = _get_admin_accessible_team_ids_cte(
         user_id,
         db,
         declarative_base,
         max_depth=5,
-        unique_suffix=unique_suffix,
     )
 
     if inherits_access(resource_db_cls):
@@ -1785,8 +1763,7 @@ def generate_permission_filter(
                     resource_db_cls.team_id,
                     user_id,
                     declarative_base,
-                    unique_suffix,
-                    role_ids=admin_role_ids(declarative_base, unique_suffix),
+                    role_ids=admin_role_ids(declarative_base),
                 )
             )
 
@@ -1838,7 +1815,6 @@ def generate_permission_filter(
                             user_team_db_cls.team_id,
                             user_id,
                             declarative_base,
-                            unique_suffix=f"{unique_suffix}_members",
                         ),
                         user_team_db_cls.enabled == True,
                         _active(user_team_db_cls),
@@ -2058,7 +2034,7 @@ def live_team_members_filter(
 
     team_db_cls = TeamModel.DB(declarative_base)
     user_team_db_cls = UserTeamModel.DB(declarative_base)
-    live_team = aliased(team_db_cls, name="team_members_live_team")
+    live_team = aliased(team_db_cls)
     membership = and_(
         user_team_db_cls.user_id == users_db_cls.id,
         user_team_db_cls.team_id == team_id,
@@ -2072,9 +2048,7 @@ def live_team_members_filter(
         return exists().where(membership)
     return and_(
         exists().where(membership),
-        _in_live_team_hierarchy(
-            literal(team_id), requester_id, declarative_base, "_team_members"
-        ),
+        _in_live_team_hierarchy(literal(team_id), requester_id, declarative_base),
     )
 
 

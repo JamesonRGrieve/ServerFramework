@@ -724,28 +724,43 @@ def _process_reference_fields(
             ref_table_name,
         )
 
+        indexed = reference_is_indexed(pydantic_model, name)
         if ref_table_name:
             try:
                 class_dict[name] = Column(
                     String,
                     ForeignKey(f"{ref_table_name}.id"),
                     nullable=is_optional,
+                    index=indexed,
                     comment=f"{fk_comment_prefix} to {entity_comment_name}",
                 )
             except Exception as e:
                 class_dict[name] = Column(
                     String,
                     nullable=is_optional,
+                    index=indexed,
                     comment=f"{fk_comment_prefix} to {entity_comment_name} (FK error: {str(e)})",
                 )
         else:
             class_dict[name] = Column(
                 String,
                 nullable=is_optional,
+                index=indexed,
                 comment=f"{fk_comment_prefix} to {entity_class_name} (target unresolved)",
             )
 
     return reference_configs
+
+
+def reference_is_indexed(pydantic_model: Type[BaseModel], name: str) -> bool:
+    """Whether the reference column ``name`` gets an index: every one does
+    (each ``list(<name>=...)`` and get-by-reference reads it), unless the field
+    opts out with ``json_schema_extra={"index": False}``."""
+    field = getattr(pydantic_model, "model_fields", {}).get(name)
+    extra = getattr(field, "json_schema_extra", None)
+    if isinstance(extra, dict) and extra.get("index") is False:
+        return False
+    return True
 
 
 def create_sqlalchemy_model(

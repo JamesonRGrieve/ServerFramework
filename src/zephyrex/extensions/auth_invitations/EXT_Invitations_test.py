@@ -363,3 +363,28 @@ class TestTeamAccessWithoutTheExtension:
         sql = self._team_access_sql(base).lower()
         assert "invitations" in sql
         assert "invitees" in sql
+
+
+class TestTeamAccessSqlIsStable:
+    """The team-access CTE carried a random name per query
+    ("admin_accessible_teams_cte_ChatMessageModel_97348e48"), so the same
+    read never compiled to the same SQL: no statement-cache hit, no reused
+    plan (Zephyrex RPG, 2026-12-03). Its names are anonymous now."""
+
+    def test_the_same_query_compiles_to_the_same_sql(self):
+        from sqlalchemy import select
+        from sqlalchemy.orm import declarative_base
+
+        from zephyrex.database.StaticPermissions import (
+            _get_admin_accessible_team_ids_cte,
+        )
+
+        base = declarative_base()
+
+        def sql() -> str:
+            cte = _get_admin_accessible_team_ids_cte("user-1", None, base)
+            return str(select(cte.c.id))
+
+        first = sql()
+        assert first == sql()
+        assert "admin_accessible_teams_cte" not in first

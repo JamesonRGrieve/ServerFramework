@@ -116,6 +116,9 @@ class AppSettings(BaseModel):
     # With VALKEY_URI set, cache user/team/role/permission/session rows in
     # Valkey; "false" leaves every read to the database.
     VALKEY_ENTITY_CACHE: str = "true"
+    # At boot, add the reference-column (<name>_id) indexes the models declare
+    # and the database lacks; "false" leaves the schema to migrations alone.
+    DB_ENSURE_REFERENCE_INDEXES: str = "true"
     LOG_FORMAT: str = "%(asctime)s | %(levelname)s | %(message)s"
     LOG_LEVEL: str = "INFO"
     EXPOSE_DOCS: str = "false"

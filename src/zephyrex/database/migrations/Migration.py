@@ -1034,6 +1034,18 @@ class MigrationManager:
             f"without migrations: {sorted(wanted)}"
         )
 
+    def ensure_reference_indexes(self) -> None:
+        """Add the reference-column indexes the models declare and the
+        database lacks (a database migrated before they were declared).
+        Runs, like ``create_unmigrated_extension_tables``, once the registry
+        has built the models."""
+        from zephyrex.database.ReferenceIndexes import ensure_reference_indexes
+
+        if self._model_registry is None:
+            return
+        db_manager = self._model_registry.DB.manager
+        ensure_reference_indexes(db_manager._setup_engine, db_manager.Base.metadata)
+
     def _commit_standalone_registry(self, extensions):
         """Commit a registry for ``extensions`` (a list of names) against its
         own DatabaseManager/Base, built exactly as the app builds one, for CLI
