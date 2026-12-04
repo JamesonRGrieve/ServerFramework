@@ -19,7 +19,15 @@ Integration:
 - Search and order-by gates use :func:`validate_query_field_access`: the
   endpoint layer rejects requests using restricted fields with a typed 403
   rather than leaking values through inference attacks.
+
+Who holds a permission is decided in one place, :func:`permission_check_for`.
+It fails closed: an anonymous requester holds none, ROOT and SYSTEM hold
+every one, and anyone else holds only what the app's grant source says
+(:func:`set_field_permission_resolver`). Until an app wires one, restricted
+fields are hidden from, and unusable by, every ordinary requester.
 """
+
+import functools
 
 from threading import RLock
 from typing import (
@@ -112,25 +120,77 @@ def filter_response_dict(
     return data
 
 
+@functools.lru_cache(maxsize=None)
 def collect_restricted_fields(
     model_cls: Type[BaseModel],
-) -> List[tuple[str, FrozenSet[str]]]:
+) -> Tuple[Tuple[str, FrozenSet[str]], ...]:
     """Walk a model class for ``requires``-tagged fields. Returns
-    [(field_name, frozenset_of_permissions), ...]."""
+    ((field_name, frozenset_of_permissions), ...), sorted by name; computed
+    once per model class."""
     results = []
     for name, info in model_cls.model_fields.items():
         required = get_required_permissions(info)
         if required:
             results.append((name, required))
-    return sorted(results, key=lambda x: x[0])
+    return tuple(sorted(results, key=lambda x: x[0]))
 
 
-def restricted_for_filter_or_order(model_cls: Type[BaseModel]) -> FrozenSet[str]:
-    """The set of field names a requester without grants cannot use
-    in ``ORDER BY`` or filter clauses (Item 45 inference-attack
-    mitigation). Endpoints validate against this set at request
-    time."""
-    return frozenset(name for name, _ in collect_restricted_fields(model_cls))
+# ---------------------------------------------------------------------------
+# Who holds a permission
+# ---------------------------------------------------------------------------
+
+PermissionResolver = Callable[[Any, str], bool]
+
+_field_permission_resolver: Optional[PermissionResolver] = None
+
+
+def set_field_permission_resolver(resolver: Optional[PermissionResolver]) -> None:
+    """Register the app's grant source: ``resolver(requester, permission)``
+    answers whether ``requester`` (the manager's requester) holds
+    ``permission``. ``None`` restores the default, which grants nothing."""
+    global _field_permission_resolver
+    _field_permission_resolver = resolver
+
+
+def _deny(_permission: str) -> bool:
+    return False
+
+
+def _grant(_permission: str) -> bool:
+    return True
+
+
+def permission_check_for(requester: Any) -> Callable[[str], bool]:
+    """The permission check for ``requester``. Fails closed: no requester
+    holds nothing; ROOT and SYSTEM hold everything; a requester with its own
+    ``has_permission`` answers for itself; anyone else holds what the
+    registered resolver grants, and nothing without one. A check that raises
+    denies."""
+    if requester is None:
+        return _deny
+    from zephyrex.lib.Environment import env
+
+    requester_id = str(getattr(requester, "id", "") or "")
+    if requester_id and requester_id in (env("ROOT_ID"), env("SYSTEM_ID")):
+        return _grant
+    own = getattr(requester, "has_permission", None)
+    if callable(own):
+        check: Callable[[str], bool] = own
+    else:
+        resolver = _field_permission_resolver
+        if resolver is None:
+            return _deny
+
+        def check(permission: str) -> bool:
+            return resolver(requester, permission)  # type: ignore[misc]
+
+    def guarded(permission: str) -> bool:
+        try:
+            return bool(check(permission))
+        except Exception:
+            return False
+
+    return guarded
 
 
 # ---------------------------------------------------------------------------
@@ -200,6 +260,7 @@ def apply_field_acl_to_response(
     sentinel_mode: str = DEFAULT_SENTINEL_MODE,
     cache: Optional[FieldACLCache] = None,
     requester_id: Optional[int] = None,
+    related_model: Optional[Callable[[str], Optional[Type[BaseModel]]]] = None,
 ) -> Any:
     """Apply Item 45 field ACL to a serialized REST/GraphQL payload.
 
@@ -216,56 +277,95 @@ def apply_field_acl_to_response(
     ``cache`` lets callers share the per-request allowed-field memoization
     across rows in a list response. When omitted a temporary cache is used
     so a single payload still benefits.
+
+    ``related_model(key)`` names the model of an included related object
+    (``?include=team``) so its restricted fields are filtered too, one
+    level down.
     """
     if payload is None or model_cls is None or has_permission is None:
         return payload
-
-    restricted = collect_restricted_fields(model_cls)
-    if not restricted:
+    if not collect_restricted_fields(model_cls) and related_model is None:
         return payload
 
-    cache = cache or FieldACLCache()
-    rid = requester_id if requester_id is not None else id(has_permission)
-    allowed = cache.allowed_fields(model_cls, rid, has_permission)
+    scope = _ACLScope(
+        has_permission,
+        cache or FieldACLCache(),
+        requester_id if requester_id is not None else id(has_permission),
+        sentinel_mode,
+        related_model,
+    )
+    return scope.apply(payload, model_cls, nested=True)
 
-    return _apply_to_value(payload, model_cls, allowed, sentinel_mode)
 
+class _ACLScope:
+    """One payload's filtering: the requester's check, the shared cache, and
+    how to find an included object's model."""
 
-def _apply_to_value(
-    value: Any,
-    model_cls: Type[BaseModel],
-    allowed: FrozenSet[str],
-    sentinel_mode: str,
-) -> Any:
-    if value is None:
+    def __init__(
+        self,
+        has_permission: Callable[[str], bool],
+        cache: FieldACLCache,
+        requester_id: int,
+        sentinel_mode: str,
+        related_model: Optional[Callable[[str], Optional[Type[BaseModel]]]],
+    ) -> None:
+        self.has_permission = has_permission
+        self.cache = cache
+        self.requester_id = requester_id
+        self.sentinel_mode = sentinel_mode
+        self.related_model = related_model
+        self._children: Dict[str, Optional[Type[BaseModel]]] = {}
+
+    def apply(self, value: Any, model_cls: Type[BaseModel], nested: bool) -> Any:
+        if value is None:
+            return value
+        if isinstance(value, list):
+            return [self.apply(item, model_cls, nested) for item in value]
+        if isinstance(value, BaseModel):
+            value = value.model_dump()
+        if isinstance(value, dict):
+            return self._apply_to_dict(value, model_cls, nested)
         return value
-    if isinstance(value, list):
-        return [
-            _apply_to_value(item, model_cls, allowed, sentinel_mode) for item in value
-        ]
-    if isinstance(value, dict):
-        return _apply_to_dict(value, model_cls, allowed, sentinel_mode)
-    if isinstance(value, BaseModel):
-        return _apply_to_dict(value.model_dump(), model_cls, allowed, sentinel_mode)
-    return value
 
+    def _child_model(self, key: str) -> Optional[Type[BaseModel]]:
+        """The model of the included object under ``key``, when it has
+        restricted fields; looked up once per key."""
+        if key not in self._children:
+            child = self.related_model(key) if self.related_model else None
+            self._children[key] = (
+                child
+                if child is not None and collect_restricted_fields(child)
+                else None
+            )
+        return self._children[key]
 
-def _apply_to_dict(
-    data: Dict[str, Any],
-    model_cls: Type[BaseModel],
-    allowed: FrozenSet[str],
-    sentinel_mode: str,
-) -> Dict[str, Any]:
-    """Filter a serialized dict by the allowed-field set."""
-    filtered: Dict[str, Any] = {}
-    for key, value in data.items():
-        if key in model_cls.model_fields and key not in allowed:
-            if sentinel_mode == SENTINEL_MASK:
-                filtered[key] = MASK_PLACEHOLDER
-            # SENTINEL_OMIT — drop entirely.
-            continue
-        filtered[key] = value
-    return filtered
+    def _apply_to_dict(
+        self, data: Dict[str, Any], model_cls: Type[BaseModel], nested: bool
+    ) -> Dict[str, Any]:
+        """``data`` less the fields the requester may not see, its included
+        objects filtered by their own models. Returned as is when nothing
+        in it is restricted."""
+        changed: Dict[str, Any] = {}
+        if nested and self.related_model is not None:
+            for key, value in data.items():
+                if isinstance(value, (dict, list)):
+                    child = self._child_model(key)
+                    if child is not None:
+                        changed[key] = self.apply(value, child, nested=False)
+        if not collect_restricted_fields(model_cls):
+            return {**data, **changed} if changed else data
+        allowed = self.cache.allowed_fields(
+            model_cls, self.requester_id, self.has_permission
+        )
+        filtered: Dict[str, Any] = {}
+        for key, value in data.items():
+            if key in model_cls.model_fields and key not in allowed:
+                if self.sentinel_mode == SENTINEL_MASK:
+                    filtered[key] = MASK_PLACEHOLDER
+                # SENTINEL_OMIT — drop entirely.
+                continue
+            filtered[key] = changed.get(key, value)
+        return filtered
 
 
 # ---------------------------------------------------------------------------

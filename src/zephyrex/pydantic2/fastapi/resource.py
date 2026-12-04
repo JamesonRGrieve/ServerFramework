@@ -200,30 +200,78 @@ def serialize_for_response(
 
 
 def _resolve_has_permission(manager: Any) -> Optional[Callable[[str], bool]]:
-    """Best-effort resolver for the ``has_permission`` callable on a manager.
-
-    The framework's mainline User model doesn't currently expose
-    ``has_permission`` directly; extension and future versions wire it via
-    ``manager.requester.has_permission``. Return ``None`` so the caller
-    no-ops the ACL when the manager has no policy to enforce — this keeps
-    framework-internal callers (system-key audit jobs) functioning.
-    """
+    """The field-permission check for the manager's requester
+    (``FieldACL.permission_check_for``), which fails closed: a manager
+    without a requester (a public route) holds no restricted field. ``None``
+    only without a manager at all."""
     if manager is None:
         return None
-    requester = getattr(manager, "requester", None)
+    from zephyrex.lib.FieldACL import permission_check_for
+
+    requester = getattr(manager, "optional_requester", None)
     if requester is None:
-        return None
-    fn = getattr(requester, "has_permission", None)
-    if not callable(fn):
-        return None
+        requester = getattr(manager, "requester", None)
+    return permission_check_for(requester)
 
-    def _check(name: str) -> bool:
-        try:
-            return bool(fn(name))
-        except Exception:  # pragma: no cover - defensive
-            return False
 
-    return _check
+def _field_acl_applies(manager: Any, model_cls: Optional[Type[BaseModel]]) -> bool:
+    """Whether field ACL can change what ``model_cls`` responses carry."""
+    from zephyrex.lib.FieldACL import collect_restricted_fields
+
+    return (
+        manager is not None
+        and model_cls is not None
+        and bool(collect_restricted_fields(model_cls))
+    )
+
+
+# (bound model, include key) -> the included object's model. Bound models
+# belong to one committed registry, so the answer never changes.
+_INCLUDED_MODELS: Dict[Tuple[Type[BaseModel], str], Optional[Type[BaseModel]]] = {}
+
+
+def _included_model_finder(
+    model_cls: Type[BaseModel], model_registry: Any
+) -> Callable[[str], Optional[Type[BaseModel]]]:
+    """``key -> model`` for the objects an include attaches to a
+    ``model_cls`` payload: a ``user``/``*_user`` include, a reverse
+    relationship, or a field typed as another model."""
+
+    def find(key: str) -> Optional[Type[BaseModel]]:
+        memo_key = (model_cls, key)
+        if memo_key not in _INCLUDED_MODELS:
+            _INCLUDED_MODELS[memo_key] = _included_model(model_cls, key, model_registry)
+        return _INCLUDED_MODELS[memo_key]
+
+    return find
+
+
+def _included_model(
+    model_cls: Type[BaseModel], key: str, model_registry: Any
+) -> Optional[Type[BaseModel]]:
+    if key == "user" or key.endswith("_user"):
+        from zephyrex.logic.BLL_Auth import UserModel
+
+        return UserModel
+    from zephyrex.pydantic2.fastapi.query import inverse_relations
+
+    relation = inverse_relations(model_cls, model_registry).get(key)
+    if relation is not None:
+        return relation[0]  # type: ignore[no-any-return]
+    field = model_cls.model_fields.get(key)
+    return _model_in_annotation(field.annotation) if field else None
+
+
+def _model_in_annotation(annotation: Any) -> Optional[Type[BaseModel]]:
+    """The model a field's annotation holds (``TeamModel``,
+    ``Optional[TeamModel]``, ``List[TeamModel]``), or None."""
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return annotation
+    for arg in getattr(annotation, "__args__", ()) or ():
+        found = _model_in_annotation(arg)
+        if found is not None:
+            return found
+    return None
 
 
 def apply_field_acl_to_payload(
@@ -266,6 +314,9 @@ def apply_field_acl_to_payload(
         sentinel_mode=mode,
         cache=cache,
         requester_id=requester_id,
+        related_model=_included_model_finder(
+            model_cls, getattr(manager, "model_registry", None)
+        ),
     )
 
 
