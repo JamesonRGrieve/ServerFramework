@@ -678,17 +678,6 @@ def build_app(model_registry: ModelRegistry):
             app_env=app_env,
         )
 
-    # Added before CORS so it runs inside it: a CSRF refusal still carries
-    # the CORS headers the browser needs to read it.
-    app.add_middleware(SessionCookieMiddleware)
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=cors_origins,
-        allow_credentials=cors_credentials,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-
     # Item 71b — inbound rate-limit enforcement.
     #
     # The middleware is mounted unconditionally; it is a no-op for routes
@@ -704,29 +693,6 @@ def build_app(model_registry: ModelRegistry):
         RequestSmugglingMiddleware,
         SecurityHeadersMiddleware,
     )
-
-    # H-4 — strict response-header defaults (CSP, nosniff, frame-deny,
-    # referrer-policy, permissions-policy, HSTS in production). M-1 —
-    # request-body size cap so multipart / oversized JSON cannot OOM
-    # the worker. Mount before any router so a 413 short-circuits before
-    # the body is buffered downstream.
-    app.add_middleware(SecurityHeadersMiddleware)
-    # Every response says where its source is offered and whether it is
-    # what was published (AGPL-3.0 section 13); always on.
-    from zephyrex.lib.Provenance import SourceHeadersMiddleware
-
-    app.add_middleware(
-        SourceHeadersMiddleware,
-        root=PACKAGE_ROOT,
-        link=lambda: env("APP_REPOSITORY"),
-    )
-    app.add_middleware(BodySizeLimitMiddleware)
-    app.add_middleware(RateLimitMiddleware)
-    app.add_middleware(RequestSmugglingMiddleware)
-    app.add_middleware(ProxyHeaderSanitizationMiddleware)
-    app.add_middleware(PathSanitizationMiddleware)
-    app.add_middleware(JSONDepthMiddleware)
-    app.add_middleware(ETagMiddleware)
 
     class DrainingMiddleware:
         """Returns 503 when the app is draining (SIGHUP graceful shutdown)."""
@@ -754,30 +720,10 @@ def build_app(model_registry: ModelRegistry):
                 return
             await self.app(scope, receive, send)
 
-    app.add_middleware(DrainingMiddleware)
-
-    # Close the raw sessions a request opened and left open (manager.db), so
-    # none holds a pooled connection idle in a transaction.
-    from zephyrex.database.RequestSessions import RequestSessionScope
-
-    app.add_middleware(RequestSessionScope)
-
-    # Multi-format content negotiation (JSON, TOON, YAML, TOML, XML).
-    # Transcodes non-JSON request bodies to JSON for Pydantic/FastAPI and
-    # re-serializes JSON responses to the format requested via Accept header
-    # or URL suffix. Mounted after security middleware so format transcoding
-    # only runs on requests that passed rate-limit and body-size checks.
-    from zephyrex.lib.ContentNegotiation import (  # noqa: E402
-        ContentNegotiationMiddleware,
-    )
-
-    app.add_middleware(ContentNegotiationMiddleware)
-
     # JWT extraction middleware. RequestContext.user is the canonical actor
     # identity for rate limiting (InboundSecurity), tenancy filters, and
     # downstream BLL authorization. It MUST only be populated from a
     # signature-verified token, otherwise this is a global auth bypass.
-    @app.middleware("http")
     async def extract_jwt_context(request: Request, call_next):
         """Extract JWT token data and set request context"""
         clear_request_context()  # Clear any previous context
@@ -916,6 +862,62 @@ def build_app(model_registry: ModelRegistry):
 
         clear_request_context()  # Clear context after request
         return response
+
+    # ------------------------------------------------------------------
+    # The middleware stack. Starlette runs the last one added outermost, so
+    # they are added innermost first; the request meets them bottom-up:
+    #
+    #   SecurityHeaders, SourceHeaders, CORS  every response carries them,
+    #                                         the refusals below included
+    #   Draining                              503 while shutting down
+    #   RequestSmuggling, ProxyHeader-        refuse or clean the request
+    #   Sanitization, PathSanitization        before anything reads it
+    #   BodySizeLimit                         413 past the body cap
+    #   RequestSessionScope                   closes the sessions it opened
+    #   SessionCookie                         cookie -> bearer, CSRF
+    #   extract_jwt_context                   RequestContext.user, from the
+    #                                         bearer or the cookie's token
+    #   RateLimit                             counts per ip, user or tenant
+    #   ContentNegotiation                    transcodes only a body that
+    #                                         passed the cap and the limit
+    #   JSONDepth                             the JSON the route will parse
+    #   ETag                                  validators on the JSON answer
+    # ------------------------------------------------------------------
+    from starlette.middleware.base import BaseHTTPMiddleware
+
+    from zephyrex.database.RequestSessions import RequestSessionScope
+    from zephyrex.lib.ContentNegotiation import ContentNegotiationMiddleware
+    from zephyrex.lib.Provenance import SourceHeadersMiddleware
+
+    app.add_middleware(ETagMiddleware)
+    app.add_middleware(JSONDepthMiddleware)
+    app.add_middleware(ContentNegotiationMiddleware)
+    app.add_middleware(RateLimitMiddleware)
+    app.add_middleware(BaseHTTPMiddleware, dispatch=extract_jwt_context)
+    app.add_middleware(SessionCookieMiddleware)
+    app.add_middleware(RequestSessionScope)
+    app.add_middleware(BodySizeLimitMiddleware)
+    app.add_middleware(PathSanitizationMiddleware)
+    app.add_middleware(ProxyHeaderSanitizationMiddleware)
+    app.add_middleware(RequestSmugglingMiddleware)
+    app.add_middleware(DrainingMiddleware)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_credentials=cors_credentials,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    # Where this source is offered and whether it is what was published
+    # (AGPL-3.0 section 13); always on.
+    app.add_middleware(
+        SourceHeadersMiddleware,
+        root=PACKAGE_ROOT,
+        link=lambda: env("APP_REPOSITORY"),
+    )
+    # H-4: strict response headers (CSP, nosniff, frame-deny, HSTS in
+    # production) on every response.
+    app.add_middleware(SecurityHeadersMiddleware)
 
     # Add middleware to catch JSON parsing errors early
     from starlette.requests import Request as StarletteRequest

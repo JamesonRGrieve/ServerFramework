@@ -94,10 +94,14 @@ def _peer_is_trusted_proxy(peer_host: str | None) -> bool:
 
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.RequestBody import route_body_limit
+from zephyrex.lib.RoutePath import route_path
 
 __all__ = [
     "DEFAULT_AUTH_RATE_LIMIT",
     "DEFAULT_MAX_BODY_BYTES",
+    "configured_max_body_bytes",
+    "request_body_cap",
+    "send_body_too_large",
     "DEFAULT_MUTATING_RATE_LIMIT",
     "DEFAULT_READ_RATE_LIMIT",
     "AnomalyDetector",
@@ -168,6 +172,28 @@ _DEFAULT_SECURITY_HEADERS: dict[str, str] = {
 # explicitly per route (e.g. via a streaming-multipart provider in an
 # extension). Configurable via ``MAX_REQUEST_BODY_BYTES``.
 DEFAULT_MAX_BODY_BYTES: int = 10 * 1024 * 1024
+
+
+def configured_max_body_bytes() -> int:
+    """The global request-body cap: ``MAX_REQUEST_BODY_BYTES``, or
+    ``DEFAULT_MAX_BODY_BYTES`` when it is unset or not a number. Zero or less
+    disables the cap."""
+    raw = os.environ.get("MAX_REQUEST_BODY_BYTES")
+    if raw is None:
+        return DEFAULT_MAX_BODY_BYTES
+    try:
+        return int(raw)
+    except ValueError:
+        return DEFAULT_MAX_BODY_BYTES
+
+
+def request_body_cap(scope: Any, global_cap: int) -> int | None:
+    """The most bytes this request's body may carry: the global cap, raised
+    for a route that declares more (``@custom_route(max_body_bytes=)``), or
+    None when the global cap is disabled."""
+    if global_cap <= 0:
+        return None
+    return max(global_cap, route_body_limit(scope) or 0)
 
 
 def _with_vary(
@@ -278,16 +304,7 @@ class BodySizeLimitMiddleware:
 
     def __init__(self, app: Any, max_bytes: int | None = None) -> None:
         self.app = app
-        if max_bytes is None:
-            raw = os.environ.get("MAX_REQUEST_BODY_BYTES")
-            if raw is None:
-                max_bytes = DEFAULT_MAX_BODY_BYTES
-            else:
-                try:
-                    max_bytes = int(raw)
-                except ValueError:
-                    max_bytes = DEFAULT_MAX_BODY_BYTES
-        self.max_bytes = max_bytes
+        self.max_bytes = configured_max_body_bytes() if max_bytes is None else max_bytes
 
     async def __call__(self, scope, receive, send):
         if self.max_bytes is None or self.max_bytes <= 0:
@@ -304,8 +321,7 @@ class BodySizeLimitMiddleware:
 
         def cap() -> int:
             if "bytes" not in allowed:
-                declared_by_route = route_body_limit(scope) or 0
-                allowed["bytes"] = max(global_cap, declared_by_route)
+                allowed["bytes"] = request_body_cap(scope, global_cap) or global_cap
             return allowed["bytes"]
 
         for raw_name, raw_value in scope.get("headers") or []:
@@ -315,7 +331,7 @@ class BodySizeLimitMiddleware:
                 except ValueError:
                     declared = -1
                 if declared > global_cap and declared > cap():
-                    await self._send_413(send)
+                    await send_body_too_large(send)
                     return
                 break
 
@@ -329,7 +345,7 @@ class BodySizeLimitMiddleware:
                 if running["total"] > global_cap and running["total"] > cap():
                     if not running["refused"]:
                         running["refused"] = True
-                        await self._send_413(send)
+                        await send_body_too_large(send)
                     return {"type": "http.disconnect"}
             return message
 
@@ -341,9 +357,10 @@ class BodySizeLimitMiddleware:
 
         await self.app(scope, receive_wrapper, send_wrapper)
 
-    @staticmethod
-    async def _send_413(send) -> None:
-        await _send_asgi_error(send, 413, "Request body exceeds maximum allowed size")
+
+async def send_body_too_large(send: Any) -> None:
+    """Answer 413: the request body is past its cap."""
+    await _send_asgi_error(send, 413, "Request body exceeds maximum allowed size")
 
 
 MAX_JSON_DEPTH: int = 32
@@ -1243,13 +1260,24 @@ def _rate_limit_policy(
     method: str, path: str
 ) -> tuple[tuple[int, int, str], str] | None:
     """The policy for a request, by exact path or templated pattern, with
-    the route it counts against: the path itself, or the matched template."""
-    policy = _RATE_LIMIT_REGISTRY.get((method, path))
-    if policy is not None:
-        return policy, path
-    for pattern, template, templated_policy in _TEMPLATED_RATE_LIMITS.get(method, []):
-        if pattern.match(path):
-            return templated_policy, template
+    the route it counts against: the path itself, or the matched template.
+
+    The limiter runs before content negotiation strips a format suffix, so
+    ``/v1/user.yaml`` counts against ``/v1/user``: a suffix can't buy a
+    fresh budget."""
+    if not _RATE_LIMIT_REGISTRY:
+        return None
+    from zephyrex.lib.ContentNegotiation import strip_format_suffix
+
+    for candidate in dict.fromkeys((path, strip_format_suffix(path))):
+        policy = _RATE_LIMIT_REGISTRY.get((method, candidate))
+        if policy is not None:
+            return policy, candidate
+        for pattern, template, templated_policy in _TEMPLATED_RATE_LIMITS.get(
+            method, []
+        ):
+            if pattern.match(candidate):
+                return templated_policy, template
     return None
 
 
@@ -1393,7 +1421,9 @@ class RateLimitMiddleware:
             return
 
         method = scope_dict.get("method", "").upper()
-        path = scope_dict.get("path", "")
+        # Routes name the app's own paths: under a root path the ASGI path
+        # carries its prefix, which would match no policy.
+        path = route_path(scope_dict)
         # Middleware runs before routing, so templated routes are matched by
         # pattern rather than through a resolved route.
         matched = _rate_limit_policy(method, path)
