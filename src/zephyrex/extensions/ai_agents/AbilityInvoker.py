@@ -54,6 +54,7 @@ NEVER_AGENT_INVOCABLE: frozenset[str] = frozenset(
         "take_turn",
         "grant_ability",
         "chat_stream",
+        "complete_text_stream",
     }
 )
 

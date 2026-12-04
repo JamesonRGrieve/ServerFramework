@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""AI models: chat (with tool calls), text, embeddings, images,
+"""AI models: chat (with tool calls), text completion, embeddings, images,
 transcription and speech, across OpenAI, Anthropic, Google, Azure OpenAI,
 DeepSeek, xAI, Hugging Face, ElevenLabs and any OpenAI-compatible server
 (Ollama, vLLM, LM Studio, Bifrost, AGInYourPC).
@@ -24,6 +24,11 @@ A chat answers ``{"message": {"role": "assistant", "content",
 "model", "usage": {"input_tokens", "output_tokens"}}``. The tokens each
 call uses are recorded against its instance (ProviderInstanceUsage), and
 against the user it ran for when one is named.
+
+A text completion continues one prompt as it stands, with no chat template
+around it (the prompt carries its own markup): it answers ``{"text",
+"finish_reason", "model", "usage"}``, and only providers that declare
+:data:`TEXT_COMPLETION` serve it.
 """
 
 import base64
@@ -60,10 +65,12 @@ CHAT, EMBEDDINGS, IMAGES = "chat", "embeddings", "image_generation"
 TRANSCRIPTION, SPEECH = "transcription", "text_to_speech"
 # Transcription with each segment's start and end (captions, read-along).
 TIMED_TRANSCRIPTION = "timed_transcription"
+# One prompt continued as it stands (an OpenAI-style /completions, a Horde job).
+TEXT_COMPLETION = "text_completion"
 IMAGE_SIZES = ("1024x1024", "1024x1536", "1536x1024", "auto")
 # Request fields a caller's ``params`` never replace: what is asked, of which
 # model, and how it is answered are the provider's to set.
-PROTECTED_REQUEST_FIELDS = frozenset({"messages", "model", "stream"})
+PROTECTED_REQUEST_FIELDS = frozenset({"messages", "prompt", "model", "stream"})
 # An instance's own request fields (an endpoint's extra_body), sent with every
 # chat it serves, under the caller's ``params``.
 EXTRA_BODY_SETTING = InstanceSetting(
@@ -80,6 +87,14 @@ def checked_params(params: Any) -> dict[str, Any] | None:
     if not isinstance(params, Mapping) or not all(isinstance(k, str) for k in params):
         raise InvalidInputExternalError("params is an object of request fields")
     return dict(params)
+
+
+def checked_prompt(prompt: Any) -> str:
+    """A text completion's prompt: non-empty text, kept exactly as given
+    (its whitespace is part of what the model continues)."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise InvalidInputExternalError("prompt is non-empty text")
+    return prompt
 
 
 def _image_reference(url: Any) -> str:
@@ -230,6 +245,23 @@ def chat_answer(
     }
 
 
+def completion_answer(
+    text: str | None,
+    finish_reason: str | None,
+    model: str,
+    input_tokens: int | None,
+    output_tokens: int | None,
+) -> dict[str, Any]:
+    """A text completion's answer: the continuation, why it stopped, the
+    model that wrote it and the tokens used."""
+    return {
+        "text": text or "",
+        "finish_reason": finish_reason,
+        "model": model,
+        "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens},
+    }
+
+
 @dataclass
 class PrimedStream:
     """A chat stream whose first event has arrived: what the rotation hands
@@ -358,7 +390,12 @@ class AbstractAIProvider(AbstractStaticProvider):
         """:meth:`stream` started: it returns once the first event has
         arrived, so the rotation can still move on when an instance fails
         before answering (a refused key, a stall, a dead server)."""
-        events = cls.stream(instance, *args, **kwargs)
+        return await cls.primed(cls.stream(instance, *args, **kwargs))
+
+    @classmethod
+    async def primed(cls, events: AsyncIterator[dict[str, Any]]) -> PrimedStream:
+        """``events`` once its first event has arrived; a stream that ends
+        before then is a failure the rotation moves on from."""
         try:
             first = await events.__anext__()
         except StopAsyncIteration:
@@ -367,6 +404,95 @@ class AbstractAIProvider(AbstractStaticProvider):
                 provider=cls.name,
             )
         return PrimedStream(first, events)
+
+    @classmethod
+    async def continue_text(
+        cls,
+        instance: ProviderInstanceModel,
+        prompt: str,
+        max_tokens: int | None,
+        temperature: float | None,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """``prompt`` continued in this provider's API: a :func:`completion_answer`
+        (``max_tokens`` and ``params`` as for :meth:`complete`). A provider
+        that offers it declares :data:`TEXT_COMPLETION`."""
+        raise cls.unsupported("text completion")
+
+    @classmethod
+    async def continue_text_stream(
+        cls,
+        instance: ProviderInstanceModel,
+        prompt: str,
+        max_tokens: int | None,
+        temperature: float | None,
+        params: dict[str, Any] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """:meth:`continue_text` as it is written: ``{"content": …}`` deltas,
+        then one final ``{"finish_reason", "usage", "model"}``. Without
+        streaming of the provider's own, it answers whole."""
+        answer = await cls.continue_text(
+            instance, prompt, max_tokens, temperature, params=params
+        )
+        if answer.get("text"):
+            yield {"content": answer["text"]}
+        yield {
+            "finish_reason": answer.get("finish_reason"),
+            "usage": answer.get("usage") or {},
+            "model": answer.get("model"),
+        }
+
+    @classmethod
+    async def complete_text(
+        cls,
+        instance: ProviderInstanceModel,
+        prompt: str,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        requester_id: str | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """:meth:`continue_text`, its tokens recorded as :meth:`chat`
+        records them."""
+        answer = await cls.continue_text(
+            instance,
+            checked_prompt(prompt),
+            max_tokens,
+            temperature,
+            params=checked_params(params),
+        )
+        record_usage(instance, answer.get("usage") or {}, requester_id)
+        return answer
+
+    @classmethod
+    async def complete_text_stream(
+        cls,
+        instance: ProviderInstanceModel,
+        prompt: str,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        requester_id: str | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """:meth:`continue_text_stream`, its tokens recorded when the final
+        event arrives."""
+        async for event in cls.continue_text_stream(
+            instance,
+            checked_prompt(prompt),
+            max_tokens,
+            temperature,
+            params=checked_params(params),
+        ):
+            if "finish_reason" in event:
+                record_usage(instance, event.get("usage") or {}, requester_id)
+            yield event
+
+    @classmethod
+    async def open_text_stream(
+        cls, instance: ProviderInstanceModel, *args: Any, **kwargs: Any
+    ) -> PrimedStream:
+        """:meth:`complete_text_stream` started, as :meth:`open_stream`."""
+        return await cls.primed(cls.complete_text_stream(instance, *args, **kwargs))
 
     @classmethod
     def request_params(
@@ -510,6 +636,8 @@ class EXT_AI(AbstractStaticExtension):
         "list_ai_models",
         "chat",
         "chat_stream",
+        "complete_text",
+        "complete_text_stream",
         "generate_text",
         "embed",
         "generate_image",
@@ -585,6 +713,64 @@ class EXT_AI(AbstractStaticExtension):
             "open_stream",
             checked_messages(messages),
             checked_tools(tools),
+            max_tokens,
+            temperature,
+            requester_id or as_user,
+            checked_params(params),
+            as_user=as_user,
+            instance_ids=instance_ids,
+        )
+        async for event in primed:
+            yield event
+
+    @classmethod
+    @ability("complete_text")
+    async def complete_text(
+        cls,
+        prompt: str,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        requester_id: str | None = None,
+        as_user: str | None = None,
+        instance_ids: list[str] | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """``prompt`` continued as it stands, with no chat template around
+        it: ``{text, finish_reason, model, usage}``. Only instances of
+        providers that offer text completion serve it; ``as_user``,
+        ``instance_ids`` and ``params`` are as for :meth:`chat`."""
+        result: dict[str, Any] = await cls.rotate_capable(
+            TEXT_COMPLETION,
+            "complete_text",
+            checked_prompt(prompt),
+            max_tokens,
+            temperature,
+            requester_id or as_user,
+            checked_params(params),
+            as_user=as_user,
+            instance_ids=instance_ids,
+        )
+        return result
+
+    @classmethod
+    @ability("complete_text_stream")
+    async def complete_text_stream(
+        cls,
+        prompt: str,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        requester_id: str | None = None,
+        as_user: str | None = None,
+        instance_ids: list[str] | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """:meth:`complete_text` as it is written: ``{"content": …}`` deltas,
+        then one final ``{"finish_reason", "usage", "model"}``. The rotation
+        moves on only until the first delta, as :meth:`chat_stream`."""
+        primed: PrimedStream = await cls.rotate_capable(
+            TEXT_COMPLETION,
+            "open_text_stream",
+            checked_prompt(prompt),
             max_tokens,
             temperature,
             requester_id or as_user,
