@@ -122,11 +122,22 @@ class SSRFGuardError(ValueError):
 
 
 def _where(url: str) -> str:
-    """The scheme and host of ``url``: what a failure message may name. A
-    path or query can carry a secret (a Telegram bot token is a path
-    segment, API keys travel as parameters)."""
+    """The scheme, host and port of ``url``: what a failure message may
+    name. The rest can carry a secret: credentials in the URL, a path (a
+    Telegram bot token is a path segment) or a query (API keys travel as
+    parameters)."""
     parsed = urlparse(url)
-    return f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else "<url>"
+    host = parsed.hostname
+    if not host:
+        return "<url>"
+    if ":" in host:
+        host = f"[{host}]"
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    # Never the netloc whole: its user:password@ part is a credential too.
+    return f"{parsed.scheme}://{host}" + (f":{port}" if port else "")
 
 
 _PATH_SAFE = re.compile(r"^[A-Za-z0-9_.:@+=-]+$")
@@ -196,15 +207,15 @@ def _outbound_host_to_resolve(url: str) -> Optional[Tuple[str, int]]:
     scheme = (parsed.scheme or "").lower()
     if scheme not in ("http", "https"):
         raise SSRFGuardError(
-            f"Refusing outbound URL {url!r}: scheme {scheme!r} not in {{http, https}}"
+            f"Refusing outbound URL {_where(url)!r}: scheme {scheme!r} not in {{http, https}}"
         )
     if parsed.username or parsed.password or "@" in (parsed.netloc or ""):
         raise SSRFGuardError(
-            f"Refusing outbound URL {url!r}: embedded credentials / userinfo not allowed"
+            f"Refusing outbound URL {_where(url)!r}: embedded credentials / userinfo not allowed"
         )
     host = (parsed.hostname or "").lower()
     if not host:
-        raise SSRFGuardError(f"Refusing outbound URL {url!r}: missing host")
+        raise SSRFGuardError(f"Refusing outbound URL {_where(url)!r}: missing host")
     port = parsed.port
     allow_key_with_port = f"{host}:{port}" if port else host
     allow = _allowed_hosts()
@@ -221,7 +232,7 @@ def _outbound_host_to_resolve(url: str) -> Optional[Tuple[str, int]]:
         return host, port or 80
     if _ip_is_blocked(host):
         raise SSRFGuardError(
-            f"Refusing outbound URL {url!r}: literal IP {host} in "
+            f"Refusing outbound URL {_where(url)!r}: literal IP {host} in "
             "blocked network range"
         )
     return None
@@ -232,7 +243,7 @@ def _refuse_blocked_addresses(url: str, host: str, infos: Any) -> None:
         addr = info[4][0]
         if _ip_is_blocked(addr):
             raise SSRFGuardError(
-                f"Refusing outbound URL {url!r}: host {host!r} resolves to "
+                f"Refusing outbound URL {_where(url)!r}: host {host!r} resolves to "
                 f"blocked address {addr}; if the operator trusts it, name it "
                 f"in EGRESS_ALLOWED_HOSTS"
             )

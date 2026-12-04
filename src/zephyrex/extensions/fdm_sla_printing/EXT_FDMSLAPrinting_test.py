@@ -199,13 +199,13 @@ class TestPrinters:
 
     @staticmethod
     def assert_only_tried(error: HTTPException, instance) -> None:
-        """The rotation gave up on the named printer alone, and said why."""
+        """The rotation gave up on the named printer alone (why stays in the
+        log, not in what the caller reads)."""
         # Starlette types detail as str; the rotation raises a dict.
         detail: object = error.detail
         assert isinstance(detail, dict)
         attempted = detail["attempted_providers"]
         assert {a["provider_instance_id"] for a in attempted} == {str(instance.id)}
-        assert "address not configured" in str(attempted)
 
     async def test_a_lan_printer_needs_an_egress_allowance(self, printers):
         _, prusa = printers

@@ -2732,10 +2732,22 @@ class RotationManager(AbstractBLLManager, RouterMixin):
             if advance_after_loop:
                 continue
 
-        # If we get here, all providers failed
+        # If we get here, all providers failed. What each attempt failed
+        # with stays in the log: its text can name an internal host, an
+        # instance's name or a lookup's error, none of which is the
+        # caller's to read. The caller learns which instances were tried.
+        logger.warning(
+            "rotation %s exhausted after %d attempts: %s",
+            self.target_id,
+            len(attempted_providers),
+            attempted_providers,
+        )
         error_detail = {
-            "message": f"All provider instances failed for rotation {self.target_id}",
-            "attempted_providers": attempted_providers,
+            "message": "No provider instance could serve the call",
+            "attempted_providers": [
+                {"provider_instance_id": str(attempt.get("provider_instance_id"))}
+                for attempt in attempted_providers
+            ],
             "total_attempts": len(attempted_providers),
         }
 
