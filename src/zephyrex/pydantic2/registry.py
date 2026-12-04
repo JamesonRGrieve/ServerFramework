@@ -1665,7 +1665,9 @@ class ModelRegistry(AbstractRegistry):
         if self.gql:
             from strawberry.fastapi import GraphQLRouter
 
-            graphql_app = GraphQLRouter(schema=self.gql)
+            from zephyrex.lib.Environment import graphql_router_options
+
+            graphql_app = GraphQLRouter(schema=self.gql, **graphql_router_options())
             app.include_router(graphql_app, prefix="/graphql")
 
         logger.debug("Attached registry to FastAPI app")

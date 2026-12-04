@@ -1383,8 +1383,13 @@ def build_app(model_registry: ModelRegistry):
                 logger.debug(f"GraphQL context: Final context={context}")
                 return context
 
+            from zephyrex.lib.Environment import graphql_router_options
+
             graphql_app = GraphQLRouter(
-                schema=model_registry.gql, context_getter=get_context
+                schema=model_registry.gql,
+                context_getter=get_context,
+                # GraphiQL only in development (GRAPHQL_DEV_TOOLS).
+                **graphql_router_options(),
             )
             app.include_router(graphql_app, prefix="/graphql")
 

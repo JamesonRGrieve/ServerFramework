@@ -517,6 +517,29 @@ def is_staging() -> bool:
     return resolve_environment() == "staging"
 
 
+DEVELOPMENT_ENVIRONMENTS = frozenset({"development", "dev", "local", "ci", "test"})
+
+
+def graphql_developer_tools() -> bool:
+    """Whether GraphQL serves its browser IDE (GraphiQL) and answers
+    schema introspection: in development environments only, unless
+    ``GRAPHQL_DEV_TOOLS`` says otherwise ("true"/"false"). A production app
+    served GraphiQL publicly because the framework left Strawberry's
+    defaults on (security audit, 2026-12-04)."""
+    raw = (os.environ.get("GRAPHQL_DEV_TOOLS") or "").strip().lower()
+    if raw in ("true", "1", "yes", "on"):
+        return True
+    if raw in ("false", "0", "no", "off"):
+        return False
+    return resolve_environment() in DEVELOPMENT_ENVIRONMENTS
+
+
+def graphql_router_options() -> dict:
+    """The ``GraphQLRouter`` options every framework GraphQL mount uses:
+    GraphiQL only where :func:`graphql_developer_tools` allows it."""
+    return {"graphql_ide": "graphiql" if graphql_developer_tools() else None}
+
+
 def env(var: str, default: Optional[str] = "") -> str:
     """
     Get environment variable with fallback to a provided default value.

@@ -260,12 +260,13 @@ class GraphQLManager(ErrorHandlerMixin):
 
         # In production, disable schema introspection so an unauthenticated
         # client can't enumerate every type/field and a depth-bomb attacker
-        # can't iterate the catalogue cheaply. Routed through is_production
+        # can't iterate the catalogue cheaply. Routed through graphql_developer_tools
         # so APP_ENV / ENVIRONMENT cannot diverge (C-2).
-        from zephyrex.lib.Environment import env as _env, is_production
+        from zephyrex.lib.Environment import env as _env, graphql_developer_tools
 
         schema_extensions: List[Any] = []
-        if is_production():
+        # Introspection, like GraphiQL, only in development (GRAPHQL_DEV_TOOLS).
+        if not graphql_developer_tools():
             try:
                 from strawberry.extensions import DisableIntrospection
 
