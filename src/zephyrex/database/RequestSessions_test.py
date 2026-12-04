@@ -85,3 +85,39 @@ def test_manager_db_is_one_session_until_closed():
     AbstractBLLManager.close_db(manager)  # type: ignore[arg-type]
     first.close.assert_called_once()
     assert db(manager) is not first
+
+
+def test_a_streamed_body_keeps_its_sessions_until_it_is_sent():
+    """A StreamingResponse keeps working after its endpoint returns (rpg-ai's
+    turns): the scope closes sessions only once the whole body is sent, never
+    while the stream still uses them."""
+    from fastapi import FastAPI
+    from fastapi.responses import StreamingResponse
+    from fastapi.testclient import TestClient
+
+    from zephyrex.database.RequestSessions import RequestSessionScope
+
+    engine = create_engine("sqlite://")
+    states: list[bool] = []
+    opened: list[Session] = []
+    app = FastAPI()
+    app.add_middleware(RequestSessionScope)
+
+    @app.get("/turn")
+    def turn():
+        def body():
+            session = Session(engine)
+            register_request_session(session)
+            session.execute(text("select 1"))
+            opened.append(session)
+            for chunk in ("a", "b", "c"):
+                states.append(session.in_transaction())
+                yield chunk
+
+        return StreamingResponse(body())
+
+    with TestClient(app) as client:
+        assert client.get("/turn").text == "abc"
+
+    assert states == [True, True, True]  # open through every chunk
+    assert not opened[0].in_transaction()  # closed once the body was sent
