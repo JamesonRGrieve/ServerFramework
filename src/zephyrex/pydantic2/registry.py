@@ -1668,7 +1668,16 @@ class ModelRegistry(AbstractRegistry):
 
             from zephyrex.lib.Environment import graphql_router_options
 
-            graphql_app = GraphQLRouter(schema=self.gql, **graphql_router_options())
+            from strawberry.subscriptions import GRAPHQL_TRANSPORT_WS_PROTOCOL
+
+            # Subscriptions speak graphql-transport-ws only: the legacy
+            # graphql-ws subprotocol is what nothing of ours uses, and where
+            # Strawberry's subscription advisories have been.
+            graphql_app = GraphQLRouter(
+                schema=self.gql,
+                subscription_protocols=(GRAPHQL_TRANSPORT_WS_PROTOCOL,),
+                **graphql_router_options(),
+            )
             app.include_router(graphql_app, prefix="/graphql")
 
         logger.debug("Attached registry to FastAPI app")

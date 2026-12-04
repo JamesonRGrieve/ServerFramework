@@ -1292,6 +1292,7 @@ def build_app(model_registry: ModelRegistry):
         if model_registry.gql:
             from starlette.requests import Request as StarletteRequest
             from strawberry.fastapi import GraphQLRouter
+            from strawberry.subscriptions import GRAPHQL_TRANSPORT_WS_PROTOCOL
 
             def get_context(request: StarletteRequest):
                 """Context getter for GraphQL that provides authentication context"""
@@ -1388,6 +1389,9 @@ def build_app(model_registry: ModelRegistry):
             graphql_app = GraphQLRouter(
                 schema=model_registry.gql,
                 context_getter=get_context,
+                # graphql-transport-ws only; the legacy graphql-ws subprotocol
+                # is refused (see ModelRegistry's mount).
+                subscription_protocols=(GRAPHQL_TRANSPORT_WS_PROTOCOL,),
                 # GraphiQL only in development (GRAPHQL_DEV_TOOLS).
                 **graphql_router_options(),
             )
