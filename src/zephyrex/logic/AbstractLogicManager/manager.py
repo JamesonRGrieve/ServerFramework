@@ -325,9 +325,6 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
     # Each subclass's own hook registry, set by __init_subclass__.
     _hook_registry: ClassVar[HookRegistry]
 
-    # Search transformer functions
-    search_transformers: Dict[str, Callable] = {}
-
     # Router configuration - can be overridden by subclasses
     endpoint_config: ClassVar[Dict[str, Any]] = {}
     custom_routes: ClassVar[Sequence[CustomRouteSpec]] = []
@@ -668,6 +665,18 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         """
         pass
 
+    @property
+    def search_transformers(self) -> Dict[str, Callable]:
+        """This manager's search transformers, by search key: its own, never
+        another manager's (made on first use, so a subclass ``__init__`` that
+        skips ``super().__init__`` still has one)."""
+        transformers: Optional[Dict[str, Callable]] = self.__dict__.get(
+            "_search_transformers"
+        )
+        if transformers is None:
+            transformers = self.__dict__["_search_transformers"] = {}
+        return transformers
+
     def register_search_transformer(self, field_name: str, transformer: Callable):
         """
         Register a search transformer function for a specific field.
@@ -721,15 +730,9 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                 continue
 
             # Check if we have a custom transformer for this field
-            if field_name in self.search_transformers:
-                search_transformer = self.search_transformers[field_name]
-                custom_filters = self.search_transformers[field_name](value)
-
-                # apply transformers only if they belong to self manager class
-                if hasattr(search_transformer, "__self__"):
-                    if self != search_transformer.__self__.__class__:
-                        custom_filters = None
-
+            transformer = self.search_transformers.get(field_name)
+            if transformer is not None:
+                custom_filters = transformer(value)
                 if custom_filters:
                     if isinstance(custom_filters, list):
                         filters.extend(custom_filters)

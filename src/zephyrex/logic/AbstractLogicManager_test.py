@@ -363,6 +363,11 @@ class BaseManagerForTest(AbstractBLLManager):
         self.register_search_transformer(
             "description", self._transform_description_search
         )
+        self.register_search_transformer("named", self._transform_named_search)
+
+    def _transform_named_search(self, value):
+        """``named``, a search key with no column of its own: the exact name."""
+        return [self.DB.name == value["eq"]]
 
     def _transform_name_search(self, value):
         """Transform name search parameters into SQLAlchemy filters."""
@@ -1044,6 +1049,29 @@ class TestAbstractLogicManager:
             "`after: <year-ago>` must return all rows; "
             f"got {len(all_after_past)} — filter is a no-op."
         )
+
+    def test_a_bound_method_search_transformer_filters(self):
+        """A transformer registered as a bound method, as every manager
+        registers them, applies. It was compared (the manager against its own
+        class, never equal) and dropped, so a key with no column of its own
+        (``named``; RoleManager's ``is_system``) filtered nothing."""
+        self.base_manager.create(name="TransformerKeep", description="t")
+        self.base_manager.create(name="TransformerDrop", description="t")
+        found = self.base_manager.search(named={"eq": "TransformerKeep"})
+        assert [row.name for row in found] == ["TransformerKeep"]
+
+    def test_search_transformers_are_each_manager_s_own(self):
+        """One manager's transformers never reach another's: they were one
+        class-level dict every manager shared."""
+
+        class OtherManager(AbstractBLLManager):
+            Model = AbstractDbBaseEntityTestModel
+
+        other = OtherManager()
+        assert "named" in self.base_manager.search_transformers
+        assert other.search_transformers == {}
+        other.register_search_transformer("only_other", lambda value: [])
+        assert "only_other" not in self.base_manager.search_transformers
 
     def test_search_filter_building(self):
         """Multiple field operators are ANDed and applied correctly to real rows.

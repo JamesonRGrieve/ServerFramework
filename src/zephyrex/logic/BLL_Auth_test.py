@@ -797,6 +797,23 @@ class TestRoleManager(AbstractBLLTest):
         new_ut = ut_mgr.create(user_id=user_id, team_id=team_id, role_id=role_id)
         return new_ut.id if hasattr(new_ut, "id") else new_ut["id"]
 
+    def test_is_system_search_filters(self, admin_a, team_a, model_registry):
+        """``is_system`` filters: its transformer was never applied (the
+        bound-method check compared the manager against its own class)."""
+        role_mgr = RoleManager(requester_id=admin_a.id, model_registry=model_registry)
+        team_role = role_mgr.create(
+            name=f"is_system_{uuid.uuid4().hex[:8]}",
+            friendly_name="Team Role",
+            parent_id=env("USER_ROLE_ID"),
+            team_id=team_a.id,
+        )
+        system = role_mgr.list(is_system={"eq": True})
+        teams = role_mgr.list(is_system={"eq": False})
+        assert system and all(role.team_id is None for role in system)
+        assert all(role.team_id is not None for role in teams)
+        assert team_role.id in {role.id for role in teams}
+        assert team_role.id not in {role.id for role in system}
+
     def test_delete_reparents_user_team_assignments(
         self, admin_a, team_a, server, model_registry
     ):
