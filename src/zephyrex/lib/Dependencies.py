@@ -3,6 +3,7 @@ Dependencies.py - Module to analyze and resolve dependencies between Python modu
 and to manage system and Python package dependencies.
 """
 
+import functools
 import os
 import platform
 import shutil
@@ -1788,6 +1789,92 @@ class _ExtServerContext:
             pass  # Ignore cleanup errors
 
 
+def _installed_version(package: str) -> str:
+    """The installed version of ``package``, or ``"not installed"``."""
+    try:
+        return version(package)
+    except PackageNotFoundError:
+        return "not installed"
+
+
+# Where Dependencies looks for a requirements.txt to validate against, in
+# order (relative to the working directory: consumers run from subdirectories).
+REQUIREMENTS_SEARCH = (
+    "requirements.txt",
+    "../requirements.txt",
+    "../../requirements.txt",
+)
+
+
+def _find_requirements_txt() -> Optional[str]:
+    """The absolute path of the first requirements.txt in
+    :data:`REQUIREMENTS_SEARCH`, or None."""
+    for candidate in REQUIREMENTS_SEARCH:
+        path = os.path.abspath(candidate)
+        if os.path.exists(path):
+            return path
+    return None
+
+
+@functools.lru_cache(maxsize=8)
+def _parse_requirements_file(
+    requirements_file: str, mtime_ns: int
+) -> Tuple[Tuple[str, Optional[str]], ...]:
+    """Package name -> version constraint for each line of
+    ``requirements_file`` (cached per path and ``mtime_ns``); empty when it
+    cannot be read."""
+    import re
+
+    try:
+        with open(requirements_file, "r", encoding="utf-8") as f:
+            content = f.read()
+    except Exception as e:
+        logger.debug("Could not read requirements.txt: %s", e)
+        return ()
+
+    requirements: Dict[str, Optional[str]] = {}
+
+    # Parse each line
+    for line in content.split("\n"):
+        line = line.strip()
+
+        # Skip comments and empty lines
+        if not line or line.startswith("#"):
+            continue
+
+        # Handle lines with comments at the end
+        if "#" in line:
+            line = line.split("#")[0].strip()
+
+        if not line:
+            continue
+
+        # Parse package name and version
+        # Handle various formats: package, package==1.0.0, package>=1.0.0, package~=1.0.0, etc.
+        match = re.match(
+            r"^([a-zA-Z0-9][a-zA-Z0-9._-]*[a-zA-Z0-9]|[a-zA-Z0-9])([<>=!~\s].+)?$",
+            line,
+        )
+        if match:
+            package_name = stringcase.spinalcase(
+                match.group(1)
+            )  # Normalize package name
+            version_spec = match.group(2).strip() if match.group(2) else None
+            requirements[package_name] = version_spec
+        else:
+            # Try simpler parsing for edge cases
+            parts = re.split(r"[<>=!~\s]", line, maxsplit=1)
+            if parts:
+                package_name = stringcase.spinalcase(parts[0].strip())
+                if package_name:
+                    requirements[package_name] = (
+                        line[len(parts[0]) :].strip() if len(parts) > 1 else None
+                    )
+
+    logger.debug("Parsed %d requirements from %s", len(requirements), requirements_file)
+    return tuple(requirements.items())
+
+
 class Dependencies(List[Dependency]):
     """
     Unified dependencies list with type-specific properties and installation methods.
@@ -1856,10 +1943,16 @@ class Dependencies(List[Dependency]):
                         if self._has_version_conflict(
                             dep.name, dep.semver, req_version
                         ):
-                            raise ValueError(
-                                f"Version conflict for '{dep.name}': "
-                                f"Dependencies specifies '{dep.semver}' but requirements.txt has '{req_version}'. "
-                                f"These version constraints are incompatible."
+                            # Warned, never raised: this runs while every
+                            # extension module is imported, and the file may
+                            # belong to the consumer's project.
+                            logger.warning(
+                                "Version conflict for %s: dependencies require "
+                                "%s but requirements.txt has %s (installed: %s)",
+                                dep.name,
+                                dep.semver,
+                                req_version,
+                                _installed_version(dep.name),
                             )
                     elif req_version and not dep.semver:
                         logger.warning(
@@ -1879,81 +1972,23 @@ class Dependencies(List[Dependency]):
         """
         Parse requirements.txt file and extract package names and versions.
 
+        The file is the first of :data:`REQUIREMENTS_SEARCH` that exists; its
+        parse is cached by path and modification time, since every extension
+        class builds a ``Dependencies`` at import.
+
         Returns:
             Dict mapping package names to their version constraints (or None if no version)
         """
-        import os
-        import re
-
-        # Look for requirements.txt in common locations
-        possible_paths = [
-            "requirements.txt",
-            "../requirements.txt",
-            "../../requirements.txt",
-            os.path.join(os.getcwd(), "requirements.txt"),
-            os.path.join(os.path.dirname(os.getcwd()), "requirements.txt"),
-        ]
-
-        requirements_file = None
-        for path in possible_paths:
-            if os.path.exists(path):
-                requirements_file = path
-                break
-
+        requirements_file = _find_requirements_txt()
         if not requirements_file:
             logger.debug("No requirements.txt file found for validation")
             return {}
-
         try:
-            with open(requirements_file, "r", encoding="utf-8") as f:
-                content = f.read()
-        except Exception as e:
-            logger.debug(f"Could not read requirements.txt: {e}")
+            mtime = os.stat(requirements_file).st_mtime_ns
+        except OSError as e:
+            logger.debug("Could not read requirements.txt: %s", e)
             return {}
-
-        requirements = {}
-
-        # Parse each line
-        for line in content.split("\n"):
-            line = line.strip()
-
-            # Skip comments and empty lines
-            if not line or line.startswith("#"):
-                continue
-
-            # Handle lines with comments at the end
-            if "#" in line:
-                line = line.split("#")[0].strip()
-
-            if not line:
-                continue
-
-            # Parse package name and version
-            # Handle various formats: package, package==1.0.0, package>=1.0.0, package~=1.0.0, etc.
-            match = re.match(
-                r"^([a-zA-Z0-9][a-zA-Z0-9._-]*[a-zA-Z0-9]|[a-zA-Z0-9])([<>=!~\s].+)?$",
-                line,
-            )
-            if match:
-                package_name = stringcase.spinalcase(
-                    match.group(1)
-                )  # Normalize package name
-                version_spec = match.group(2).strip() if match.group(2) else None
-                requirements[package_name] = version_spec
-            else:
-                # Try simpler parsing for edge cases
-                parts = re.split(r"[<>=!~\s]", line, maxsplit=1)
-                if parts:
-                    package_name = stringcase.spinalcase(parts[0].strip())
-                    if package_name:
-                        requirements[package_name] = (
-                            line[len(parts[0]) :].strip() if len(parts) > 1 else None
-                        )
-
-        logger.debug(
-            f"Parsed {len(requirements)} requirements from {requirements_file}"
-        )
-        return requirements
+        return dict(_parse_requirements_file(requirements_file, mtime))
 
     def _has_version_conflict(
         self, package_name: str, dep_semver: str, req_version: str
