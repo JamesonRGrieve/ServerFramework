@@ -69,3 +69,30 @@ def test_offset_paging_is_unchanged(server):
     assert response.status_code == 200, response.text
     meta = response.json()["pagination"]
     assert meta["total"] is not None and "next_cursor" not in meta
+
+
+def test_a_manager_that_reorders_its_list_still_pages_by_id():
+    """rpg-ai's chat lines come back sorted by created_at: the page was cut
+    and its cursor taken from that order, so a later line with a low uuid
+    fell behind the cursor and never showed (rpg-ai dev, 2026-12-04)."""
+    import uuid
+
+    from zephyrex.pydantic2.fastapi.routes import _keyset_window
+
+    ids = sorted(str(uuid.uuid4()) for _ in range(5))
+    # Display order puts the lowest id last (created last, sorts low).
+    rows = [{"id": i} for i in ids[1:]] + [{"id": ids[0]}]
+
+    page, cursor = _keyset_window(rows, 4)
+
+    assert {row["id"] for row in page} == set(ids[:4])  # the lowest four ids
+    assert [row["id"] for row in page] == [i for i in ids[1:4]] + [ids[0]]
+    assert cursor == ids[3]  # nothing below it is left unsent
+
+
+def test_a_short_page_has_no_cursor():
+    from zephyrex.pydantic2.fastapi.routes import _keyset_window
+
+    rows = [{"id": 3}, {"id": 1}]
+    assert _keyset_window(rows, 2) == (rows, None)
+    assert _keyset_window([{"id": 10}, {"id": 9}, {"id": 2}], 2)[1] == "9"

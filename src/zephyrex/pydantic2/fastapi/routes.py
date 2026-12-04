@@ -141,6 +141,29 @@ def _row_id(row: Any) -> Optional[str]:
     return None if value is None else str(value)
 
 
+def _keyset_window(rows: List[Any], limit: int) -> Tuple[List[Any], Optional[str]]:
+    """The page (the ``limit`` lowest ids of ``limit + 1`` fetched) and its
+    next cursor, decided by id whatever order the rows come back in.
+
+    A manager may re-order its ``list()`` for display (rpg-ai's chat lines by
+    ``created_at``): cutting the last row and taking the last row's id as the
+    cursor then dropped a low id and jumped the cursor past rows never sent,
+    so a line saved with a low uuid never showed (rpg-ai dev, 2026-12-04).
+    The rows keep the manager's order; only membership and the cursor follow
+    id order."""
+    if len(rows) <= limit:
+        return rows, None
+
+    def raw(row: Any) -> Any:
+        return row.get("id") if isinstance(row, dict) else getattr(row, "id", None)
+
+    # The raw value, as the database compared it (an int id is not a string).
+    order = sorted(range(len(rows)), key=lambda index: raw(rows[index]))
+    kept = set(order[:limit])
+    cursor = _row_id(rows[order[limit - 1]])
+    return [row for index, row in enumerate(rows) if index in kept], cursor
+
+
 def _envelope_key(envelope: Any, fallback: str) -> str:
     """The one field an envelope model (``ResponseSingle``/``ResponsePlural``)
     keys its payload by; ``fallback`` when it does not declare exactly one."""
@@ -1125,10 +1148,8 @@ def _build_list_route(
                 )
                 if (resp := _render_degradation_sentinel(results)) is not None:
                     return resp
-                _has_more = isinstance(results, list) and len(results) > list_limit
-                if _has_more:
-                    results = results[:list_limit]
-                    _next_cursor = _row_id(results[-1])
+                if isinstance(results, list):
+                    results, _next_cursor = _keyset_window(results, list_limit)
                 list_offset = 0
                 _result_count = len(results) if isinstance(results, list) else 0
             elif page_param is not None and page_size_param is not None:
