@@ -26,6 +26,8 @@ from sqlalchemy import Column, DateTime, ForeignKey, String, event, inspect
 from sqlalchemy.orm import Query, Session, aliased, declared_attr, relationship
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.orm.exc import MultipleResultsFound, NoResultFound
+from sqlalchemy.sql.elements import ColumnClause
+from sqlalchemy.sql.selectable import FromClause, ScalarSelect, SelectBase
 
 from zephyrex.database.DatabaseManager import DatabaseManager
 from zephyrex.database.StaticPermissions import (
@@ -1501,33 +1503,37 @@ def include_deleted(db: Session):
         db.info["include_deleted"] = prior
 
 
-def _query_has_deleted_at_filter(query: Query) -> bool:
-    """Return True if `query` already filters on `deleted_at`.
+def _filtered_deleted_at_columns(query: Query) -> List[ColumnClause]:
+    """The ``deleted_at`` columns ``query``'s own WHERE clause names, so the
+    auto-filter leaves an entity whose tombstones the query already decides
+    on (``deleted_at IS NOT NULL``, an explicit ``IS NULL``) as it is.
 
-    Walks the WHERE-clause for any reference to a column named `deleted_at`,
-    so the auto-filter doesn't double-up on hand-written explicit filters.
-    """
-    try:
-        whereclause = getattr(query, "whereclause", None)
-        if whereclause is None:
-            return False
-        for elem in whereclause._traverse_internals if False else []:  # type: ignore[var-annotated]
-            pass
-        # Walk the SQL expression tree looking for a Column named 'deleted_at'.
-        from sqlalchemy.sql import visitors
+    Subqueries are not entered: a ``deleted_at`` there belongs to another
+    read (a permission filter's live teams, a parent's tombstone), and
+    counting it once skipped the filter for every entity of the query, so
+    its deleted rows came back. Skipping them also keeps this walk off the
+    permission filter's CTEs, which every query compile would otherwise
+    traverse."""
+    whereclause = query.whereclause
+    found: List[ColumnClause] = []
+    if whereclause is None:
+        return found
+    pending: List[Any] = [whereclause]
+    while pending:
+        element = pending.pop()
+        if isinstance(element, _SUBQUERIES):
+            continue
+        if isinstance(element, ColumnClause):
+            if element.key == "deleted_at":
+                found.append(element)
+            continue
+        pending.extend(element.get_children())
+    return found
 
-        found = {"v": False}
 
-        def _visit(elem):
-            if hasattr(elem, "key") and elem.key == "deleted_at":
-                found["v"] = True
-            if hasattr(elem, "name") and elem.name == "deleted_at":
-                found["v"] = True
-
-        visitors.traverse(whereclause, {}, {"column": _visit, "binary": _visit})
-        return found["v"]
-    except Exception:
-        return False
+# The expressions that read another set of rows (a subquery, a CTE, a
+# table): a WHERE clause's own columns are found without entering them.
+_SUBQUERIES = (SelectBase, ScalarSelect, FromClause)
 
 
 @event.listens_for(Query, "before_compile", retval=True)
@@ -1553,10 +1559,7 @@ def _soft_delete_before_compile(query: Query) -> Query:
     except Exception:
         pass
 
-    # Skip if the query already filters on deleted_at
-    if _query_has_deleted_at_filter(query):
-        return query
-
+    filtered = None
     for desc in query.column_descriptions:
         entity = desc.get("entity") if isinstance(desc, dict) else None
         if entity is None:
@@ -1564,6 +1567,12 @@ def _soft_delete_before_compile(query: Query) -> Query:
         if not getattr(entity, "__soft_delete__", False):
             continue
         if not hasattr(entity, "deleted_at"):
+            continue
+        if filtered is None:
+            filtered = _filtered_deleted_at_columns(query)
+        # The entity's own column (through an alias of it too) only.
+        own = entity.deleted_at.expression  # type: ignore[union-attr]
+        if any(column.shares_lineage(own) for column in filtered):
             continue
         query = query.enable_assertions(False).filter(entity.deleted_at.is_(None))  # type: ignore[union-attr]
     return query
