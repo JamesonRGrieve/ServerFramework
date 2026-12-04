@@ -1,0 +1,232 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The pooled clients connect only to addresses checked at connect time.
+
+A host checked by one lookup and connected to by another can be answered
+differently each time (DNS rebinding): public for the check, private for
+the connect. These tests answer a name differently on each lookup and show
+the socket goes only where the check looked, that a private answer is
+refused at connect, that TLS still verifies against the host name, and that
+a request on a kept-alive connection pays no lookup at all."""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import socket
+from typing import Any, Dict, List
+
+import httpcore
+import httpx
+import pytest
+
+from zephyrex.extensions.ExternalErrors import (
+    BaseExternalError,
+    InvalidInputExternalError,
+)
+from zephyrex.lib import ProviderHTTPClient as module
+from zephyrex.lib.ProviderHTTPClient import (
+    ClientPolicy,
+    ProviderHTTPClient,
+    ProviderHTTPClientSync,
+    _shared_clients,
+    _shared_sync_clients,
+    _shared_unbound_clients,
+    pinned_async_transport,
+)
+
+# A documentation range, made "public" for these tests by taking it off the
+# blocked list: nothing answers there, so a connection to it goes nowhere.
+PUBLIC = "203.0.113.7"
+JSON = {"Content-Type": "application/json"}
+PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+
+
+@pytest.fixture(autouse=True)
+def guarded(monkeypatch):
+    """The guard on, no proxy, TEST-NET-3 counted as public, fresh pools."""
+    monkeypatch.delenv("DISABLE_SSRF_GUARD", raising=False)
+    monkeypatch.delenv("EGRESS_ALLOWED_HOSTS", raising=False)
+    for name in PROXY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setattr(
+        module,
+        "_BLOCKED_V4_NETWORKS",
+        tuple(
+            net
+            for net in module._BLOCKED_V4_NETWORKS
+            if net != ipaddress.IPv4Network("203.0.113.0/24")
+        ),
+    )
+    for pool in (_shared_clients, _shared_unbound_clients, _shared_sync_clients):
+        pool.clear()
+    yield
+    for pool in (_shared_clients, _shared_unbound_clients, _shared_sync_clients):
+        pool.clear()
+
+
+class Resolver:
+    """A name server for ``*.test`` hosts that answers each lookup from a
+    script (the last answer repeats), counting the lookups; other names go
+    to the real resolver."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, answers: Dict[str, List[str]]):
+        self.answers = answers
+        self.lookups: Dict[str, int] = {}
+        real_async = asyncio.BaseEventLoop.getaddrinfo
+        real_sync = socket.getaddrinfo
+        resolver = self
+
+        async def loop_getaddrinfo(loop: Any, host: Any, port: Any, *a: Any, **k: Any):
+            if isinstance(host, str) and host in resolver.answers:
+                return resolver.answer(host, port)
+            return await real_async(loop, host, port, *a, **k)
+
+        def sync_getaddrinfo(host: Any, port: Any, *a: Any, **k: Any):
+            if isinstance(host, str) and host in resolver.answers:
+                return resolver.answer(host, port)
+            return real_sync(host, port, *a, **k)
+
+        monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", loop_getaddrinfo)
+        monkeypatch.setattr(socket, "getaddrinfo", sync_getaddrinfo)
+
+    def answer(self, host: str, port: Any) -> List[Any]:
+        count = self.lookups.get(host, 0)
+        self.lookups[host] = count + 1
+        script = self.answers[host]
+        address = script[min(count, len(script) - 1)]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, int(port)))]
+
+
+def unblock_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        module,
+        "_BLOCKED_V4_NETWORKS",
+        tuple(
+            net
+            for net in module._BLOCKED_V4_NETWORKS
+            if net != ipaddress.IPv4Network("127.0.0.0/8")
+        ),
+    )
+
+
+async def get(url: str, sync: bool) -> Any:
+    policy = ClientPolicy(timeout=1.0, max_retries=0)
+    if sync:
+        return await asyncio.to_thread(ProviderHTTPClientSync(policy=policy).get, url)
+    return await ProviderHTTPClient(policy=policy).get(url)
+
+
+@pytest.mark.parametrize("sync", [False, True], ids=["async", "sync"])
+async def test_a_name_rebound_after_the_check_never_reaches_the_private_address(
+    monkeypatch, local_http_server, sync
+):
+    """Public for every check, loopback for any lookup after them: the
+    socket goes to the public address the check saw, never to loopback."""
+    server = local_http_server({"/": (200, JSON, b"{}")}, allow=False)
+    port = server.base_url.rsplit(":", 1)[1]
+    Resolver(monkeypatch, {"rebind.test": [PUBLIC, PUBLIC, "127.0.0.1"]})
+    with pytest.raises(BaseExternalError):
+        await get(f"http://rebind.test:{port}/", sync)
+    assert server.requests == []
+
+
+@pytest.mark.parametrize("sync", [False, True], ids=["async", "sync"])
+async def test_a_name_answering_a_private_address_is_refused_at_connect(
+    monkeypatch, local_http_server, sync
+):
+    server = local_http_server({"/": (200, JSON, b"{}")}, allow=False)
+    port = server.base_url.rsplit(":", 1)[1]
+    Resolver(monkeypatch, {"private.test": ["127.0.0.1"]})
+    with pytest.raises(InvalidInputExternalError, match="blocked address"):
+        await get(f"http://private.test:{port}/", sync)
+    assert server.requests == []
+
+
+async def test_one_answer_holding_a_private_address_refuses_them_all(monkeypatch):
+    Resolver(monkeypatch, {"mixed.test": [PUBLIC]})
+    infos = [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", (PUBLIC, 80)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 80)),
+    ]
+    with pytest.raises(module.SSRFGuardError):
+        module._checked("mixed.test", infos)
+
+
+async def test_a_kept_alive_connection_pays_one_lookup(monkeypatch, local_http_server):
+    """Two requests to one origin: one lookup, at the one connect (the old
+    path looked the host up twice per request and again to connect)."""
+    unblock_loopback(monkeypatch)
+    server = local_http_server({"/a": (200, JSON, b"{}")}, allow=False)
+    port = server.base_url.rsplit(":", 1)[1]
+    resolver = Resolver(monkeypatch, {"count.test": ["127.0.0.1"]})
+    client = ProviderHTTPClient(policy=ClientPolicy(timeout=5.0))
+    await client.get(f"http://count.test:{port}/a")
+    await client.get(f"http://count.test:{port}/a")
+    assert len(server.requests) == 2
+    assert resolver.lookups == {"count.test": 1}
+
+
+class Handshake(Exception):
+    """Where the fake stream stops: at the TLS handshake."""
+
+
+class RecordingStream(httpcore.AsyncNetworkStream):
+    def __init__(self, seen: Dict[str, Any]) -> None:
+        self.seen = seen
+
+    async def start_tls(
+        self, ssl_context: Any, server_hostname: Any = None, timeout: Any = None
+    ) -> Any:
+        self.seen["server_hostname"] = server_hostname
+        self.seen["check_hostname"] = ssl_context.check_hostname
+        raise Handshake()
+
+    async def read(self, max_bytes: int, timeout: Any = None) -> bytes:
+        return b""
+
+    async def write(self, buffer: bytes, timeout: Any = None) -> None:
+        return None
+
+    async def aclose(self) -> None:
+        return None
+
+
+class RecordingBackend(httpcore.AsyncNetworkBackend):
+    def __init__(self, seen: Dict[str, Any]) -> None:
+        self.seen = seen
+
+    async def connect_tcp(self, host: str, port: int, *a: Any, **k: Any) -> Any:
+        self.seen["connected_to"] = host
+        return RecordingStream(self.seen)
+
+
+async def test_tls_verifies_the_host_name_on_a_pinned_address(monkeypatch):
+    Resolver(monkeypatch, {"tls.test": [PUBLIC]})
+    seen: Dict[str, Any] = {}
+    transport = pinned_async_transport()
+    transport._pool._network_backend._inner = RecordingBackend(seen)
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(Handshake):
+            await client.get("https://tls.test/")
+    assert seen == {
+        "connected_to": PUBLIC,
+        "server_hostname": "tls.test",
+        "check_hostname": True,
+    }
+
+
+def test_a_client_behind_a_proxy_is_not_pinned(monkeypatch):
+    """The proxy resolves the host, so the request-time check stands."""
+    assert module._pins(ClientPolicy())
+    assert not module._pins(ClientPolicy(egress_proxy="http://proxy.internal:3128"))
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.internal:3128")
+    assert not module._pins(ClientPolicy())
+
+
+async def test_an_operator_trusted_host_connects_unchecked(
+    monkeypatch, local_http_server
+):
+    server = local_http_server({"/": (200, JSON, b"{}")})
+    assert await ProviderHTTPClient().get(f"{server.base_url}/") == {}
+    assert len(server.requests) == 1
