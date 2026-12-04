@@ -1425,10 +1425,6 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
     # Item 26 — typed bonded-instance attribute.
     _instance: ClassVar[Optional[AbstractProviderInstance]] = None
 
-    # Item 50 — paired-name discriminator source. Providers may override
-    # (e.g., `STRIPE_ENV`) when they need per-provider environment selection.
-    environment_source: ClassVar[str] = "APP_ENV"
-
     # Item 10 — default auth strategy name. Providers may override
     # (e.g. "oauth2", "jwt_bearer", "aws_sigv4"). Per-provider-instance
     # overrides are read from `ProviderInstanceModel.auth_strategy_name`.
