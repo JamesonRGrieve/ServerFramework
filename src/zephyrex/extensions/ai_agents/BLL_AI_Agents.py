@@ -1510,26 +1510,38 @@ class AgentAbilityManager(AbstractBLLManager, RouterMixin):
         """The abilities the agent may use: its enabled grants, each with
         the extension that performs it. A grant whose ability is gone is
         left out."""
+        links = self.list(agent_id=agent_id, enabled=True)
+        if not links:
+            return []
+        # Two queries for the whole set (not two per grant): a turn reads its
+        # agent's grants before it starts.
         abilities = _catalog(AbilityManager, self)
+        by_id = {
+            str(row.id): row
+            for row in abilities.list(
+                filters=[abilities.DB.id.in_({link.ability_id for link in links})]
+            )
+        }
         extensions = _catalog(ExtensionManager, self)
-        extension_names: Dict[str, str] = {}
+        extension_ids = {row.extension_id for row in by_id.values()}
+        extension_names = {
+            str(row.id): row.name
+            for row in (
+                extensions.list(filters=[extensions.DB.id.in_(extension_ids)])
+                if extension_ids
+                else []
+            )
+        }
         found: List[AbilityGrant] = []
-        for link in self.list(agent_id=agent_id, enabled=True):
-            try:
-                ability = abilities.get(id=link.ability_id)
-            except HTTPException as error:
-                if error.status_code != 404:
-                    raise
+        for link in links:
+            ability = by_id.get(str(link.ability_id))
+            if ability is None or str(ability.extension_id) not in extension_names:
                 continue
-            if ability.extension_id not in extension_names:
-                extension_names[ability.extension_id] = extensions.get(
-                    id=ability.extension_id
-                ).name
             found.append(
                 AbilityGrant(
                     ability_id=link.ability_id,
                     name=ability.name,
-                    extension=extension_names[ability.extension_id],
+                    extension=extension_names[str(ability.extension_id)],
                     granted_by=link.created_by_user_id,
                 )
             )
