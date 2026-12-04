@@ -33,6 +33,7 @@ from fastapi import HTTPException
 from zephyrex.extensions.ai_agents.BLL_AI_Agents import IN_AGENT_ABILITY, AbilityGrant
 from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
 from zephyrex.extensions.ExternalErrors import BaseExternalError
+from zephyrex.lib.OffLoop import call_off_loop
 
 # Parameters of an ability's calling convention, never the model's to fill.
 CALLING_CONVENTION = frozenset({"cls", "self", "requester_id"})
@@ -209,9 +210,9 @@ class AbilityInvoker:
         # posts must not wake agents again.
         marked = IN_AGENT_ABILITY.set(True)
         try:
-            result = method(**call)
-            if inspect.isawaitable(result):
-                result = await result
+            # A synchronous ability (its manager work is blocking) runs on a
+            # worker thread, never on the loop; a coroutine one is awaited.
+            result = await call_off_loop(method, **call)
         except HTTPException as refused:
             raise ToolInvocationError(f"{tool!r} refused: {refused.detail}") from None
         except BaseExternalError as failed:
