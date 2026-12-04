@@ -145,8 +145,8 @@ class ModelRegistry(AbstractRegistry):
         self._cache_manager = CacheManager()
         self._import_cache = self._cache_manager.get_cache("imports")
         # Filesystem module-discovery + dependency-ordered import subsystem
-        # (#226): the registry delegates _scoped_import/_build_dependency_graph/
-        # _parse_imports_and_dependencies here and keeps the "bind models" concern.
+        # (#226): the registry delegates _scoped_import here and keeps the
+        # "bind models" concern.
         self._scoped_importer = ScopedModuleImporter(self._import_cache)
 
         # Committed state
@@ -1483,14 +1483,6 @@ class ModelRegistry(AbstractRegistry):
         return self._scoped_importer._scoped_import(
             file_type=file_type, scopes=scopes, clean=clean
         )
-
-    def _build_dependency_graph(self, files_by_scope):
-        """Delegate to the ScopedModuleImporter collaborator."""
-        return self._scoped_importer._build_dependency_graph(files_by_scope)
-
-    def _parse_imports_and_dependencies(self, file_path, scope="database"):
-        """Delegate to the ScopedModuleImporter collaborator."""
-        return self._scoped_importer._parse_imports_and_dependencies(file_path, scope)
 
     def router_managers(self) -> list:
         """Return the RouterMixin-tagged manager classes for this registry.
