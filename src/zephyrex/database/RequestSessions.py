@@ -16,18 +16,37 @@ the scope closes them all when the request (and its background tasks) is
 done. Closing rolls back what was not committed and returns the connection.
 Sessions a ``with``-block already closed are untouched; outside a request
 nothing is registered.
+
+A task the request spawned (``asyncio.ensure_future``/``create_task``) copies
+the request's context, so it registers into the same scope. Each session
+remembers the task that opened it: one whose task is still running when the
+request ends belongs to work that outlives the request (an rpg-ai turn that
+answers 204 and runs on), so it is handed to that task and closed when the
+task finishes, not mid-work. No ``detach_request_sessions()`` call is needed
+in such a task.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Tuple
 
 from zephyrex.lib.Logging import logger
 
-_request_sessions: contextvars.ContextVar[Optional[List[Any]]] = contextvars.ContextVar(
-    "zephyrex_request_sessions", default=None
+# (session, the asyncio task that opened it, or None from a worker thread)
+_Registered = Tuple[Any, Optional["asyncio.Task[Any]"]]
+
+_request_sessions: contextvars.ContextVar[Optional[List[_Registered]]] = (
+    contextvars.ContextVar("zephyrex_request_sessions", default=None)
 )
+
+
+def _current_task() -> Optional["asyncio.Task[Any]"]:
+    try:
+        return asyncio.current_task()
+    except RuntimeError:  # a threadpool thread: no loop of its own
+        return None
 
 
 def register_request_session(session: Any) -> None:
@@ -37,7 +56,7 @@ def register_request_session(session: Any) -> None:
     context, not the list), so a session opened in sync code is closed too."""
     sessions = _request_sessions.get()
     if sessions is not None:
-        sessions.append(session)
+        sessions.append((session, _current_task()))
 
 
 def detach_request_sessions() -> None:
@@ -65,6 +84,36 @@ def close_sessions(sessions: List[Any]) -> int:
     return left_open
 
 
+def _close_when_done(task: "asyncio.Task[Any]", session: Any) -> None:
+    """Close ``session`` (if still in a transaction) once ``task`` ends."""
+
+    def _done(_: "asyncio.Future[Any]") -> None:
+        if not _in_transaction(session):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            close_sessions([session])
+            return
+        loop.run_in_executor(None, close_sessions, [session])
+
+    task.add_done_callback(_done)
+
+
+def split_outliving(
+    registered: List[_Registered], request_task: Optional["asyncio.Task[Any]"]
+) -> Tuple[List[Any], List[Tuple[Any, "asyncio.Task[Any]"]]]:
+    """The request's own sessions, and those of tasks still running past it."""
+    own: List[Any] = []
+    outliving: List[Tuple[Any, "asyncio.Task[Any]"]] = []
+    for session, task in registered:
+        if task is not None and task is not request_task and not task.done():
+            outliving.append((session, task))
+        else:
+            own.append(session)
+    return own, outliving
+
+
 def _in_transaction(session: Any) -> bool:
     try:
         return bool(session.in_transaction())
@@ -82,12 +131,15 @@ class RequestSessionScope:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
-        sessions: List[Any] = []
-        token = _request_sessions.set(sessions)
+        registered: List[_Registered] = []
+        token = _request_sessions.set(registered)
         try:
             await self.app(scope, receive, send)
         finally:
             _request_sessions.reset(token)
+            sessions, outliving = split_outliving(registered, _current_task())
+            for session, task in outliving:
+                _close_when_done(task, session)
             # A session with no transaction holds no connection (most were
             # closed by the manager that opened them): only the rest are
             # closed, off the loop, since a rollback is a round trip.

@@ -77,12 +77,12 @@ def _manager(sessions: list) -> object:
 def test_manager_db_is_one_session_until_closed():
     sessions: list = []
     manager = _manager(sessions)
-    db = AbstractBLLManager.db.fget  # type: ignore[attr-defined]
+    db = AbstractBLLManager.db.fget
 
     first = db(manager)
     assert db(manager) is first  # add() then commit() hit one transaction
 
-    AbstractBLLManager.close_db(manager)  # type: ignore[arg-type]
+    AbstractBLLManager.close_db(manager)
     first.close.assert_called_once()
     assert db(manager) is not first
 
@@ -121,3 +121,53 @@ def test_a_streamed_body_keeps_its_sessions_until_it_is_sent():
 
     assert states == [True, True, True]  # open through every chunk
     assert not opened[0].in_transaction()  # closed once the body was sent
+
+
+def test_a_task_that_outlives_its_request_keeps_its_sessions():
+    """rpg-ai answers 204 and runs the turn in ensure_future(body()): the task
+    copies the request's context, so the request's end closed the turn's
+    sessions mid-work ("cannot be converted to 'persistent' state"). Its
+    sessions are now closed when the task ends, with no detach call."""
+    engine = create_engine("sqlite://")
+    seen: dict = {}
+
+    async def main() -> None:
+        go_on = asyncio.Event()
+        opened = asyncio.Event()
+        own = Session(engine)
+
+        async def turn() -> None:
+            session = Session(engine)
+            register_request_session(session)
+            session.execute(text("select 1"))
+            seen["turn"] = session
+            opened.set()
+            await go_on.wait()
+            seen["open_after_request"] = session.in_transaction()
+
+        async def app(scope, receive, send):
+            register_request_session(own)  # the request's own session
+            own.execute(text("select 1"))
+            seen["task"] = asyncio.ensure_future(turn())
+            await opened.wait()
+
+        async def receive():
+            return {"type": "http.request"}
+
+        async def send(message):
+            pass
+
+        await RequestSessionScope(app)({"type": "http"}, receive, send)
+        seen["own_closed"] = not own.in_transaction()
+        go_on.set()
+        await seen["task"]
+        for _ in range(50):  # the close runs off the loop
+            if not seen["turn"].in_transaction():
+                break
+            await asyncio.sleep(0.02)
+
+    asyncio.run(main())
+
+    assert seen["own_closed"]
+    assert seen["open_after_request"]  # untouched while the turn ran
+    assert not seen["turn"].in_transaction()  # closed when the turn ended
