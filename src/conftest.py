@@ -34,6 +34,12 @@ os.environ.setdefault("ROOT_API_KEY", "test-root-api-key")
 os.environ.setdefault("SEED_DATA", "true")
 os.environ.setdefault("ALLOWED_DOMAINS", "*")
 os.environ.setdefault("DATABASE_SSL", "disable")
+# bcrypt's lowest cost. The production default (12) spends about a quarter of
+# a second on every hash and every check, and the suite makes and signs in
+# thousands of users. Read once, when BLL_Auth is imported, so it is set here.
+# The default itself is tested on AppSettings, and the sign-in tests prove the
+# checks are made (the dummy hash for an unknown user), not how long they take.
+os.environ.setdefault("BCRYPT_ROUNDS", "4")
 
 # Every run keeps its SQLite files in a directory of its own. Database names
 # are fixed per extension and worker, so in a shared temp dir a run reopened

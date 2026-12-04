@@ -14,7 +14,24 @@ own conftest.
 import os
 import uuid
 
-import pytest
+# bcrypt's lowest cost, for the hashes a test suite makes. Read once, when
+# BLL_Auth is imported, so it is set before the imports below; a consumer
+# whose conftest imports BLL_Auth before loading this plugin sets it there.
+TEST_BCRYPT_ROUNDS = "4"
+
+
+def default_test_environment() -> None:
+    """Environment defaults for a test run, kept wherever already set.
+
+    The production bcrypt cost spends about a quarter of a second on every
+    hash and every check, and a suite makes and signs in many users.
+    """
+    os.environ.setdefault("BCRYPT_ROUNDS", TEST_BCRYPT_ROUNDS)
+
+
+default_test_environment()
+
+import pytest  # noqa: E402
 from faker import Faker
 from fastapi.testclient import TestClient
 
