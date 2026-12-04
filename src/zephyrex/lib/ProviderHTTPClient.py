@@ -385,10 +385,13 @@ def checked_addresses(host: str, port: int) -> Optional[List[str]]:
 
 class _CheckedAsyncBackend(httpcore.AsyncNetworkBackend):
     """httpcore's network backend, connecting only to checked addresses
-    (:func:`checked_addresses_async`), each tried in turn."""
+    (:func:`checked_addresses_async`), each tried in turn. ``core`` is the
+    httpcore module whose pool it serves: ``httpcore``, or a fork with the
+    same API (``httpcore2``, under the MCP SDK's client)."""
 
-    def __init__(self) -> None:
-        self._inner = httpcore.AnyIOBackend()
+    def __init__(self, core: Any = httpcore) -> None:
+        self._core = core
+        self._inner = core.AnyIOBackend()
 
     async def connect_tcp(
         self,
@@ -401,14 +404,15 @@ class _CheckedAsyncBackend(httpcore.AsyncNetworkBackend):
         try:
             addresses = await checked_addresses_async(host, port)
         except socket.gaierror as exc:
-            raise httpcore.ConnectError(f"{host!r} does not resolve: {exc}") from exc
+            raise self._core.ConnectError(f"{host!r} does not resolve: {exc}") from exc
         failure: Optional[Exception] = None
         for address in addresses or [host]:
             try:
-                return await self._inner.connect_tcp(
+                stream: httpcore.AsyncNetworkStream = await self._inner.connect_tcp(
                     address, port, timeout, local_address, socket_options
                 )
-            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                return stream
+            except (self._core.ConnectError, self._core.ConnectTimeout) as exc:
                 failure = exc
         assert failure is not None
         raise failure
@@ -416,7 +420,7 @@ class _CheckedAsyncBackend(httpcore.AsyncNetworkBackend):
     async def connect_unix_socket(
         self, path: str, timeout: Optional[float] = None, socket_options: Any = None
     ) -> httpcore.AsyncNetworkStream:
-        raise httpcore.ConnectError("Refusing outbound connection to a unix socket")
+        raise self._core.ConnectError("Refusing outbound connection to a unix socket")
 
     async def sleep(self, seconds: float) -> None:
         await self._inner.sleep(seconds)
@@ -492,6 +496,13 @@ def pinned_async_transport(verify: bool = True) -> httpx.AsyncHTTPTransport:
         **_pool_limits(),
     )
     return transport
+
+
+def checked_async_backend(core: Any = httpcore) -> Any:
+    """A network backend for ``core``'s connection pool that connects only
+    to checked addresses: for a client built on an httpcore fork
+    (``httpcore2``), whose transport this module cannot build."""
+    return _CheckedAsyncBackend(core)
 
 
 def pinned_sync_transport(verify: bool = True) -> httpx.HTTPTransport:
