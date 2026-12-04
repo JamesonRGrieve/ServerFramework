@@ -25,6 +25,12 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 
+from zephyrex.database.PoolPing import (
+    PING_IDLE_SECONDS_DEFAULT,
+    apply_ping_policy,
+    ping_idle_connections,
+    ping_idle_seconds,
+)
 from zephyrex.database.ReadReplica import (
     ReplicaPool,
     mark_primary_write_seen,
@@ -276,6 +282,14 @@ def _sync_to_async_url(sync_url: str) -> str:
     return sync_url
 
 
+# Every engine leaves a statement's bound values out of its error messages
+# and logs: a failed write's exception text carried them as a bare tuple
+# (``[parameters: ('...', ...)]``), which no key-based log scrubbing can
+# recognize, so an IntegrityError on a credential, session or API-key write
+# logged its hash or token in the clear.
+_ENGINE_HARDENING = {"hide_parameters": True}
+
+
 class DatabaseManager:
     """
     Thread-safe database manager with parent/worker process separation.
@@ -320,6 +334,8 @@ class DatabaseManager:
         self._database_name = None
         self._database_uri = None
         self._pk_type = None
+        # DATABASE_POOL_PING_IDLE_SECONDS (zephyrex.database.PoolPing).
+        self._ping_idle_seconds = PING_IDLE_SECONDS_DEFAULT
 
         # Thread-local storage for session management
         self._thread_local = local()
@@ -383,7 +399,6 @@ class DatabaseManager:
                     "check_same_thread": False,
                     "timeout": 30,  # 30 second timeout for database locks
                 },
-                "pool_pre_ping": True,
                 "pool_recycle": 3600,
                 # Increase pool size for tests
                 "pool_size": 10,
@@ -395,7 +410,6 @@ class DatabaseManager:
                     "check_same_thread": False,
                     "timeout": 30,  # 30 second timeout for database locks
                 },
-                "pool_pre_ping": True,
                 "pool_recycle": 3600,
                 "pool_size": 10,
                 "max_overflow": 20,
@@ -407,14 +421,12 @@ class DatabaseManager:
                 "url": database_uri,
                 "pool_size": 2,
                 "max_overflow": 2,
-                "pool_pre_ping": True,
                 "pool_recycle": 3600,
             }
             self.async_engine_config = {
                 "url": _sync_to_async_url(database_uri),
                 "pool_size": 2,
                 "max_overflow": 2,
-                "pool_pre_ping": True,
                 "pool_recycle": 3600,
             }
 
@@ -430,8 +442,12 @@ class DatabaseManager:
         replica_env = os.getenv("DB_REPLICA_URLS") or env("DB_REPLICA_URLS") or ""
         self.replica_urls = [u.strip() for u in replica_env.split(",") if u.strip()]
 
+        self._ping_idle_seconds = ping_idle_seconds()
+        for config in (self.engine_config, self.async_engine_config):
+            apply_ping_policy(config, self._ping_idle_seconds)
+
         # Create setup engine for parent process initialization
-        self._setup_engine = create_engine(**self.engine_config)
+        self._setup_engine = self._new_engine(self.engine_config)
 
         if database_type != "sqlite":
             from zephyrex.database.PoolSizing import size_pools
@@ -440,11 +456,6 @@ class DatabaseManager:
             for config in (self.engine_config, self.async_engine_config):
                 config["pool_size"] = plan.pool_size
                 config["max_overflow"] = plan.max_overflow
-
-        # Set up SQLite REGEXP function and concurrency optimizations if needed
-        if database_type == "sqlite":
-            setup_sqlite_for_regex(self._setup_engine)
-            setup_sqlite_for_concurrency(self._setup_engine)
 
         # Test the connection if requested
         if test_connection:
@@ -494,6 +505,22 @@ class DatabaseManager:
             raise RuntimeError("Setup engine not initialized")
         return self._setup_engine
 
+    def _new_engine(self, config: dict) -> Engine:
+        """A sync engine from ``config``, with SQLite's REGEXP and
+        concurrency settings and the idle-connection ping."""
+        engine = create_engine(**config, **_ENGINE_HARDENING)
+        if self._database_type == "sqlite":
+            setup_sqlite_for_regex(engine)
+            setup_sqlite_for_concurrency(engine)
+        ping_idle_connections(engine, self._ping_idle_seconds)
+        return engine
+
+    def _new_async_engine(self, config: dict) -> AsyncEngine:
+        """An async engine from ``config``, with the idle-connection ping."""
+        engine = create_async_engine(**config, **_ENGINE_HARDENING)
+        ping_idle_connections(engine, self._ping_idle_seconds)
+        return engine
+
     def init_worker(self) -> None:
         """Initialize database connections for this worker."""
         if self._worker_initialized:
@@ -505,13 +532,8 @@ class DatabaseManager:
         logger.info("Initializing database connections for worker")
 
         # Create engines using pre-configured settings
-        self.engine = create_engine(**self.engine_config)
-        self.async_engine = create_async_engine(**self.async_engine_config)
-
-        # Set up SQLite REGEXP function and concurrency optimizations if needed
-        if self._database_type == "sqlite":
-            setup_sqlite_for_regex(self.engine)
-            setup_sqlite_for_concurrency(self.engine)
+        self.engine = self._new_engine(self.engine_config)
+        self.async_engine = self._new_async_engine(self.async_engine_config)
 
         # Create session factories
         self._session_factory = sessionmaker(
@@ -542,10 +564,7 @@ class DatabaseManager:
             try:
                 cfg = dict(self.engine_config)
                 cfg["url"] = url
-                engine = create_engine(**cfg)
-                if self._database_type == "sqlite":
-                    setup_sqlite_for_regex(engine)
-                    setup_sqlite_for_concurrency(engine)
+                engine = self._new_engine(cfg)
                 self._replica_engines[url] = engine
                 self._replica_session_factories[url] = sessionmaker(
                     autocommit=False,
@@ -556,7 +575,7 @@ class DatabaseManager:
                 # Async replica — use the shared sync-to-async mapping.
                 async_cfg = dict(self.async_engine_config)
                 async_cfg["url"] = _sync_to_async_url(url)
-                async_engine = create_async_engine(**async_cfg)
+                async_engine = self._new_async_engine(async_cfg)
                 self._replica_async_engines[url] = async_engine
                 self._replica_async_session_factories[url] = async_sessionmaker(
                     async_engine,
