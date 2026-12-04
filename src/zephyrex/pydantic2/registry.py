@@ -79,6 +79,31 @@ def wait_for_database(
             sleep(retry_seconds)
 
 
+class _DatabaseProxy:
+    """``ModelRegistry.DB``: session access to the attached DatabaseManager,
+    delegating everything else to it."""
+
+    def __init__(self, db_manager):
+        self._db_manager = db_manager
+
+    def session(self):
+        """Get a new database session."""
+        return self._db_manager.get_session()
+
+    def get_session(self):
+        """Get a new database session (alias for session())."""
+        return self._db_manager.get_session()
+
+    @property
+    def manager(self):
+        """Direct access to the underlying DatabaseManager."""
+        return self._db_manager
+
+    def __getattr__(self, name):
+        """Delegate all other attributes to the DatabaseManager."""
+        return getattr(self._db_manager, name)
+
+
 class ModelRegistry(AbstractRegistry):
     """
     Registry for managing Pydantic models and their database/API bindings.
@@ -589,29 +614,13 @@ class ModelRegistry(AbstractRegistry):
         if not self.database_manager:
             raise RuntimeError("No DatabaseManager attached to this ModelRegistry")
 
-        # Return a wrapper that provides convenient session access
-        class DatabaseProxy:
-            def __init__(self, db_manager):
-                self._db_manager = db_manager
-
-            def session(self):
-                """Get a new database session."""
-                return self._db_manager.get_session()
-
-            def get_session(self):
-                """Get a new database session (alias for session())."""
-                return self._db_manager.get_session()
-
-            @property
-            def manager(self):
-                """Direct access to the underlying DatabaseManager."""
-                return self._db_manager
-
-            def __getattr__(self, name):
-                """Delegate all other attributes to the DatabaseManager."""
-                return getattr(self._db_manager, name)
-
-        return DatabaseProxy(self.database_manager)
+        # One proxy per attached manager: each CRUD call reads this property,
+        # and a class statement here made a new class (and proxy) every time.
+        proxy = self.__dict__.get("_db_proxy")
+        if proxy is None or proxy._db_manager is not self.database_manager:
+            proxy = _DatabaseProxy(self.database_manager)
+            self._db_proxy = proxy
+        return proxy
 
     def bind(self, model: Type[BaseModel], **metadata) -> None:
         """

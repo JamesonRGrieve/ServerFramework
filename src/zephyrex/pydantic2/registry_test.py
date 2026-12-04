@@ -1577,3 +1577,18 @@ class TestModelRegistry:
         # A field that is given is still type-checked.
         with pytest.raises(ValidationError):
             search_model.model_validate({"size": "not-a-number"})
+
+
+def test_db_proxy_is_built_once_per_attached_manager():
+    # Every CRUD call reads ``registry.DB``; it used to define a new proxy
+    # class and instance on each read.
+    first_manager, second_manager = MagicMock(), MagicMock()
+    registry = ModelRegistry(database_manager=first_manager)
+
+    proxy = registry.DB
+    assert registry.DB is proxy
+    assert proxy.manager is first_manager
+
+    registry.database_manager = second_manager
+    assert registry.DB is not proxy
+    assert registry.DB.manager is second_manager

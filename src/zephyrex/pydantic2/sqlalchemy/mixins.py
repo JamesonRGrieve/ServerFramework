@@ -306,9 +306,19 @@ class DatabaseMixin:
         if declarative_base is None:
             raise ValueError("declarative_base cannot be None")
 
-        # Add debugging to help identify the issue
+        # The hot path: every manager and permission filter asks for its
+        # table class, and after the first call it is cached on the base.
+        registry_key = f"{cls.__module__}.{cls.__name__}"
+        pydantic_models = getattr(declarative_base, "_pydantic_models", None)
+        if isinstance(pydantic_models, dict):
+            cached = pydantic_models.get(registry_key)
+            if cached is not None:
+                return cached
+
         logger.debug(
-            f"DB method called for {cls.__name__} with declarative_base type: {type(declarative_base)}"
+            "DB method called for %s with declarative_base type: %s",
+            cls.__name__,
+            type(declarative_base),
         )
 
         # Validate that declarative_base is a proper class/type, not a mock or proxy
@@ -322,18 +332,7 @@ class DatabaseMixin:
                 f"declarative_base must be a valid SQLAlchemy declarative base class, got {type(declarative_base)}"
             )
 
-        # Create a registry key based on the model and declarative base
-        registry_key = f"{cls.__module__}.{cls.__name__}"
-
-        # Check if we already have this model in the declarative base registry
-        if hasattr(declarative_base, "_pydantic_models"):
-            pydantic_models = getattr(declarative_base, "_pydantic_models", None)
-            if isinstance(pydantic_models, dict) and registry_key in pydantic_models:
-                return pydantic_models[registry_key]
-            elif not isinstance(pydantic_models, dict):
-                # Reset if it's not a proper dictionary
-                declarative_base._pydantic_models = {}
-        else:
+        if not isinstance(pydantic_models, dict):
             declarative_base._pydantic_models = {}
 
         # The model registry attached to the declarative base, else a new one
