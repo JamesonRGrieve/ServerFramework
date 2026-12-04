@@ -595,6 +595,14 @@ class PathSanitizationMiddleware:
         await _send_asgi_error(send, 400, "Invalid characters in request path")
 
 
+# A JSON string literal: to its closing quote, or to the end of the body when
+# it is never closed. Escapes skip the character after the backslash. Each
+# alternative consumes something and the tail always matches, so a failed
+# match never backtracks.
+_JSON_STRING = re.compile(rb'"(?:[^"\\]+|\\.)*(?:"|\\?\Z)', re.DOTALL)
+_NOT_A_BRACKET = bytes(b for b in range(256) if b not in b"{}[]")
+
+
 class JSONDepthMiddleware:
     """ASGI middleware that rejects JSON request bodies nested beyond
     ``MAX_JSON_DEPTH`` levels.
@@ -651,25 +659,22 @@ class JSONDepthMiddleware:
         """Whether the body nests deeper than ``max_depth``. Brackets inside
         string literals don't count: counted, closing ones would pre-pay for
         deeper real nesting, and opening ones would refuse legitimate text
-        (#281)."""
+        (#281).
+
+        Nesting can't pass the number of opening brackets, so most bodies
+        are cleared by two counts. Otherwise string literals and every byte
+        but a bracket are dropped in C (a regex and ``bytes.translate``) and
+        only the brackets are walked in Python."""
+        if body.count(b"{") + body.count(b"[") <= self.max_depth:
+            return False
+        brackets = _JSON_STRING.sub(b"", body).translate(None, _NOT_A_BRACKET)
         depth = 0
-        in_string = False
-        escaped = False
-        for ch in body:
-            if in_string:
-                if escaped:
-                    escaped = False
-                elif ch == 92:  # '\\'
-                    escaped = True
-                elif ch == 34:  # '"'
-                    in_string = False
-            elif ch == 34:
-                in_string = True
-            elif ch in (123, 91):  # '{' or '['
+        for ch in brackets:
+            if ch in (123, 91):  # '{' or '['
                 depth += 1
                 if depth > self.max_depth:
                     return True
-            elif ch in (125, 93):  # '}' or ']'
+            else:  # '}' or ']'
                 depth -= 1
         return False
 
@@ -1483,10 +1488,16 @@ class RateLimitMiddleware:
             return
 
         counter = _get_counter()
-        # Both implementations expose `incr(key, window_seconds)`.
         key = f"rl:{method}:{route}:{rl_scope}:{actor}"
         try:
-            current = counter.incr(key, window_seconds)
+            # A backend that counts over the network (Valkey) offers `aincr`,
+            # awaited here on the request's loop; the in-memory one counts
+            # in place with `incr`.
+            aincr = getattr(counter, "aincr", None)
+            if aincr is not None:
+                current = await aincr(key, window_seconds)
+            else:
+                current = counter.incr(key, window_seconds)
         except Exception:
             # Counter outage must not take the request path down. Fail open
             # with a logged warning; deployments that need fail-closed wire

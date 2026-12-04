@@ -13,6 +13,7 @@ split that ``_InMemoryCounter`` suffers under multi-worker uvicorn.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Any, Optional
@@ -21,6 +22,10 @@ from zephyrex.extensions.database_memory.ValkeyHomeLoop import on_home_loop
 from zephyrex.logic.AbstractLogicManager import _cache_sync_run
 
 _logger = logging.getLogger(__name__)
+
+# The most an increment may take: past it the request fails open, as when the
+# counter is down, rather than wait on Valkey.
+INCR_TIMEOUT_SECONDS = 2.0
 
 _LUA_INCR = """
 local key = KEYS[1]
@@ -39,11 +44,10 @@ return count
 class ValkeyRateLimitCounter:
     """Cross-process sliding-window rate-limit counter backed by Valkey.
 
-    The public API is synchronous (``incr`` / ``reset``) because the
-    ``RateLimitMiddleware`` calls from a sync ASGI context. Internally the
-    counter drives the async redis client through the shared
-    ``_cache_sync_run`` sync->async bridge, which safely runs the coroutine on
-    a worker thread when a loop is already running in the calling thread.
+    ``RateLimitMiddleware`` awaits ``aincr`` on the request's own loop, which
+    owns the shared client, so a request never blocks the loop or opens a
+    connection of its own. The synchronous ``incr`` / ``reset`` serve sync
+    callers through the shared ``_cache_sync_run`` bridge.
     """
 
     def __init__(self, client: Any, key_prefix: str = "rl:") -> None:
@@ -73,6 +77,13 @@ class ValkeyRateLimitCounter:
                 _LUA_INCR, 1, full_key, str(now), str(window_seconds)
             )
         return int(result)
+
+    async def aincr(self, key: str, window_seconds: int) -> int:
+        """Sliding-window increment on the calling loop. Returns the
+        post-increment count; raises ``TimeoutError`` past
+        ``INCR_TIMEOUT_SECONDS``."""
+        async with asyncio.timeout(INCR_TIMEOUT_SECONDS):
+            return int(await self._async_incr(key, window_seconds))
 
     def incr(self, key: str, window_seconds: int) -> int:
         """Synchronous sliding-window increment. Returns post-increment count."""
