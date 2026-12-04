@@ -162,6 +162,18 @@ def _restore_settings_after_test():
     refresh_settings()
 
 
+def dispose_test_app(app) -> None:
+    """Close a test app's sessions and dispose its database engines.
+
+    A fixture that builds an app calls this when the app goes out of scope;
+    otherwise its engines, pooled connections and open SQLite files stay
+    with the worker until it exits.
+    """
+    db_manager = app.state.model_registry.database_manager
+    db_manager.cleanup_thread()
+    db_manager.dispose_all()
+
+
 def _build_test_server(db_prefix: str, extensions: str = _CORE_TEST_EXTENSIONS):
     """Build a FastAPI test app with the given database prefix and extensions.
 
@@ -203,6 +215,7 @@ def mock_server():
     logger.debug(f"Worker {worker_id}: Mock server initialization complete")
 
     yield TestClient(app)
+    dispose_test_app(app)
 
 
 @pytest.fixture(scope="session")
@@ -227,17 +240,7 @@ def server():
     logger.debug(f"Worker {worker_id}: Server initialization complete")
 
     yield test_client
-
-    # Cleanup after all tests are done
-    try:
-        if hasattr(app.state, "DB"):
-            db_manager = app.state.model_registry.database_manager
-            if hasattr(db_manager, "cleanup_thread"):
-                db_manager.cleanup_thread()
-            if hasattr(db_manager, "dispose_all"):
-                db_manager.dispose_all()
-    except Exception as e:
-        logger.debug(f"Error cleaning up server database manager: {e}")
+    dispose_test_app(app)
 
 
 @pytest.fixture(scope="session")
@@ -280,17 +283,7 @@ def isolated_server():
     test_client = TestClient(app)
 
     yield test_client
-
-    # Cleanup after test is done
-    try:
-        if hasattr(app.state, "DB"):
-            db_manager = app.state.model_registry.database_manager
-            if hasattr(db_manager, "cleanup_thread"):
-                db_manager.cleanup_thread()
-            if hasattr(db_manager, "dispose_all"):
-                db_manager.dispose_all()
-    except Exception as e:
-        logger.debug(f"Error cleaning up isolated server database manager: {e}")
+    dispose_test_app(app)
 
 
 @pytest.fixture(scope="function")
@@ -310,6 +303,8 @@ def isolated_extension_server():
     # Get worker ID for database isolation
     worker_id = os.environ.get("PYTEST_XDIST_WORKER", "main")
 
+    built = []
+
     def _create_server(extensions: str = ""):
         prepare_test_registry()
 
@@ -320,9 +315,13 @@ def isolated_extension_server():
         first_extension = extensions.split(",")[0].strip() if extensions else "isolated"
         db_prefix = f"test.{first_extension}.{worker_id}"
 
-        return TestClient(instance(db_prefix=db_prefix, extensions=extensions))
+        app = instance(db_prefix=db_prefix, extensions=extensions)
+        built.append(app)
+        return TestClient(app)
 
-    return _create_server
+    yield _create_server
+    for app in built:
+        dispose_test_app(app)
 
 
 @pytest.fixture(scope="session")
