@@ -95,3 +95,34 @@ def test_root_is_none_for_an_extension_with_no_root_rotation(email_registry):
     from zephyrex.extensions.metadata.EXT_Metadata import MetadataExtension
 
     assert MetadataExtension.root is None
+
+
+def test_a_deleted_provider_instance_is_not_linked_into_the_root_rotation(
+    configured_email_registry,
+):
+    """The rotation seed data lists live instances only: a soft-deleted one
+    used to be read back by its 2.0 select and linked in again."""
+    from datetime import datetime, timezone
+
+    from sqlalchemy import select
+
+    from zephyrex.logic.BLL_Providers import ProviderInstanceModel
+
+    linked = EXT_EMail.get_rotation_provider_instances_seed_data()
+    assert linked
+    instance_id = linked[0]["provider_instance_id"]
+
+    registry = configured_email_registry
+    ProviderInstance = ProviderInstanceModel.DB(registry.DB.manager.Base)
+    session = registry.DB.session()
+    try:
+        instance = session.execute(
+            select(ProviderInstance).where(ProviderInstance.id == instance_id)
+        ).scalar_one()
+        instance.deleted_at = datetime.now(timezone.utc)
+        session.commit()
+    finally:
+        session.close()
+
+    relinked = EXT_EMail.get_rotation_provider_instances_seed_data()
+    assert instance_id not in {row["provider_instance_id"] for row in relinked}

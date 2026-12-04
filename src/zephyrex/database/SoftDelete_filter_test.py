@@ -1,20 +1,36 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The soft-delete auto-filter (``_soft_delete_before_compile``) decides per
-entity whether a query already filters its tombstones.
+"""The soft-delete auto-filter (``_soft_delete_criteria``) leaves tombstones
+out of every ORM read and decides per entity whether a read already filters
+its own.
 
-The hole this closes: any ``deleted_at`` anywhere in the WHERE clause, even
+The holes this closes: any ``deleted_at`` anywhere in the WHERE clause, even
 another table's inside a subquery (a permission filter's live teams), made
-the filter skip every entity of the query, so a read of live rows returned
-the deleted ones too."""
+the filter skip every entity of the query; and the filter ran only for
+legacy ``Query`` objects, so a 2.0 ``select()`` and every relationship load
+returned the deleted rows too."""
 
 from datetime import datetime
 from typing import Iterator, List
 
 import pytest
-from sqlalchemy import Column, ForeignKey, String, create_engine, exists, select
-from sqlalchemy.orm import Session, aliased, declarative_base
+from sqlalchemy import (
+    Column,
+    ForeignKey,
+    String,
+    create_engine,
+    exists,
+    func,
+    select,
+)
+from sqlalchemy.orm import (
+    Session,
+    aliased,
+    declarative_base,
+    relationship,
+    selectinload,
+)
 
-from zephyrex.database.AbstractDatabaseEntity import SoftDeleteMixin
+from zephyrex.database.AbstractDatabaseEntity import SoftDeleteMixin, include_deleted
 
 Base = declarative_base()
 
@@ -22,12 +38,14 @@ Base = declarative_base()
 class Folder(Base, SoftDeleteMixin):  # type: ignore[valid-type, misc]
     __tablename__ = "soft_delete_filter_folders"
     id = Column(String, primary_key=True)
+    notes = relationship("Note", back_populates="folder")
 
 
 class Note(Base, SoftDeleteMixin):  # type: ignore[valid-type, misc]
     __tablename__ = "soft_delete_filter_notes"
     id = Column(String, primary_key=True)
     folder_id = Column(String, ForeignKey("soft_delete_filter_folders.id"))
+    folder = relationship(Folder, back_populates="notes")
 
 
 @pytest.fixture
@@ -95,3 +113,60 @@ def test_an_alias_reads_by_its_own_deleted_at(db: Session) -> None:
     note = aliased(Note)
     assert _ids(db.query(note).all()) == ["live"]
     assert _ids(db.query(note).filter(note.deleted_at.isnot(None)).all()) == ["deleted"]
+
+
+def test_a_2_0_select_leaves_tombstones_out(db: Session) -> None:
+    assert _ids(db.scalars(select(Note)).all()) == ["live"]
+    assert _ids(db.execute(select(Note)).scalars().all()) == ["live"]
+    assert db.scalar(select(func.count()).select_from(Note)) == 1
+    assert db.scalars(select(Note.id)).all() == ["live"]
+
+
+def test_a_2_0_select_by_its_own_deleted_at_gets_the_tombstones(db: Session) -> None:
+    rows = db.scalars(select(Note).where(Note.deleted_at.isnot(None))).all()
+    assert _ids(rows) == ["deleted"]
+
+
+def test_a_lazy_relationship_load_leaves_tombstones_out(db: Session) -> None:
+    folder = db.scalars(select(Folder).where(Folder.id == "open")).one()
+    assert _ids(folder.notes) == ["live"]
+
+
+def test_a_selectin_relationship_load_leaves_tombstones_out(db: Session) -> None:
+    folder = db.scalars(
+        select(Folder).where(Folder.id == "open").options(selectinload(Folder.notes))
+    ).one()
+    assert _ids(folder.notes) == ["live"]
+
+
+def test_a_many_to_one_to_a_deleted_parent_loads_nothing(db: Session) -> None:
+    db.add(Note(id="in-bin", folder_id="binned"))
+    db.commit()
+    db.expire_all()
+    note = db.scalars(select(Note).where(Note.id == "in-bin")).one()
+    assert note.folder is None
+
+
+def test_the_include_deleted_option_reads_tombstones(db: Session) -> None:
+    """ROOT's audit reads set it (``_should_include_deleted``)."""
+    rows = db.scalars(select(Note).execution_options(include_deleted=True)).all()
+    assert _ids(rows) == ["deleted", "live"]
+    legacy = db.query(Note).execution_options(include_deleted=True).all()
+    assert _ids(legacy) == ["deleted", "live"]
+
+
+def test_the_include_deleted_session_scope_reads_tombstones(db: Session) -> None:
+    with include_deleted(db):
+        assert _ids(db.scalars(select(Note)).all()) == ["deleted", "live"]
+        folder = db.scalars(select(Folder).where(Folder.id == "open")).one()
+        assert _ids(folder.notes) == ["deleted", "live"]
+    db.expire_all()
+    assert _ids(db.scalars(select(Note)).all()) == ["live"]
+
+
+def test_refreshing_a_loaded_tombstone_is_not_a_read(db: Session) -> None:
+    """A row loaded under the opt-out stays refreshable after it."""
+    with include_deleted(db):
+        deleted = db.scalars(select(Note).where(Note.id == "deleted")).one()
+    db.expire(deleted)
+    assert deleted.folder_id == "open"

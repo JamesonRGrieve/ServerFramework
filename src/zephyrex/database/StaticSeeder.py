@@ -58,7 +58,13 @@ def _get_entity_by_name(
     """
     try:
         db_cls = pydantic_model.DB(db_manager.Base)
-        stmt = select(db_cls).where(db_cls.name == name)
+        # A soft-deleted row is still found: seeding neither resurrects nor
+        # duplicates a row someone deleted.
+        stmt = (
+            select(db_cls)
+            .where(db_cls.name == name)
+            .execution_options(include_deleted=True)
+        )
         entity = session.execute(stmt).scalar_one_or_none()
 
         if entity:

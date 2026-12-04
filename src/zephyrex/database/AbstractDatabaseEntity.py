@@ -23,7 +23,15 @@ from typing import (
 
 from fastapi import HTTPException
 from sqlalchemy import Column, DateTime, ForeignKey, String, event, inspect
-from sqlalchemy.orm import Query, Session, aliased, declared_attr, relationship
+from sqlalchemy.orm import (
+    ORMExecuteState,
+    Query,
+    Session,
+    aliased,
+    declared_attr,
+    relationship,
+    with_loader_criteria,
+)
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.orm.exc import MultipleResultsFound, NoResultFound
 from sqlalchemy.sql.elements import ColumnClause
@@ -72,7 +80,6 @@ def with_session(func):
         session = model_registry.DB.session()
         db_manager = model_registry.DB.manager
 
-        logger.debug(f"Executing {func.__name__} on {cls.__name__}: {str(kwargs)}")
         try:
             # Inject db and db_manager into the method implementation
             # This allows the method body to use 'db' and 'db_manager' variables
@@ -82,18 +89,16 @@ def with_session(func):
 
             result = func(cls, requester_id, model_registry, *args, **kwargs)
             return result
-        except (StaleVersionError, PreconditionError):
-            # A client's stale or missing If-Match: an expected outcome, not
-            # an error.
+        except (StaleVersionError, PreconditionError, HTTPException):
+            # A client's stale or missing If-Match, a refusal or a miss
+            # (403, 404, 410): an expected outcome, not an error.
             session.rollback()
             raise
         except Exception as e:
-            logger.error(e)
-            logger.debug(f"Rolling back {func.__name__}...")
+            logger.error("%s.%s failed: %s", cls.__name__, func.__name__, e)
             session.rollback()
-            raise e
+            raise
         finally:
-            logger.debug("Closing session...")
             session.close()
 
     return wrapper
@@ -217,16 +222,12 @@ def _root_audit_read(requester_id: str) -> bool:
 
 
 def _apply_soft_delete_filter(db_cls, requester_id: str, filters: list) -> list:
-    """Return *filters* with a ``deleted_at IS NULL`` clause when applicable.
-
-    Creates a **new** list when *filters* is empty to avoid mutating the
-    shared mutable-default ``filters=[]`` that several CRUD methods use.
-    """
+    """*filters* and, when applicable, a ``deleted_at IS NULL`` clause, as a
+    new list: the caller's list is never extended (one reused for a ``list``
+    and then a ``count`` would carry the first call's clauses into the
+    second), and neither is the shared ``filters=[]`` default."""
     if hasattr(db_cls, "deleted_at") and not _root_audit_read(requester_id):
-        if filters:
-            filters.append(db_cls.deleted_at == None)
-        else:
-            filters = [db_cls.deleted_at == None]
+        return [*filters, db_cls.deleted_at == None]
     return filters
 
 
@@ -334,6 +335,9 @@ def _visible_related(
         )
     )
     related: Dict[Any, List[Any]] = {}
+    # (parent id, row identity) pairs already listed: a row the join reaches
+    # twice is listed once.
+    seen: set[Tuple[Any, int]] = set()
     for start in range(0, len(parent_ids), _INCLUDE_BATCH_SIZE):
         query = (
             db.query(parent.id, target)
@@ -347,7 +351,8 @@ def _visible_related(
             query = query.execution_options(include_deleted=True)
         for parent_id, row in query.all():
             rows = related.setdefault(parent_id, [])
-            if all(row is not seen for seen in rows):
+            if (parent_id, id(row)) not in seen:
+                seen.add((parent_id, id(row)))
                 rows.append(row)
     return related
 
@@ -1079,10 +1084,7 @@ class BaseMixin:
                 minimum_role=minimum_role,
                 db_manager=db_manager,
             )
-            if filters:
-                filters.append(perm_filter)
-            else:
-                filters = [perm_filter]
+            filters = [*filters, perm_filter]
 
             filters = _apply_soft_delete_filter(db_cls, requester_id, filters)
 
@@ -1171,10 +1173,7 @@ class BaseMixin:
                     PermissionType.VIEW,
                     db_manager=db_manager,
                 )
-                if filters:
-                    filters.append(perm_filter)
-                else:
-                    filters = [perm_filter]
+                filters = [*filters, perm_filter]
 
                 filters = _apply_soft_delete_filter(db_cls, requester_id, filters)
 
@@ -1195,10 +1194,7 @@ class BaseMixin:
             perm_filter = generate_permission_filter(
                 requester_id, cls, db, declarative_base, PermissionType.VIEW
             )
-            if filters:
-                filters.append(perm_filter)
-            else:
-                filters = [perm_filter]
+            filters = [*filters, perm_filter]
 
             filters = _apply_soft_delete_filter(db_cls, requester_id, filters)
 
@@ -1260,10 +1256,7 @@ class BaseMixin:
             db_manager=db_manager,
         )  # Default VIEW for get
         if perm_filter is not None:
-            if filters:
-                filters.append(perm_filter)
-            else:
-                filters = [perm_filter]
+            filters = [*filters, perm_filter]
 
         # Build query with permission filter included
         query = build_query(db, db_cls, joins, options, filters, **kwargs)
@@ -1283,14 +1276,6 @@ class BaseMixin:
                 fields=fields,
             )
 
-            if to_return is None:
-                logger.warning(
-                    f"None is about to be returned from {cls.__name__} get(): return type {return_type}/{override_dto}, {joins}, {options}, {filters}, {kwargs}"
-                )
-            else:
-                logger.debug(
-                    f"Returning from {cls.__name__} get: {to_return} ({return_type})"
-                )
             return to_return  # type: ignore[return-value]
         except NoResultFound:
             # Special case for entity_id="self" and providing self_entity
@@ -1408,10 +1393,7 @@ class BaseMixin:
             include_deleted=include_deleted,
         )  # Default VIEW for list
         if perm_filter is not None:
-            if filters:
-                filters.append(perm_filter)
-            else:
-                filters = [perm_filter]
+            filters = [*filters, perm_filter]
 
         query = build_query(
             db, db_cls, joins, options, filters, order_by, limit, offset, **kwargs
@@ -1430,16 +1412,6 @@ class BaseMixin:
         to_return = query.all()
         load_visible_includes(db, db_manager, requester_id, to_return, include)
 
-        logger.debug(f"To return: {', '.join([str(item) for item in to_return])}")
-        if to_return is None:
-            logger.warning(
-                f"None is about to be returned from {cls.__name__} list(): return type {return_type}/{override_dto}, {joins}, {options}, {filters}, {kwargs}"
-            )
-        else:
-            logger.debug(
-                f"Returning from {cls.__name__} list: {to_return} ({return_type})"
-            )
-
         return db_to_return_type(  # type: ignore[return-value]
             to_return,
             return_type,
@@ -1454,8 +1426,9 @@ class SoftDeleteMixin:
     How to use:
         Inherit from `SoftDeleteMixin` (directly or transitively via `UpdateMixin`)
         on any SQLAlchemy model that should hide rows whose `deleted_at` is set.
-        The `before_compile` query event auto-injects `WHERE deleted_at IS NULL`
-        for every read against tagged tables. Call `entity.soft_delete(session)`
+        The ``do_orm_execute`` listener (``_soft_delete_criteria``) adds
+        `deleted_at IS NULL` to every ORM read of tagged tables, legacy
+        queries, 2.0 selects and relationship loads alike. Call `entity.soft_delete(session)`
         to tombstone a row. To see tombstoned rows for admin/audit work, wrap the
         access in `with include_deleted(session): ...` or pass
         `query.execution_options(include_deleted=True)`. The mixin replaces every
@@ -1503,7 +1476,7 @@ def include_deleted(db: Session):
         db.info["include_deleted"] = prior
 
 
-def _filtered_deleted_at_columns(query: Query) -> List[ColumnClause]:
+def _filtered_deleted_at_columns(query: Any) -> List[ColumnClause]:
     """The ``deleted_at`` columns ``query``'s own WHERE clause names, so the
     auto-filter leaves an entity whose tombstones the query already decides
     on (``deleted_at IS NOT NULL``, an explicit ``IS NULL``) as it is.
@@ -1536,46 +1509,70 @@ def _filtered_deleted_at_columns(query: Query) -> List[ColumnClause]:
 _SUBQUERIES = (SelectBase, ScalarSelect, FromClause)
 
 
-@event.listens_for(Query, "before_compile", retval=True)
-def _soft_delete_before_compile(query: Query) -> Query:
-    """Auto-inject `deleted_at IS NULL` for SoftDeleteMixin-tagged entities.
+@event.listens_for(Session, "do_orm_execute")
+def _soft_delete_criteria(state: ORMExecuteState) -> None:
+    """Leave soft-deleted rows out of every ORM read: a legacy ``Query``, a
+    2.0 ``select()`` through ``execute``/``scalars``, and the lazy and
+    selectin loads of relationships, wherever a ``SoftDeleteMixin`` entity
+    appears in the statement (its FROM, a join, a subquery, an alias).
 
-    Honors `session.info["include_deleted"]` and `query.execution_options(
-    include_deleted=True)` as bypasses for admin/audit reads. Skips entities
-    whose query already filters on `deleted_at` to avoid double-filtering.
-    """
-    # Bypass via query execution_options
-    try:
-        if query._execution_options.get("include_deleted", False):
-            return query
-    except Exception:
-        pass
+    Opt-outs: ``include_deleted`` as an execution option (ROOT's audit
+    reads, a sync's tombstones) or in ``session.info`` (``include_deleted``
+    context manager); an entity whose own ``deleted_at`` the statement's
+    WHERE already names (``deleted_at IS NOT NULL``) is left to that
+    condition. A column refresh of an object already loaded is not a read
+    of new rows and is not filtered.
 
-    # Bypass via session.info
-    try:
-        sess = query.session
-        if sess is not None and sess.info.get("include_deleted", False):
-            return query
-    except Exception:
-        pass
+    This replaces a ``before_compile`` hook that only legacy ``Query``
+    objects fired, so 2.0 selects and relationship loads returned
+    tombstones."""
+    if not state.is_select or state.is_column_load:
+        return
+    if state.execution_options.get("include_deleted", False):
+        return
+    if state.session.info.get("include_deleted", False):
+        return
+    statement = state.statement
+    entities = _soft_delete_entities(statement)
+    filtered = _filtered_deleted_at_columns(statement) if entities else []
+    excluded = {
+        inspect(entity).mapper.class_
+        for entity in entities
+        if any(
+            column.shares_lineage(entity.deleted_at.expression) for column in filtered
+        )
+    }
+    if not excluded:
+        state.statement = statement.options(
+            with_loader_criteria(
+                SoftDeleteMixin,
+                lambda cls: cls.deleted_at.is_(None),
+                include_aliases=True,
+            )
+        )
+        return
+    for cls in {inspect(entity).mapper.class_ for entity in entities} - excluded:
+        statement = statement.options(
+            with_loader_criteria(
+                cls, lambda cls: cls.deleted_at.is_(None), include_aliases=True
+            )
+        )
+    state.statement = statement
 
-    filtered = None
-    for desc in query.column_descriptions:
-        entity = desc.get("entity") if isinstance(desc, dict) else None
-        if entity is None:
-            continue
-        if not getattr(entity, "__soft_delete__", False):
-            continue
-        if not hasattr(entity, "deleted_at"):
-            continue
-        if filtered is None:
-            filtered = _filtered_deleted_at_columns(query)
-        # The entity's own column (through an alias of it too) only.
-        own = entity.deleted_at.expression  # type: ignore[union-attr]
-        if any(column.shares_lineage(own) for column in filtered):
-            continue
-        query = query.enable_assertions(False).filter(entity.deleted_at.is_(None))  # type: ignore[union-attr]
-    return query
+
+def _soft_delete_entities(statement: Any) -> List[Any]:
+    """The ``SoftDeleteMixin`` entities (classes or aliases) a statement
+    selects."""
+    found = []
+    for description in getattr(statement, "column_descriptions", ()):
+        entity = description.get("entity") if isinstance(description, dict) else None
+        if (
+            entity is not None
+            and getattr(entity, "__soft_delete__", False)
+            and hasattr(entity, "deleted_at")
+        ):
+            found.append(entity)
+    return found
 
 
 class UpdateMixin(SoftDeleteMixin):
