@@ -129,9 +129,19 @@ def rls_policy_sql(
     """
     if not keys:
         raise ValueError("at least one tenant key required")
-    pname = policy_name or f"{table}_tenant_isolation"
-    clauses = [f"{k} = current_setting('app.current_{k}', true)::uuid" for k in keys]
+    for k in keys:
+        # A key is a column name and part of a string literal below.
+        if not isinstance(k, str) or not _KEY_PATTERN.match(k):
+            raise ValueError(
+                f"Refusing tenant key {k!r}: must match [A-Za-z_][A-Za-z0-9_]*"
+            )
+    pname = _identifier(policy_name or f"{table}_tenant_isolation")
+    clauses = [
+        f"{_identifier(k)} = current_setting('app.current_{k}', true)::uuid"
+        for k in keys
+    ]
     using_expr = " AND ".join(clauses)
+    table = _identifier(table)
     return (
         f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;\n"
         f"CREATE POLICY {pname} ON {table} USING ({using_expr}) "
@@ -140,11 +150,21 @@ def rls_policy_sql(
 
 
 def rls_policy_drop_sql(table: str, policy_name: str | None = None) -> str:
-    pname = policy_name or f"{table}_tenant_isolation"
+    pname = _identifier(policy_name or f"{table}_tenant_isolation")
+    table = _identifier(table)
     return (
         f"DROP POLICY IF EXISTS {pname} ON {table};\n"
         f"ALTER TABLE {table} DISABLE ROW LEVEL SECURITY;"
     )
+
+
+def _identifier(name: str) -> str:
+    """``name`` as a PostgreSQL identifier: as is when it needs no quoting
+    (``foo``), else double-quoted with any quote in it doubled, so a name
+    can never end the identifier and add SQL of its own."""
+    from sqlalchemy.dialects import postgresql
+
+    return str(postgresql.dialect().identifier_preparer.quote(name))
 
 
 def set_tenant_guc(connection, key: str, value: str) -> None:
@@ -160,11 +180,29 @@ def set_tenant_guc(connection, key: str, value: str) -> None:
     as public API and any caller that bypasses ``bind_session_tenant_gucs``
     must still go through this gate (H-3).
     """
-    from sqlalchemy import text
-
     if not is_registered_tenant_key(key):
         raise ValueError(f"Unregistered tenant key {key!r}; refusing to emit SET LOCAL")
-    connection.execute(text(f"SET LOCAL app.current_{key} = :value"), {"value": value})
+    _set_local(connection, key, value)
+
+
+# PostgreSQL's SET takes no parameters: ``SET LOCAL x = :value`` worked only
+# where the driver interpolates on the client (psycopg2), and psycopg 3 and
+# asyncpg, the framework's drivers, send ``$1`` to the server, which refuses
+# it, so every transaction under a tenant context failed at BEGIN.
+# ``set_config(name, value, true)`` is ``SET LOCAL`` as a function: the
+# setting lasts until the transaction ends, and name and value are both
+# bound.
+_SET_LOCAL_SQL = "SELECT set_config(:name, :value, true)"
+
+
+def _set_local(connection, key: str, value: str) -> None:
+    """Set ``app.current_<key>`` to ``value`` for the current transaction
+    (``key`` already checked against the registry)."""
+    from sqlalchemy import text
+
+    connection.execute(
+        text(_SET_LOCAL_SQL), {"name": f"app.current_{key}", "value": value}
+    )
 
 
 def clear_tenant_gucs(connection, keys: Tuple[str, ...]) -> None:
@@ -298,10 +336,7 @@ def bind_session_tenant_gucs(session) -> None:
                     f"Unregistered tenant key {k!r} in tenant_context; "
                     f"refusing to emit SET LOCAL"
                 )
-            connection.execute(
-                text(f"SET LOCAL app.current_{k} = :value"),
-                {"value": str(v)},
-            )
+            _set_local(connection, k, str(v))
 
 
 __all__ = [
