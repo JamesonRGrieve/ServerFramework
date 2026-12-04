@@ -156,6 +156,73 @@ def _input_value(annotation: Any, value: Any) -> Any:
     return value
 
 
+# A list field's page when the query names none, as REST's default.
+DEFAULT_PAGE_SIZE = 100
+
+# A filter input field is ``<model field>_<suffix>``; each suffix is one
+# comparison.
+_FILTER_OPERATORS = {"contains": "contains", "equals": "eq", "gt": "gt", "lt": "lt"}
+
+
+def _page(limit: Optional[int], offset: Optional[int]) -> Tuple[int, int]:
+    """A list field's ``limit`` and ``offset``, held to what REST allows: a
+    page of 1 to ``MAX_PAGE_SIZE`` records from a non-negative offset. An
+    unnamed limit is ``DEFAULT_PAGE_SIZE``; a value out of range is refused,
+    never widened (a negative LIMIT means no limit to SQLite)."""
+    from zephyrex.pydantic2.fastapi.limits import MAX_PAGE_SIZE
+
+    if limit is None:
+        limit = DEFAULT_PAGE_SIZE
+    if not 1 <= limit <= MAX_PAGE_SIZE:
+        raise GraphQLError(f"limit must be between 1 and {MAX_PAGE_SIZE}")
+    if offset is None:
+        offset = 0
+    if offset < 0:
+        raise GraphQLError("offset must not be negative")
+    return limit, offset
+
+
+def _field_permission_check(manager: Any) -> Optional[Callable[[str], bool]]:
+    """The requester's permission check for field ACL, or None when the
+    manager has none (framework-internal callers). An import failure is not
+    "no ACL": it propagates, so a broken install fails closed."""
+    from zephyrex.pydantic2.fastapi import _resolve_has_permission
+
+    return _resolve_has_permission(manager)
+
+
+def _filter_comparisons(manager: Any, given: Any) -> List[Any]:
+    """The comparisons a list field's ``filter`` input names. Filtering on a
+    field the requester may not read is refused: the rows that match would
+    tell its value."""
+    if given is None:
+        return []
+    from zephyrex.lib.FieldACL import validate_query_field_access
+    from zephyrex.logic.AbstractLogicManager.models import FieldComparison
+
+    model_cls = type(manager).Model
+    named = []
+    for name, value in vars(given).items():
+        if value is None or name.startswith("_"):
+            continue
+        field_name, _, suffix = name.rpartition("_")
+        operator = _FILTER_OPERATORS.get(suffix)
+        if operator is None or field_name not in model_cls.model_fields:
+            raise GraphQLError(f"Unknown filter {convert_field_name(name)}")
+        named.append(FieldComparison(model_cls, field_name, operator, value))
+    refused = validate_query_field_access(
+        model_cls,
+        [comparison.field_name for comparison in named],
+        _field_permission_check(manager),
+        context="filter",
+    )
+    if refused:
+        raise GraphQLError(
+            "Cannot filter on " + ", ".join(convert_field_name(f) for f in refused)
+        )
+    return named
+
+
 class SchemaModelSource(Protocol):
     """What schema generation reads from a model registry."""
 
@@ -1290,20 +1357,14 @@ class GraphQLManager(ErrorHandlerMixin):
 
         The model class for the ACL lookup is derived from
         the manager class's ``Model`` (the same source
-        ``_generate_components_for_model`` consults). The helper lazy-
-        imports the FieldACL primitives to keep the GraphQL stack
-        importable even if the FieldACL module is absent in a stripped
-        deployment build.
+        ``_generate_components_for_model`` consults). A FieldACL import
+        failure propagates: it once returned the result unfiltered.
         """
         if result is None:
             return result
-        try:
-            from zephyrex.lib.FieldACL import apply_field_acl_to_response
-            from zephyrex.pydantic2.fastapi import _resolve_has_permission
-        except Exception:
-            return result
+        from zephyrex.lib.FieldACL import apply_field_acl_to_response
 
-        has_perm = _resolve_has_permission(manager)
+        has_perm = _field_permission_check(manager)
         if has_perm is None:
             return result
 
@@ -1387,7 +1448,7 @@ class GraphQLManager(ErrorHandlerMixin):
 
             async def user_list_resolver(
                 teamId: Optional[str] = None,
-                limit: Optional[int] = 100,
+                limit: Optional[int] = DEFAULT_PAGE_SIZE,
                 offset: Optional[int] = 0,
                 info: Info = None,  # type: ignore[assignment]
                 **kwargs: Optional[str],
@@ -1411,9 +1472,10 @@ class GraphQLManager(ErrorHandlerMixin):
                             snake_key = stringcase.snakecase(key)
                             filter_params[snake_key] = value  # type: ignore[assignment]
 
+                        page_limit, page_offset = _page(limit, offset)
                         result = manager.list(
-                            offset=offset or 0,
-                            limit=limit or 100,
+                            offset=page_offset,
+                            limit=page_limit,
                             include=None,
                             fields=None,
                             **filter_params,
@@ -1436,7 +1498,7 @@ class GraphQLManager(ErrorHandlerMixin):
 
             async def resolver(
                 filter: Optional[filter_type] = None,  # type: ignore[valid-type]
-                limit: Optional[int] = 100,
+                limit: Optional[int] = DEFAULT_PAGE_SIZE,
                 offset: Optional[int] = 0,
                 info: Info = None,  # type: ignore[assignment]
             ) -> List[return_type]:  # type: ignore[valid-type]
@@ -1451,10 +1513,11 @@ class GraphQLManager(ErrorHandlerMixin):
                         model_registry=self.model_registry, requester_id=requester_id
                     )
 
-                    # Call manager.list with pagination support
+                    page_limit, page_offset = _page(limit, offset)
                     result = manager.list(
-                        offset=offset or 0,
-                        limit=limit or 100,
+                        filters=_filter_comparisons(manager, filter),
+                        offset=page_offset,
+                        limit=page_limit,
                         include=None,
                         fields=None,
                     )
@@ -2071,95 +2134,6 @@ class GraphQLManager(ErrorHandlerMixin):
 
         return None
 
-    def _create_navigation_resolver(
-        self,
-        source_model: Type[BaseModel],
-        target_model: Type[BaseModel],
-        field_name: str,
-        is_reverse: bool = False,
-    ) -> Callable:
-        """Create a resolver for navigation properties."""
-
-        if is_reverse:
-            # Reverse navigation (one-to-many)
-            async def reverse_resolver(
-                self, info: Info, limit: Optional[int] = 100, offset: Optional[int] = 0
-            ) -> List[target_model]:  # type: ignore[valid-type]
-                try:
-                    context = self._get_context_from_info(info)
-                    requester_id = context.get("requester_id")
-
-                    if not requester_id:
-                        raise Exception("Authentication required")
-
-                    # Get the manager for the target model
-                    manager_class = self._get_manager_for_model(target_model)
-                    if not manager_class:
-                        return []
-
-                    manager = manager_class(
-                        model_registry=self.model_registry, requester_id=requester_id
-                    )
-
-                    # Build filter based on the foreign key
-                    foreign_key_field = f"{field_name}_id"
-                    filter_params = {foreign_key_field: self.id}
-
-                    # Get the related items
-                    results = manager.list(limit=limit, offset=offset, **filter_params)
-
-                    return results  # type: ignore[no-any-return]
-
-                except Exception as e:
-                    logger.error(f"Error in reverse navigation resolver: {e}")
-                    return []
-
-            return reverse_resolver
-        else:
-            # Forward navigation (many-to-one)
-            async def forward_resolver(self, info: Info) -> Optional[target_model]:  # type: ignore[valid-type]
-                try:
-                    # Check if we already have the object loaded
-                    if (
-                        hasattr(self, field_name)
-                        and getattr(self, field_name) is not None
-                    ):
-                        return getattr(self, field_name)  # type: ignore[no-any-return]
-
-                    # Get the foreign key value
-                    foreign_key = getattr(self, f"{field_name}_id", None)
-                    if not foreign_key:
-                        return None
-
-                    context = self._get_context_from_info(info)
-                    requester_id = context.get("requester_id")
-
-                    if not requester_id:
-                        raise Exception("Authentication required")
-
-                    # Get the manager for the target model
-                    manager_class = self._get_manager_for_model(target_model)
-                    if not manager_class:
-                        return None
-
-                    manager = manager_class(
-                        requester_id=requester_id, model_registry=self.model_registry
-                    )
-
-                    # Get the related item
-                    result = manager.get(id=foreign_key)
-
-                    # Cache it on the object for future access
-                    setattr(self, field_name, result)
-
-                    return result  # type: ignore[no-any-return]
-
-                except Exception as e:
-                    logger.error(f"Error in forward navigation resolver: {e}")
-                    return None
-
-            return forward_resolver
-
     def _reverse_nav_loader_store(self, info: Info) -> Dict[Any, "RequestDataLoader"]:
         """Return the per-request cache of reverse-navigation DataLoaders.
 
@@ -2187,8 +2161,8 @@ class GraphQLManager(ErrorHandlerMixin):
         foreign_key_field: str,
         manager_class: Any,
         requester_id: str,
-        limit: Optional[int],
-        offset: Optional[int],
+        limit: int,
+        offset: int,
     ) -> "RequestDataLoader":
         """Get (or lazily build) the per-request DataLoader for one reverse
         relationship.
@@ -2212,6 +2186,7 @@ class GraphQLManager(ErrorHandlerMixin):
             return existing
 
         model_registry = self.model_registry
+        manager_ref = self
 
         def batch_load(keys: Sequence[Hashable]) -> List[List[Any]]:
             from zephyrex.logic.AbstractLogicManager.models import FieldComparison
@@ -2220,6 +2195,18 @@ class GraphQLManager(ErrorHandlerMixin):
             manager = manager_class(
                 model_registry=model_registry, requester_id=requester_id
             )
+            if len(key_list) == 1:
+                # One parent: its page is the query's own LIMIT/OFFSET.
+                rows = manager.list(
+                    filters=[
+                        FieldComparison(
+                            source_model, foreign_key_field, "eq", key_list[0]
+                        )
+                    ],
+                    limit=limit,
+                    offset=offset,
+                )
+                return [list(manager_ref._apply_field_acl(manager, rows))]
             # One batched query for every parent id at once.
             rows = manager.list(
                 filters=[
@@ -2232,10 +2219,15 @@ class GraphQLManager(ErrorHandlerMixin):
                 bucket = buckets.get(fk_value)
                 if bucket is not None:
                     bucket.append(row)
-            start = offset or 0
-            if limit is None:
-                return [buckets[key][start:] for key in key_list]
-            return [buckets[key][start : start + limit] for key in key_list]
+            # Field ACL last: it may answer rows as dicts.
+            return [
+                list(
+                    manager_ref._apply_field_acl(
+                        manager, buckets[key][offset : offset + limit]
+                    )
+                )
+                for key in key_list
+            ]
 
         loader = RequestDataLoader(batch_load)
         store[cache_key] = loader
@@ -2262,6 +2254,7 @@ class GraphQLManager(ErrorHandlerMixin):
             return existing
 
         model_registry = self.model_registry
+        manager_ref = self
 
         def batch_load(keys: Sequence[Hashable]) -> List[Any]:
             from zephyrex.logic.AbstractLogicManager.models import FieldComparison
@@ -2275,7 +2268,10 @@ class GraphQLManager(ErrorHandlerMixin):
                 limit=len(key_list),
             )
             by_id = {getattr(row, "id", None): row for row in rows}
-            return [by_id.get(key) for key in key_list]
+            return [
+                manager_ref._apply_field_acl(manager, by_id.get(key))
+                for key in key_list
+            ]
 
         loader = RequestDataLoader(batch_load)
         store[cache_key] = loader
@@ -2319,8 +2315,14 @@ class GraphQLManager(ErrorHandlerMixin):
         manager_ref: "GraphQLManager" = self
 
         async def resolver(
-            self, info: Info, limit: Optional[int] = 100, offset: Optional[int] = 0
+            self,
+            info: Info,
+            limit: Optional[int] = DEFAULT_PAGE_SIZE,
+            offset: Optional[int] = 0,
         ):
+            # Out of range is refused before the lookup, whose errors are
+            # answered with an empty list.
+            page_limit, page_offset = _page(limit, offset)
             try:
                 context = manager_ref._get_context_from_info(info)
                 requester_id = context.get("requester_id")
@@ -2349,8 +2351,8 @@ class GraphQLManager(ErrorHandlerMixin):
                     foreign_key_field,
                     manager_class,
                     requester_id,
-                    limit,
-                    offset,
+                    page_limit,
+                    page_offset,
                 )
                 results = await loader.load(self.id)
 
