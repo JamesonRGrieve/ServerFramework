@@ -232,7 +232,7 @@ class AgentTurnExecutor:
         acting = agent.user_id or self.requester_id
         allowed = tool_names(self._as(AgentAbilityManager, acting).grants(agent.id))
         invoker = AbilityInvoker(
-            model_registry=self.model_registry, requester_id=acting
+            model_registry=self.model_registry, requester_id=acting, agent_id=agent.id
         )
         activities = self._as(ActivityManager, acting)
         root = activities.create(
@@ -498,8 +498,11 @@ class AgentTurnExecutor:
         performed = turn.self_ability(tool)
         if performed is not None:
             return ability_to_tool_schema(tool, SELF_ABILITY_SIGNATURES[performed])
-        method = turn.invoker.resolve(turn.allowed[tool])
-        return None if method is None else ability_to_tool_schema(tool, method)
+        grant = turn.allowed[tool]
+        method = turn.invoker.resolve(grant)
+        if method is None or not turn.invoker.grant_permits(grant, method):
+            return None
+        return ability_to_tool_schema(tool, method)
 
     def _remember_searched_abilities(
         self, turn: TurnContext, matches: List[Dict[str, Any]]

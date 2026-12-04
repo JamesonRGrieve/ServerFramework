@@ -30,6 +30,7 @@ import re
 import secrets
 from contextvars import ContextVar
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import datetime
 from enum import IntEnum
 from typing import Any, ClassVar, Dict, List, Literal, Optional, Set
@@ -39,6 +40,7 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel as RouteModel
 from pydantic import ConfigDict, Field
 
+from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
 from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptManager, PromptModel
 from zephyrex.extensions.conversations.BLL_Conversations import (
     ArtifactManager,
@@ -242,6 +244,9 @@ class AbilityGrant:
     ability_id: str
     name: str
     extension: str
+    # Who made the grant: an ability acting with the server's authority is
+    # usable only through ROOT's or SYSTEM's (AbilityInvoker.may_grant).
+    granted_by: Optional[str] = dataclass_field(default=None, compare=False)
 
 
 def tool_names(grants: List[AbilityGrant]) -> Dict[str, AbilityGrant]:
@@ -1480,7 +1485,26 @@ class AgentAbilityManager(AbstractBLLManager, RouterMixin):
 
     def create_validation(self, entity: Any) -> None:
         _visible(_as(AgentManager, self), entity.agent_id, "Agent not found")
-        _visible(_catalog(AbilityManager, self), entity.ability_id, "Ability not found")
+        ability = _visible(
+            _catalog(AbilityManager, self), entity.ability_id, "Ability not found"
+        )
+        self._refuse_server_authority(ability)
+
+    def _refuse_server_authority(self, ability: Any) -> None:
+        """403 for a grant the requester may not make: an ability that acts
+        with the server's authority, granted by anyone but ROOT or SYSTEM."""
+        from zephyrex.extensions.ai_agents.AbilityInvoker import may_grant
+
+        extension = _catalog(ExtensionManager, self).get(id=ability.extension_id).name
+        method = loaded_ability(self.model_registry, extension, ability.name)
+        if not may_grant(self.requester.id, extension, ability.name, method):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"{extension}.{ability.name} acts with the server's authority: "
+                    "only an administrator may grant it to an agent"
+                ),
+            )
 
     def grants(self, agent_id: str) -> List[AbilityGrant]:
         """The abilities the agent may use: its enabled grants, each with
@@ -1506,6 +1530,7 @@ class AgentAbilityManager(AbstractBLLManager, RouterMixin):
                     ability_id=link.ability_id,
                     name=ability.name,
                     extension=extension_names[ability.extension_id],
+                    granted_by=link.created_by_user_id,
                 )
             )
         return found

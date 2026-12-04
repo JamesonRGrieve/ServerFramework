@@ -11,6 +11,13 @@ chooses whose permissions a tool uses, and never sees the parameter.
 Access is decided at invocation, not by the tool list the model was shown: a
 tool must be granted, and its ability must not be one no agent may use. A
 hallucinated or injected tool name is refused like any other ungranted one.
+
+An ability without a ``requester_id`` does not act for a user: it runs with
+the server's own authority (its root rotation, its keys). Only ROOT or SYSTEM
+may grant one of those to an agent (:func:`may_grant`), checked when the
+grant is made and again at every use, so a grant made by anyone else, before
+this rule or since, is refused. :data:`OPEN_SERVER_ABILITIES` lists the few
+that only read public data or compute, which anyone may grant.
 """
 
 import inspect
@@ -32,7 +39,9 @@ from fastapi import HTTPException
 
 from zephyrex.extensions.ai_agents.BLL_AI_Agents import IN_AGENT_ABILITY, AbilityGrant
 from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
+from zephyrex.database.StaticPermissions import is_root_id, is_system_id
 from zephyrex.extensions.ExternalErrors import BaseExternalError
+from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
 
 # Parameters of an ability's calling convention, never the model's to fill.
@@ -55,6 +64,30 @@ NEVER_AGENT_INVOCABLE: frozenset[str] = frozenset(
         "take_turn",
         "grant_ability",
         "chat_stream",
+    }
+)
+
+# ``(extension, ability)`` pairs that take no requester_id yet anyone may
+# grant: they read public data (through ProviderHTTPClient's SSRF guard) or
+# compute. Named one by one: a new ability of these extensions is not open
+# until it is listed here.
+OPEN_SERVER_ABILITIES: frozenset[Tuple[str, str]] = frozenset(
+    {
+        ("websearch", "web_search"),
+        ("websearch", "fetch_page"),
+        ("websearch", "research"),
+        ("math", "calculate_expression"),
+        ("math", "solve_equation"),
+        ("math", "differentiate"),
+        ("math", "integrate"),
+        ("math", "analyze_statistics"),
+        ("math", "create_graph"),
+        ("maps", "search_location"),
+        ("maps", "geocode"),
+        ("maps", "reverse_geocode"),
+        ("maps", "get_directions"),
+        ("maps", "find_nearby"),
+        ("ai", "list_ai_models"),
     }
 )
 
@@ -129,6 +162,30 @@ def ability_to_tool_schema(
     }
 
 
+def acts_for_user(method: Callable[..., Any]) -> bool:
+    """Whether ``method`` acts for the user its ``requester_id`` names."""
+    return REQUESTER in inspect.signature(method).parameters
+
+
+def may_grant(
+    granted_by: Optional[str],
+    extension: str,
+    ability: str,
+    method: Optional[Callable[..., Any]],
+) -> bool:
+    """Whether a grant of ``extension``'s ``ability`` made by ``granted_by``
+    lets an agent use it: any grant of an ability that acts for a user (or
+    is open, or is no static ability at all, so never runs as a tool); only
+    ROOT's or SYSTEM's of one that acts with the server's authority."""
+    if method is None or acts_for_user(method):
+        return True
+    if (extension, ability) in OPEN_SERVER_ABILITIES:
+        return True
+    return granted_by is not None and (
+        is_root_id(granted_by) or is_system_id(granted_by)
+    )
+
+
 def coerce_arguments(arguments: ToolArguments) -> Dict[str, Any]:
     """A tool call's arguments as a dict (models send a JSON object string)."""
     if arguments is None:
@@ -155,10 +212,12 @@ class AbilityInvoker:
         model_registry: Any,
         requester_id: str,
         never_invocable: frozenset[str] = NEVER_AGENT_INVOCABLE,
+        agent_id: Optional[str] = None,
     ) -> None:
         self.model_registry = model_registry
         self.requester_id = requester_id
         self.never_invocable = never_invocable
+        self.agent_id = agent_id
 
     def is_allowed(self, tool: str, allowed: Mapping[str, AbilityGrant]) -> bool:
         """Whether ``tool`` is granted, and its ability one an agent may use."""
@@ -170,6 +229,14 @@ class AbilityInvoker:
         extension is not loaded or has no such static ability."""
         return loaded_ability(self.model_registry, grant.extension, grant.name)
 
+    @staticmethod
+    def grant_permits(
+        grant: AbilityGrant, method: Optional[Callable[..., Any]]
+    ) -> bool:
+        """Whether ``grant``'s granter may let the agent run ``method``
+        (see :func:`may_grant`)."""
+        return may_grant(grant.granted_by, grant.extension, grant.name, method)
+
     def build_tools(self, allowed: Mapping[str, AbilityGrant]) -> List[Dict[str, Any]]:
         """Schemas for the granted tools the agent may use and that resolve."""
         tools: List[Dict[str, Any]] = []
@@ -177,7 +244,7 @@ class AbilityInvoker:
             if not self.is_allowed(tool, allowed):
                 continue
             method = self.resolve(allowed[tool])
-            if method is not None:
+            if method is not None and self.grant_permits(allowed[tool], method):
                 tools.append(ability_to_tool_schema(tool, method))
         return tools
 
@@ -192,9 +259,24 @@ class AbilityInvoker:
         model."""
         if not self.is_allowed(tool, allowed):
             raise AbilityAccessDenied(f"The agent may not use {tool!r}")
-        method = self.resolve(allowed[tool])
+        grant = allowed[tool]
+        method = self.resolve(grant)
         if method is None:
             raise ToolInvocationError(f"{tool!r} is not an ability that can run")
+        if not self.grant_permits(grant, method):
+            logger.warning(
+                "Agent %s refused %s.%s for %s: it acts with the server's "
+                "authority and was granted by %s, not ROOT or SYSTEM",
+                self.agent_id,
+                grant.extension,
+                grant.name,
+                self.requester_id,
+                grant.granted_by,
+            )
+            raise AbilityAccessDenied(
+                f"The agent may not use {tool!r}: it acts with the server's "
+                "authority, and only an administrator may grant it"
+            )
         call = coerce_arguments(arguments)
         call.pop(REQUESTER, None)
         for server_only in SERVER_ONLY:
