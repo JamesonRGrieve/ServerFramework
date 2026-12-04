@@ -237,6 +237,43 @@ class TestAccess(ERPServerMixin):
         with _Refused(404):
             ERPDocuments.for_requester(model_registry, admin_a.id, str(shared.id))
 
+    def test_a_deleted_provider_serves_no_one(
+        self, model_registry, frappe, operator, admin_a
+    ):
+        """ROOT's reads see soft-deleted rows: the ERPNext provider row
+        deleted, its instances (undeleted themselves) must not resolve."""
+        from zephyrex.extensions.erp.BLL_ERP import live_instance
+        from zephyrex.extensions.erp.BLL_ERP_Typed import operator_instances
+        from zephyrex.logic.BLL_Providers import ProviderModel
+
+        root = env("ROOT_ID")
+        db = ProviderModel.DB(model_registry.DB.manager.Base)
+        (provider,) = db.list(
+            requester_id=root,
+            model_registry=model_registry,
+            filters=[db.name == PRV_ERPNext.name, db.deleted_at.is_(None)],
+            return_type="dto",
+            override_dto=ProviderModel,
+        )
+        assert live_instance(model_registry, str(operator.id)) is not None
+        assert str(operator.id) in {
+            str(found.model.id) for found in operator_instances(model_registry)
+        }
+        db.delete(requester_id=root, model_registry=model_registry, id=str(provider.id))
+        try:
+            assert live_instance(model_registry, str(operator.id)) is None
+            assert operator_instances(model_registry) == []
+            with _Refused(404):
+                ERPDocuments.for_requester(model_registry, admin_a.id, str(operator.id))
+        finally:
+            db.update(
+                requester_id=root,
+                model_registry=model_registry,
+                new_properties={"deleted_at": None, "deleted_by_user_id": None},
+                filters=[db.id == provider.id],
+            )
+        assert live_instance(model_registry, str(operator.id)) is not None
+
     def test_a_disabled_instance_or_another_extensions_serves_no_one(
         self, model_registry, frappe, operator, admin_a
     ):
