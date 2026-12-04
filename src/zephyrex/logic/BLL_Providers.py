@@ -133,7 +133,12 @@ async def _adrive_rotation(
 
     The callable's awaitable is awaited inside the attempt, so a failing
     coroutine is retried/advanced by the rotation policy, and backoff waits
-    do not block the loop."""
+    do not block the loop. A synchronous callable runs on a worker thread
+    (``call_off_loop``): a provider method that blocks on its database or
+    its network, or ``provider_call``'s own provider lookup, would otherwise
+    hold every other request on the loop until it returned."""
+    from zephyrex.lib.OffLoop import call_off_loop
+
     try:
         step = next(steps)
         while True:
@@ -142,11 +147,9 @@ async def _adrive_rotation(
                 step = steps.send(None)
                 continue
             try:
-                result = callable_func(
-                    step.provider_instance, *step.args, **step.kwargs
+                result = await call_off_loop(
+                    callable_func, step.provider_instance, *step.args, **step.kwargs
                 )
-                if inspect.isawaitable(result):
-                    result = await result
             except Exception as exc:
                 step = steps.throw(exc)
             else:

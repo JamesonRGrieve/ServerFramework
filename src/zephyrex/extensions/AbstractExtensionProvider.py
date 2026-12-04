@@ -287,13 +287,14 @@ def _dispatcher(
         # agent's tool schema and the invoker's argument binding read them.
         @functools.wraps(own)
         async def dispatch(*args: Any, **kwargs: Any) -> Any:
-            chosen, _ = target_for(args, kwargs)
+            from zephyrex.lib.OffLoop import call_off_loop
+
+            # A synchronous selector or backend (one reading its database)
+            # runs on a worker thread, not on the loop every request shares.
+            chosen, _ = await call_off_loop(target_for, args, kwargs)
             if inspect.isawaitable(chosen):
                 chosen = await chosen
-            result = resolve(chosen)(*args, **kwargs)
-            if inspect.isawaitable(result):
-                result = await result
-            return result
+            return await call_off_loop(resolve(chosen), *args, **kwargs)
 
         setattr(dispatch, "_ability_backends", sorted(backends))
         return dispatch
