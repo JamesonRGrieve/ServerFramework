@@ -48,7 +48,7 @@ def _off_the_server_network(url: str) -> str:
     scheme, no host) is refused."""
     from urllib.parse import urlparse
 
-    from zephyrex.lib.ProviderHTTPClient import validate_outbound_url
+    from zephyrex.lib.ProviderHTTPClient import refuse_statically
 
     parsed = urlparse(url)
     if parsed.scheme not in VALKEY_SCHEMES or not parsed.hostname:
@@ -58,14 +58,47 @@ def _off_the_server_network(url: str) -> str:
     host = parsed.hostname
     bracketed = f"[{host}]" if ":" in host else host
     # The guard reads http(s) URLs; only the host and port are checked here
-    # (the URL's own credentials are not part of where it goes).
+    # (the URL's own credentials are not part of where it goes), and only
+    # what needs no lookup: the addresses the host resolves to are checked
+    # at connect (_pinned_connection), so a name cannot answer this check
+    # one address and the connection another.
     try:
-        validate_outbound_url(
-            f"http://{bracketed}:{parsed.port or DEFAULT_VALKEY_PORT}"
-        )
+        refuse_statically(f"http://{bracketed}:{parsed.port or DEFAULT_VALKEY_PORT}")
     except ValueError as exc:
         raise InvalidInputExternalError(str(exc)) from exc
     return url
+
+
+def _pinned_connection(base: Any) -> Any:
+    """``base`` (redis-py's asyncio ``Connection`` or ``SSLConnection``)
+    connecting only to a checked address of its host, each tried in turn;
+    TLS still names the host, so the certificate is verified against it."""
+    from zephyrex.lib.ProviderHTTPClient import checked_addresses_async
+
+    class Pinned(base):
+        _address: Any = None
+
+        def _connection_arguments(self) -> Any:
+            arguments = dict(super()._connection_arguments())
+            if self._address is not None:
+                arguments["host"] = self._address
+                if arguments.get("ssl"):
+                    arguments["server_hostname"] = self.host
+            return arguments
+
+        async def _connect(self) -> None:
+            addresses = await checked_addresses_async(self.host, self.port)
+            failure: Any = None
+            for address in addresses or [None]:
+                self._address = address
+                try:
+                    return await super()._connect()
+                except OSError as exc:
+                    failure = exc
+            raise failure
+
+    Pinned.__name__ = f"Pinned{base.__name__}"
+    return Pinned
 
 
 class ValkeyConnectionStub:
@@ -142,7 +175,16 @@ class PRV_Valkey(AbstractDatabaseMemoryProvider):
                 "dependency; install missing dependencies via the "
                 "framework's dependency manager."
             ) from exc
-        client = redis_asyncio.from_url(url, decode_responses=False)
+        options: Dict[str, Any] = {}
+        if not cls.reads_environment(instance):
+            # A user's or team's server: connected at checked addresses.
+            from redis.asyncio.connection import Connection, SSLConnection
+
+            secure = url.startswith("rediss://")
+            options["connection_class"] = _pinned_connection(
+                SSLConnection if secure else Connection
+            )
+        client = redis_asyncio.from_url(url, decode_responses=False, **options)
         cls._connections[url] = client
         return client
 
