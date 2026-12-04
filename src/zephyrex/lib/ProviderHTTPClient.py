@@ -25,6 +25,7 @@ SDK-specific limitations in the provider's `PRV.X.md`.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import functools
 import ipaddress
@@ -34,7 +35,17 @@ import re
 import socket
 import weakref
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Dict, List, Mapping, Optional, Tuple, Type
+from typing import (
+    Any,
+    AsyncIterator,
+    Dict,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Tuple,
+    Type,
+)
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -150,6 +161,29 @@ def _ip_is_blocked(addr: str) -> bool:
     return False
 
 
+# Hosts the operator's configuration names (an identity provider's issuer)
+# that the guard lets through for the current block, as EGRESS_ALLOWED_HOSTS
+# does everywhere: an OIDC issuer on the private network failed every sign-in
+# until each app named it in EGRESS_ALLOWED_HOSTS (Practice Interview,
+# Chronos, Zephyreader, 2026-12-03).
+_trusted_hosts: contextvars.ContextVar[frozenset] = contextvars.ContextVar(
+    "zephyrex_trusted_outbound_hosts", default=frozenset()
+)
+
+
+@contextlib.contextmanager
+def trusted_hosts(*hosts: str) -> Iterator[None]:
+    """Within the block, the guard lets requests to ``hosts`` (``host`` or
+    ``host:port``) through whatever they resolve to. Only for hosts the
+    operator configured, never one a user supplied."""
+    names = frozenset(h.lower() for h in hosts if h)
+    token = _trusted_hosts.set(_trusted_hosts.get() | names)
+    try:
+        yield
+    finally:
+        _trusted_hosts.reset(token)
+
+
 def _outbound_host_to_resolve(url: str) -> Optional[Tuple[str, int]]:
     """Every check of :func:`validate_outbound_url` short of DNS: raises
     :class:`SSRFGuardError` on a refused URL, returns None when the URL is
@@ -174,6 +208,9 @@ def _outbound_host_to_resolve(url: str) -> Optional[Tuple[str, int]]:
     allow = _allowed_hosts()
     if host in allow or allow_key_with_port in allow:
         return None
+    trusted = _trusted_hosts.get()
+    if host in trusted or allow_key_with_port in trusted:
+        return None
 
     # Literal-IP fast path.
     try:
@@ -194,7 +231,8 @@ def _refuse_blocked_addresses(url: str, host: str, infos: Any) -> None:
         if _ip_is_blocked(addr):
             raise SSRFGuardError(
                 f"Refusing outbound URL {url!r}: host {host!r} resolves to "
-                f"blocked address {addr}"
+                f"blocked address {addr}; if the operator trusts it, name it "
+                f"in EGRESS_ALLOWED_HOSTS"
             )
 
 
@@ -940,5 +978,6 @@ __all__ = [
     "get_sync_client",
     "validate_outbound_url",
     "validate_outbound_url_async",
+    "trusted_hosts",
     "SSRFGuardError",
 ]

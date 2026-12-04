@@ -3,6 +3,7 @@ import base64
 import binascii
 import json
 import threading
+import weakref
 from abc import ABC
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -300,9 +301,18 @@ def _changes_position(cursor: str) -> Tuple[datetime, str]:
         ) from error
 
 
+def _close_quietly(session: Any) -> None:
+    try:
+        session.close()
+    except Exception:  # noqa: BLE001 - finalizer: nothing to report to
+        pass
+
+
 class AbstractBLLManager(ABC, Generic[ModelT]):
     _model: ClassVar[Optional[Type[BaseModel]]] = None
     _requester: Optional[Requester] = None
+    # Set by trusted(): ROOT's reads leave soft-deleted rows out.
+    _live_only: bool = False
 
     # Human-readable label for 404 messages (defaults to class name if None)
     _entity_label: ClassVar[Optional[str]] = None
@@ -1336,6 +1346,38 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
 
         return paths
 
+    @classmethod
+    def trusted(cls, model_registry: Any, **kwargs: Any) -> Any:
+        """This manager acting as ROOT for code that has already checked
+        access itself, reading only live rows.
+
+        ROOT's own reads are audit reads: they return soft-deleted rows. An
+        app's trusted read wants what any user would see minus the
+        permission filter, so each of this manager's calls (and the calls of
+        managers it makes) leaves tombstones out. For an audit, build the
+        manager with ``requester_id=env("ROOT_ID")`` as before."""
+        from zephyrex.lib.Environment import env
+
+        manager = cls(
+            model_registry=model_registry, requester_id=env("ROOT_ID"), **kwargs
+        )
+        manager._live_only = True
+        return manager
+
+    @contextmanager
+    def read_session(self) -> Iterator[Session]:
+        """A session for raw SQL that ends with the block: rolled back (a read
+        commits nothing) and closed, inside a request or not.
+        ``with manager.read_session() as s: s.execute(text(...))``."""
+        session = self.model_registry.DB.session()
+        try:
+            yield session
+        finally:
+            try:
+                session.rollback()
+            finally:
+                session.close()
+
     @property
     def db(self) -> Session:
         """This manager's own database session, for queries the manager's
@@ -1350,6 +1392,9 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         if session is None:
             session = self.model_registry.DB.session()
             self.__dict__["_db_session"] = session
+            # Outside a request (an ability called from a worker thread) the
+            # session ends with the manager at the latest.
+            weakref.finalize(self, _close_quietly, session)
         return session  # type: ignore[no-any-return]
 
     def close_db(self) -> None:

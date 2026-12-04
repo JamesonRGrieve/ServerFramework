@@ -290,6 +290,7 @@ class ModelRegistry(AbstractRegistry):
             "page_size": Optional[int],
             "sort_by": Optional[str],
             "sort_order": Optional[str],
+            "cursor": Optional[str],
         }
         from zephyrex.pydantic2.fastapi.limits import MAX_PAGE_SIZE
 
@@ -320,6 +321,14 @@ class ModelRegistry(AbstractRegistry):
                 "asc",
                 pattern="^(asc|desc)$",
                 description="Sort direction (asc or desc)",
+            ),
+            "cursor": Field(
+                None,
+                max_length=200,
+                description=(
+                    "Keyset paging: empty for the first page, then the previous "
+                    "page's pagination.next_cursor (opaque; echo it, never build it)"
+                ),
             ),
         }
 

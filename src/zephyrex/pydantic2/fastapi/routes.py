@@ -103,6 +103,44 @@ class BatchTarget(RouteModel):
     if_match: Optional[str] = None
 
 
+def _check_keyset_request(
+    raw_qp: Dict[str, Any], page: Optional[int], sort_by: Optional[str]
+) -> None:
+    """A keyset page orders by id and starts at the cursor: an offset, a page
+    or another sort cannot apply to it."""
+    if page is not None or "offset" in raw_qp:
+        raise HTTPException(
+            status_code=400,
+            detail="cursor paging takes no offset or page: echo pagination.next_cursor",
+        )
+    if sort_by not in (None, "id") or (raw_qp.get("sort_order") or "asc") != "asc":
+        raise HTTPException(
+            status_code=400,
+            detail="cursor paging orders by id ascending: drop sort_by/sort_order",
+        )
+
+
+def _keyset_after(manager: Any, cursor: str) -> Any:
+    """``id > cursor``; a cursor that is not an id of this table is a 400,
+    never a database error."""
+    import uuid
+
+    from sqlalchemy import Uuid
+
+    column = manager.DB.id
+    if isinstance(column.type, Uuid):
+        try:
+            uuid.UUID(cursor)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid cursor")
+    return column > cursor
+
+
+def _row_id(row: Any) -> Optional[str]:
+    value = row.get("id") if isinstance(row, dict) else getattr(row, "id", None)
+    return None if value is None else str(value)
+
+
 def _envelope_key(envelope: Any, fallback: str) -> str:
     """The one field an envelope model (``ResponseSingle``/``ResponsePlural``)
     keys its payload by; ``fallback`` when it does not declare exactly one."""
@@ -918,6 +956,7 @@ def _build_list_route(
                 "pageSize",
                 "sort_by",
                 "sort_order",
+                "cursor",
             }
 
             _FILTER_OPS = {
@@ -1059,9 +1098,40 @@ def _build_list_route(
             page_size_param = getattr(query_params, "page_size", None) or getattr(
                 query_params, "pageSize", None
             )
+            cursor_param = getattr(query_params, "cursor", None)
             _pagination_total: Optional[int] = None
 
-            if page_param is not None and page_size_param is not None:
+            _next_cursor: Optional[str] = None
+            if cursor_param is not None:
+                # Keyset paging: id order, the rows after the cursor. No
+                # count(): it scanned every row behind the permission filter
+                # on each page, and offset pages rescanned every earlier row
+                # (rpg-ai, 20 s at offset 2400).
+                _check_keyset_request(raw_qp, page_param, sort_by_param)
+                list_limit = page_size_param or query_params.limit or 100
+                keyset_filters = (
+                    [_keyset_after(actual_manager, cursor_param)]
+                    if cursor_param
+                    else []
+                )
+                results = actual_manager.list(
+                    include=include_param,
+                    fields=fields_param,
+                    limit=list_limit + 1,
+                    sort_by="id",
+                    sort_order="asc",
+                    filters=keyset_filters,
+                    **search_params,
+                )
+                if (resp := _render_degradation_sentinel(results)) is not None:
+                    return resp
+                _has_more = isinstance(results, list) and len(results) > list_limit
+                if _has_more:
+                    results = results[:list_limit]
+                    _next_cursor = _row_id(results[-1])
+                list_offset = 0
+                _result_count = len(results) if isinstance(results, list) else 0
+            elif page_param is not None and page_size_param is not None:
                 list_limit = page_size_param
                 if page_param < 0:
                     _pagination_total = actual_manager.count(**search_params)
@@ -1074,20 +1144,21 @@ def _build_list_route(
                 list_limit = query_params.limit or 100
                 list_offset = query_params.offset or 0
 
-            results = actual_manager.list(
-                include=include_param,
-                fields=fields_param,
-                offset=list_offset,
-                limit=list_limit,
-                sort_by=query_params.sort_by,
-                sort_order=query_params.sort_order or "asc",
-                **search_params,
-            )
+            if cursor_param is None:
+                results = actual_manager.list(
+                    include=include_param,
+                    fields=fields_param,
+                    offset=list_offset,
+                    limit=list_limit,
+                    sort_by=query_params.sort_by,
+                    sort_order=query_params.sort_order or "asc",
+                    **search_params,
+                )
 
-            if (resp := _render_degradation_sentinel(results)) is not None:
-                return resp
+                if (resp := _render_degradation_sentinel(results)) is not None:
+                    return resp
 
-            _result_count = len(results) if isinstance(results, list) else 0
+                _result_count = len(results) if isinstance(results, list) else 0
             if list_offset > 0 and _result_count == 0:
                 return JSONResponse(
                     status_code=416,
@@ -1095,17 +1166,27 @@ def _build_list_route(
                     headers={"Content-Range": "items */*"},
                 )
 
-            if _pagination_total is None:
-                try:
-                    _pagination_total = actual_manager.count(**search_params)
-                except (AttributeError, TypeError):
-                    _pagination_total = _result_count
-            _pagination_meta = {
-                "offset": list_offset,
-                "limit": list_limit,
-                "total": _pagination_total,
-                "has_more": (list_offset + _result_count) < _pagination_total,
-            }
+            _pagination_meta: Dict[str, Any]
+            if cursor_param is not None:
+                _pagination_meta = {
+                    "offset": None,
+                    "limit": list_limit,
+                    "total": None,
+                    "has_more": _next_cursor is not None,
+                    "next_cursor": _next_cursor,
+                }
+            else:
+                if _pagination_total is None:
+                    try:
+                        _pagination_total = actual_manager.count(**search_params)
+                    except (AttributeError, TypeError):
+                        _pagination_total = _result_count
+                _pagination_meta = {
+                    "offset": list_offset,
+                    "limit": list_limit,
+                    "total": _pagination_total,
+                    "has_more": (list_offset + _result_count) < _pagination_total,
+                }
 
             # Serialize list items before constructing response model
             serialized_results = serialize_for_response(results)

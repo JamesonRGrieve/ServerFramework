@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Magic-link authentication extension manifest (Item 58)."""
 
-from typing import Any, ClassVar, Dict, List, Set
+from typing import Any, ClassVar, Dict, List, Optional, Set
 
 from zephyrex.extensions.AbstractExtensionProvider import AbstractStaticExtension
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
@@ -40,6 +40,17 @@ class EXT_Auth_MagicLink(AbstractStaticExtension):
 
     _abilities: ClassVar[Set[str]] = {"magic_link_request", "magic_link_verify"}
     _providers: ClassVar[List] = []
+
+    @classmethod
+    def declined_reason(cls) -> Optional[str]:
+        """Under ``REGISTRATION_MODE=sso`` everyone signs in through single
+        sign-on: an emailed link is a sign-in path the app does not offer,
+        so its routes stay unmounted."""
+        from zephyrex.lib.Environment import settings
+
+        if settings.REGISTRATION_MODE == "sso":
+            return "REGISTRATION_MODE=sso signs everyone in through single sign-on"
+        return None
 
     @classmethod
     def on_initialize(cls) -> bool:

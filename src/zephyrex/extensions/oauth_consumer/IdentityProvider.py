@@ -19,7 +19,12 @@ Core 1.0, Discovery 1.0):
 
 Every endpoint is ``https`` (plain ``http`` only to the loopback host, as
 RFC 8252 allows a native client), and every request goes through the
-provider's SSRF-guarded ``http()`` client.
+provider's SSRF-guarded ``http()`` client. The issuer of an operator's
+instance (root- or system-scoped, e.g. from ``OIDC_CONSUMER_ISSUER_URL``) is
+trusted as configuration: its host passes the guard even on a private
+address (``operator_hosts``). Any other private host a provider needs,
+and every user- or team-configured issuer, still has to be named in
+``EGRESS_ALLOWED_HOSTS``.
 
 An abstract provider lives here rather than in a ``PRV_`` module: every
 class in a ``PRV_`` module is taken for a concrete provider.
@@ -326,6 +331,19 @@ class AbstractIdentityProvider(AbstractStaticProvider):
         return {}
 
     @classmethod
+    def operator_hosts(cls, instance: ProviderInstanceModel) -> Tuple[str, ...]:
+        """Hosts the operator configured for ``instance`` that the SSRF guard
+        lets through for its requests, wherever they resolve (an issuer on
+        the private network); none here."""
+        return ()
+
+    @classmethod
+    def _operator_hosts_trusted(cls, instance: ProviderInstanceModel) -> Any:
+        from zephyrex.lib.ProviderHTTPClient import trusted_hosts
+
+        return trusted_hosts(*cls.operator_hosts(instance))
+
+    @classmethod
     @abstractmethod
     async def endpoints(cls, instance: ProviderInstanceModel) -> Endpoints:
         """Where ``instance``'s provider is reached."""
@@ -422,7 +440,8 @@ class AbstractIdentityProvider(AbstractStaticProvider):
             else:
                 form["client_secret"] = secret
         url = require_tls(endpoints.token, "token endpoint", cls.name)
-        answer = await cls.http().post(url, data=form, headers=headers)
+        with cls._operator_hosts_trusted(instance):
+            answer = await cls.http().post(url, data=form, headers=headers)
         return cls.parse_tokens(answer)
 
     @classmethod
@@ -492,6 +511,26 @@ class AbstractOIDCProvider(AbstractIdentityProvider):
         )
 
     @classmethod
+    def operator_hosts(cls, instance: ProviderInstanceModel) -> Tuple[str, ...]:
+        """The issuer's host, for the operator's own instances (root- or
+        system-scoped): their issuer is configuration, as
+        ``EGRESS_ALLOWED_HOSTS`` is, so an IdP on the private network signs
+        users in without each app allowing it by hand. Discovery, token,
+        JWKS and userinfo requests to that host pass; any other host the
+        metadata names is guarded as usual. A user's or team's instance
+        names its own issuer, so it trusts nothing."""
+        if not cls.reads_environment(instance):
+            return ()
+        try:
+            parsed = urlparse(cls.issuer(instance))
+        except Exception:  # noqa: BLE001 - no issuer: nothing to trust
+            return ()
+        host = (parsed.hostname or "").lower()
+        if not host:
+            return ()
+        return (f"{host}:{parsed.port}",) if parsed.port else (host,)
+
+    @classmethod
     def discovery_url(cls, instance: ProviderInstanceModel) -> str:
         return cls.issuer(instance).rstrip("/") + _DISCOVERY_PATH
 
@@ -532,7 +571,8 @@ class AbstractOIDCProvider(AbstractIdentityProvider):
         cached = _DISCOVERED.get(url)
         if cached is not None and time.monotonic() - cached[0] < DISCOVERY_TTL_SECONDS:
             return cached[1]
-        metadata = await cls.get_json(url, headers={"Accept": "application/json"})
+        with cls._operator_hosts_trusted(instance):
+            metadata = await cls.get_json(url, headers={"Accept": "application/json"})
         if not isinstance(metadata, dict):
             raise PermanentExternalError(
                 f"{cls.friendly_name}: the provider's metadata is not a JSON object",
@@ -723,18 +763,20 @@ class AbstractOIDCProvider(AbstractIdentityProvider):
     ) -> Identity:
         if tokens.id_token is None:
             raise cls._refuse("the provider returned none")
-        claims = await cls.verify_id_token(
-            instance,
-            endpoints,
-            tokens.id_token,
-            nonce=nonce,
-            access_token=tokens.access_token,
-        )
-        subject = str(claims["sub"])
-        found = {
-            **(await cls.profile(endpoints, tokens.access_token, subject)),
-            **claims,
-        }
+        # The JWKS and userinfo requests reach the operator's issuer too.
+        with cls._operator_hosts_trusted(instance):
+            claims = await cls.verify_id_token(
+                instance,
+                endpoints,
+                tokens.id_token,
+                nonce=nonce,
+                access_token=tokens.access_token,
+            )
+            subject = str(claims["sub"])
+            found = {
+                **(await cls.profile(endpoints, tokens.access_token, subject)),
+                **claims,
+            }
         email = text(claims.get("email"))
         return Identity(
             subject=subject,

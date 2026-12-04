@@ -10,6 +10,7 @@ from time import monotonic
 from types import ModuleType
 import functools
 import inspect
+import weakref
 from typing import (
     Any,
     Callable,
@@ -153,16 +154,38 @@ def backend_selector(method: Callable) -> Callable:
     return method
 
 
-def _marked(extension: type, marker: str) -> List[Tuple[str, Any]]:
-    """``(attribute, info)`` of the extension's classmethods carrying
-    ``marker``, read statically: getattr on every attribute would run the
-    extension's classproperties."""
+_marked_cache: (
+    "weakref.WeakKeyDictionary[type, Dict[str, Tuple[Tuple[str, Any], ...]]]"
+) = weakref.WeakKeyDictionary()
+
+
+def _scan_marked(extension: type, marker: str) -> Tuple[Tuple[str, Any], ...]:
     found: List[Tuple[str, Any]] = []
     for attribute, member in inspect.getmembers_static(extension):
         if isinstance(member, classmethod):
             info = getattr(member.__func__, marker, None)
             if info:
                 found.append((attribute, info))
+    return tuple(found)
+
+
+def _marked(extension: type, marker: str) -> Tuple[Tuple[str, Any], ...]:
+    """``(attribute, info)`` of the extension's classmethods carrying
+    ``marker``, read statically: getattr on every attribute would run the
+    extension's classproperties.
+
+    Scanned once per (extension class, marker): every ability lookup asks,
+    and the static scan was a third of a second of one consumer's request
+    (165 scans, 40k ``_shadowed_dict`` calls; rpg-ai, 2026-12-04). An
+    extension class does not change once loaded."""
+    by_marker = _marked_cache.get(extension)
+    if by_marker is None:
+        by_marker = {}
+        _marked_cache[extension] = by_marker
+    found = by_marker.get(marker)
+    if found is None:
+        found = _scan_marked(extension, marker)
+        by_marker[marker] = found
     return found
 
 
@@ -312,6 +335,8 @@ class ExtensionRegistry(AbstractRegistry):
             {}
         )  # Maps extension name to extension class for quick lookup
         self.loaded_extensions: dict[str, str] = {}
+        # Extensions that declined this deployment (declined_reason), by name.
+        self.declined_extensions: dict[str, str] = {}
         self.extension_models: dict[str, list[Any]] = {}
         self.extension_abilities: dict[str, list[Any]] = {}
         self.extension_providers: dict[str, list[Any]] = {}
@@ -411,7 +436,7 @@ class ExtensionRegistry(AbstractRegistry):
                 logger.error(f"Failed to load extension {extension_name}: {e}")
 
         loaded_names = {ext.name for ext in self.extensions if hasattr(ext, "name")}
-        requested_set = set(extension_names)
+        requested_set = set(extension_names) - set(self.declined_extensions)
         missing = requested_set - loaded_names
         if missing:
             logger.error(
@@ -519,6 +544,13 @@ class ExtensionRegistry(AbstractRegistry):
             )
         if existing is extension_class:
             logger.debug(f"Extension {extension_name} already registered")
+            return
+
+        declined = extension_class.declined_reason()
+        if declined:
+            if extension_name not in self.declined_extensions:
+                logger.info(f"Extension {extension_name} not loaded: {declined}")
+            self.declined_extensions[extension_name] = declined
             return
 
         # First, recursively register all dependencies
@@ -1684,6 +1716,18 @@ class AbstractStaticExtension(
     # The framework drives these through ``ExtensionRegistry``; subclasses
     # override only when they have real work to do. Every app build calls them
     # again, so an override must be safe to repeat.
+
+    @classmethod
+    def declined_reason(cls) -> Optional[str]:
+        """Why this extension stays out of this deployment, or None to load.
+
+        Asked before the extension registers: one that declines mounts no
+        routes, binds no models, offers no abilities, and is logged once
+        with the reason. An app lists one fixed set of extensions and each
+        decides from the deployment's settings whether it applies (a sign-in
+        method a ``REGISTRATION_MODE`` does not offer), instead of the app
+        trimming its list per mode."""
+        return None
 
     @classmethod
     def on_initialize(cls) -> bool:

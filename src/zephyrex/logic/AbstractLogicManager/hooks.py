@@ -855,6 +855,24 @@ def call_with_hooks(
     kwargs: dict,
     call: Callable[..., Any],
 ) -> Any:
+    """:func:`_call_with_hooks`; for a trusted manager
+    (``AbstractBLLManager.trusted``) inside ``live_reads``, so its ROOT reads,
+    and those of managers it calls, leave soft-deleted rows out."""
+    if getattr(self, "_live_only", False):
+        from zephyrex.database.AbstractDatabaseEntity import live_reads
+
+        with live_reads():
+            return _call_with_hooks(self, method_name, args, kwargs, call)
+    return _call_with_hooks(self, method_name, args, kwargs, call)
+
+
+def _call_with_hooks(
+    self: "AbstractBLLManager",
+    method_name: str,
+    args: tuple,
+    kwargs: dict,
+    call: Callable[..., Any],
+) -> Any:
     """``call(*args, **kwargs)`` with ``method_name``'s BEFORE hooks run
     first (they may change the arguments or skip the call) and its AFTER
     hooks after. What every hooked manager method runs through, and what a

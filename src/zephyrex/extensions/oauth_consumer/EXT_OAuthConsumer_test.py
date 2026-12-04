@@ -43,6 +43,11 @@ def _load_migration() -> ModuleType:
     return module
 
 
+def _reference_index(index: sa.Index) -> bool:
+    columns = list(index.columns)
+    return len(columns) == 1 and bool(columns[0].foreign_keys) and not index.unique
+
+
 def _shape(table: sa.Table) -> dict:
     return {c.name: (c.type.python_type, c.nullable) for c in table.columns}
 
@@ -65,9 +70,27 @@ class TestMigration(ExtensionServerMixin):
                         table.name, sa.MetaData(), autoload_with=connection
                     )
                     assert _shape(created) == _shape(table), table.name
+                    # Reference-column indexes come from the boot step
+                    # (ReferenceIndexes), on old and new databases alike.
                     assert {i["name"] for i in inspector.get_indexes(table.name)} == {
-                        i.name for i in table.indexes
+                        i.name for i in table.indexes if not _reference_index(i)
                     }
+                from zephyrex.database.ReferenceIndexes import (
+                    missing_reference_indexes,
+                )
+
+                models = [
+                    m.DB(base).__table__
+                    for m in (OAuthIdentityModel, OAuthLoginStateModel)
+                ]
+                wanted = {
+                    i.name for t in models for i in t.indexes if _reference_index(i)
+                }
+                assert {
+                    i.name
+                    for i in missing_reference_indexes(connection, base.metadata)
+                    if i.table.name in {t.name for t in models}
+                } == wanted
                 migration.upgrade()
                 migration.downgrade()
                 assert not sa.inspect(connection).get_table_names()

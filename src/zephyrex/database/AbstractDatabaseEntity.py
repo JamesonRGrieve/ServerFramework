@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import contextvars
 import functools
 import uuid
 from contextlib import contextmanager
@@ -6,6 +7,7 @@ from datetime import datetime, timezone
 from typing import (
     Any,
     Dict,
+    Iterator,
     List,
     Literal,
     Optional,
@@ -184,15 +186,41 @@ def build_query(
 # ---------------------------------------------------------------------------
 
 
+# A trusted read acts as ROOT for permissions but sees only live rows: ROOT's
+# reads are otherwise audit reads, tombstones included, and every app doing a
+# trusted read as ROOT filtered ``deleted_at IS NULL`` by hand (zephyrex-vtt
+# carried 26 such filters; one missed drew deleted tokens).
+_live_reads: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "zephyrex_live_reads", default=False
+)
+
+
+@contextmanager
+def live_reads() -> Iterator[None]:
+    """Within the block, ROOT's reads leave soft-deleted rows out, as every
+    other requester's do (``AbstractBLLManager.trusted`` opens one around
+    each of its calls)."""
+    token = _live_reads.set(True)
+    try:
+        yield
+    finally:
+        _live_reads.reset(token)
+
+
+def _root_audit_read(requester_id: str) -> bool:
+    """Whether this read surfaces tombstones: ROOT's, outside ``live_reads``."""
+    from zephyrex.database.StaticPermissions import is_root_id
+
+    return is_root_id(requester_id) and not _live_reads.get()
+
+
 def _apply_soft_delete_filter(db_cls, requester_id: str, filters: list) -> list:
     """Return *filters* with a ``deleted_at IS NULL`` clause when applicable.
 
     Creates a **new** list when *filters* is empty to avoid mutating the
     shared mutable-default ``filters=[]`` that several CRUD methods use.
     """
-    from zephyrex.database.StaticPermissions import is_root_id
-
-    if hasattr(db_cls, "deleted_at") and not is_root_id(requester_id):
+    if hasattr(db_cls, "deleted_at") and not _root_audit_read(requester_id):
         if filters:
             filters.append(db_cls.deleted_at == None)
         else:
@@ -206,9 +234,7 @@ def _should_include_deleted(db_cls, requester_id: str) -> bool:
     ROOT users bypass the DB-layer auto-filter so admin/audit reads
     continue to surface soft-deleted rows.
     """
-    from zephyrex.database.StaticPermissions import is_root_id
-
-    return is_root_id(requester_id) and hasattr(db_cls, "deleted_at")
+    return _root_audit_read(requester_id) and hasattr(db_cls, "deleted_at")
 
 
 def _require_system_user(cls, requester_id: str, action_verb: str) -> None:

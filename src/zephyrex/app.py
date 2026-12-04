@@ -211,8 +211,10 @@ def create_registry_with_db_manager(db_manager, extensions_list: Optional[str] =
     # load is kept, so the scoped import still refuses to start without it.
     resolved = parse_extension_csv(extension_registry.csv)
     configured = parse_extension_csv(extensions_list or "")
+    declined = extension_registry.declined_extensions
     extensions_list = ",".join(
-        resolved + [name for name in configured if name not in resolved]
+        resolved
+        + [name for name in configured if name not in resolved and name not in declined]
     )
 
     install_extension_dependencies_with_restart(extensions_list)
