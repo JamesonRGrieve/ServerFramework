@@ -51,6 +51,33 @@ def plural_noun(word: str) -> str:
     return str(_modern.plural(word))
 
 
+ENVIRONMENT_NAMES = frozenset({"local", "staging", "development", "production", "ci"})
+DEFAULT_ENVIRONMENT = "local"
+# Held to production's secrets, and served no development surfaces.
+PRODUCTION_LIKE_ENVIRONMENTS = frozenset({"production", "staging"})
+# Short names APP_ENV accepts for the canonical ones.
+_ENVIRONMENT_ALIASES = {"prod": "production", "dev": "development"}
+
+
+def canonical_environment(environment: Optional[str], app_env: Optional[str]) -> str:
+    """The one environment name, from ``ENVIRONMENT`` and its legacy alias
+    ``APP_ENV``. ``ENVIRONMENT`` wins unless it is unset or ``local`` (its
+    default); then ``APP_ENV`` names it, short forms included (``prod``,
+    ``dev``). An ``APP_ENV`` that names no environment is ignored.
+
+    The fail-closed secrets gate (``AppSettings``) and the runtime gates
+    (:func:`resolve_environment`: docs, CORS, GraphiQL, live credentials)
+    both read this. They used to resolve separately, so ``APP_ENV=prod``
+    enforced production secrets while serving public docs and GraphiQL
+    and picking the test credentials (security audit, 2026-12-04)."""
+    name = (environment or "").strip().lower() or DEFAULT_ENVIRONMENT
+    if name != DEFAULT_ENVIRONMENT:
+        return name
+    alias = (app_env or "").strip().lower()
+    alias = _ENVIRONMENT_ALIASES.get(alias, alias)
+    return alias if alias in ENVIRONMENT_NAMES else DEFAULT_ENVIRONMENT
+
+
 class AppSettings(BaseModel):
     ENVIRONMENT: Literal["local", "staging", "development", "production", "ci"] = (
         "local"
@@ -163,6 +190,17 @@ class AppSettings(BaseModel):
         return v
 
     @model_validator(mode="after")
+    def _reconcile_environment_alias(self):
+        """Honour APP_ENV as a legacy alias for ENVIRONMENT, by the same rule
+        every runtime gate reads through :func:`resolve_environment`
+        (:func:`canonical_environment`), so the secrets gate and the docs,
+        CORS, GraphiQL and credential gates never see different names."""
+        canonical = canonical_environment(self.ENVIRONMENT, self.APP_ENV)
+        if canonical != self.ENVIRONMENT:
+            object.__setattr__(self, "ENVIRONMENT", canonical)
+        return self
+
+    @model_validator(mode="after")
     def _generate_dev_secrets(self):
         """Auto-generate random secrets for non-production environments.
 
@@ -172,7 +210,13 @@ class AppSettings(BaseModel):
         the operator notices but doesn't have to configure secrets just to
         develop.
         """
-        if self.ENVIRONMENT in ("production", "staging"):
+        # Canonical here too, whatever order pydantic runs the validators in:
+        # an APP_ENV=prod deployment once got generated secrets this way and
+        # passed the production gate with none set (2026-12-04).
+        if (
+            canonical_environment(self.ENVIRONMENT, self.APP_ENV)
+            in PRODUCTION_LIKE_ENVIRONMENTS
+        ):
             return self
         if not (self.JWT_SECRET or "").strip():
             generated = secrets.token_urlsafe(32)
@@ -195,26 +239,6 @@ class AppSettings(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _reconcile_environment_alias(self):
-        """Honour APP_ENV as a legacy alias for ENVIRONMENT.
-
-        Two env-var names (`APP_ENV` vs `ENVIRONMENT`) used to feed
-        independent fail-closed gates; a deployment that set only one
-        left the others asleep. Resolve to a single canonical value here
-        before any gate reads it.
-        """
-        alias = (self.APP_ENV or "").strip().lower()
-        if alias and self.ENVIRONMENT == "local":
-            valid = {"local", "staging", "development", "production", "ci"}
-            if alias in valid:
-                object.__setattr__(self, "ENVIRONMENT", alias)
-            elif alias == "prod":
-                object.__setattr__(self, "ENVIRONMENT", "production")
-            elif alias == "dev":
-                object.__setattr__(self, "ENVIRONMENT", "development")
-        return self
-
-    @model_validator(mode="after")
     def _enforce_production_fail_closed(self):
         """In ENVIRONMENT=production/staging, refuse insecure defaults.
 
@@ -230,7 +254,7 @@ class AppSettings(BaseModel):
         enforce here so a misconfigured production deployment cannot
         boot a partially-initialised framework.
         """
-        if self.ENVIRONMENT not in ("production", "staging"):
+        if self.ENVIRONMENT not in PRODUCTION_LIKE_ENVIRONMENTS:
             return self
         problems: List[str] = []
         if (self.ROOT_API_KEY or "").strip() in ("", "n0ne"):
@@ -497,15 +521,13 @@ def register_extension_env_vars(env: Optional[Dict[str, Any]]) -> None:
 
 
 def resolve_environment() -> str:
-    """Canonical environment name from ENVIRONMENT or APP_ENV.
+    """Canonical environment name (:func:`canonical_environment`) from
+    ``ENVIRONMENT`` and ``APP_ENV``, lowercase.
 
     Reads ``os.environ`` directly so monkeypatching is honoured.
-    ENVIRONMENT wins when both are set. Returns lowercase.
     """
-    return (
-        (os.environ.get("ENVIRONMENT") or os.environ.get("APP_ENV") or "development")
-        .strip()
-        .lower()
+    return canonical_environment(
+        os.environ.get("ENVIRONMENT"), os.environ.get("APP_ENV")
     )
 
 
@@ -515,6 +537,13 @@ def is_production() -> bool:
 
 def is_staging() -> bool:
     return resolve_environment() == "staging"
+
+
+def is_production_like() -> bool:
+    """Production or staging: the environments ``AppSettings`` holds to
+    production's secrets, and that must not serve development surfaces
+    (public OpenAPI docs, a wildcard CORS fallback)."""
+    return resolve_environment() in PRODUCTION_LIKE_ENVIRONMENTS
 
 
 DEVELOPMENT_ENVIRONMENTS = frozenset({"development", "dev", "local", "ci", "test"})
@@ -577,6 +606,12 @@ def env_int(var: str, default: int = 0) -> int:
         return default
 
 
+# The public suffix list bundled with tldextract, read offline. Its default
+# extractor fetches the live list from the internet on first use (an
+# unchecked outbound request that blocks) and caches it under $HOME.
+_TLD_EXTRACT = tldextract.TLDExtract(cache_dir=None, suffix_list_urls=())
+
+
 def extract_base_domain(uri: str) -> str:
     """
     Extracts the base domain or IP address from a given URI or email-like string.
@@ -629,7 +664,7 @@ def extract_base_domain(uri: str) -> str:
         return hostname
 
     # Domain — use tldextract for .co.uk etc.
-    extracted = tldextract.extract(hostname)
+    extracted = _TLD_EXTRACT(hostname)
     if not extracted.domain and not extracted.suffix:
         return hostname  # fallback
 

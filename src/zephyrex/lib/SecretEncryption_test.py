@@ -23,6 +23,12 @@ def _patch_env(monkeypatch, **values):
         return values.get(name, default)
 
     monkeypatch.setattr(SecretEncryption, "env", fake_env)
+    # The environment itself is read through resolve_environment (os.environ).
+    monkeypatch.delenv("APP_ENV", raising=False)
+    if "ENVIRONMENT" in values:
+        monkeypatch.setenv("ENVIRONMENT", values["ENVIRONMENT"])
+    else:
+        monkeypatch.delenv("ENVIRONMENT", raising=False)
 
 
 class TestPolicy:
