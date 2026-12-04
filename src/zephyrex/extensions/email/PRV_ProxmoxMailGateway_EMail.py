@@ -44,6 +44,7 @@ from zephyrex.extensions.email.EXT_EMail import (
     dispatch_email_delivery_event,
     from_email_setting,
 )
+from zephyrex.extensions.email.PinnedMail import GUARDED, smtp_target
 from zephyrex.extensions.ExternalErrors import DegradationPolicy, fail_fast
 from zephyrex.extensions.FieldMappings import (
     Compose,
@@ -304,6 +305,7 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
                 "password": cls.setting(instance, "smtp_password"),
                 "start_tls": cls.setting_flag(instance, "use_tls"),
                 "from_email": cls.setting(instance, FROM_EMAIL_SETTING),
+                GUARDED: cls.guarded(instance),
                 "api_url": cls._api_base(instance),
                 "api_token": api_token,
                 "auth_strategy": _build_auth_strategy(
@@ -407,8 +409,9 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
                 bucket.acquire_blocking(timeout=30.0)
             await aiosmtplib.send(
                 message,
-                hostname=config["host"],
-                port=config["port"],
+                **await smtp_target(
+                    config["host"], config["port"], bool(config.get(GUARDED))
+                ),
                 username=config["username"],
                 password=config["password"],
                 start_tls=config["start_tls"],

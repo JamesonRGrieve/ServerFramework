@@ -383,6 +383,28 @@ def checked_addresses(host: str, port: int) -> Optional[List[str]]:
     return _checked(host, _resolve(host, port))
 
 
+def pinned_socket(
+    host: str,
+    port: int,
+    timeout: Optional[float] = None,
+    source_address: Optional[Tuple[str, int]] = None,
+) -> socket.socket:
+    """A socket connected to ``host:port`` at a checked address
+    (:func:`checked_addresses`), each tried in turn: for a client that
+    is not HTTP (SMTP, IMAP, Redis) and connects to an address a user may
+    name. A TLS layer on it still names ``host``. Blocks: run it off the
+    event loop."""
+    addresses = checked_addresses(host, port) or [host]
+    failure: Optional[OSError] = None
+    for address in addresses:
+        try:
+            return socket.create_connection((address, port), timeout, source_address)
+        except OSError as exc:
+            failure = exc
+    assert failure is not None
+    raise failure
+
+
 class _CheckedAsyncBackend(httpcore.AsyncNetworkBackend):
     """httpcore's network backend, connecting only to checked addresses
     (:func:`checked_addresses_async`), each tried in turn. ``core`` is the
@@ -1243,6 +1265,13 @@ __all__ = [
     "get_async_client",
     "get_sync_client",
     "validate_outbound_url",
+    "checked_addresses",
+    "checked_addresses_async",
+    "checked_async_backend",
+    "pinned_async_transport",
+    "pinned_socket",
+    "pinned_sync_transport",
+    "refuse_statically",
     "validate_outbound_url_async",
     "trusted_hosts",
     "SSRFGuardError",
