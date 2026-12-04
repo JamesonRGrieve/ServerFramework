@@ -22,7 +22,17 @@ from typing import (
 )
 
 from fastapi import HTTPException
-from sqlalchemy import Column, DateTime, ForeignKey, String, event, inspect
+from sqlalchemy import (
+    Column,
+    DateTime,
+    ForeignKey,
+    String,
+    event,
+    func,
+    inspect,
+    or_,
+    select,
+)
 from sqlalchemy.orm import (
     ORMExecuteState,
     Query,
@@ -298,6 +308,57 @@ def _check_version(entity) -> None:
     if_match = claim_expected_version(table, str(entity.id))
     if if_match is not None and not if_match.matches(entity):
         raise StaleVersionError(table, str(entity.id))
+
+
+def _delete_each(cls, db: Session, requester_id: str, conditions, hooks) -> int:
+    """``delete_where``'s per-row path: ``delete``'s checks and hooks for each
+    row the conditions match, one commit for all."""
+    rows = db.query(cls).filter(*conditions).order_by(cls.id).all()
+    now = datetime.now(timezone.utc)
+    for row in rows:
+        _check_creator_ownership(row, requester_id)
+        _check_version(row)
+        for hook in hooks.get("before") or ():
+            hook(row, db)
+        if hasattr(cls, "deleted_at"):
+            row.deleted_at = now
+        if hasattr(cls, "deleted_by_user_id"):
+            row.deleted_by_user_id = requester_id
+    db.commit()
+    for row in rows:
+        for hook in hooks.get("after") or ():
+            hook(row, db)
+    return len(rows)
+
+
+def _partition_window(
+    db: Session,
+    db_cls: Any,
+    joins: Sequence[Any],
+    filters: Sequence[Any],
+    kwargs: Dict[str, Any],
+    column: Any,
+    limit: int,
+    offset: int,
+) -> Any:
+    """``id IN`` the rows numbered ``offset + 1`` to ``offset + limit``
+    within each value of ``column``, in id order, numbered over the rows
+    every other condition of the read admits (soft delete, VIEW, the
+    caller's): a row the read would not return takes no slot."""
+    numbered = (
+        build_query(db, db_cls, joins, [], filters, **kwargs)
+        .with_entities(
+            db_cls.id.label("id"),
+            func.row_number().over(partition_by=column, order_by=db_cls.id).label("rn"),
+        )
+        .subquery()
+    )
+    first = int(offset or 0)
+    return db_cls.id.in_(
+        select(numbered.c.id).where(
+            numbered.c.rn > first, numbered.c.rn <= first + int(limit)
+        )
+    )
 
 
 # A relationship path an ``include`` loads: relationship keys from the queried
@@ -1328,6 +1389,7 @@ class BaseMixin:
         minimum_role=None,
         include: Sequence[IncludePath] = (),
         include_deleted: bool = False,
+        partition_by: Optional[Tuple[Any, int, int]] = None,
         **kwargs,
     ) -> List[T]:
         """
@@ -1351,6 +1413,11 @@ class BaseMixin:
                 requester's own VIEW rule (``load_visible_includes``)
             include_deleted: Also return soft-deleted rows (a sync's tombstones),
                 still only those the requester may VIEW
+            partition_by: ``(column, limit, offset)``: at most ``limit`` rows
+                per value of ``column`` (a parent's children), in id order
+                after the first ``offset``, counted among the rows this read
+                returns; ordered by ``column`` then id unless ``order_by``
+                says otherwise
             **kwargs: Additional filter criteria
 
         Returns:
@@ -1394,6 +1461,17 @@ class BaseMixin:
         )  # Default VIEW for list
         if perm_filter is not None:
             filters = [*filters, perm_filter]
+
+        if partition_by is not None:
+            column, per_partition, skipped = partition_by
+            filters = [
+                *filters,
+                _partition_window(
+                    db, db_cls, joins, filters, kwargs, column, per_partition, skipped
+                ),
+            ]
+            if order_by is None:
+                order_by = [column, db_cls.id]  # type: ignore[attr-defined]
 
         query = build_query(
             db, db_cls, joins, options, filters, order_by, limit, offset, **kwargs
@@ -1856,6 +1934,80 @@ class UpdateMixin(SoftDeleteMixin):
         if hooks:
             for hook in hooks:
                 hook(entity, db)
+
+    @with_session
+    def delete_where(
+        cls: Type[T],
+        requester_id: str,
+        model_registry,
+        filters=(),
+        check_permissions=True,
+        **kwargs,
+    ) -> int:
+        """Soft-delete every live row matching ``filters`` (and ``kwargs``)
+        that ``delete`` would let the requester delete, in one UPDATE and one
+        commit; returns how many it deleted. A second call deletes none.
+
+        The rules are ``delete``'s: the DELETE permission filter, system-
+        flagged models for ROOT/SYSTEM only, and, for anyone else, only rows
+        they created (or with no creator); SYSTEM does not delete ROOT's.
+        A model with delete hooks, or a request holding a write to an
+        If-Match version of this table, takes ``delete``'s per-row path
+        instead (hooks run, versions are checked), still in this one
+        session and commit."""
+        from zephyrex.database.StaticPermissions import (
+            PermissionType,
+            generate_permission_filter,
+            is_root_id,
+            is_system_id,
+        )
+        from zephyrex.lib.Preconditions import _open_expectations
+
+        db = kwargs.pop("db")
+        db_manager = kwargs.pop("db_manager")
+        validate_columns(cls, **kwargs)
+        _require_system_user(cls, requester_id, "delete")
+
+        conditions = [*filters, *(getattr(cls, k) == v for k, v in kwargs.items())]
+        if hasattr(cls, "deleted_at"):
+            conditions.append(cls.deleted_at.is_(None))  # type: ignore[attr-defined]
+        if check_permissions:
+            conditions.append(
+                generate_permission_filter(
+                    requester_id,
+                    cls,
+                    db,
+                    db_manager.Base,
+                    PermissionType.DELETE,
+                    db_manager=db_manager,
+                )
+            )
+        if hasattr(cls, "created_by_user_id"):
+            creator = cls.created_by_user_id  # type: ignore[attr-defined]
+            if is_system_id(requester_id):
+                conditions.append(or_(creator.is_(None), creator != env("ROOT_ID")))
+            elif not is_root_id(requester_id):
+                conditions.append(or_(creator.is_(None), creator == requester_id))
+
+        hooks = cls.hooks.get("delete", {})  # type: ignore[attr-defined]
+        bound = _open_expectations()
+        if (
+            hooks.get("before")
+            or hooks.get("after")
+            or (bound is not None and bound.table == cls.__tablename__)  # type: ignore[attr-defined]
+        ):
+            return _delete_each(cls, db, requester_id, conditions, hooks)
+
+        values: Dict[str, Any] = {}
+        if hasattr(cls, "deleted_at"):
+            values["deleted_at"] = datetime.now(timezone.utc)
+        if hasattr(cls, "deleted_by_user_id"):
+            values["deleted_by_user_id"] = requester_id
+        deleted = (
+            db.query(cls).filter(*conditions).update(values, synchronize_session=False)
+        )
+        db.commit()
+        return int(deleted)
 
 
 class ParentMixin:
