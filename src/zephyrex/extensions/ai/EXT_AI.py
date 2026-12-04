@@ -31,6 +31,7 @@ around it (the prompt carries its own markup): it answers ``{"text",
 :data:`TEXT_COMPLETION` serve it.
 """
 
+import asyncio
 import base64
 import binascii
 import json
@@ -44,6 +45,13 @@ from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractStaticProvider,
     InstanceSetting,
     ability,
+)
+from zephyrex.extensions.ai.Decide import (
+    JSON_RESPONSE_FORMAT,
+    answer_scores,
+    batch_questions,
+    decide_message,
+    read_answers,
 )
 from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
@@ -638,6 +646,7 @@ class EXT_AI(AbstractStaticExtension):
         "chat_stream",
         "complete_text",
         "complete_text_stream",
+        "decide",
         "generate_text",
         "embed",
         "generate_image",
@@ -780,6 +789,79 @@ class EXT_AI(AbstractStaticExtension):
         )
         async for event in primed:
             yield event
+
+    @classmethod
+    @ability("decide")
+    async def decide(
+        cls,
+        state: str,
+        questions: dict[str, dict[str, Any]],
+        requester_id: str | None = None,
+        as_user: str | None = None,
+        instance_ids: list[str] | None = None,
+        params: dict[str, Any] | None = None,
+        token_budget: int | None = None,
+    ) -> dict[str, Any]:
+        """Questions over ``state`` put to a decision model (the decide
+        protocol, :mod:`zephyrex.extensions.ai.Decide`): a chat whose one
+        user message is ``{state, questions}`` as JSON, asking for a JSON
+        object. Answers ``{answers: {key: answer or None}, scores: {key:
+        {option: probability}}, model, usage}``; an answer outside the
+        options is None, never used. Name the decider with ``instance_ids``
+        (a chat model elsewhere in the rotation would be asked too).
+
+        With ``token_budget``, questions are split into requests that each
+        fit it (the state repeats in each), asked together; ``as_user``,
+        ``instance_ids`` and ``params`` are as for :meth:`chat`."""
+        message = decide_message(state, questions)
+        wire = message["questions"]
+        keys = list(wire)
+        if token_budget is None:
+            batches = [keys]
+        else:
+            if not isinstance(token_budget, int) or token_budget < 1:
+                raise InvalidInputExternalError("token_budget is a positive integer")
+            batches = [
+                [keys[i] for i in batch]
+                for batch in batch_questions(
+                    len(state),
+                    [len(json.dumps({k: wire[k]})) for k in keys],
+                    token_budget,
+                )
+            ]
+        fields = {
+            "response_format": JSON_RESPONSE_FORMAT,
+            **(checked_params(params) or {}),
+        }
+
+        async def ask(batch: list[str]) -> dict[str, Any]:
+            asked = {"state": state, "questions": {k: wire[k] for k in batch}}
+            answer: dict[str, Any] = await cls.chat(
+                [{"role": "user", "content": json.dumps(asked)}],
+                requester_id=requester_id,
+                as_user=as_user,
+                instance_ids=instance_ids,
+                params=fields,
+            )
+            return answer
+
+        replies = await asyncio.gather(*(ask(batch) for batch in batches))
+        answers: dict[str, Any] = {}
+        scores: dict[str, Any] = {}
+        usage = {"input_tokens": 0, "output_tokens": 0}
+        for batch, reply in zip(batches, replies):
+            asked = {k: wire[k] for k in batch}
+            content = (reply.get("message") or {}).get("content")
+            answers.update(read_answers(asked, content))
+            scores.update(answer_scores(asked, content))
+            for key in usage:
+                usage[key] += (reply.get("usage") or {}).get(key) or 0
+        return {
+            "answers": {k: answers[k] for k in keys},
+            "scores": scores,
+            "model": replies[-1].get("model"),
+            "usage": usage,
+        }
 
     @classmethod
     @ability("generate_text")

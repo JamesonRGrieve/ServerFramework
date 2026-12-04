@@ -172,6 +172,8 @@ class TestAsUser(ExtensionServerMixin):
             ("chat", EXT_AI.chat),
             ("embed", EXT_AI.embed),
             ("speak", EXT_AI.speak),
+            ("complete_text", EXT_AI.complete_text),
+            ("decide", EXT_AI.decide),
         ):
             properties = ability_to_tool_schema(name, ability)["function"][
                 "parameters"
