@@ -79,6 +79,24 @@ _PRECONDITION_CODES: Dict[int, str] = {
 }
 
 
+# What one GraphQL document may ask for, unless the deployment's settings
+# say otherwise: nesting depth, parsed tokens and aliases.
+GQL_MAX_DEPTH = 10
+GQL_MAX_TOKENS = 5000
+GQL_MAX_ALIASES = 30
+
+
+def _positive_setting(name: str, default: int) -> int:
+    """A positive integer setting, or ``default`` when it is unset or not one."""
+    from zephyrex.lib.Environment import env
+
+    try:
+        value = int(env(name) or default)
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
 @contextmanager
 def _mutation_precondition(
     manager: Any, entity_id: str, if_match: Optional[str]
@@ -262,7 +280,7 @@ class GraphQLManager(ErrorHandlerMixin):
         # client can't enumerate every type/field and a depth-bomb attacker
         # can't iterate the catalogue cheaply. Routed through graphql_developer_tools
         # so APP_ENV / ENVIRONMENT cannot diverge (C-2).
-        from zephyrex.lib.Environment import env as _env, graphql_developer_tools
+        from zephyrex.lib.Environment import graphql_developer_tools
 
         schema_extensions: List[Any] = []
         # Introspection, like GraphiQL, only in development (GRAPHQL_DEV_TOOLS).
@@ -274,20 +292,29 @@ class GraphQLManager(ErrorHandlerMixin):
             except Exception:
                 pass
 
-        # Always enforce a query-depth limit. An attacker who nests 30+ levels
-        # of selection sets can otherwise force quadratic-or-worse work in the
-        # resolver layer. GQL_DEPTH default aligns with AppSettings (L-1).
-        try:
-            from strawberry.extensions import QueryDepthLimiter
+        # Always bound what one document may ask for, before any resolver
+        # runs: nesting depth, parsed tokens, and aliases (each alias of a
+        # list field is its own query, so aliases multiply work; fragments
+        # are counted where they are spread).
+        from strawberry.extensions import (
+            MaxAliasesLimiter,
+            MaxTokensLimiter,
+            QueryDepthLimiter,
+        )
 
-            depth_raw = _env("GQL_DEPTH") or "10"
-            try:
-                max_depth = max(1, int(depth_raw))
-            except (TypeError, ValueError):
-                max_depth = 10
-            schema_extensions.append(QueryDepthLimiter(max_depth=max_depth))
-        except Exception as e:
-            logger.warning(f"Could not install QueryDepthLimiter: {e}")
+        schema_extensions.append(
+            QueryDepthLimiter(max_depth=_positive_setting("GQL_DEPTH", GQL_MAX_DEPTH))
+        )
+        schema_extensions.append(
+            MaxTokensLimiter(
+                max_token_count=_positive_setting("GQL_MAX_TOKENS", GQL_MAX_TOKENS)
+            )
+        )
+        schema_extensions.append(
+            MaxAliasesLimiter(
+                max_alias_count=_positive_setting("GQL_MAX_ALIASES", GQL_MAX_ALIASES)
+            )
+        )
 
         schema = strawberry.Schema(
             query=query_type,
