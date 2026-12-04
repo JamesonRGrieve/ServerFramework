@@ -40,6 +40,18 @@ def register_request_session(session: Any) -> None:
         sessions.append(session)
 
 
+def detach_request_sessions() -> None:
+    """Take the current context out of the request's session scope.
+
+    For a thread that outlives the request it was started from (a
+    background job under ``contextvars.copy_context()``): the copied context
+    shares the request's list, so without this every session the thread
+    opened would be closed when the request answered, mid-work (an RPG Wiki
+    campaign start failed with "this identity map is no longer valid").
+    Its sessions then end with their managers instead."""
+    _request_sessions.set(None)
+
+
 def close_sessions(sessions: List[Any]) -> int:
     """Close each session; the number that still held a transaction."""
     left_open = 0

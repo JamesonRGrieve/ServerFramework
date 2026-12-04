@@ -148,10 +148,13 @@ def start_job(
                 logger.warning(f"Job {job_id}: heartbeat failed: {exc}")
 
     def run() -> None:
+        from zephyrex.database.RequestSessions import detach_request_sessions
         from zephyrex.lib.RequestContext import set_request_deadline_ms
 
-        # The job outlives the request: its deadline does not apply.
+        # The job outlives the request: neither its deadline nor its session
+        # scope (closed when the request answers) applies.
         set_request_deadline_ms(None)
+        detach_request_sessions()
         beater = threading.Thread(target=beat, name=f"{thread_name(job_id)}-beat")
         beater.daemon = True
         beater.start()

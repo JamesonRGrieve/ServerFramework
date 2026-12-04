@@ -153,3 +153,42 @@ def test_a_model_with_the_mixin_builds_its_columns():
     assert {"state", "done", "total", "step", "result", "error", "heartbeat_at"} <= set(
         table.columns.keys()
     )
+
+
+def test_a_job_started_in_a_request_keeps_its_sessions_past_the_request():
+    """The job runs under a copy of the request's context, which shared the
+    request's session list: answering the request closed the job's sessions
+    mid-work (RPG Wiki campaign start, fb98c3b)."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    from zephyrex.database.RequestSessions import (
+        RequestSessionScope,
+        register_request_session,
+    )
+
+    session = MagicMock()
+    session.in_transaction.return_value = True
+    opened = threading.Event()
+    finish = threading.Event()
+    threads = []
+
+    def work(job):
+        register_request_session(session)  # what get_session() does
+        opened.set()
+        finish.wait(5)
+
+    async def app(scope, receive, send):
+        threads.append(start_job("in-request", work, lambda f: None))
+        opened.wait(5)
+
+    async def receive():
+        return {"type": "http.request"}
+
+    async def send(message):
+        pass
+
+    asyncio.run(RequestSessionScope(app)({"type": "http"}, receive, send))
+    session.close.assert_not_called()
+    finish.set()
+    threads[0].join(5)
