@@ -25,7 +25,6 @@ from zephyrex.lib.Dependencies import (
     get_os_type,
     install_pip_dependencies,
     install_system_dependencies,
-    resolve_dependencies,
 )
 
 
@@ -460,42 +459,37 @@ class TestDependencies(unittest.TestCase):
             "zephyrex.lib.Dependencies.check_system_dependencies",
             return_value=mock_check,
         ):
-            # Mock dependency resolution to return the same dependencies
+            # Mock the _install_apt_dependencies function
             with patch(
-                "zephyrex.lib.Dependencies.resolve_dependencies",
-                return_value={dep.name: dep for dep in deps},
-            ):
-                # Mock the _install_apt_dependencies function
+                "zephyrex.lib.Dependencies._install_apt_dependencies",
+                return_value=expected_result,
+            ) as mock_apt:
+                # Also mock get_os_type to ensure OS detection works
                 with patch(
-                    "zephyrex.lib.Dependencies._install_apt_dependencies",
-                    return_value=expected_result,
-                ) as mock_apt:
-                    # Also mock get_os_type to ensure OS detection works
+                    "zephyrex.lib.Dependencies.get_os_type",
+                    return_value=OSType.UBUNTU,
+                ):
+                    # And mock get_available_package_managers
+                    mock_apt_manager = MagicMock()
+                    mock_apt_manager.supports_os.return_value = True
+                    mock_managers = {"apt": mock_apt_manager}
                     with patch(
-                        "zephyrex.lib.Dependencies.get_os_type",
-                        return_value=OSType.UBUNTU,
+                        "zephyrex.lib.Dependencies.get_available_package_managers",
+                        return_value=mock_managers,
                     ):
-                        # And mock get_available_package_managers
-                        mock_apt_manager = MagicMock()
-                        mock_apt_manager.supports_os.return_value = True
-                        mock_managers = {"apt": mock_apt_manager}
-                        with patch(
-                            "zephyrex.lib.Dependencies.get_available_package_managers",
-                            return_value=mock_managers,
-                        ):
-                            # Now call the function under test
-                            results = install_system_dependencies(deps)
+                        # Now call the function under test
+                        results = install_system_dependencies(deps)
 
-                            # Verify results match our expected output
-                            for dep_name, is_installed in expected_result.items():
-                                self.assertEqual(
-                                    results[dep_name],
-                                    is_installed,
-                                    f"Expected {dep_name} to be {is_installed}",
-                                )
+                        # Verify results match our expected output
+                        for dep_name, is_installed in expected_result.items():
+                            self.assertEqual(
+                                results[dep_name],
+                                is_installed,
+                                f"Expected {dep_name} to be {is_installed}",
+                            )
 
-                            # Verify the appropriate dependencies installation function was called
-                            mock_apt.assert_called_once()
+                        # Verify the appropriate dependencies installation function was called
+                        mock_apt.assert_called_once()
 
     def test_check_pip_dependencies(self):
         """Test check_pip_dependencies function."""
@@ -918,113 +912,6 @@ class TestDependencies(unittest.TestCase):
 
                 self.assertEqual(get_os_type(), OSType.REDHAT)
 
-    def test_dependency_resolution(self):
-        """Test dependency resolution functionality."""
-        # Skip this test if we're in a CI environment without resolvelib installed
-        try:
-            from zephyrex.lib.Dependencies import (
-                HAS_RESOLVELIB,
-                DependencyNode,
-                DependencyProvider,
-                DependencyRequirement,
-                DependencyResolutionError,
-                resolve_dependencies,
-            )
-        except ImportError:
-            self.skipTest("Cannot import necessary classes")
-
-        # Skip if resolvelib is not available
-        if not HAS_RESOLVELIB:
-            self.skipTest("resolvelib not available")
-
-        # Create test dependency nodes
-        node_a = DependencyNode("a", "1.0.0")
-        node_b = DependencyNode("b", "2.0.0")
-        node_b.add_dependency("c", ">=1.0.0")
-        node_c = DependencyNode("c", "1.5.0")
-
-        # Test DependencyNode
-        self.assertEqual(node_a.name, "a")
-        self.assertEqual(node_a.version, "1.0.0")
-        self.assertEqual(node_b.dependencies, {"c": ">=1.0.0"})
-
-        # Test DependencyRequirement
-        req = DependencyRequirement("test", ">=1.0.0")
-        self.assertEqual(req.name, "test")
-        self.assertEqual(req.version_constraint, ">=1.0.0")
-        self.assertIn("Requirement test>=1.0.0", str(req))
-
-        # Test DependencyProvider
-        provider = DependencyProvider({"a": [node_a], "b": [node_b], "c": [node_c]})
-
-        # Test identify with different types
-        self.assertEqual(provider.identify(req), "test")
-        self.assertEqual(provider.identify("simple_string"), "simple_string")
-
-        # Test find_matches with DependencyRequirement
-        matches = provider.find_matches(
-            "c", [DependencyRequirement("c", ">=1.0.0")], []
-        )
-        self.assertEqual(len(matches), 1)
-        self.assertEqual(matches[0].name, "c")
-
-        # Test find_matches with string
-        matches = provider.find_matches("c", ["c"], [])
-        self.assertEqual(len(matches), 1)
-        self.assertEqual(matches[0].name, "c")
-
-        # Test is_satisfied_by with DependencyRequirement
-        self.assertTrue(
-            provider.is_satisfied_by(DependencyRequirement("c", ">=1.0.0"), node_c)
-        )
-
-        # Test is_satisfied_by with string
-        self.assertTrue(provider.is_satisfied_by("c", node_c))
-
-        # Test get_dependencies
-        deps = provider.get_dependencies(node_b)
-        self.assertEqual(len(deps), 1)
-        self.assertEqual(deps[0].name, "c")
-        self.assertEqual(deps[0].version_constraint, ">=1.0.0")
-
-        # Test resolve_dependencies
-        deps_dict = {
-            "a": PIP_Dependency(name="a", friendly_name="A"),
-            "b": PIP_Dependency(name="b", friendly_name="B"),
-            "c": PIP_Dependency(name="c", friendly_name="C"),
-        }
-
-        # Skip the actual resolution which requires a real resolvelib
-        # and mock it instead
-        with patch("zephyrex.lib.Dependencies.Resolver") as mock_resolver_class:
-            # Create a mock resolver
-            mock_resolver = MagicMock()
-            mock_result = MagicMock()
-
-            # Set up the mock result
-            mock_result.mapping = {
-                name: DependencyNode(name) for name in deps_dict.keys()
-            }
-            mock_resolver.resolve.return_value = mock_result
-            mock_resolver_class.return_value = mock_resolver
-
-            # Patch the reporter creation to ensure we don't need to implement it
-            with patch("zephyrex.lib.Dependencies.BaseReporter", MagicMock()):
-                resolved = resolve_dependencies(deps_dict)
-
-                # Check that all dependencies are present
-                self.assertEqual(len(resolved), 3)
-                for name in deps_dict.keys():
-                    self.assertIn(name, resolved)
-
-        # Test resolution error with mock
-        with patch(
-            "zephyrex.lib.Dependencies.Resolver",
-            side_effect=Exception("Resolution error"),
-        ):
-            with self.assertRaises(DependencyResolutionError):
-                resolve_dependencies(deps_dict)
-
     @patch("platform.system")
     @patch("zephyrex.lib.Dependencies.HAS_DISTRO", True)
     def test_os_detection_with_distro(self, mock_system):
@@ -1072,142 +959,28 @@ class TestDependencies(unittest.TestCase):
             mock_like.return_value = ""
             self.assertEqual(get_os_type(), OSType.UNKNOWN)
 
-    def test_install_with_dependency_resolution(self):
-        """Test installation with dependency resolution."""
-        # Create test dependencies
+    def test_install_pip_dependencies_in_the_order_given(self):
+        """Each missing package is installed, in the order given."""
         dep1 = PIP_Dependency(name="dep1", friendly_name="Dependency 1")
         dep2 = PIP_Dependency(name="dep2", friendly_name="Dependency 2")
         dep3 = PIP_Dependency(name="dep3", friendly_name="Dependency 3")
 
-        # Mock resolve_dependencies to return in a specific order
-        with patch("zephyrex.lib.Dependencies.resolve_dependencies") as mock_resolve:
-            mock_resolve.return_value = {"dep3": dep3, "dep1": dep1, "dep2": dep2}
+        with patch("subprocess.run") as mock_run:
+            mock_process = MagicMock()
+            mock_process.returncode = 0
+            mock_run.return_value = mock_process
+            with patch(
+                "zephyrex.lib.Dependencies.check_pip_dependencies",
+                return_value={"dep1": False, "dep2": False, "dep3": False},
+            ):
+                result = install_pip_dependencies([dep3, dep1, dep2])
 
-            # Mock pip installation
-            with patch("subprocess.run") as mock_run:
-                mock_process = MagicMock()
-                mock_process.returncode = 0
-                mock_run.return_value = mock_process
-
-                # Mock check_pip_dependencies to indicate all need installation
-                with patch(
-                    "zephyrex.lib.Dependencies.check_pip_dependencies",
-                    return_value={"dep1": False, "dep2": False, "dep3": False},
-                ):
-
-                    # Call install_pip_dependencies
-                    result = install_pip_dependencies([dep1, dep2, dep3])
-
-                    # Verify resolve_dependencies was called
-                    mock_resolve.assert_called_once()
-
-                    # Verify all dependencies are installed
-                    self.assertTrue(result["dep1"])
-                    self.assertTrue(result["dep2"])
-                    self.assertTrue(result["dep3"])
-
-    def test_complex_dependency_resolution(self):
-        """Test complex dependency resolution with nested dependencies."""
-        # Skip if resolvelib is not available
-        if (
-            not hasattr(sys.modules["zephyrex.lib.Dependencies"], "HAS_RESOLVELIB")
-            or not sys.modules["zephyrex.lib.Dependencies"].HAS_RESOLVELIB
-        ):
-            self.skipTest("resolvelib not available")
-
-        # Import needed classes
-        from zephyrex.lib.Dependencies import (
-            BaseReporter,
-            DependencyNode,
-            DependencyProvider,
-            DependencyRequirement,
-            resolve_dependencies,
-        )
-
-        # Create a more complex dependency tree:
-        # A depends on B and C
-        # B depends on D
-        # C depends on E
-        # D and E are independent
-
-        node_a = DependencyNode("a", "1.0.0")
-        node_a.add_dependency("b", ">=1.0.0")
-        node_a.add_dependency("c", ">=2.0.0")
-
-        node_b = DependencyNode("b", "1.5.0")
-        node_b.add_dependency("d", ">=1.0.0")
-
-        node_c = DependencyNode("c", "2.0.0")
-        node_c.add_dependency("e", ">=3.0.0")
-
-        node_d = DependencyNode("d", "1.1.0")
-        node_e = DependencyNode("e", "3.0.0")
-
-        # Create dependency mapping
-        dep_map = {
-            "a": [node_a],
-            "b": [node_b],
-            "c": [node_c],
-            "d": [node_d],
-            "e": [node_e],
-        }
-
-        # Create provider with this mapping
-        provider = DependencyProvider(dep_map)
-
-        # Create dict of test dependencies
-        deps_dict = {
-            "a": PIP_Dependency(name="a", friendly_name="A"),
-            "b": PIP_Dependency(name="b", friendly_name="B"),
-            "c": PIP_Dependency(name="c", friendly_name="C"),
-            "d": PIP_Dependency(name="d", friendly_name="D"),
-            "e": PIP_Dependency(name="e", friendly_name="E"),
-        }
-
-        # Test the resolution with proper mocking of resolvelib internals
-        with patch(
-            "zephyrex.lib.Dependencies.DependencyProvider", return_value=provider
-        ):
-            with patch("zephyrex.lib.Dependencies.Resolver") as mock_resolver_class:
-                # Create mock resolver and result
-                mock_resolver = MagicMock()
-                mock_result = MagicMock()
-
-                # Map the nodes in expected dependency order
-                # (dependencies before dependents)
-                mock_result.mapping = {
-                    "d": node_d,
-                    "e": node_e,
-                    "b": node_b,
-                    "c": node_c,
-                    "a": node_a,
-                }
-                mock_resolver.resolve.return_value = mock_result
-                mock_resolver_class.return_value = mock_resolver
-
-                # Patch BaseReporter to ensure we don't need to implement it
-                with patch("zephyrex.lib.Dependencies.BaseReporter", MagicMock()):
-                    # Resolve dependencies
-                    resolved = resolve_dependencies(deps_dict)
-
-                    # Check that dependencies were returned and in the correct order
-                    self.assertEqual(len(resolved), 5)
-                    for name in deps_dict.keys():
-                        self.assertIn(name, resolved)
-
-    def test_resolve_dependencies_without_resolvelib(self):
-        """Test resolve_dependencies when resolvelib is not available."""
-        # Test that resolve_dependencies works gracefully without resolvelib
-        with patch("zephyrex.lib.Dependencies.HAS_RESOLVELIB", False):
-            # Create some test dependencies
-            deps_dict = {
-                "pkg1": PIP_Dependency(name="pkg1", friendly_name="Package 1"),
-                "pkg2": PIP_Dependency(name="pkg2", friendly_name="Package 2"),
-            }
-
-            # Should return the original dependencies unchanged
-            resolved = resolve_dependencies(deps_dict)
-            self.assertEqual(resolved, deps_dict)
+            command = " ".join(str(a) for a in mock_run.call_args_list[0].args[0])
+            self.assertLess(command.index("dep3"), command.index("dep1"))
+            self.assertLess(command.index("dep1"), command.index("dep2"))
+            self.assertTrue(result["dep1"])
+            self.assertTrue(result["dep2"])
+            self.assertTrue(result["dep3"])
 
 
 class TestExtDependencyOptionalMissing(unittest.TestCase):

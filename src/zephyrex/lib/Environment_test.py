@@ -506,9 +506,13 @@ class TestNearMissEnvVarWarning:
         )
 
 
-def test_generated_dev_secrets_are_never_logged(caplog):
+def test_generated_dev_secrets_are_never_logged(caplog, monkeypatch):
     """A generated ROOT_API_KEY / JWT_SECRET must not reach the logs: log
-    sinks are readable by far more people than the process environment."""
+    sinks are readable by far more people than the process environment.
+    A process generates (and warns) once; start from none generated."""
+    from zephyrex.lib import Environment
+
+    monkeypatch.setattr(Environment, "_GENERATED_DEV_SECRETS", {})
     with caplog.at_level("WARNING", logger="zephyrex.environment"):
         settings = AppSettings(ENVIRONMENT="local", ROOT_API_KEY="n0ne", JWT_SECRET="")
 
@@ -517,6 +521,14 @@ def test_generated_dev_secrets_are_never_logged(caplog):
     assert "ROOT_API_KEY" in caplog.text
     assert settings.ROOT_API_KEY not in caplog.text
     assert settings.JWT_SECRET not in caplog.text
+
+    # A refresh reuses the generated secrets and does not warn again.
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="zephyrex.environment"):
+        again = AppSettings(ENVIRONMENT="local", ROOT_API_KEY="n0ne", JWT_SECRET="")
+    assert again.ROOT_API_KEY == settings.ROOT_API_KEY
+    assert again.JWT_SECRET == settings.JWT_SECRET
+    assert "ROOT_API_KEY" not in caplog.text
 
 
 def test_a_production_environment_imports_cleanly(tmp_path):

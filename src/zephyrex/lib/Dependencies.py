@@ -3,6 +3,7 @@ Dependencies.py - Module to analyze and resolve dependencies between Python modu
 and to manage system and Python package dependencies.
 """
 
+import functools
 import os
 import platform
 import shutil
@@ -28,22 +29,11 @@ try:
 except ImportError:
     HAS_DISTRO = False
 
-# Import for dependency resolution
-try:
-    from resolvelib.providers import AbstractExtensionProvider  # type: ignore[attr-defined]
-    from resolvelib.resolvers import Resolver
 
-    HAS_RESOLVELIB = True
-except ImportError:
-    HAS_RESOLVELIB = False
-
-    # Create stub classes to avoid errors when importing
-    class AbstractExtensionProvider:  # type: ignore[no-redef]
-        pass
-
-    class Resolver:  # type: ignore[no-redef]
-        def __init__(self, provider, reporter=None):
-            pass
+# Bounds on the package-manager commands an install runs (an apt or pip
+# install may take minutes; nothing may wait forever).
+PACKAGE_COMMAND_TIMEOUT_SECONDS = 900
+SUDO_PROBE_TIMEOUT_SECONDS = 10
 
 
 def importable(module: str) -> bool:
@@ -75,7 +65,11 @@ def execute_command(
     """
     try:
         result = subprocess.run(
-            cmd, capture_output=capture_output, text=text, check=check
+            cmd,
+            capture_output=capture_output,
+            text=text,
+            check=check,
+            timeout=PACKAGE_COMMAND_TIMEOUT_SECONDS,
         )
         return (
             result.returncode == 0,
@@ -473,7 +467,7 @@ class PackageManager(ABC):
 
         # Add sudo if requested and not already present
         if sudo and cmd and cmd[0] != "sudo":
-            cmd = ["sudo"] + cmd
+            cmd = ["sudo", "-n"] + cmd
 
         return execute_command(cmd)
 
@@ -820,20 +814,6 @@ def install_system_dependencies(
     if not dependencies:
         return {}
 
-    # Convert list to dictionary for dependency resolution
-    deps_dict = {dep.name: dep for dep in dependencies}
-
-    # Resolve dependencies to get proper installation order
-    try:
-        resolved_deps = resolve_dependencies(deps_dict)  # type: ignore[arg-type]
-        # Convert back to list but in resolved order
-        dependencies = list(resolved_deps.values())  # type: ignore[arg-type]
-        logger.debug(
-            f"Resolved dependencies in order: {[dep.name for dep in dependencies]}"
-        )
-    except DependencyResolutionError as e:
-        logger.warning(f"Dependency resolution failed: {str(e)}. Using original order.")
-
     os_type = get_os_type()
 
     # Handle different OS types
@@ -888,9 +868,17 @@ def _install_apt_dependencies(
         return {}
 
     # Check if we have sudo privileges
+    # Passwordless sudo only: the probe's answer is its exit code (it never
+    # raised on refusal, so a password-protected sudo was taken as usable and
+    # the install then waited at a password prompt).
     try:
-        subprocess.run(["sudo", "-n", "true"], capture_output=True, check=False)
-        has_sudo = True
+        probe = subprocess.run(
+            ["sudo", "-n", "true"],
+            capture_output=True,
+            check=False,
+            timeout=SUDO_PROBE_TIMEOUT_SECONDS,
+        )
+        has_sudo = probe.returncode == 0
     except (FileNotFoundError, subprocess.SubprocessError):
         has_sudo = False
 
@@ -919,13 +907,21 @@ def _install_apt_dependencies(
     if has_sudo:
         try:
             # Update package lists
-            subprocess.run(["sudo", "apt-get", "update", "-qq"], check=True)
+            subprocess.run(
+                ["sudo", "-n", "apt-get", "update", "-qq"],
+                check=True,
+                timeout=PACKAGE_COMMAND_TIMEOUT_SECONDS,
+            )
 
             # Install all packages in one command for efficiency
             pkg_names = [pkg_name for _, pkg_name in to_install]
-            install_cmd = ["sudo", "apt-get", "install", "-y"] + pkg_names
+            install_cmd = ["sudo", "-n", "apt-get", "install", "-y"] + pkg_names
             install_result = subprocess.run(
-                install_cmd, capture_output=True, text=True, check=False
+                install_cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=PACKAGE_COMMAND_TIMEOUT_SECONDS,
             )
 
             if install_result.returncode == 0:
@@ -936,10 +932,11 @@ def _install_apt_dependencies(
                 # If batch install fails, try individually
                 for dep, pkg_name in to_install:
                     pkg_result = subprocess.run(
-                        ["sudo", "apt-get", "install", "-y", pkg_name],
+                        ["sudo", "-n", "apt-get", "install", "-y", pkg_name],
                         capture_output=True,
                         text=True,
                         check=False,
+                        timeout=PACKAGE_COMMAND_TIMEOUT_SECONDS,
                     )
                     result[dep.name] = pkg_result.returncode == 0
                     if result[dep.name]:
@@ -1020,7 +1017,11 @@ def _install_brew_dependencies(
         pkg_names = [pkg_name for _, pkg_name in to_install]
         install_cmd = ["brew", "install"] + pkg_names
         install_result = subprocess.run(
-            install_cmd, capture_output=True, text=True, check=False
+            install_cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=PACKAGE_COMMAND_TIMEOUT_SECONDS,
         )
 
         if install_result.returncode == 0:
@@ -1035,6 +1036,7 @@ def _install_brew_dependencies(
                     capture_output=True,
                     text=True,
                     check=False,
+                    timeout=PACKAGE_COMMAND_TIMEOUT_SECONDS,
                 )
                 result[dep.name] = pkg_result.returncode == 0
                 if result[dep.name]:
@@ -1127,6 +1129,7 @@ def _install_winget_dependencies(
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=PACKAGE_COMMAND_TIMEOUT_SECONDS,
             )
             result[dep.name] = pkg_result.returncode == 0
             if result[dep.name]:
@@ -1167,7 +1170,7 @@ def install_pip_dependencies(
     dependencies: List[PIP_Dependency], only_missing: bool = True
 ) -> Dict[str, bool]:
     """
-    Install PIP dependencies based on resolved dependency order.
+    Install PIP dependencies, in the order given.
 
     Args:
         dependencies: List of PIP_Dependency objects
@@ -1178,20 +1181,6 @@ def install_pip_dependencies(
     """
     if not dependencies:
         return {}
-
-    # Convert list to dictionary for dependency resolution
-    deps_dict = {dep.name: dep for dep in dependencies}
-
-    # Resolve dependencies to get proper installation order
-    try:
-        resolved_deps = resolve_dependencies(deps_dict)  # type: ignore[arg-type]
-        # Convert back to list but in resolved order
-        dependencies = list(resolved_deps.values())  # type: ignore[arg-type]
-        logger.debug(
-            f"Resolved PIP dependencies in order: {[dep.name for dep in dependencies]}"
-        )
-    except DependencyResolutionError as e:
-        logger.warning(f"Dependency resolution failed: {str(e)}. Using original order.")
 
     # Determine which dependencies to install
     to_install = []  # type: ignore[var-annotated]
@@ -1233,7 +1222,11 @@ def install_pip_dependencies(
             pip_cmd = [sys.executable, "-m", "pip", "install"] + pkg_specs
 
         install_result = subprocess.run(
-            pip_cmd, capture_output=True, text=True, check=False
+            pip_cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=PACKAGE_COMMAND_TIMEOUT_SECONDS,
         )
 
         if install_result.returncode == 0:
@@ -1254,6 +1247,7 @@ def install_pip_dependencies(
                     capture_output=True,
                     text=True,
                     check=False,
+                    timeout=PACKAGE_COMMAND_TIMEOUT_SECONDS,
                 )
                 result[name] = pkg_result.returncode == 0
                 if result[name]:
@@ -1271,306 +1265,6 @@ def install_pip_dependencies(
 
 
 # Define dependency resolution classes
-class DependencyResolutionError(Exception):
-    """Exception raised for errors in the dependency resolution process."""
-
-    pass
-
-
-class DependencyNode:
-    """A node in the dependency graph representing a dependency."""
-
-    def __init__(self, name: str, version: str = "0.0.0"):
-        self.name = name
-        self.version = version
-        self.dependencies: Dict[str, str] = {}  # name -> version_constraint
-
-    def add_dependency(
-        self, name: str, version_constraint: Optional[str] | None = None
-    ):
-        """Add a dependency to this node."""
-        self.dependencies[name] = version_constraint  # type: ignore[assignment]
-
-    def __repr__(self):
-        return f"<DependencyNode {self.name}@{self.version}>"
-
-
-class DependencyProvider(AbstractExtensionProvider):
-    """Provider for resolvelib that handles dependency resolution."""
-
-    def __init__(self, dependency_map: Dict[str, List[DependencyNode]]):
-        """
-        Initialize with a mapping of dependency name to available versions.
-
-        Args:
-            dependency_map: Dict mapping dependency names to lists of DependencyNode objects
-        """
-        self.dependency_map = dependency_map
-
-    def identify(self, requirement_or_candidate):
-        """Get the name of the dependency."""
-        if hasattr(requirement_or_candidate, "name"):
-            return requirement_or_candidate.name
-        # If it's just a string, return it as is
-        return requirement_or_candidate
-
-    def get_preference(
-        self, identifier, resolutions, candidates, information, backtrack_causes
-    ):
-        """Get the preference for a dependency (higher versions preferred)."""
-        return len(candidates)
-
-    def find_matches(self, identifier, requirements, incompatibilities):
-        """Find candidates matching the requirements."""
-        if identifier not in self.dependency_map:
-            return []
-
-        candidates = []
-        for candidate in self.dependency_map[identifier]:
-            # Check if candidate is compatible with all requirements
-            compatible = True
-            for req in requirements:
-                # Handle both DependencyRequirement objects and string/name-only requirements
-                version_constraint = getattr(req, "version_constraint", None)
-                if not self._check_version_compatibility(
-                    candidate.version, version_constraint
-                ):
-                    compatible = False
-                    break
-
-            if compatible:
-                candidates.append(candidate)
-
-        # Sort by version (higher versions first)
-        candidates.sort(key=lambda c: c.version, reverse=True)
-        return candidates
-
-    def is_satisfied_by(self, requirement, candidate):
-        """Check if a candidate satisfies a requirement."""
-        # Handle both DependencyRequirement objects and string/name-only requirements
-        version_constraint = getattr(requirement, "version_constraint", None)
-        return self._check_version_compatibility(candidate.version, version_constraint)
-
-    def get_dependencies(self, candidate):
-        """Get dependencies of a candidate."""
-        return [
-            DependencyRequirement(name, version_constraint)
-            for name, version_constraint in candidate.dependencies.items()
-        ]
-
-    def _check_version_compatibility(
-        self, version: str, version_constraint: Optional[str]
-    ) -> bool:
-        """
-        Check if a version is compatible with a constraint.
-
-        Args:
-            version: Version to check
-            version_constraint: Version constraint string (e.g., ">=1.0.0")
-
-        Returns:
-            bool: True if compatible
-        """
-        if not version_constraint:
-            return True
-
-        try:
-            import semver
-
-            # Normalize version to semver format if needed
-            # Many packages use versions like "8.2" instead of "8.2.0"
-            version_parts = version.split(".")
-            if len(version_parts) == 2:
-                # Convert "8.2" to "8.2.0"
-                normalized_version = f"{version_parts[0]}.{version_parts[1]}.0"
-            elif len(version_parts) == 1:
-                # Convert "8" to "8.0.0"
-                normalized_version = f"{version_parts[0]}.0.0"
-            else:
-                normalized_version = version
-
-            # Use the newer semver API to avoid deprecation warning
-            version_obj = semver.Version.parse(normalized_version)
-            return version_obj.match(version_constraint)
-        except (ImportError, ValueError, AttributeError):
-            # If we can't check, assume compatible
-            return True
-
-
-class DependencyRequirement:
-    """Represents a requirement for resolvelib."""
-
-    def __init__(self, name: str, version_constraint: Optional[str] | None = None):
-        self.name = name
-        self.version_constraint = version_constraint
-
-    def __repr__(self):
-        if self.version_constraint:
-            return f"<Requirement {self.name}{self.version_constraint}>"
-        return f"<Requirement {self.name}>"
-
-
-class BaseReporter:
-    """Basic reporter implementation for resolvelib."""
-
-    def starting(self):
-        pass
-
-    def starting_round(self, index):
-        pass
-
-    def ending_round(self, index, state):
-        pass
-
-    def ending(self, state):
-        pass
-
-    def adding_requirement(self, requirement, parent):
-        pass
-
-    def backtracking(self, causes):
-        pass
-
-    def pinning(self, candidate):
-        pass
-
-
-def resolve_dependencies(dependencies: Dict[str, Dependency]) -> Dict[str, Dependency]:
-    """
-    Resolve dependencies using resolvelib.
-
-    Args:
-        dependencies: Dict mapping dependency names to Dependency objects
-
-    Returns:
-        Dict[str, Dependency]: Resolved dependencies in installation order
-
-    Raises:
-        DependencyResolutionError: If resolution fails
-    """
-    if not HAS_RESOLVELIB:
-        logger.warning(
-            "resolvelib not installed, skipping complex dependency resolution."
-        )
-        return dependencies
-
-    # Build dependency nodes
-    dependency_map: Dict[str, List[DependencyNode]] = {}
-
-    # Create nodes for all dependencies
-    for name, dep in dependencies.items():
-        if name not in dependency_map:
-            dependency_map[name] = []
-
-        # Create a node for this dependency
-        node = DependencyNode(name)
-
-        # Add its dependencies based on the dependency type
-        if isinstance(dep, SYS_Dependency):
-            # System dependencies might have other system dependencies
-            # For now, we don't model these, but we could extend this
-            pass
-        elif isinstance(dep, PIP_Dependency):
-            # For PIP dependencies, we can use their declared versions
-            pass
-
-        dependency_map[name].append(node)
-
-    # Create provider and resolver
-    provider = DependencyProvider(dependency_map)
-
-    try:
-        resolver = Resolver(provider, BaseReporter())  # type: ignore[arg-type, var-annotated]
-
-        # Create initial requirements
-        requirements = [DependencyRequirement(name) for name in dependencies.keys()]
-
-        # Resolve
-        result = resolver.resolve(requirements)
-
-        # Construct result in resolution order
-        resolved_deps = {}
-        for node in result.mapping.values():
-            resolved_deps[node.name] = dependencies[node.name]
-
-        return resolved_deps
-
-    except Exception as e:
-        # If we get an exception, log it and fall back to original dependencies
-        logger.error(f"Dependency resolution failed: {str(e)}")
-        raise DependencyResolutionError(f"Failed to resolve dependencies: {str(e)}")
-
-
-def resolve_extension_dependencies(available_extensions: Dict[str, any]) -> List[str]:  # type: ignore[valid-type]
-    """
-    DEPRECATED: Use ExtensionRegistry.resolve_extension_dependencies instead.
-
-    Resolve loading order for extensions based on their dependencies using topological sort.
-
-    Args:
-        available_extensions: Dictionary mapping extension names to extension classes or objects
-
-    Returns:
-        List of extension names in loading order
-
-    Raises:
-        ValueError: If circular dependencies are detected
-    """
-    import warnings
-
-    warnings.warn(
-        "resolve_extension_dependencies is deprecated. Use ExtensionRegistry.resolve_extension_dependencies instead.",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    # Build dependency graph
-    dependency_graph = {}
-    for ext_name, ext_class in available_extensions.items():
-        deps = []
-        if hasattr(ext_class, "dependencies") and ext_class.dependencies:  # type: ignore[attr-defined]
-            # Handle both Dependencies object and list of dependencies
-            if hasattr(ext_class.dependencies, "ext"):  # type: ignore[attr-defined]
-                # Dependencies object with .ext property
-                for dep in ext_class.dependencies.ext:  # type: ignore[attr-defined]
-                    if not dep.optional:  # Only consider required dependencies
-                        deps.append(dep.name)
-            elif hasattr(ext_class.dependencies, "__iter__"):  # type: ignore[attr-defined]
-                # Direct list/iterable of EXT_Dependency objects
-                for dep in ext_class.dependencies:  # type: ignore[attr-defined]
-                    if isinstance(dep, EXT_Dependency) and not dep.optional:
-                        deps.append(dep.name)
-        dependency_graph[ext_name] = deps
-
-    # Topological sort using Kahn's algorithm
-    in_degree = {ext: 0 for ext in dependency_graph}
-    for ext_name, deps in dependency_graph.items():
-        for dep in deps:
-            if dep in in_degree:
-                in_degree[ext_name] += 1
-
-    # Start with extensions that have no dependencies
-    queue = [ext for ext, degree in in_degree.items() if degree == 0]
-    result = []
-
-    while queue:
-        current = queue.pop(0)
-        result.append(current)
-
-        # For each extension that depends on the current extension
-        for ext_name, deps in dependency_graph.items():
-            if current in deps:
-                in_degree[ext_name] -= 1
-                if in_degree[ext_name] == 0:
-                    queue.append(ext_name)
-
-    # Check for circular dependencies
-    if len(result) != len(dependency_graph):
-        remaining = set(dependency_graph.keys()) - set(result)
-        raise ValueError(f"Circular dependency detected among extensions: {remaining}")
-
-    return result
-
-
 class EXT_Dependency(Dependency):
     """
     Represents a dependency of an extension on another extension.
@@ -1788,6 +1482,92 @@ class _ExtServerContext:
             pass  # Ignore cleanup errors
 
 
+def _installed_version(package: str) -> str:
+    """The installed version of ``package``, or ``"not installed"``."""
+    try:
+        return version(package)
+    except PackageNotFoundError:
+        return "not installed"
+
+
+# Where Dependencies looks for a requirements.txt to validate against, in
+# order (relative to the working directory: consumers run from subdirectories).
+REQUIREMENTS_SEARCH = (
+    "requirements.txt",
+    "../requirements.txt",
+    "../../requirements.txt",
+)
+
+
+def _find_requirements_txt() -> Optional[str]:
+    """The absolute path of the first requirements.txt in
+    :data:`REQUIREMENTS_SEARCH`, or None."""
+    for candidate in REQUIREMENTS_SEARCH:
+        path = os.path.abspath(candidate)
+        if os.path.exists(path):
+            return path
+    return None
+
+
+@functools.lru_cache(maxsize=8)
+def _parse_requirements_file(
+    requirements_file: str, mtime_ns: int
+) -> Tuple[Tuple[str, Optional[str]], ...]:
+    """Package name -> version constraint for each line of
+    ``requirements_file`` (cached per path and ``mtime_ns``); empty when it
+    cannot be read."""
+    import re
+
+    try:
+        with open(requirements_file, "r", encoding="utf-8") as f:
+            content = f.read()
+    except Exception as e:
+        logger.debug("Could not read requirements.txt: %s", e)
+        return ()
+
+    requirements: Dict[str, Optional[str]] = {}
+
+    # Parse each line
+    for line in content.split("\n"):
+        line = line.strip()
+
+        # Skip comments and empty lines
+        if not line or line.startswith("#"):
+            continue
+
+        # Handle lines with comments at the end
+        if "#" in line:
+            line = line.split("#")[0].strip()
+
+        if not line:
+            continue
+
+        # Parse package name and version
+        # Handle various formats: package, package==1.0.0, package>=1.0.0, package~=1.0.0, etc.
+        match = re.match(
+            r"^([a-zA-Z0-9][a-zA-Z0-9._-]*[a-zA-Z0-9]|[a-zA-Z0-9])([<>=!~\s].+)?$",
+            line,
+        )
+        if match:
+            package_name = stringcase.spinalcase(
+                match.group(1)
+            )  # Normalize package name
+            version_spec = match.group(2).strip() if match.group(2) else None
+            requirements[package_name] = version_spec
+        else:
+            # Try simpler parsing for edge cases
+            parts = re.split(r"[<>=!~\s]", line, maxsplit=1)
+            if parts:
+                package_name = stringcase.spinalcase(parts[0].strip())
+                if package_name:
+                    requirements[package_name] = (
+                        line[len(parts[0]) :].strip() if len(parts) > 1 else None
+                    )
+
+    logger.debug("Parsed %d requirements from %s", len(requirements), requirements_file)
+    return tuple(requirements.items())
+
+
 class Dependencies(List[Dependency]):
     """
     Unified dependencies list with type-specific properties and installation methods.
@@ -1856,10 +1636,16 @@ class Dependencies(List[Dependency]):
                         if self._has_version_conflict(
                             dep.name, dep.semver, req_version
                         ):
-                            raise ValueError(
-                                f"Version conflict for '{dep.name}': "
-                                f"Dependencies specifies '{dep.semver}' but requirements.txt has '{req_version}'. "
-                                f"These version constraints are incompatible."
+                            # Warned, never raised: this runs while every
+                            # extension module is imported, and the file may
+                            # belong to the consumer's project.
+                            logger.warning(
+                                "Version conflict for %s: dependencies require "
+                                "%s but requirements.txt has %s (installed: %s)",
+                                dep.name,
+                                dep.semver,
+                                req_version,
+                                _installed_version(dep.name),
                             )
                     elif req_version and not dep.semver:
                         logger.warning(
@@ -1879,81 +1665,23 @@ class Dependencies(List[Dependency]):
         """
         Parse requirements.txt file and extract package names and versions.
 
+        The file is the first of :data:`REQUIREMENTS_SEARCH` that exists; its
+        parse is cached by path and modification time, since every extension
+        class builds a ``Dependencies`` at import.
+
         Returns:
             Dict mapping package names to their version constraints (or None if no version)
         """
-        import os
-        import re
-
-        # Look for requirements.txt in common locations
-        possible_paths = [
-            "requirements.txt",
-            "../requirements.txt",
-            "../../requirements.txt",
-            os.path.join(os.getcwd(), "requirements.txt"),
-            os.path.join(os.path.dirname(os.getcwd()), "requirements.txt"),
-        ]
-
-        requirements_file = None
-        for path in possible_paths:
-            if os.path.exists(path):
-                requirements_file = path
-                break
-
+        requirements_file = _find_requirements_txt()
         if not requirements_file:
             logger.debug("No requirements.txt file found for validation")
             return {}
-
         try:
-            with open(requirements_file, "r", encoding="utf-8") as f:
-                content = f.read()
-        except Exception as e:
-            logger.debug(f"Could not read requirements.txt: {e}")
+            mtime = os.stat(requirements_file).st_mtime_ns
+        except OSError as e:
+            logger.debug("Could not read requirements.txt: %s", e)
             return {}
-
-        requirements = {}
-
-        # Parse each line
-        for line in content.split("\n"):
-            line = line.strip()
-
-            # Skip comments and empty lines
-            if not line or line.startswith("#"):
-                continue
-
-            # Handle lines with comments at the end
-            if "#" in line:
-                line = line.split("#")[0].strip()
-
-            if not line:
-                continue
-
-            # Parse package name and version
-            # Handle various formats: package, package==1.0.0, package>=1.0.0, package~=1.0.0, etc.
-            match = re.match(
-                r"^([a-zA-Z0-9][a-zA-Z0-9._-]*[a-zA-Z0-9]|[a-zA-Z0-9])([<>=!~\s].+)?$",
-                line,
-            )
-            if match:
-                package_name = stringcase.spinalcase(
-                    match.group(1)
-                )  # Normalize package name
-                version_spec = match.group(2).strip() if match.group(2) else None
-                requirements[package_name] = version_spec
-            else:
-                # Try simpler parsing for edge cases
-                parts = re.split(r"[<>=!~\s]", line, maxsplit=1)
-                if parts:
-                    package_name = stringcase.spinalcase(parts[0].strip())
-                    if package_name:
-                        requirements[package_name] = (
-                            line[len(parts[0]) :].strip() if len(parts) > 1 else None
-                        )
-
-        logger.debug(
-            f"Parsed {len(requirements)} requirements from {requirements_file}"
-        )
-        return requirements
+        return dict(_parse_requirements_file(requirements_file, mtime))
 
     def _has_version_conflict(
         self, package_name: str, dep_semver: str, req_version: str

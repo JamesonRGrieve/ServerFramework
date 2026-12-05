@@ -156,7 +156,7 @@ class EXT_DatabaseMemory(AbstractStaticExtension):
                 name="redis",
                 friendly_name="redis-py (Valkey/Redis client)",
                 optional=False,
-                semver=">=4.2.0",
+                semver=">=4.5.4",
                 reason=(
                     "Canonical Python client for the Valkey/Redis wire "
                     "protocol — the default concrete backend (PRV_Valkey). "
@@ -258,6 +258,11 @@ class EXT_DatabaseMemory(AbstractStaticExtension):
 
         set_response_cache(ValkeyResponseCache(client))
         _wire_logger.info("Valkey: response cache wired")
+
+        from zephyrex.lib.DetachedStreams import set_detached_streams_client
+
+        set_detached_streams_client(client)
+        _wire_logger.info("Valkey: detached streams wired")
 
         from zephyrex.logic.EventBus import (
             InMemoryEventBus,
