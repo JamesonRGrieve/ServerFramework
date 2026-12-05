@@ -30,7 +30,7 @@ used to carry its own copy of these reads; they live here:
 """
 
 from datetime import datetime, timezone
-from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple, Type
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple, Type, Union
 
 from fastapi import HTTPException, Response
 
@@ -146,7 +146,20 @@ DROP = "drop"
 
 # A child table of a kind's rows: (model, its column naming the parent row,
 # its secret columns). Its rows go when their parent does.
-Dependent = Tuple[Type[Any], str, Sequence[str]]
+# A secret column: its name, wiped to NULL, or (name, value) for a column
+# the database keeps NOT NULL, wiped to that value. Declared, not read from
+# the ORM: a write-only field is Optional on the model whatever its column
+# (a recovery answer, an MFA recovery code's hash and salt).
+Secret = Union[str, Tuple[str, Any]]
+Dependent = Tuple[Type[Any], str, Sequence[Secret]]
+
+
+def _wipes(secrets: Sequence[Secret]) -> Dict[str, Any]:
+    """What each secret column is wiped to (NULL unless declared)."""
+    return dict(
+        (secret, None) if isinstance(secret, str) else (secret[0], secret[1])
+        for secret in secrets
+    )
 
 
 class IdentityLinkKind:
@@ -161,7 +174,7 @@ class IdentityLinkKind:
         extension: str,
         model: Type[Any],
         key: Sequence[str] = (),
-        secrets: Sequence[str] = (),
+        secrets: Sequence[Secret] = (),
         *,
         merge: str = REHOME,
         user_column: str = "user_id",
@@ -174,7 +187,8 @@ class IdentityLinkKind:
         self.extension = extension
         self.model = model
         self.key = tuple(key)
-        self.secrets = tuple(secrets)
+        self.wipes = _wipes(secrets)
+        self.secrets = tuple(self.wipes)
         self.merge_mode = merge
         self.user_column = user_column
         self.dependents = tuple(dependents)
@@ -215,10 +229,8 @@ class IdentityLinkKind:
                 override_dto=child,
             )
             for row in rows or []:
-                _wipe_and_delete(ChildDB, model_registry, row.id, child_secrets)
-        _wipe_and_delete(
-            self._db(model_registry), model_registry, link.id, self.secrets
-        )
+                _wipe_and_delete(ChildDB, model_registry, row.id, _wipes(child_secrets))
+        _wipe_and_delete(self._db(model_registry), model_registry, link.id, self.wipes)
 
     def identity_of(self, link: Any) -> Tuple[Any, ...]:
         return tuple(getattr(link, column) for column in self.key)
@@ -270,26 +282,19 @@ class IdentityLinkKind:
 
 
 def _wipe_and_delete(
-    DB: Any, model_registry: Any, row_id: Any, secrets: Sequence[str]
+    DB: Any, model_registry: Any, row_id: Any, wipes: Dict[str, Any]
 ) -> None:
-    if secrets:
+    """The row's secrets overwritten (``wipes``: column → value), then the
+    row soft-deleted. A wiped value never verifies: "" is no bcrypt hash,
+    so a hash check fails, and NULL matches no fingerprint lookup."""
+    if wipes:
         DB.update(
             requester_id=env("ROOT_ID"),
             model_registry=model_registry,
             id=row_id,
-            new_properties={column: _wiped(DB, column) for column in secrets},
+            new_properties=dict(wipes),
         )
     DB.delete(requester_id=env("ROOT_ID"), model_registry=model_registry, id=row_id)
-
-
-def _wiped(DB: Any, column: str) -> Optional[str]:
-    """What a wiped secret holds: NULL, or the empty string in a column
-    that may not be NULL (a recovery answer). Neither can verify: secrets
-    are compared as hashes ("" is no bcrypt hash, so a check fails) or
-    looked up by fingerprint (NULL matches nothing), and the row is
-    soft-deleted as well."""
-    nullable = getattr(DB.__table__.c[column], "nullable", True)
-    return None if nullable else ""
 
 
 # Keyed by extension, or extension:model for a second kind of one extension.
@@ -300,7 +305,7 @@ def register_identity_link(
     extension: str,
     model: Type[Any],
     key: Sequence[str],
-    secrets: Sequence[str] = (),
+    secrets: Sequence[Secret] = (),
 ) -> IdentityLinkKind:
     """Declare ``extension``'s identity links (see :class:`IdentityLinkKind`):
     they are deleted with their account (the account-deletion event) and
@@ -312,7 +317,7 @@ def register_identity_link(
 def register_authenticator(
     extension: str,
     model: Type[Any],
-    secrets: Sequence[str] = (),
+    secrets: Sequence[Secret] = (),
     *,
     user_column: str = "user_id",
     dependents: Sequence[Dependent] = (),

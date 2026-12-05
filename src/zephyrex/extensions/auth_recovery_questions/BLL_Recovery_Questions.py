@@ -133,8 +133,9 @@ UserRecoveryQuestionModel.Manager = UserRecoveryQuestionManager
 # Recovery answers are personal: a deleted account's go with it (answers
 # wiped), and a merge drops the absorbed account's rather than let the
 # survivor pass recovery with answers someone else gave.
+# The answer column is NOT NULL: wiped to "", which no bcrypt check matches.
 RECOVERY_ANSWERS = register_authenticator(
-    "auth_recovery_questions", UserRecoveryQuestionModel, secrets=("answer",)
+    "auth_recovery_questions", UserRecoveryQuestionModel, secrets=(("answer", ""),)
 )
 
 

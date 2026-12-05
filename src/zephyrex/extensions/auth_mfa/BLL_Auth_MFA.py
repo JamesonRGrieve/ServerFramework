@@ -1017,7 +1017,8 @@ register_authenticator(
         (
             MultifactorRecoveryCodeModel,
             "multifactor_method_id",
-            ("code_hash", "code_salt"),
+            # NOT NULL columns: wiped to "", which no bcrypt check matches.
+            (("code_hash", ""), ("code_salt", "")),
         ),
     ),
 )

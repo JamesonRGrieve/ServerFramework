@@ -80,10 +80,17 @@ def _deleted_row(registry: Any, model: Any, row_id: Any) -> Any:
     return rows[0] if rows else None
 
 
-def _wiped(registry: Any, model: Any, column: str) -> Any:
-    """What a wiped secret reads as: NULL, or "" where NULL is not allowed."""
-    table = model.DB(registry.DB.manager.Base).__table__
-    return None if table.c[column].nullable else ""
+# The NOT NULL secret columns (by the migrations), wiped to "", not NULL.
+NOT_NULL_SECRETS = {
+    ("UserRecoveryQuestionModel", "answer"),
+    ("MultifactorRecoveryCodeModel", "code_hash"),
+    ("MultifactorRecoveryCodeModel", "code_salt"),
+}
+
+
+def _wiped(model: Any, column: str) -> Any:
+    """What a wiped secret reads as: NULL, or "" in a NOT NULL column."""
+    return "" if (model.__name__, column) in NOT_NULL_SECRETS else None
 
 
 class _Authenticators(ExtensionServerMixin):
@@ -125,13 +132,40 @@ class _Authenticators(ExtensionServerMixin):
             gone = _deleted_row(registry, kind.model, mine.id)
             assert gone is not None, kind.model.__name__
             for column in kind.secrets:
-                assert getattr(gone, column) == _wiped(registry, kind.model, column), (
+                assert getattr(gone, column) == _wiped(kind.model, column), (
                     kind.model.__name__,
                     column,
                 )
             assert [row.id for row in kind.links_of(registry, bystander.id)] == [
                 theirs.id
             ]
+
+    def test_a_not_null_secret_is_wiped_to_a_value(self, server):
+        """A secret column the database keeps NOT NULL is declared with the
+        value it is wiped to: wiping it to NULL fails the update, and the
+        row (and its account's erasure) is left whole. Read from the live
+        schema, not the ORM, whose write-only fields are all Optional."""
+        from sqlalchemy import inspect as sa_inspect
+
+        from zephyrex.extensions.IdentityLink import _wipes
+
+        registry = server.app.state.model_registry
+        manager = registry.DB.manager
+        inspector = sa_inspect(manager._setup_engine)
+        for kind in self._kinds():
+            owners = [(kind.model, kind.wipes)] + [
+                (child, _wipes(secrets)) for child, _, secrets in kind.dependents
+            ]
+            for model, wipes in owners:
+                table = model.DB(manager.Base).__table__.name
+                not_null = {
+                    column["name"]
+                    for column in inspector.get_columns(table)
+                    if not column["nullable"]
+                }
+                for column, value in wipes.items():
+                    if column in not_null:
+                        assert value is not None, (model.__name__, column)
 
     def test_a_merge_drops_the_absorbed_account_s_rows(self, server):
         registry = server.app.state.model_registry
@@ -269,7 +303,7 @@ class TestMultifactor(_Authenticators):
         gone = _deleted_row(registry, MultifactorRecoveryCodeModel, code.id)
         assert gone is not None
         assert (gone.code_hash, gone.code_salt) == (
-            _wiped(registry, MultifactorRecoveryCodeModel, "code_hash"),
-            _wiped(registry, MultifactorRecoveryCodeModel, "code_salt"),
+            _wiped(MultifactorRecoveryCodeModel, "code_hash"),
+            _wiped(MultifactorRecoveryCodeModel, "code_salt"),
         )
         assert "hash" not in (gone.code_hash or "")
