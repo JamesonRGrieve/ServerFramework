@@ -45,6 +45,7 @@ from zephyrex.extensions.email.InboundIMAP import (
 )
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractService import AbstractService
 from zephyrex.logic.BLL_Providers import (
     OPERATOR_SCOPES,
@@ -142,7 +143,11 @@ class InboundIMAPService(AbstractService):
         others, or the service."""
         now = time.monotonic()
         try:
-            mailboxes = list(polled_instances(self.model_registry))
+            # The database work runs off the loop (it blocks), as every
+            # step of a poll below does.
+            mailboxes = await call_off_loop(
+                lambda: list(polled_instances(self.model_registry))
+            )
         except Exception as exc:  # the database is away: try again next tick
             logger.warning(
                 "email: cannot list inbound mailboxes (%s: %s)", type(exc).__name__, exc
@@ -161,23 +166,25 @@ class InboundIMAPService(AbstractService):
         """Read the instance's mailbox once, and schedule its next poll."""
         instance_id = str(instance.id)
         try:
-            config = mailbox_config(provider_class, instance)
+            config = await call_off_loop(mailbox_config, provider_class, instance)
         except InboundConfigError as exc:
             self._failed(instance_id, DEFAULT_POLL_SECONDS, exc)
             return PollResult(0, False)
         cursors = root_mailboxes(self.model_registry)
-        cursor = cursors.cursor(instance_id, config.mailbox)
+        cursor = await call_off_loop(cursors.cursor, instance_id, config.mailbox)
         try:
             result = await self._read(config, cursor)
         except POLL_FAILURES as exc:
             self._failed(instance_id, config.poll_seconds, exc)
-            cursors.record_poll(cursor.id, f"{type(exc).__name__}: {exc}")
+            await call_off_loop(
+                cursors.record_poll, cursor.id, f"{type(exc).__name__}: {exc}"
+            )
             return PollResult(0, False)
         self._schedules[instance_id] = _Schedule(
             next_due=time.monotonic()
             + (0 if result.more_waiting else config.poll_seconds)
         )
-        cursors.record_poll(cursor.id, None)
+        await call_off_loop(cursors.record_poll, cursor.id, None)
         return result
 
     def _failed(self, instance_id: str, poll_seconds: int, error: Exception) -> None:
@@ -218,8 +225,13 @@ class InboundIMAPService(AbstractService):
                     validity,
                     mailbox.uid_validity,
                 )
-            if not cursors.advance(
-                cursor.id, validity, last_uid, mailbox.uid_validity, "0"
+            if not await call_off_loop(
+                cursors.advance,
+                cursor.id,
+                validity,
+                last_uid,
+                mailbox.uid_validity,
+                "0",
             ):
                 return PollResult(0, False)
             validity, last_uid = mailbox.uid_validity, "0"
@@ -230,8 +242,13 @@ class InboundIMAPService(AbstractService):
         for uid in batch:
             oversized = sizes.get(uid, 0) > MAX_INBOUND_EMAIL_BYTES
             raw = None if oversized else await asyncio.to_thread(mailbox.fetch, uid)
-            if not cursors.advance(
-                cursor.id, validity, last_uid, mailbox.uid_validity, str(uid)
+            if not await call_off_loop(
+                cursors.advance,
+                cursor.id,
+                validity,
+                last_uid,
+                mailbox.uid_validity,
+                str(uid),
             ):
                 # Another worker is reading this mailbox: it delivers the rest.
                 return PollResult(delivered, False)

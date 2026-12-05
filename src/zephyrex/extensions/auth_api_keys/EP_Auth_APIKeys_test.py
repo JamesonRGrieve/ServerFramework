@@ -156,6 +156,182 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
         issued = self._issue(model_registry, admin_a.id, expires_at=past)
         assert not self._is_valid(model_registry, issued.key)
 
+    @staticmethod
+    def _stamp(model_registry: Any, model: Any, row_id: str, **columns: Any) -> None:
+        """Write ``columns`` straight to a row, as a direct DB write or a
+        deletion by another path would leave it."""
+        db = model.DB(model_registry.DB.manager.Base)
+        with model_registry.DB.manager._get_db_session() as session:
+            session.query(db).filter(db.id == row_id).update(
+                {getattr(db, name): value for name, value in columns.items()},
+                synchronize_session=False,
+            )
+
+    @pytest.mark.parametrize(
+        "lapse", ["user_deleted", "user_disabled", "key_deleted", "team_deleted"]
+    )
+    def test_validate_rejects_a_key_whose_owner_no_longer_stands(
+        self, server, model_registry, admin_a, lapse
+    ):
+        """``POST /validate`` is unauthenticated and answers relying
+        services: it said valid, with the user, team and role, for the key
+        of a deleted or disabled account, a soft-deleted key row, and a
+        deleted team's key. Core's request auth re-checks the user; a
+        relying service has only this answer."""
+        import uuid
+
+        from zephyrex.logic.BLL_Auth import TeamModel, UserModel
+        from zephyrex.testing.factories import (
+            add_user_to_team,
+            create_team,
+            create_user,
+        )
+
+        owner = create_user(server)
+        team = create_team(server, admin_a.id, name=f"key {uuid.uuid4().hex[:8]}")
+        add_user_to_team(server, owner.id, team.id, env("USER_ROLE_ID"))
+        issued = self._issue(
+            model_registry, owner.id, user_id=owner.id, team_id=team.id
+        )
+        assert self._is_valid(model_registry, issued.key)
+
+        past = datetime.now(timezone.utc) - timedelta(minutes=1)
+        if lapse == "user_deleted":
+            self._stamp(model_registry, UserModel, owner.id, deleted_at=past)
+        elif lapse == "user_disabled":
+            self._stamp(model_registry, UserModel, owner.id, active=False)
+        elif lapse == "key_deleted":
+            self._stamp(model_registry, APIKeyModel, issued.id, deleted_at=past)
+        else:
+            self._stamp(model_registry, TeamModel, team.id, deleted_at=past)
+        assert not self._is_valid(model_registry, issued.key)
+
+    def test_validate_rejects_a_deleted_teams_team_only_key(
+        self, server, model_registry, admin_a
+    ):
+        """A key scoped to a team and no user speaks for nothing once the
+        team is deleted."""
+        import uuid
+
+        from zephyrex.logic.BLL_Auth import TeamModel
+        from zephyrex.testing.factories import create_team
+
+        team = create_team(server, admin_a.id, name=f"solo {uuid.uuid4().hex[:8]}")
+        issued = self._issue(model_registry, env("ROOT_ID"), team_id=team.id)
+        record = self._manager(model_registry, env("ROOT_ID")).validate_key(issued.key)
+        assert record is not None and record.user_id is None
+        past = datetime.now(timezone.utc) - timedelta(minutes=1)
+        self._stamp(model_registry, TeamModel, team.id, deleted_at=past)
+        assert not self._is_valid(model_registry, issued.key)
+
+    def test_validate_route_answers_a_live_team_key_in_full_and_a_dead_one_bare(
+        self, server, model_registry, admin_a
+    ):
+        """A live key on a live team answers valid with its ids; once its
+        owner is deleted the answer is ``valid=false`` and names nobody."""
+        import uuid
+
+        from zephyrex.extensions.auth_api_keys.BLL_Auth_APIKeys import (
+            APIKeyValidateRequest,
+        )
+        from zephyrex.logic.BLL_Auth import UserModel
+        from zephyrex.testing.factories import (
+            add_user_to_team,
+            create_team,
+            create_user,
+        )
+
+        owner = create_user(server)
+        team = create_team(server, admin_a.id, name=f"live {uuid.uuid4().hex[:8]}")
+        add_user_to_team(server, owner.id, team.id, env("USER_ROLE_ID"))
+        issued = self._issue(
+            model_registry, owner.id, user_id=owner.id, team_id=team.id
+        )
+        manager = self._manager(model_registry, env("ROOT_ID"))
+        body = APIKeyValidateRequest(api_key=issued.key)
+
+        live = manager.validate_route(body)
+        assert live.valid is True
+        assert (live.user_id, live.team_id) == (owner.id, team.id)
+
+        past = datetime.now(timezone.utc) - timedelta(minutes=1)
+        self._stamp(model_registry, UserModel, owner.id, deleted_at=past)
+        dead = manager.validate_route(body)
+        assert dead.valid is False
+        assert (dead.user_id, dead.team_id, dead.role_id) == (None, None, None)
+
+    def test_erasing_an_account_revokes_its_keys_and_only_its_keys(
+        self, server, model_registry, admin_a
+    ):
+        """The account-deletion handler revokes every key the account owns,
+        leaves another account's alone, and is safe to run twice."""
+        from zephyrex.extensions.auth_api_keys.BLL_Auth_APIKeys import (
+            erase_api_keys,
+        )
+        from zephyrex.logic.BLL_Auth import account_deletion
+        from zephyrex.testing.factories import create_user
+
+        assert account_deletion._handlers.count(erase_api_keys) == 1
+        owner, bystander = create_user(server), create_user(server)
+        first = self._issue(model_registry, owner.id, name="one")
+        second = self._issue(model_registry, owner.id, name="two")
+        kept = self._issue(model_registry, bystander.id, name="kept")
+
+        erase_api_keys(owner.id, model_registry)
+        erase_api_keys(owner.id, model_registry)
+
+        KeyDB = APIKeyModel.DB(model_registry.DB.manager.Base)
+        for issued, revoked in ((first, True), (second, True), (kept, False)):
+            row = KeyDB.get(
+                requester_id=env("ROOT_ID"),
+                model_registry=model_registry,
+                id=issued.id,
+                return_type="dto",
+                override_dto=APIKeyModel,
+            )
+            assert row.is_revoked is revoked, issued.name
+        assert not self._is_valid(model_registry, first.key)
+        assert self._is_valid(model_registry, kept.key)
+
+    def test_an_account_deleted_by_root_has_its_keys_revoked(
+        self, server, model_registry, admin_a
+    ):
+        """A server-side deletion (SCIM deprovisioning, admin tooling) goes
+        through UserManager.delete and so the account-deletion event: the
+        account's keys are revoked rows, not merely refused."""
+        from zephyrex.testing.factories import create_user
+
+        owner = create_user(server)
+        issued = self._issue(model_registry, owner.id, name="doomed")
+        assert self._is_valid(model_registry, issued.key)
+
+        UserManager(requester_id=env("ROOT_ID"), model_registry=model_registry).delete(
+            id=owner.id
+        )
+
+        row = APIKeyModel.DB(model_registry.DB.manager.Base).get(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            id=issued.id,
+            return_type="dto",
+            override_dto=APIKeyModel,
+        )
+        assert row.is_revoked is True
+        assert not self._is_valid(model_registry, issued.key)
+
+    def test_validate_does_not_stamp_a_refused_key(
+        self, server, model_registry, admin_a
+    ):
+        """A refused key is not a use: ``last_used_at`` stays unset."""
+        from zephyrex.logic.BLL_Auth import UserModel
+        from zephyrex.testing.factories import create_user
+
+        owner = create_user(server)
+        issued = self._issue(model_registry, owner.id)
+        self._stamp(model_registry, UserModel, owner.id, active=False)
+        assert not self._is_valid(model_registry, issued.key)
+        assert not self._stamped_last_used(model_registry, issued.id)
+
     # -- rotation & revocation authorization -------------------------------
 
     def test_rotate_issues_working_key_and_retires_old(self, model_registry, admin_a):

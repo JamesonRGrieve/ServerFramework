@@ -248,6 +248,17 @@ def evict_cached_requester(user_id: str) -> None:
         logger.warning("Could not evict cached requester %s: %s", user_id, exc)
 
 
+def _db_classmethod(db: Any, name: str) -> Callable[..., Any]:
+    """The database class's own classmethod ``name``, bound to ``db``, even
+    when a model column of the same name shadows it (a model with a
+    ``count`` field made ``db.count`` that column)."""
+    for klass in type.mro(db):
+        attr = klass.__dict__.get(name)
+        if isinstance(attr, classmethod):
+            return cast(Callable[..., Any], attr.__get__(None, db))
+    return cast(Callable[..., Any], getattr(db, name))
+
+
 _bridge_state = threading.local()
 
 
@@ -276,20 +287,25 @@ def _fire_and_forget(coro) -> None:
     :func:`_cache_sync_run`. Shared so callers (non-blocking hook dispatch and
     email provider callbacks) don't each re-roll a new-event-loop-in-a-thread
     helper. The daemon thread is not joined; error handling is the coroutine's
-    own responsibility.
+    own responsibility; what escapes it is logged here, never lost to the
+    thread's stderr.
     """
     import asyncio
     import threading
+
+    name = getattr(coro, "__qualname__", None) or repr(coro)
 
     def _run() -> None:
         loop = asyncio.new_event_loop()
         try:
             asyncio.set_event_loop(loop)
             loop.run_until_complete(coro)
+        except Exception:  # noqa: BLE001 - nobody waits for this result
+            logger.exception("Background coroutine %s failed", name)
         finally:
             loop.close()
 
-    threading.Thread(target=_run, daemon=True).start()
+    threading.Thread(target=_run, name=f"fire-and-forget:{name}", daemon=True).start()
 
 
 # How many changes one ``changes`` page holds at most, and by default.
@@ -382,6 +398,38 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         # around the BLL, and a cached row would then go stale.
         caches = getattr(_entity_cache, "caches", None)
         return caches is None or bool(caches(self.DB.__tablename__))
+
+    def _cache_entity(self, entity: Any, entity_id: Optional[str] = None) -> None:
+        """Put ``entity`` (just created, read or written) in the entity cache
+        under ``entity_id`` (default: its own id), with its index fields.
+        The cache is best effort: a failure is logged, never raised."""
+        cache = _entity_cache
+        if cache is None or entity is None:
+            return
+        try:
+            dto_dict = (
+                entity.model_dump(mode="json")
+                if hasattr(entity, "model_dump")
+                else obj_to_dict(entity)
+            )
+            key = entity_id or dto_dict.get("id")
+            if not key:
+                return
+            index_vals = {
+                f: dto_dict.get(f)
+                for f in self._cache_index_fields
+                if f in dto_dict and dto_dict.get(f)
+            }
+            _cache_sync_run(
+                cache.put(self.DB.__tablename__, key, dto_dict, index_vals or None)
+            )
+        except Exception as exc:  # noqa: BLE001 - the cache is best effort
+            logger.debug(
+                "Entity cache put failed for %s %s: %s",
+                self.DB.__tablename__,
+                entity_id,
+                exc,
+            )
 
     @property
     def requester(self) -> Requester:
@@ -1583,28 +1631,8 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             **create_args,
         )
 
-        cache = _entity_cache
-        if cache is not None and self._caches_entities and entity is not None:
-            try:
-                dto_dict = (
-                    entity.model_dump(mode="json")
-                    if hasattr(entity, "model_dump")
-                    else obj_to_dict(entity)
-                )
-                eid = dto_dict.get("id")
-                if eid:
-                    index_vals = {
-                        f: dto_dict.get(f)
-                        for f in self._cache_index_fields
-                        if f in dto_dict and dto_dict.get(f)
-                    }
-                    _cache_sync_run(
-                        cache.put(
-                            self.DB.__tablename__, eid, dto_dict, index_vals or None
-                        )
-                    )
-            except Exception:
-                pass
+        if _entity_cache is not None and self._caches_entities:
+            self._cache_entity(entity)
 
         return entity
 
@@ -1706,24 +1734,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             and not include
             and not fields
         ):
-            try:
-                dto_dict = (
-                    result.model_dump(mode="json")
-                    if hasattr(result, "model_dump")
-                    else obj_to_dict(result)
-                )
-                index_vals = {
-                    f: dto_dict.get(f)
-                    for f in self._cache_index_fields
-                    if f in dto_dict and dto_dict.get(f)
-                }
-                _cache_sync_run(
-                    cache.put(
-                        self.DB.__tablename__, entity_id, dto_dict, index_vals or None
-                    )
-                )
-            except Exception:
-                pass
+            self._cache_entity(result, entity_id)
 
         return cast(ModelT, result)
 
@@ -1763,80 +1774,19 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         Pagination supports negative page numbers: page=-1 returns the
         last page, page=-2 the second-to-last, etc.
         """
-        if pageSize is not None and page_size is None:
-            page_size = pageSize
-        if page is not None and page_size is not None:
-            limit = page_size
-            if page < 0:
-                total = self.count(**kwargs)
-                total_pages = max(1, -(-total // page_size))
-                resolved = total_pages + 1 + page
-                offset = max(0, (resolved - 1) * page_size)
-            else:
-                offset = (page - 1) * page_size
-
-        options = []
-        order_by = None
-        # Separate kwargs for simple filter_by and complex dicts for build_search_filters
-        simple_kwargs = {}
-        complex_search_params = {}
-        for key, value in kwargs.items():
-            # Skip hook-related parameters
-            if key in ["hook_processed"]:
-                continue
-            if isinstance(value, dict):
-                complex_search_params[key] = value
-            else:
-                simple_kwargs[key] = value
-
-        if fields:
-            from sqlalchemy.orm import load_only
-
-            fields_list = self.validate_fields(fields)
-            if fields_list:
-                columns = self._resolve_load_only_columns(fields_list)
-                if columns:
-                    options.append(load_only(*columns))
-        if sort_by:
-            from sqlalchemy import asc, desc
-
-            if hasattr(self.DB, sort_by):
-                column = getattr(self.DB, sort_by)
-                if sort_order.lower() == "asc":  # type: ignore[union-attr]
-                    order_by = [asc(column)]
-                else:
-                    order_by = [desc(column)]
-            else:
-                valid_fields = set(self.Model.model_fields.keys())
-                raise HTTPException(
-                    status_code=422,
-                    detail={
-                        "error": f"Invalid sort_by field: '{sort_by}'",
-                        "invalid_field": sort_by,
-                        "valid_fields": sorted(list(valid_fields)),
-                    },
-                )
-
-        # Generate filters from complex search_params only
-        search_filters = self.build_search_filters(complex_search_params)
-        # Combine with any explicitly passed filters
-        combined_filters = filters + search_filters if filters else search_filters
-        combined_filters = self._normalize_filters(combined_filters)  # type: ignore[assignment]
-
-        self.parent_validation(simple_kwargs)
-
-        return self.DB.list(  # type: ignore[no-any-return]
-            requester_id=self.requester.id,
-            model_registry=self.model_registry,
-            return_type=return_type,
-            override_dto=self.model_registry.apply(self.Model),
-            options=options,
-            include=self._include_paths(include),
-            order_by=order_by,
+        return self._query(
+            include=include,
+            fields=fields,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            filters=filters,
             limit=limit,
             offset=offset,
-            filters=combined_filters,  # Use combined_filters here
-            **simple_kwargs,  # Pass simple_kwargs for filter_by
+            page=page,
+            page_size=page_size if page_size is not None else pageSize,
+            return_type=return_type,
+            params=kwargs,
+            validate=self.parent_validation,
         )
 
     def changes(
@@ -1935,35 +1885,60 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         pageSize: Optional[int] | None = None,
         **search_params,
     ) -> List[ModelT]:
-        """Search entities with optional included relationships."""
-        if pageSize is not None and page_size is None:
-            page_size = pageSize
-        if page is not None and page_size is not None:
-            limit = page_size
-            offset = (page - 1) * page_size
+        """Search entities with optional included relationships. Paged,
+        sorted and shaped as :meth:`list` is (negative pages count from the
+        end; an unknown ``sort_by`` is a 422)."""
+        return self._query(
+            include=include,
+            fields=fields,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            filters=filters,
+            limit=limit,
+            offset=offset,
+            page=page,
+            page_size=page_size if page_size is not None else pageSize,
+            return_type="dto",
+            params=search_params,
+            validate=self.search_validation,
+        )
 
-        options = []
-        order_by = None
-        # Separate kwargs for simple filter_by and complex dicts for build_search_filters
-        simple_kwargs = {}
-        complex_search_params = {}
-        for key, value in search_params.items():
-            # Skip hook-related parameters
-            if key in ["hook_processed"]:
+    def _query(
+        self,
+        *,
+        include: Optional[Union[List[str], str]],
+        fields: Optional[Union[List[str], str]],
+        sort_by: Optional[str],
+        sort_order: Optional[str],
+        filters: Optional[List[Any]],
+        limit: Optional[int],
+        offset: Optional[int],
+        page: Optional[int],
+        page_size: Optional[int],
+        return_type: str,
+        params: Dict[str, Any],
+        validate: Callable[[Dict[str, Any]], Any],
+    ) -> List[ModelT]:
+        """What :meth:`list` and :meth:`search` share: ``params`` split into
+        equality filters (plain values) and search filters (dicts, through
+        the search transformers), ``validate`` run on the equality ones, the
+        page resolved (negative pages count from the end of this same
+        query), the sort checked, and the rows read under the requester's
+        VIEW rule as the registry's model."""
+        simple_kwargs: Dict[str, Any] = {}
+        complex_search_params: Dict[str, Any] = {}
+        for key, value in params.items():
+            if key == "hook_processed":
                 continue
             if isinstance(value, dict):
                 complex_search_params[key] = value
             else:
                 simple_kwargs[key] = value
 
-        self.search_validation(simple_kwargs)
+        validate(simple_kwargs)
+        return_type = simple_kwargs.pop("return_type", return_type)
 
-        # Extract and save return_type from simple_kwargs
-        return_type = simple_kwargs.pop(
-            "return_type", "dto"
-        )  # Remove and save return_type
-
-        # Convert fields to SQLAlchemy load_only option
+        options = []
         if fields:
             from sqlalchemy.orm import load_only
 
@@ -1973,35 +1948,54 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                 if columns:
                     options.append(load_only(*columns))
 
-        # Convert sort_by and sort_order to SQLAlchemy order_by expression
+        order_by = None
         if sort_by:
             from sqlalchemy import asc, desc
 
-            if hasattr(self.DB, sort_by):
-                column = getattr(self.DB, sort_by)
-                if sort_order.lower() == "asc":  # type: ignore[union-attr]
-                    order_by = [asc(column)]
-                else:
-                    order_by = [desc(column)]
+            if not hasattr(self.DB, sort_by):
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "error": f"Invalid sort_by field: '{sort_by}'",
+                        "invalid_field": sort_by,
+                        "valid_fields": sorted(self.Model.model_fields.keys()),
+                    },
+                )
+            column = getattr(self.DB, sort_by)
+            ascending = (sort_order or "asc").lower() == "asc"
+            order_by = [asc(column) if ascending else desc(column)]
 
-        # Generate filters from complex search_params only
         search_filters = self.build_search_filters(complex_search_params)
         combined_filters = filters + search_filters if filters else search_filters
         combined_filters = self._normalize_filters(combined_filters)  # type: ignore[assignment]
 
-        # Pass the converted SQLAlchemy constructs to the DBClass.list method
-        # Use combined_filters for the 'filters' arg and simple_kwargs for '**kwargs'
+        if page is not None and page_size is not None:
+            limit = page_size
+            if page < 0:
+                # The last page of this query: counted with the same filters.
+                total = _db_classmethod(self.DB, "count")(
+                    requester_id=self.requester.id,
+                    model_registry=self.model_registry,
+                    filters=list(combined_filters or []),
+                    **simple_kwargs,
+                )
+                total_pages = max(1, -(-total // page_size))
+                offset = max(0, (total_pages + page) * page_size)
+            else:
+                offset = (page - 1) * page_size
+
         return self.DB.list(  # type: ignore[no-any-return]
             requester_id=self.requester.id,
             model_registry=self.model_registry,
-            return_type=return_type,  # Use the saved value instead of hardcoding "dto"
+            return_type=return_type,
+            override_dto=self.model_registry.apply(self.Model),
             options=options,
             include=self._include_paths(include),
             order_by=order_by,
             limit=limit,
             offset=offset,
-            filters=combined_filters,  # Filters from build_search_filters
-            **simple_kwargs,  # Simple equality kwargs for filter_by
+            filters=combined_filters,
+            **simple_kwargs,
         )
 
     def _normalize_filters(self, filters: Optional[List[Any]]) -> Optional[List[Any]]:
@@ -2325,20 +2319,9 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                         {k: v for k, v in old_index_vals.items() if v} or None,
                     )
                 )
-                if updated_entity is not None:
-                    dto_dict = (
-                        updated_entity.model_dump(mode="json")
-                        if hasattr(updated_entity, "model_dump")
-                        else obj_to_dict(updated_entity)
-                    )
-                    index_vals = {
-                        f: dto_dict.get(f)
-                        for f in self._cache_index_fields
-                        if f in dto_dict and dto_dict.get(f)
-                    }
-                    _cache_sync_run(cache.put(table, id, dto_dict, index_vals or None))
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - the cache is best effort
+                logger.debug("Entity cache invalidate failed for %s: %s", id, exc)
+            self._cache_entity(updated_entity, id)
 
         return cast(ModelT, updated_entity)
 

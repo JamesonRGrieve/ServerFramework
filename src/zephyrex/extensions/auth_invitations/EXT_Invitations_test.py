@@ -388,3 +388,26 @@ class TestTeamAccessSqlIsStable:
         first = sql()
         assert first == sql()
         assert "admin_accessible_teams_cte" not in first
+
+
+def test_an_invitation_link_carries_its_code_and_email_as_query_values(set_env):
+    """The email once followed a second ``?`` unencoded, so a query parser
+    read the code as ``CODE?email=...`` and a ``+`` in the email as a space."""
+    from urllib.parse import parse_qs, urlsplit
+
+    from zephyrex.extensions.auth_invitations.BLL_Invitations import (
+        InvitationManager,
+    )
+
+    set_env("APP_URI", "https://app.example.com")
+    link = InvitationManager.generate_invitation_link("Ab3&x", "a+b@example.com")
+    parts = urlsplit(link)
+    assert (parts.scheme, parts.netloc, parts.path) == (
+        "https",
+        "app.example.com",
+        "/join",
+    )
+    assert parse_qs(parts.query) == {"code": ["Ab3&x"], "email": ["a+b@example.com"]}
+
+    bare = urlsplit(InvitationManager.generate_invitation_link("Ab3"))
+    assert parse_qs(bare.query) == {"code": ["Ab3"]}

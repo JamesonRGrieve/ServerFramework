@@ -32,6 +32,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
 from zephyrex.lib.InboundSecurity import _parse_trusted_proxies
 from zephyrex.lib.Environment import env
+from zephyrex.lib.OffLoop import off_loop
 
 
 class EXT_ProxyAuthConsumer(AbstractStaticExtension):
@@ -85,9 +86,8 @@ class EXT_ProxyAuthConsumer(AbstractStaticExtension):
 
     @classmethod
     @ability("proxy_auth_linked_identities")
-    async def proxy_auth_linked_identities(
-        cls, requester_id: str
-    ) -> List[Dict[str, Any]]:
+    @off_loop
+    def proxy_auth_linked_identities(cls, requester_id: str) -> List[Dict[str, Any]]:
         """The proxy identities that sign in as ``requester_id``."""
         from zephyrex.extensions.proxy_auth_consumer.BLL_ProxyAuthConsumer import (
             UserProxyAuthLinkManager,

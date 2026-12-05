@@ -61,7 +61,7 @@ def run_venv_bootstrap() -> bool:
     except Exception:  # pragma: no cover - bootstrap path
         from logging import getLogger
 
-        logger = getLogger(__name__)
+        logger = getLogger(__name__)  # type: ignore[assignment]
 
     venv_dir = _ROOT_DIR / ".venv"
     pyproject_file = _ROOT_DIR / "pyproject.toml"

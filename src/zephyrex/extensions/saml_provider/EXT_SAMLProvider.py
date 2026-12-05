@@ -34,7 +34,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.extensions.saml_provider.BLL_SAMLProvider import (
     metadata_document,
-    off_loop,
+    signing_off_loop,
 )
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency, SYS_Dependency
 from zephyrex.pydantic2.registry import ModelRegistry
@@ -78,5 +78,7 @@ class EXT_SAMLProvider(AbstractStaticExtension):
         registry = ModelRegistry.attached()
         if registry is None:
             raise HTTPException(status_code=503, detail=f"{cls.name}: no running app")
-        entity_id, metadata = await off_loop(lambda: metadata_document(registry))
+        entity_id, metadata = await signing_off_loop(
+            lambda: metadata_document(registry)
+        )
         return {"entity_id": entity_id, "metadata": metadata}
