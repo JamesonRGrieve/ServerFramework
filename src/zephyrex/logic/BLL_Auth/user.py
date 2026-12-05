@@ -978,8 +978,8 @@ class UserManager(AbstractBLLManager, RouterMixin):
                 if cached is not None and not session_revoked(session_key):
                     remember_session(session_key)
                     return
-            except Exception:
-                pass
+            except Exception as error:  # the database answers instead
+                logger.debug("Session cache read failed: %s", error)
 
         enforce_hook(payload, model_registry, db)
         remember_session(session_key)
@@ -994,8 +994,8 @@ class UserManager(AbstractBLLManager, RouterMixin):
                         {"session_key": session_key},
                     )
                 )
-            except Exception:
-                pass
+            except Exception as error:  # the next request reads the database
+                logger.debug("Session cache write failed: %s", error)
 
     @staticmethod
     def _decode_jwt(token: str) -> Dict[str, Any]:
@@ -1058,8 +1058,8 @@ class UserManager(AbstractBLLManager, RouterMixin):
                         return {"id": user.id, "email": user.email}
                 except HTTPException:
                     raise
-                except Exception:
-                    pass
+                except Exception as error:  # the database answers instead
+                    logger.debug("Token user cache read failed: %s", error)
 
             # ROOT's reads include deleted rows; a deleted user's token is
             # void. (A soft delete through the manager evicts the cache.)
@@ -1096,8 +1096,8 @@ class UserManager(AbstractBLLManager, RouterMixin):
                             ),
                         )
                     )
-                except Exception:
-                    pass
+                except Exception as error:  # the next request reads the database
+                    logger.debug("Token user cache write failed: %s", error)
 
             return {"id": user.id, "email": user.email}
         except jwt.ExpiredSignatureError:
@@ -1465,8 +1465,10 @@ class UserManager(AbstractBLLManager, RouterMixin):
         if list_prefs is not None:
             try:
                 preferences = list_prefs(user["id"], model_registry) or {}
-            except Exception:
-                pass
+            except Exception as error:  # an extension's bug: no preferences
+                logger.warning(
+                    "list_preferences hook failed for user %s: %s", user["id"], error
+                )
 
         # Get user teams with roles
         from zephyrex.logic.BLL_Auth.user_team import UserTeamModel
