@@ -1283,22 +1283,14 @@ def build_app(model_registry: ModelRegistry):
                         content={"status": "DOWN", "error": str(exc)},
                     )
 
-            @app.middleware("http")
-            async def invalidate_response_cache_on_mutation(
-                request: Request, call_next
-            ):
-                response = await call_next(request)
-                if request.method in ("POST", "PUT", "PATCH", "DELETE"):
-                    try:
-                        from zephyrex.lib.ResponseCache import get_response_cache
+            from zephyrex.lib.ResponseCache import (
+                ResponseCacheInvalidationMiddleware,
+            )
 
-                        rcache = get_response_cache()
-                        if rcache is not None and response.status_code < 400:
-                            path_prefix = "/".join(request.url.path.split("/")[:4])
-                            await rcache.invalidate_prefix(path_prefix)
-                    except Exception:
-                        pass
-                return response
+            # A successful write retires its resource's cached responses
+            # before the answer starts; a failed retirement fails that
+            # resource's cache closed (lib/ResponseCache.py).
+            app.add_middleware(ResponseCacheInvalidationMiddleware)
 
     model_registry.bind_app(app)
     app.state.draining = False
