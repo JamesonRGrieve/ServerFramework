@@ -2,7 +2,6 @@ import logging
 import os
 import secrets
 import sys
-from abc import ABC
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlparse
 
@@ -712,7 +711,3 @@ def extract_base_domain(uri: str) -> str:
         return hostname  # fallback
 
     return ".".join(part for part in [extracted.domain, extracted.suffix] if part)
-
-
-class AbstractRegistry(ABC):
-    pass
