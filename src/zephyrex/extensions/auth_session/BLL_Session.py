@@ -14,6 +14,7 @@ out-all-devices, and device-pairing pending-state are all unavailable.
 from __future__ import annotations
 
 import secrets
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, ClassVar, Dict, List, Literal, Optional, Type
 
@@ -45,27 +46,48 @@ from zephyrex.logic.BLL_Auth import (
     UserModel,
 )
 
+# Waits before each retry of a failed cache delete: three more tries in
+# about 0.65 s, then the revocation mark alone stands for the entry.
+INVALIDATION_RETRY_DELAYS_SECONDS = (0.05, 0.15, 0.45)
+
 
 def _invalidate_session_cache(session_key: str | None) -> None:
-    """Best-effort invalidation of a session's Valkey cache entry."""
+    """Revoke a session's cached validity. The cache entry is deleted, with
+    retries, and the revocation is marked (``mark_session_revoked``: a
+    process-local mark and a signed tombstone) on every revocation, so a
+    cached "valid" that survives a failed delete is still refused. Never
+    raises: revocation already holds in the database."""
     if not session_key:
         return
-    try:
-        from zephyrex.logic.AbstractLogicManager import (
-            _cache_sync_run,
-            get_entity_cache,
-        )
+    from zephyrex.lib.Logging import logger
+    from zephyrex.logic.SessionRevocation import mark_session_revoked
 
-        cache = get_entity_cache()
-        if cache is not None:
-            _cache_sync_run(
+    mark_session_revoked(session_key)
+    from zephyrex.logic.AbstractLogicManager import (
+        _cache_sync_run,
+        get_entity_cache,
+    )
+
+    cache = get_entity_cache()
+    if cache is None:
+        return
+    for attempt, delay in enumerate((0.0,) + INVALIDATION_RETRY_DELAYS_SECONDS):
+        if delay:
+            time.sleep(delay)
+        try:
+            deleted = _cache_sync_run(
                 cache.invalidate("session", session_key, {"session_key": session_key})
             )
-    except Exception:
-        # The cached session outlives its revocation until the entry expires.
-        from zephyrex.lib.Logging import logger
-
-        logger.warning("Session cache invalidation failed", exc_info=True)
+        except Exception:
+            deleted = False
+        # A cache that does not say (None) is taken at its word.
+        if deleted is not False:
+            return
+        logger.info("Session cache delete failed (attempt %d)", attempt + 1)
+    logger.warning(
+        "Session cache delete failed after %d attempts; the revocation mark stands",
+        1 + len(INVALIDATION_RETRY_DELAYS_SECONDS),
+    )
 
 
 class SessionModel(
