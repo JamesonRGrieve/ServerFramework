@@ -1078,15 +1078,12 @@ class UserManager(AbstractBLLManager, RouterMixin):
                 except Exception as error:  # the database answers instead
                     logger.debug("Token user cache read failed: %s", error)
 
-            # ROOT's reads include deleted rows; a deleted user's token is
-            # void. (A soft delete through the manager evicts the cache.)
-            UserDB = UserModel.DB(model_registry.DB.manager.Base)
-            live: List[UserModel] = UserDB.list(
-                requester_id=env("ROOT_ID"),
-                model_registry=model_registry,
-                filters=[UserDB.id == payload["sub"], UserDB.deleted_at.is_(None)],
-                return_type="dto",
-                override_dto=UserModel,
+            # A deleted user's token is void. (A soft delete through the
+            # manager evicts the cache.)
+            from zephyrex.logic.RootAccess import live_rows
+
+            live = live_rows(
+                UserModel, model_registry, where=lambda db: [db.id == payload["sub"]]
             )
             if len(live) != 1:
                 raise HTTPException(status_code=401, detail="Invalid token")
