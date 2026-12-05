@@ -1758,80 +1758,19 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         Pagination supports negative page numbers: page=-1 returns the
         last page, page=-2 the second-to-last, etc.
         """
-        if pageSize is not None and page_size is None:
-            page_size = pageSize
-        if page is not None and page_size is not None:
-            limit = page_size
-            if page < 0:
-                total = self.count(**kwargs)
-                total_pages = max(1, -(-total // page_size))
-                resolved = total_pages + 1 + page
-                offset = max(0, (resolved - 1) * page_size)
-            else:
-                offset = (page - 1) * page_size
-
-        options = []
-        order_by = None
-        # Separate kwargs for simple filter_by and complex dicts for build_search_filters
-        simple_kwargs = {}
-        complex_search_params = {}
-        for key, value in kwargs.items():
-            # Skip hook-related parameters
-            if key in ["hook_processed"]:
-                continue
-            if isinstance(value, dict):
-                complex_search_params[key] = value
-            else:
-                simple_kwargs[key] = value
-
-        if fields:
-            from sqlalchemy.orm import load_only
-
-            fields_list = self.validate_fields(fields)
-            if fields_list:
-                columns = self._resolve_load_only_columns(fields_list)
-                if columns:
-                    options.append(load_only(*columns))
-        if sort_by:
-            from sqlalchemy import asc, desc
-
-            if hasattr(self.DB, sort_by):
-                column = getattr(self.DB, sort_by)
-                if sort_order.lower() == "asc":  # type: ignore[union-attr]
-                    order_by = [asc(column)]
-                else:
-                    order_by = [desc(column)]
-            else:
-                valid_fields = set(self.Model.model_fields.keys())
-                raise HTTPException(
-                    status_code=422,
-                    detail={
-                        "error": f"Invalid sort_by field: '{sort_by}'",
-                        "invalid_field": sort_by,
-                        "valid_fields": sorted(list(valid_fields)),
-                    },
-                )
-
-        # Generate filters from complex search_params only
-        search_filters = self.build_search_filters(complex_search_params)
-        # Combine with any explicitly passed filters
-        combined_filters = filters + search_filters if filters else search_filters
-        combined_filters = self._normalize_filters(combined_filters)  # type: ignore[assignment]
-
-        self.parent_validation(simple_kwargs)
-
-        return self.DB.list(  # type: ignore[no-any-return]
-            requester_id=self.requester.id,
-            model_registry=self.model_registry,
-            return_type=return_type,
-            override_dto=self.model_registry.apply(self.Model),
-            options=options,
-            include=self._include_paths(include),
-            order_by=order_by,
+        return self._query(
+            include=include,
+            fields=fields,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            filters=filters,
             limit=limit,
             offset=offset,
-            filters=combined_filters,  # Use combined_filters here
-            **simple_kwargs,  # Pass simple_kwargs for filter_by
+            page=page,
+            page_size=page_size if page_size is not None else pageSize,
+            return_type=return_type,
+            params=kwargs,
+            validate=self.parent_validation,
         )
 
     def changes(
@@ -1930,35 +1869,60 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         pageSize: Optional[int] | None = None,
         **search_params,
     ) -> List[ModelT]:
-        """Search entities with optional included relationships."""
-        if pageSize is not None and page_size is None:
-            page_size = pageSize
-        if page is not None and page_size is not None:
-            limit = page_size
-            offset = (page - 1) * page_size
+        """Search entities with optional included relationships. Paged,
+        sorted and shaped as :meth:`list` is (negative pages count from the
+        end; an unknown ``sort_by`` is a 422)."""
+        return self._query(
+            include=include,
+            fields=fields,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            filters=filters,
+            limit=limit,
+            offset=offset,
+            page=page,
+            page_size=page_size if page_size is not None else pageSize,
+            return_type="dto",
+            params=search_params,
+            validate=self.search_validation,
+        )
 
-        options = []
-        order_by = None
-        # Separate kwargs for simple filter_by and complex dicts for build_search_filters
-        simple_kwargs = {}
-        complex_search_params = {}
-        for key, value in search_params.items():
-            # Skip hook-related parameters
-            if key in ["hook_processed"]:
+    def _query(
+        self,
+        *,
+        include: Optional[Union[List[str], str]],
+        fields: Optional[Union[List[str], str]],
+        sort_by: Optional[str],
+        sort_order: Optional[str],
+        filters: Optional[List[Any]],
+        limit: Optional[int],
+        offset: Optional[int],
+        page: Optional[int],
+        page_size: Optional[int],
+        return_type: str,
+        params: Dict[str, Any],
+        validate: Callable[[Dict[str, Any]], Any],
+    ) -> List[ModelT]:
+        """What :meth:`list` and :meth:`search` share: ``params`` split into
+        equality filters (plain values) and search filters (dicts, through
+        the search transformers), ``validate`` run on the equality ones, the
+        page resolved (negative pages count from the end of this same
+        query), the sort checked, and the rows read under the requester's
+        VIEW rule as the registry's model."""
+        simple_kwargs: Dict[str, Any] = {}
+        complex_search_params: Dict[str, Any] = {}
+        for key, value in params.items():
+            if key == "hook_processed":
                 continue
             if isinstance(value, dict):
                 complex_search_params[key] = value
             else:
                 simple_kwargs[key] = value
 
-        self.search_validation(simple_kwargs)
+        validate(simple_kwargs)
+        return_type = simple_kwargs.pop("return_type", return_type)
 
-        # Extract and save return_type from simple_kwargs
-        return_type = simple_kwargs.pop(
-            "return_type", "dto"
-        )  # Remove and save return_type
-
-        # Convert fields to SQLAlchemy load_only option
+        options = []
         if fields:
             from sqlalchemy.orm import load_only
 
@@ -1968,35 +1932,54 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                 if columns:
                     options.append(load_only(*columns))
 
-        # Convert sort_by and sort_order to SQLAlchemy order_by expression
+        order_by = None
         if sort_by:
             from sqlalchemy import asc, desc
 
-            if hasattr(self.DB, sort_by):
-                column = getattr(self.DB, sort_by)
-                if sort_order.lower() == "asc":  # type: ignore[union-attr]
-                    order_by = [asc(column)]
-                else:
-                    order_by = [desc(column)]
+            if not hasattr(self.DB, sort_by):
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "error": f"Invalid sort_by field: '{sort_by}'",
+                        "invalid_field": sort_by,
+                        "valid_fields": sorted(self.Model.model_fields.keys()),
+                    },
+                )
+            column = getattr(self.DB, sort_by)
+            ascending = (sort_order or "asc").lower() == "asc"
+            order_by = [asc(column) if ascending else desc(column)]
 
-        # Generate filters from complex search_params only
         search_filters = self.build_search_filters(complex_search_params)
         combined_filters = filters + search_filters if filters else search_filters
         combined_filters = self._normalize_filters(combined_filters)  # type: ignore[assignment]
 
-        # Pass the converted SQLAlchemy constructs to the DBClass.list method
-        # Use combined_filters for the 'filters' arg and simple_kwargs for '**kwargs'
+        if page is not None and page_size is not None:
+            limit = page_size
+            if page < 0:
+                # The last page of this query: counted with the same filters.
+                total = self.DB.count(
+                    requester_id=self.requester.id,
+                    model_registry=self.model_registry,
+                    filters=list(combined_filters or []),
+                    **simple_kwargs,
+                )
+                total_pages = max(1, -(-total // page_size))
+                offset = max(0, (total_pages + page) * page_size)
+            else:
+                offset = (page - 1) * page_size
+
         return self.DB.list(  # type: ignore[no-any-return]
             requester_id=self.requester.id,
             model_registry=self.model_registry,
-            return_type=return_type,  # Use the saved value instead of hardcoding "dto"
+            return_type=return_type,
+            override_dto=self.model_registry.apply(self.Model),
             options=options,
             include=self._include_paths(include),
             order_by=order_by,
             limit=limit,
             offset=offset,
-            filters=combined_filters,  # Filters from build_search_filters
-            **simple_kwargs,  # Simple equality kwargs for filter_by
+            filters=combined_filters,
+            **simple_kwargs,
         )
 
     def _normalize_filters(self, filters: Optional[List[Any]]) -> Optional[List[Any]]:
