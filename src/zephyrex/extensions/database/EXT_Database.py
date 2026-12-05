@@ -426,14 +426,14 @@ class EXT_Database(AbstractStaticExtension):
                 name="psycopg2-binary",
                 friendly_name="PostgreSQL Python Library (Binary)",
                 optional=False,
-                semver=">=2.9.0",
+                semver=">=2.9.12",
                 reason="PostgreSQL database provider support (pre-compiled)",
             ),
             PIP_Dependency(
                 name="pymongo",
                 friendly_name="MongoDB Python Library",
                 optional=False,
-                semver=">=4.0.0",
+                semver=">=4.18.3",
                 reason="MongoDB database provider support",
             ),
             PIP_Dependency(
