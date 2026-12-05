@@ -19,6 +19,7 @@ from zephyrex.lib.ProviderHTTPClient import (
     _where,
     validate_outbound_url,
 )
+from zephyrex.lib.Environment import env
 
 HI = [{"role": "user", "content": "Hi"}]
 SECRET = "sk-live-0123456789"
@@ -38,7 +39,7 @@ async def test_an_exhausted_rotation_names_only_the_instances_tried(
     )
     monkeypatch.setattr(EXT_AI, "_root_rotation_cache", rotation_over(instance))
     with pytest.raises(HTTPException) as raised:
-        await EXT_AI.chat(HI)
+        await EXT_AI.chat(HI, requester_id=env("SYSTEM_ID"))
     assert raised.value.status_code == 500
     body = json.dumps(raised.value.detail)
     for leaked in (SECRET, "127.0.0.1", instance.name, "Network error"):

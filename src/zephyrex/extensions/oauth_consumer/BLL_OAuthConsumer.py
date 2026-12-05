@@ -226,8 +226,10 @@ class OAuthLoginStateModel(ApplicationModel, UpdateMixinModel, metaclass=ModelMe
     """A sign-in begun and not yet finished. The state and the browser
     binding are stored as their SHA-256; the PKCE verifier encrypted."""
 
-    state_hash: str = Field(..., description="SHA-256 of the state")
-    binding_hash: str = Field(..., description="SHA-256 of the browser binding")
+    state_hash: str = Field(..., description="SHA-256 of the state", exclude=True)
+    binding_hash: str = Field(
+        ..., description="SHA-256 of the browser binding", exclude=True
+    )
     provider_instance_id: str = Field(..., description="The provider signed in with")
     redirect_uri: str = Field(..., description="The exact redirect URI sent")
     code_verifier: str = Field(

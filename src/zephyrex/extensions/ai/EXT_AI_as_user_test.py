@@ -144,7 +144,9 @@ class TestAsUser(ExtensionServerMixin):
         self, chain, admin_a, server
     ):
         http, ids = chain
-        answer = await EXT_AI.chat(HI, as_user=admin_a.id, instance_ids=[ids["own"]])
+        answer = await EXT_AI.chat(
+            HI, as_user=admin_a.id, instance_ids=[ids["own"]], requester_id=admin_a.id
+        )
         assert answer["message"]["content"] == "own"
         assert [r.path for r in http.requests] == ["/own/messages"]
         rows = ProviderInstanceUsageManager(
@@ -156,7 +158,10 @@ class TestAsUser(ExtensionServerMixin):
     async def test_instance_ids_are_taken_in_order(self, chain, admin_a):
         http, ids = chain
         answer = await EXT_AI.chat(
-            HI, as_user=admin_a.id, instance_ids=[ids["system"], ids["own"]]
+            HI,
+            as_user=admin_a.id,
+            instance_ids=[ids["system"], ids["own"]],
+            requester_id=admin_a.id,
         )
         assert answer["message"]["content"] == "system"
         assert [r.path for r in http.requests] == ["/system/messages"]
@@ -167,7 +172,9 @@ class TestAsUser(ExtensionServerMixin):
     ):
         http, ids = chain
         with pytest.raises(HTTPException) as refused:
-            await EXT_AI.chat(HI, as_user=admin_a.id, instance_ids=[ids[key]])
+            await EXT_AI.chat(
+                HI, as_user=admin_a.id, instance_ids=[ids[key]], requester_id=admin_a.id
+            )
         assert refused.value.status_code == 404
         assert http.requests == []
 
@@ -191,7 +198,7 @@ class TestAsUser(ExtensionServerMixin):
 
     async def test_without_as_user_the_root_rotation_serves(self, chain):
         http, _ = chain
-        answer = await EXT_AI.chat(HI)
+        answer = await EXT_AI.chat(HI, requester_id=env("SYSTEM_ID"))
         assert answer["message"]["content"] == "root"
         assert [r.path for r in http.requests] == ["/root/messages"]
 

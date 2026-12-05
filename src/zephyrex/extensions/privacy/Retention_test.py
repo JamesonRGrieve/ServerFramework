@@ -7,7 +7,7 @@ fit fail the boot, and ``retention_for`` can be replaced per user."""
 import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import Any, Dict, FrozenSet, Iterator, List
+from typing import Any, Dict, FrozenSet, Iterator, List, cast
 
 import pytest
 from sqlalchemy import (
@@ -262,7 +262,7 @@ def _seed(session: Session) -> None:
             ],
         ),
     ):
-        session.execute(insert(table), rows)
+        session.execute(insert(table), cast(List[Dict[str, Any]], rows))
     session.commit()
 
 
