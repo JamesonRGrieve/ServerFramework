@@ -85,7 +85,7 @@ class TestRead551:
         assert ada.death_date == date(1852, 11, 27)
 
     def test_a_byte_order_mark_is_skipped(self):
-        assert parse("﻿" + GEDCOM_551).people == parse(GEDCOM_551).people
+        assert parse("\ufeff" + GEDCOM_551).people == parse(GEDCOM_551).people
 
     def test_an_approximate_date_is_kept_as_a_note_not_a_date(self):
         william = parse(GEDCOM_551).people["@I2@"]
