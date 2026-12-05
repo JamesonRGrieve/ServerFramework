@@ -108,3 +108,22 @@ def test_owners_never_name_a_module_for_an_unrelated_object():
     chains = owners(held[0])
     assert not any("typing.re" in chain for chain in chains), chains
     assert not any("typing.io" in chain for chain in chains), chains
+
+
+def test_owners_skip_the_objects_own_cycle():
+    """A bound method of an object, kept in a cache in the object's own
+    attributes (a SQLAlchemy Engine's _compiled_cache and its size_alert),
+    is a cycle, not an owner."""
+    from zephyrex.testing.leaks import owners
+
+    class Cache(dict):
+        pass
+
+    class Engine:
+        def alert(self):
+            pass
+
+    engine = Engine()
+    engine.cache = Cache(alert=engine.alert)
+    chains = owners(engine)
+    assert not any("Cache <- dict" in chain for chain in chains), chains

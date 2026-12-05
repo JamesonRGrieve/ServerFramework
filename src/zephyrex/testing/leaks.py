@@ -133,6 +133,12 @@ def owners(obj: object, depth: int = 5, ignore: Iterable[object] = ()) -> List[s
     chains: List[str] = []
     # This walk's own lists, and the caller's, refer to what it walks.
     ours: set = {id(chains), id(module_dicts), *(id(o) for o in ignore)}
+    # Nor is the object's own attribute dict an owner: a SQLAlchemy Engine
+    # holds an LRUCache (_compiled_cache) whose size_alert is the engine's
+    # own bound method, a cycle that once read as "method <- LRUCache".
+    own = getattr(obj, "__dict__", None)
+    if own is not None:
+        ours.add(id(own))
 
     def label(ref: object, target: object) -> str:
         if id(ref) in modules:
@@ -149,7 +155,10 @@ def owners(obj: object, depth: int = 5, ignore: Iterable[object] = ()) -> List[s
             if not inspect.isframe(r) and id(r) not in ours
         ]
         ours.add(id(refs))
-        if not refs or level == depth:
+        if not refs:
+            chains.append(" <- ".join(path + ["(no outside holder)"]))
+            return
+        if level == depth:
             chains.append(" <- ".join(path))
             return
         for index in range(min(3, len(refs))):
