@@ -5,7 +5,9 @@ A chain step calls ``EXT_AI.chat`` (the root rotation, or the user's own
 instances); an agent's turn drives a rotation over
 ``EXT_AI.provider_call(CHAT)`` (its pinned instances, or its rotation). Any
 usage or limit accounting must see both, so each is held here to the same
-record: the chat's tokens and one request, against the user it was for."""
+record: the chat's input and output tokens, against the user it was for.
+(A chat records its tokens only; the one ``requests`` row is the other
+abilities' record, written by ``served``.)"""
 
 from __future__ import annotations
 
@@ -37,7 +39,6 @@ CHAT_ANSWER = {
     "usage": {"prompt_tokens": 3, "completion_tokens": 2},
 }
 MESSAGES = [{"role": "user", "content": "hello"}]
-RECORDED_FOR = "requests"
 
 
 def usage_rows(registry: Any, instance: Any) -> List[Any]:
@@ -95,11 +96,7 @@ class TestChatRoutesRecordUsage(ExtensionServerMixin):
         return registry, instance, rotation
 
     def expected(self, user_id: str) -> List[Any]:
-        return [
-            ("input_tokens", 3, user_id),
-            ("output_tokens", 2, user_id),
-            (RECORDED_FOR, 1, user_id),
-        ]
+        return [("input_tokens", 3, user_id), ("output_tokens", 2, user_id)]
 
     async def test_a_chain_steps_chat_is_recorded(self, openai, admin_a):
         registry, instance, _ = openai

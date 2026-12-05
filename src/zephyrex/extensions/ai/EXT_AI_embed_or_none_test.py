@@ -79,4 +79,4 @@ class TestEmbedOrNone(ExtensionServerMixin):
 
     async def test_the_requester_cannot_be_left_out(self):
         with pytest.raises(TypeError):
-            await EXT_AI.embed_or_none(["a"])  # type: ignore[call-arg]
+            await EXT_AI.embed_or_none(["a"])
