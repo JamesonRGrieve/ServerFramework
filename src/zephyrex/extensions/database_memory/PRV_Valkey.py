@@ -88,8 +88,12 @@ def _pinned_connection(base: Any) -> Any:
 
         async def _connect(self) -> None:
             addresses = await checked_addresses_async(self.host, self.port)
-            failure: Any = None
-            candidates: List[Optional[str]] = list(addresses or [None])
+            failure: OSError = ConnectionError(f"{self.host!r} resolved to no address")
+            # None: the host as given (unchecked by the guard's own rule);
+            # an empty check connects nowhere.
+            candidates: List[Optional[str]] = (
+                [None] if addresses is None else list(addresses)
+            )
             for address in candidates:
                 self._address = address
                 try:

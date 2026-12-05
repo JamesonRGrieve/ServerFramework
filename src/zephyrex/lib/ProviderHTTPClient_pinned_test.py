@@ -282,3 +282,24 @@ def test_a_loopback_name_is_refused_without_a_lookup(monkeypatch, url):
 def test_the_operator_may_still_allow_localhost(monkeypatch):
     monkeypatch.setenv("EGRESS_ALLOWED_HOSTS", "localhost:6379")
     module.refuse_statically("http://localhost:6379")
+
+
+@pytest.mark.parametrize("sync", [False, True])
+async def test_an_empty_check_connects_nowhere(monkeypatch, sync):
+    """A check answering no address never falls back to the name itself
+    (``None``, unchecked, is the only answer that connects by name)."""
+    monkeypatch.setattr(module, "checked_addresses", lambda host, port: [])
+
+    async def none_async(host: str, port: int) -> List[str]:
+        return []
+
+    monkeypatch.setattr(module, "checked_addresses_async", none_async)
+    if sync:
+        with pytest.raises(httpcore.ConnectError, match="no address"):
+            module._CheckedSyncBackend().connect_tcp("localhost", 1)
+        with pytest.raises(OSError, match="no address"):
+            module.pinned_socket("localhost", 1)
+    else:
+        backend = module._CheckedAsyncBackend(core=httpcore)
+        with pytest.raises(httpcore.ConnectError, match="no address"):
+            await backend.connect_tcp("localhost", 1)

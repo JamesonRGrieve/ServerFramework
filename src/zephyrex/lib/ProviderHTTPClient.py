@@ -390,6 +390,13 @@ def checked_addresses(host: str, port: int) -> Optional[List[str]]:
     return _checked(host, _resolve(host, port))
 
 
+def _to_connect(host: str, checked: Optional[List[str]]) -> List[str]:
+    """Where to connect: the checked addresses, or the host itself when the
+    guard leaves it unchecked (``None``). An empty check connects nowhere,
+    never to the name unchecked."""
+    return [host] if checked is None else list(checked)
+
+
 def pinned_socket(
     host: str,
     port: int,
@@ -401,14 +408,13 @@ def pinned_socket(
     is not HTTP (SMTP, IMAP, Redis) and connects to an address a user may
     name. A TLS layer on it still names ``host``. Blocks: run it off the
     event loop."""
-    addresses = checked_addresses(host, port) or [host]
-    failure: Optional[OSError] = None
-    for address in addresses:
+    checked = checked_addresses(host, port)
+    failure: OSError = OSError(f"{host!r} resolved to no address")
+    for address in _to_connect(host, checked):
         try:
             return socket.create_connection((address, port), timeout, source_address)
         except OSError as exc:
             failure = exc
-    assert failure is not None
     raise failure
 
 
@@ -434,8 +440,8 @@ class _CheckedAsyncBackend(httpcore.AsyncNetworkBackend):
             addresses = await checked_addresses_async(host, port)
         except socket.gaierror as exc:
             raise self._core.ConnectError(f"{host!r} does not resolve: {exc}") from exc
-        failure: Optional[Exception] = None
-        for address in addresses or [host]:
+        failure: Exception = self._core.ConnectError(f"{host!r} resolved to no address")
+        for address in _to_connect(host, addresses):
             try:
                 stream: httpcore.AsyncNetworkStream = await self._inner.connect_tcp(
                     address, port, timeout, local_address, socket_options
@@ -443,7 +449,6 @@ class _CheckedAsyncBackend(httpcore.AsyncNetworkBackend):
                 return stream
             except (self._core.ConnectError, self._core.ConnectTimeout) as exc:
                 failure = exc
-        assert failure is not None
         raise failure
 
     async def connect_unix_socket(
@@ -473,15 +478,14 @@ class _CheckedSyncBackend(httpcore.NetworkBackend):
             addresses = checked_addresses(host, port)
         except socket.gaierror as exc:
             raise httpcore.ConnectError(f"{host!r} does not resolve: {exc}") from exc
-        failure: Optional[Exception] = None
-        for address in addresses or [host]:
+        failure: Exception = httpcore.ConnectError(f"{host!r} resolved to no address")
+        for address in _to_connect(host, addresses):
             try:
                 return self._inner.connect_tcp(
                     address, port, timeout, local_address, socket_options
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
                 failure = exc
-        assert failure is not None
         raise failure
 
     def connect_unix_socket(
