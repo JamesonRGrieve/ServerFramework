@@ -25,8 +25,9 @@ is not (one worker, a test, a CLI)::
 Every stored value is signed, and the signature is checked before the value
 is decoded. Anyone who could write to the Valkey (a shared instance, another
 app on the host) used to get code execution in every worker, because values
-were unpickled as read. The signature is an HMAC-SHA256, under a key derived
-from ``JWT_SECRET``, over the value's storage key and its bytes. A value
+were unpickled as read. The signature (``zephyrex.lib.SignedValues``) is an
+HMAC-SHA256, under a key derived from ``JWT_SECRET``, over the value's
+storage key and its bytes. A value
 that survives a JSON round trip is stored as JSON; anything else is
 pickled, and only a value whose signature checks is ever unpickled. A
 missing or wrong signature is a miss (logged once per memo), so rotating
@@ -35,51 +36,24 @@ missing or wrong signature is a miss (logged once per memo), so rotating
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
-import os
 import pickle  # nosec B403 - only signed values are unpickled (_decode)
 import threading
 import time
 from typing import Any, Callable, Dict, Optional, Tuple, TypeVar
 
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.SignedValues import sign, verify
 
 T = TypeVar("T")
 
 _MISSING = object()
 
-#: The fixed context the memo's signing key is derived under, so the key is
-#: never JWT_SECRET itself and never another use's key.
-_KEY_CONTEXT = b"zephyrex-shared-memo"
-_TAG_BYTES = 32
+#: The context the memo's key is derived under (SignedValues): its own key,
+#: never JWT_SECRET itself and never another use's.
+SIGNING_CONTEXT = "zephyrex-shared-memo"
 _JSON = b"j"
 _PICKLE = b"p"
-
-_keys: Dict[str, bytes] = {}
-_process_key = os.urandom(32)
-
-
-def _signing_key() -> bytes:
-    """HMAC-SHA256(JWT_SECRET, context). Without a JWT_SECRET, a key of this
-    process only: other workers' values are then misses, never trusted."""
-    from zephyrex.lib.Environment import env
-
-    secret = str(env("JWT_SECRET") or "")
-    if not secret:
-        return _process_key
-    key = _keys.get(secret)
-    if key is None:
-        key = hmac.new(secret.encode(), _KEY_CONTEXT, hashlib.sha256).digest()
-        _keys.clear()
-        _keys[secret] = key
-    return key
-
-
-def _tag(storage_key: str, kind: bytes, payload: bytes) -> bytes:
-    message = storage_key.encode() + b"\0" + kind + payload
-    return hmac.new(_signing_key(), message, hashlib.sha256).digest()
 
 
 def _encode(storage_key: str, value: Any) -> bytes:
@@ -96,27 +70,21 @@ def _encode(storage_key: str, value: Any) -> bytes:
         pass
     if kind is _PICKLE:
         payload = pickle.dumps(value)
-    return _tag(storage_key, kind, payload) + kind + payload
+    return sign(storage_key, kind + payload, SIGNING_CONTEXT)
 
 
 def _decode(storage_key: str, raw: Any) -> Any:
     """The value in ``raw``, or ``_MISSING`` when its signature does not
     check (nothing is decoded then)."""
-    if not isinstance(raw, (bytes, bytearray)) or len(raw) <= _TAG_BYTES:
+    signed = verify(storage_key, raw, SIGNING_CONTEXT)
+    if not signed:
         return _MISSING
-    raw = bytes(raw)
-    tag, kind, payload = (
-        raw[:_TAG_BYTES],
-        raw[_TAG_BYTES : _TAG_BYTES + 1],
-        raw[_TAG_BYTES + 1 :],
-    )
-    if kind not in (_JSON, _PICKLE) or not hmac.compare_digest(
-        tag, _tag(storage_key, kind, payload)
-    ):
-        return _MISSING
+    kind, payload = signed[:1], signed[1:]
     if kind == _JSON:
         return json.loads(payload)
-    return pickle.loads(payload)  # nosec B301 - signed by this app (checked above)
+    if kind == _PICKLE:
+        return pickle.loads(payload)  # nosec B301 - signed by this app (verified)
+    return _MISSING
 
 
 _client_lock = threading.Lock()
