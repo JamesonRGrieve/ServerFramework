@@ -92,7 +92,9 @@ class CalendarAccountModel(ApplicationModel, UpdateMixinModel, metaclass=ModelMe
     )
     username: Optional[str] = Field(None, description="CalDAV: the sign-in name")
     secret: Optional[str] = Field(
-        None, description="CalDAV: the password, encrypted; never returned"
+        None,
+        description="CalDAV: the password, encrypted; never returned",
+        exclude=True,
     )
     calendar_id: Optional[str] = Field(
         None, description="Google: which calendar (primary by default)"
