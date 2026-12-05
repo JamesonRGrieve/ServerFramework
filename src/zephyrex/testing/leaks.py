@@ -13,7 +13,7 @@ each module, so the module that leaks is the one that fails.
 import gc
 import os
 import threading
-from typing import Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 _SQLITE_SUFFIXES = (
     ".db",
@@ -164,7 +164,7 @@ def owners(obj: object, depth: int = 5, ignore: Iterable[object] = ()) -> List[s
     return chains[:8]
 
 
-def _key_of(mapping: dict, value: object) -> str:
+def _key_of(mapping: Any, value: object) -> str:
     """The key ``value`` sits under in ``mapping`` (or "?" when it is a key,
     or not found)."""
     for key, item in list(mapping.items()):

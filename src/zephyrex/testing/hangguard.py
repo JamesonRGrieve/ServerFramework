@@ -224,7 +224,7 @@ def stall_limit(environ: Any = os.environ) -> float:
 
 def _child_pids(parent: int) -> List[int]:
     """The processes whose parent is ``parent`` (Linux /proc)."""
-    pids = []
+    pids: List[int] = []
     try:
         entries = os.listdir("/proc")
     except OSError:
