@@ -2060,12 +2060,31 @@ class UserManager(AbstractBLLManager, RouterMixin):
         Only what the retention policy keeps back is named. A legal hold
         keeps back every eraser, but a deleted user is never told of a hold,
         so what it alone keeps is left out, and a held user's answer is the
-        one an unheld user's would be. Empty without the privacy extension."""
-        if "privacy" not in self.model_registry.loaded_extension_names():
+        one an unheld user's would be. With ``PRIVACY_ERASURE=off`` nothing
+        is erased (nor recorded): every data eraser the app loaded is kept
+        for good, read from the eraser registry the erasure report is built
+        from. Empty without the privacy extension."""
+        loaded = self.model_registry.loaded_extension_names()
+        if "privacy" not in loaded:
             return {}
         from zephyrex.extensions.privacy.BLL_Retention import retained_for
-        from zephyrex.extensions.privacy.Retention import retention_for
+        from zephyrex.extensions.privacy.Erasure import (
+            registered_erasers,
+            sign_in_erasers,
+        )
+        from zephyrex.extensions.privacy.Retention import (
+            OFF,
+            erasure_mode,
+            retention_for,
+        )
 
+        if erasure_mode() == OFF:
+            signing_out = set(sign_in_erasers())
+            return {
+                name: "forever"
+                for name in registered_erasers()
+                if name in loaded and name not in signing_out
+            }
         return {
             eraser: cast(Retained, due)
             for eraser, due in retained_for(user_id, self.model_registry).items()
