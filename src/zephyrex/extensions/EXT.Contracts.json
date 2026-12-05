@@ -546,7 +546,7 @@
         },
         {
           "name": "SessionModel",
-          "module": "zephyrex.logic.BLL_Auth",
+          "module": "zephyrex.extensions.auth_session.BLL_Session",
           "kind": "class",
           "summary": "Persisted authenticated session with freshness and scope."
         },

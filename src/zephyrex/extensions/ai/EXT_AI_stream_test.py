@@ -161,7 +161,7 @@ class TestStreams:
         down = self.openai_instance(provider_instance, server, "down")
         up = self.openai_instance(provider_instance, server, "ok")
         monkeypatch.setattr(EXT_AI, "_root_rotation_cache", rotation_over(down, up))
-        events = await collect(EXT_AI.chat_stream(HI))
+        events = await collect(EXT_AI.chat_stream(HI, requester_id=env("SYSTEM_ID")))
         assert "".join(e.get("content", "") for e in events) == "Hello."
         assert [r.path for r in server.requests][-1] == "/ok/chat/completions"
 
