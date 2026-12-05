@@ -40,14 +40,15 @@ def test_hooks_are_bound_to_the_log_managers_only():
 
 
 def test_an_app_without_meta_logging_binds_no_log_models(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    request, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    from zephyrex.app import instance
+    from zephyrex.testing.apps import build_for
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "db"))
     prepare_test_registry()
-    registry = instance(
+    registry = build_for(
+        request,
         db_prefix=f"test.meta_logging_absent.{uuid.uuid4().hex[:8]}",
         extensions="",
     ).state.model_registry
