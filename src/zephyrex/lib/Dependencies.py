@@ -1455,6 +1455,7 @@ class _ExtServerContext:
     def __init__(self, extensions_csv: str):
         self.extensions_csv = extensions_csv
         self.client = None
+        self.app = None
 
     def __enter__(self):
         try:
@@ -1465,6 +1466,7 @@ class _ExtServerContext:
 
             # Create app with isolated extensions config - no environment pollution
             app = instance(extensions=self.extensions_csv)
+            self.app = app
 
             # Create test client
             self.client = TestClient(app)
@@ -1480,6 +1482,14 @@ class _ExtServerContext:
                 self.client.__exit__(exc_type, exc_val, exc_tb)
         except Exception:
             pass  # Ignore cleanup errors
+        if self.app is not None:
+            # Dispose the app as zephyrex.testing.fixtures.dispose_test_app
+            # does: left alone, its engines keep their pooled connections and
+            # SQLite files open for the rest of the process.
+            db_manager = self.app.state.model_registry.database_manager
+            db_manager.cleanup_thread()
+            db_manager.dispose_all()
+            self.app = None
 
 
 def _installed_version(package: str) -> str:

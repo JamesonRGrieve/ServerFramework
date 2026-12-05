@@ -2,7 +2,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 import pytest
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 
 from zephyrex.AbstractTest import CategoryOfTest, ClassOfTestsConfig, SkipThisTest
 from zephyrex.endpoints.AbstractEPTest import AbstractEPTest
@@ -11,7 +11,7 @@ from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptModel
 from zephyrex.extensions.ai_prompts.EXT_AI_Prompts import EXT_AI_Prompts
 
 # Initialize faker
-faker = Faker()
+faker = lazy_faker()
 
 
 @pytest.mark.ep

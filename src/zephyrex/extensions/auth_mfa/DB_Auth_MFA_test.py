@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 
 from zephyrex.AbstractTest import ParentEntity
 from zephyrex.database.AbstractDBTest import AbstractDBTest
@@ -13,7 +13,7 @@ from zephyrex.extensions.auth_mfa.BLL_Auth_MFA import (
 )
 from zephyrex.extensions.auth_mfa.EXT_Auth_MFA import EXT_Auth_MFA
 
-faker = Faker()
+faker = lazy_faker()
 
 
 class TestMultifactorMethod(AbstractDBTest, ExtensionServerMixin):

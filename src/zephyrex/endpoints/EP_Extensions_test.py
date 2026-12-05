@@ -1,7 +1,7 @@
 from typing import Any, Dict, Optional
 
 import pytest
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 
 from zephyrex.AbstractTest import CategoryOfTest, ClassOfTestsConfig, ParentEntity
 from zephyrex.endpoints.AbstractEPTest import AbstractEPTest
@@ -9,7 +9,7 @@ from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Extensions import AbilityModel, ExtensionModel
 
 # Initialize faker
-faker = Faker()
+faker = lazy_faker()
 
 
 @pytest.mark.ep
