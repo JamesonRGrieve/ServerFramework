@@ -11,10 +11,6 @@ the whole environment back after each test, whatever the test did.
 
 import os
 
-import pytest
-
-from zephyrex.testing.fixtures import restore_environment
-
 _LEAKED = "test.environment-restore.leaked"
 
 
@@ -31,6 +27,8 @@ def test_the_next_test_starts_from_the_environment_before_it():
 
 
 def test_restore_environment_drops_added_and_resets_changed(monkeypatch):
+    from zephyrex.testing.fixtures import restore_environment
+
     monkeypatch.setenv("ZEPHYREX_ENV_RESTORE_KEPT", "original")
     monkeypatch.setenv("ZEPHYREX_ENV_RESTORE_GONE", "original")
     before = dict(os.environ)
