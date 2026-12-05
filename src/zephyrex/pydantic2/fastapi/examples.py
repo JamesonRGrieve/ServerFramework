@@ -15,7 +15,6 @@ from typing import (
 )
 
 import stringcase
-from faker import Faker
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
 
@@ -40,6 +39,21 @@ if TYPE_CHECKING:
     from .types import NetworkModelProtocol as NetworkModelProtocol
 
 
+class _LazyFaker:
+    """Stands in for ``Faker()``: faker is imported (about 1 s, every locale's
+    provider list) and one Faker made the first time an example is drawn,
+    not when this module is imported."""
+
+    _made: Any = None
+
+    def __getattr__(self, name: str) -> Any:
+        if _LazyFaker._made is None:
+            from faker import Faker
+
+            _LazyFaker._made = Faker()
+        return getattr(_LazyFaker._made, name)
+
+
 class ExampleGenerator:
     """
     Utility class to generate example data for Pydantic models for OpenAPI documentation.
@@ -52,8 +66,8 @@ class ExampleGenerator:
     # Cache for generated examples to avoid redundant work
     _example_cache: Dict[str, Dict[str, Any]] = {}
 
-    # Initialize faker instance
-    _faker = Faker()
+    # Faker, imported and made on first use
+    _faker = _LazyFaker()
 
     # Dictionary mapping field name patterns to Faker callables
     # Patterns are checked in order, so more specific patterns should come first
