@@ -10,7 +10,7 @@ and retried by ``ModelRegistry._seed`` until nothing more resolves.
 
 import inspect
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 from sqlalchemy import select
 from zephyrex.database.AbstractDatabaseEntity import db_call
 from zephyrex.database.DatabaseManager import DatabaseManager
@@ -317,6 +317,61 @@ def seed_model(
     return deferred
 
 
+# The fields that identify an existing seed row, in order of preference.
+_CHECK_FIELDS = ("id", "name", "email")
+_IN_CHUNK = 500
+
+
+def _check_field(item: Dict[str, Any]) -> Optional[str]:
+    """The field that identifies an existing row: id, else name, else email."""
+    return next((k for k in _CHECK_FIELDS if k in item), None)
+
+
+def _existing_keys(
+    model_class, seed_list: List[Dict[str, Any]], db_manager
+) -> Optional[Dict[str, Set[str]]]:
+    """Which of the seed list's identifying values already have a row,
+    deleted or not, by field: one query per field (per 500 values), not one
+    per item. ``None`` when it cannot tell (the per-item check then runs).
+    It reads on a session of its own, as the per-item ``exists`` does, so a
+    failed read never rolls back the seeding session's pending rows."""
+    wanted: Dict[str, Set[str]] = {}
+    for item in seed_list:
+        key = _check_field(item)
+        if key is not None and item[key] is not None:
+            wanted.setdefault(key, set()).add(str(item[key]))
+    found: Dict[str, Set[str]] = {key: set() for key in wanted}
+    if not wanted:
+        return found
+    try:
+        session = db_manager.get_session()
+    except Exception as e:
+        logger.log("SQL", f"No session for a batched existence check: {e}")
+        return None
+    try:
+        for key, values in wanted.items():
+            column = getattr(model_class, key)
+            ordered = sorted(values)
+            for start in range(0, len(ordered), _IN_CHUNK):
+                chunk = ordered[start : start + _IN_CHUNK]
+                rows = session.execute(
+                    select(column)
+                    .where(column.in_(chunk))
+                    .execution_options(include_deleted=True)
+                ).scalars()
+                found[key].update(str(value) for value in rows)
+    except Exception as e:
+        logger.log(
+            "SQL",
+            f"Batched existence check failed for {model_class.__name__}; "
+            f"checking item by item: {e}",
+        )
+        return None
+    finally:
+        session.close()
+    return found
+
+
 def _seed_items(
     model_class, pydantic_model, seed_list, session, db_manager, model_registry
 ) -> "tuple[int, SeedBatch]":
@@ -325,7 +380,18 @@ def _seed_items(
     class_name = model_class.__name__
     items_created = 0
     deferred = SeedBatch(model_class=model_class, pydantic_model=pydantic_model)
+    # A reseed (every boot with SEED_DATA) finds its rows already there: one
+    # batched read per model tells, and an item known to exist is skipped
+    # before its parents are resolved or its existence is asked again.
+    existing = _existing_keys(model_class, seed_list, db_manager)
     for item in seed_list:
+        known = _check_field(item)
+        if (
+            existing is not None
+            and known is not None
+            and str(item[known]) in existing[known]
+        ):
+            continue
         # Resolve placeholder fields; an item whose parent is not seeded yet
         # waits for a later pass.
         try:
@@ -343,9 +409,7 @@ def _seed_items(
         # Check if the item already exists using the 'exists' method
         exists = False
         # The field that identifies an existing row: id, else name, else email.
-        check_field: Optional[str] = next(
-            (k for k in ("id", "name", "email") if k in item), None
-        )
+        check_field: Optional[str] = _check_field(item)
         try:
             if _has_classmethod(model_class, "exists"):
 
