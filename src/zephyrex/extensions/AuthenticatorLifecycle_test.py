@@ -66,20 +66,30 @@ def _create(registry: Any, model: Any, **fields: Any) -> Any:
     )
 
 
-def _row(registry: Any, model: Any, row_id: Any) -> Any:
-    """The row ``row_id``, deleted or not (a ROOT read includes tombstones)."""
+def _deleted_row(registry: Any, model: Any, row_id: Any) -> Any:
+    """The row ``row_id`` when it is soft-deleted (a ROOT read includes
+    tombstones; not every DTO carries ``deleted_at``), else None."""
     DB = model.DB(registry.DB.manager.Base)
     rows = DB.list(
         requester_id=env("ROOT_ID"),
         model_registry=registry,
-        filters=[DB.id == str(row_id)],
+        filters=[DB.id == str(row_id), DB.deleted_at.isnot(None)],
         return_type="dto",
         override_dto=model,
     )
-    return rows[0]
+    return rows[0] if rows else None
+
+
+def _wiped(registry: Any, model: Any, column: str) -> Any:
+    """What a wiped secret reads as: NULL, or "" where NULL is not allowed."""
+    table = model.DB(registry.DB.manager.Base).__table__
+    return None if table.c[column].nullable else ""
 
 
 class _Authenticators(ExtensionServerMixin):
+    # Columns a row of this extension needs a valid value for.
+    fields: Dict[str, Any] = {}
+
     def _kinds(self) -> List[IdentityLinkKind]:
         kinds = [
             kind
@@ -92,7 +102,13 @@ class _Authenticators(ExtensionServerMixin):
 
     def _owned(self, registry: Any, kind: IdentityLinkKind, user_id: str) -> Any:
         secrets = {column: f"secret-{uuid.uuid4().hex[:8]}" for column in kind.secrets}
-        return _create(registry, kind.model, **{kind.user_column: user_id}, **secrets)
+        return _create(
+            registry,
+            kind.model,
+            **self.fields,
+            **{kind.user_column: user_id},
+            **secrets,
+        )
 
     def test_rows_go_with_their_account_secrets_wiped(self, server):
         registry = server.app.state.model_registry
@@ -106,10 +122,13 @@ class _Authenticators(ExtensionServerMixin):
             )
 
             assert kind.links_of(registry, owner.id) == [], kind.model.__name__
-            gone = _row(registry, kind.model, mine.id)
-            assert gone.deleted_at is not None
+            gone = _deleted_row(registry, kind.model, mine.id)
+            assert gone is not None, kind.model.__name__
             for column in kind.secrets:
-                assert getattr(gone, column) is None, (kind.model.__name__, column)
+                assert getattr(gone, column) == _wiped(registry, kind.model, column), (
+                    kind.model.__name__,
+                    column,
+                )
             assert [row.id for row in kind.links_of(registry, bystander.id)] == [
                 theirs.id
             ]
@@ -151,6 +170,7 @@ class TestDevicePairings(_Authenticators):
 
 class TestMultifactor(_Authenticators):
     extension_class = EXT_Auth_MFA
+    fields = {"method_type": "totp"}
 
     def test_an_mfa_method_s_recovery_codes_go_with_it(self, server):
         from zephyrex.extensions.auth_mfa.BLL_Auth_MFA import (
@@ -160,7 +180,9 @@ class TestMultifactor(_Authenticators):
 
         registry = server.app.state.model_registry
         owner = create_user(server)
-        method = _create(registry, MultifactorMethodModel, user_id=owner.id)
+        method = _create(
+            registry, MultifactorMethodModel, method_type="totp", user_id=owner.id
+        )
         code = _create(
             registry,
             MultifactorRecoveryCodeModel,
@@ -173,6 +195,10 @@ class TestMultifactor(_Authenticators):
             id=owner.id
         )
 
-        gone = _row(registry, MultifactorRecoveryCodeModel, code.id)
-        assert gone.deleted_at is not None
-        assert (gone.code_hash, gone.code_salt) == (None, None)
+        gone = _deleted_row(registry, MultifactorRecoveryCodeModel, code.id)
+        assert gone is not None
+        assert (gone.code_hash, gone.code_salt) == (
+            _wiped(registry, MultifactorRecoveryCodeModel, "code_hash"),
+            _wiped(registry, MultifactorRecoveryCodeModel, "code_salt"),
+        )
+        assert "hash" not in (gone.code_hash or "")

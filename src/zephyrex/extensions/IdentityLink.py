@@ -277,9 +277,16 @@ def _wipe_and_delete(
             requester_id=env("ROOT_ID"),
             model_registry=model_registry,
             id=row_id,
-            new_properties={column: None for column in secrets},
+            new_properties={column: _wiped(DB, column) for column in secrets},
         )
     DB.delete(requester_id=env("ROOT_ID"), model_registry=model_registry, id=row_id)
+
+
+def _wiped(DB: Any, column: str) -> Optional[str]:
+    """What a wiped secret holds: NULL, or the empty string in a column
+    that may not be NULL (a recovery answer)."""
+    nullable = getattr(DB.__table__.c[column], "nullable", True)
+    return None if nullable else ""
 
 
 # Keyed by extension, or extension:model for a second kind of one extension.
