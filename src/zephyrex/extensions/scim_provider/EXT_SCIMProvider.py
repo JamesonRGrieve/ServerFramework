@@ -9,7 +9,8 @@ team, whether teams go as groups, ``deactivate`` or ``delete`` for a
 removed user, and whether ``userName`` is the email or the username).
 
 Framework changes reach every target on their own: hooks flag the change
-(``BLL_SCIMProvider``) and a push runs on the app's event loop. A target
+(``BLL_SCIMProvider``) and a push runs on the SCIM worker's own thread and
+loop (``SCIMWorker``), off the app's. A target
 can also be pushed or fully reconciled on demand. Users go as SCIM Users
 (``externalId`` is the framework id), teams as Groups whose members are
 the target's ids for those users (``SCIMSync``). The complementary
@@ -18,14 +19,16 @@ the target's ids for those users (``SCIMSync``). The complementary
 
 import asyncio
 from concurrent.futures import Future
-from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple
+from typing import Any, ClassVar, Dict, List, Set
+
+from fastapi import HTTPException
 
 from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractStaticExtension,
     ability,
 )
+from zephyrex.extensions.scim_provider.SCIMWorker import QueueFull, SCIMWorker
 from zephyrex.lib.Dependencies import Dependencies
-from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import ProviderInstanceManager
 from zephyrex.lib.OffLoop import call_off_loop, off_loop
 
@@ -45,71 +48,87 @@ class EXT_SCIMProvider(AbstractStaticExtension):
         "reconcile_scim_target",
     }
 
-    # The app's event loop, while it runs: where hooks start their pushes.
-    _loop: ClassVar[Optional[asyncio.AbstractEventLoop]] = None
+    # Pushes and reconciles run here, off the app's loop (SCIMWorker).
+    _worker: ClassVar[SCIMWorker] = SCIMWorker()
+    # Hook-started pushes in flight (tests wait on them).
     _pushes: ClassVar[Set["Future[Any]"]] = set()
-    # One run at a time per target, on each loop.
-    _locks: ClassVar[Dict[Tuple[int, str], asyncio.Lock]] = {}
 
     @classmethod
     def on_start(cls) -> None:
-        try:
-            cls._loop = asyncio.get_running_loop()
-        except RuntimeError:
-            cls._loop = None
+        cls._worker.start()
 
     @classmethod
     def on_stop(cls) -> None:
-        cls._loop = None
+        cls._worker.stop()
 
     @classmethod
-    def _lock(cls, target_id: str) -> asyncio.Lock:
-        key = (id(asyncio.get_running_loop()), target_id)
-        lock = cls._locks.get(key)
-        if lock is None:
-            lock = cls._locks[key] = asyncio.Lock()
-        return lock
+    async def _on_worker(cls, target_id: str, job: Any) -> Dict[str, Any]:
+        """``job`` run on the worker for ``target_id``; 503 when its queue
+        is full."""
+        try:
+            future = cls._worker.submit(target_id, job)
+        except QueueFull:
+            raise HTTPException(
+                status_code=503, detail="SCIM work is queued up; try again shortly"
+            ) from None
+        result: Dict[str, Any] = await asyncio.wrap_future(future)
+        return result
 
     @classmethod
     async def push(cls, registry: Any, target: str) -> Dict[str, Any]:
         """Push ``target``'s pending links (its id or name)."""
-        from zephyrex.extensions.scim_provider.SCIMSync import SCIMSync, target_instance
+        from zephyrex.extensions.scim_provider.SCIMSync import target_instance
 
         instance = await call_off_loop(target_instance, registry, target)
-        async with cls._lock(str(instance.id)):
-            run = await SCIMSync.open(registry, instance)
-            return (await run.drain()).as_dict()
+        return await cls._on_worker(
+            str(instance.id), lambda: cls._run(registry, instance, "drain")
+        )
 
     @classmethod
     async def reconcile(cls, registry: Any, target: str) -> Dict[str, Any]:
         """Bring ``target`` (its id or name) fully in line."""
-        from zephyrex.extensions.scim_provider.SCIMSync import SCIMSync, target_instance
+        from zephyrex.extensions.scim_provider.SCIMSync import target_instance
 
         instance = await call_off_loop(target_instance, registry, target)
-        async with cls._lock(str(instance.id)):
-            run = await SCIMSync.open(registry, instance)
-            return (await run.reconcile()).as_dict()
+        return await cls._on_worker(
+            str(instance.id), lambda: cls._run(registry, instance, "reconcile")
+        )
+
+    @staticmethod
+    async def _run(registry: Any, instance: Any, step: str) -> Dict[str, Any]:
+        """On the worker: open a sync run of ``instance`` and take ``step``."""
+        from zephyrex.extensions.scim_provider.SCIMSync import SCIMSync
+
+        run = await SCIMSync.open(registry, instance)
+        summary = await (run.drain() if step == "drain" else run.reconcile())
+        result: Dict[str, Any] = summary.as_dict()
+        return result
 
     @classmethod
     def schedule(cls, registry: Any, targets: List[str]) -> None:
-        """Start a push of each target on the app's loop. Without a running
-        app the flags wait for the next push or reconcile."""
-        loop = cls._loop
-        if loop is None or loop.is_closed():
+        """Queue a push of each target (their ids) on the worker, without
+        waiting. Without a running worker (no app), or past its queue, the
+        flags wait for the next push or reconcile."""
+        if not cls._worker.running:
             return
         for target in targets:
-            future = asyncio.run_coroutine_threadsafe(
-                cls._pushed(registry, target), loop
-            )
+            try:
+                future = cls._worker.submit(
+                    str(target),
+                    lambda target=target: cls._scheduled(registry, str(target)),
+                )
+            except (QueueFull, RuntimeError):
+                continue  # logged and counted; the links stay flagged
             cls._pushes.add(future)
             future.add_done_callback(cls._pushes.discard)
 
-    @classmethod
-    async def _pushed(cls, registry: Any, target: str) -> None:
-        try:
-            await cls.push(registry, target)
-        except Exception:
-            logger.exception("SCIM push to %s failed; it stays pending", target)
+    @staticmethod
+    async def _scheduled(registry: Any, target_id: str) -> Dict[str, Any]:
+        from zephyrex.extensions.scim_provider.SCIMSync import target_instance
+
+        return await EXT_SCIMProvider._run(
+            registry, target_instance(registry, target_id), "drain"
+        )
 
     @classmethod
     def _visible_target(cls, requester_id: str, target: str) -> Any:

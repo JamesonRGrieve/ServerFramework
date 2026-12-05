@@ -44,6 +44,7 @@ SECTION = (
 # the loop.
 REVIEWED: FrozenSet[str] = frozenset(
     {
+        "scim_provider ScimLinkManager.reconcile_route",
         "oauth_consumer OAuthConsumerManager.authorize_route",
         "oauth_consumer OAuthConsumerManager.callback_route",
         "oauth_consumer OAuthConsumerManager.link_authorize_route",
@@ -62,28 +63,21 @@ REVIEWED: FrozenSet[str] = frozenset(
 
 # Coroutine routes still to fix: plain ``def`` when they await nothing,
 # else their synchronous calls through ``call_off_loop``.
-PENDING: FrozenSet[str] = frozenset(
-    {
-        "scim_provider ScimLinkManager.reconcile_route",
-    }
-)
+PENDING: FrozenSet[str] = frozenset()
 
 
 # Ability coroutines that await real I/O and run every synchronous call off
 # the loop.
 REVIEWED_ABILITIES: FrozenSet[str] = frozenset(
     {
+        "scim_provider EXT_SCIMProvider.push_scim_target",
+        "scim_provider EXT_SCIMProvider.reconcile_scim_target",
         "oauth_consumer EXT_OAuthConsumer.oauth_access_token",
     }
 )
 
 # Ability coroutines still to fix.
-PENDING_ABILITIES: FrozenSet[str] = frozenset(
-    {
-        "scim_provider EXT_SCIMProvider.push_scim_target",
-        "scim_provider EXT_SCIMProvider.reconcile_scim_target",
-    }
-)
+PENDING_ABILITIES: FrozenSet[str] = frozenset()
 
 
 def _sources() -> Iterator[Path]:
