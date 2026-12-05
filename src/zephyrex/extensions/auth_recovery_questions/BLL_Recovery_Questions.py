@@ -10,10 +10,8 @@ from datetime import datetime
 from typing import ClassVar, List, Optional, Type
 
 import bcrypt
-from fastapi import HTTPException
 from pydantic import Field
 
-from zephyrex.lib.InboundSecurity import LockoutPolicy, LockoutTracker
 from zephyrex.pydantic2.registry import BaseModel
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
 from zephyrex.logic.AbstractLogicManager import (
@@ -106,14 +104,6 @@ class UserRecoveryQuestionManager(AbstractBLLManager, RouterMixin):
     # A user may only set their own recovery questions; ROOT bypasses.
     _CALLER_OWNED_FIELDS: ClassVar[tuple] = ("user_id",)
 
-    # H-3 — verify_answer must be brute-force-gated. Recovery answers
-    # have low entropy (typical answers like "Springfield"). 5 failures
-    # within 15 minutes locks the (user_id, "recovery_answer") tuple for
-    # 30 minutes; on success the counter is cleared.
-    _verify_lockout_tracker: ClassVar[LockoutTracker] = LockoutTracker(
-        LockoutPolicy(failures_per_window=5, window_seconds=900, lockout_seconds=1800)
-    )
-
     def create(self, **kwargs):
         if "answer" in kwargs:
             answer = kwargs.pop("answer")
@@ -129,33 +119,6 @@ class UserRecoveryQuestionManager(AbstractBLLManager, RouterMixin):
             salt = bcrypt.gensalt(rounds=_BCRYPT_ROUNDS)
             kwargs["answer"] = bcrypt.hashpw(normalized_answer.encode(), salt).decode()
         return super().update(id, **kwargs)
-
-    def verify_answer(self, question_id: str, answer: str) -> bool:
-        requester = self.optional_requester
-        actor_key = str(requester.id) if requester is not None else "anon"
-        flow = "recovery_answer"
-        if self._verify_lockout_tracker.is_locked(actor_key, flow):
-            raise HTTPException(
-                status_code=429,
-                detail="Too many failed recovery attempts; try again later.",
-            )
-        question = UserRecoveryQuestionModel.DB(
-            self.model_registry.DB.manager.Base
-        ).get(
-            requester_id=self.requester.id,
-            model_registry=self.model_registry,
-            id=question_id,
-        )
-        if not question or not question.answer:
-            self._verify_lockout_tracker.record_failure(actor_key, flow)
-            return False
-        normalized_answer = _normalize_answer(answer)
-        ok = bcrypt.checkpw(normalized_answer.encode(), question.answer.encode())
-        if ok:
-            self._verify_lockout_tracker.clear(actor_key, flow)
-        else:
-            self._verify_lockout_tracker.record_failure(actor_key, flow)
-        return ok
 
 
 UserRecoveryQuestionModel.Manager = UserRecoveryQuestionManager

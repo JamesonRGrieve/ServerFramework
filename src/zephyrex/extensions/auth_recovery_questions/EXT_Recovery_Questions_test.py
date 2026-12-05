@@ -112,19 +112,13 @@ class TestSensitiveAnswerField:
         assert {"get", "create", "update", "delete"}.issubset(registered)
 
 
-class TestVerifyAnswerLockout:
-    """H-3 — repeat wrong answers trip the per-(user, flow) lockout."""
+class TestNoAnswerCheck:
+    """An answer check has no caller, no route and no ability: the one that
+    existed (``verify_answer``) keyed its brute-force lockout by the
+    requester, so every anonymous caller shared one counter and one
+    attacker's guesses locked everyone out. It is gone; a recovery flow
+    that checks answers must gate them per target account and client."""
 
-    def test_lockout_tracker_attached(self):
-        from zephyrex.lib.InboundSecurity import LockoutTracker
-
-        assert isinstance(
-            UserRecoveryQuestionManager._verify_lockout_tracker, LockoutTracker
-        )
-
-    def test_lockout_policy_is_strict_enough(self):
-        policy = UserRecoveryQuestionManager._verify_lockout_tracker.policy
-        # 5 fails per 15 minutes is the minimum to make low-entropy
-        # recovery answers unviable for online brute force.
-        assert policy.failures_per_window <= 5
-        assert policy.window_seconds >= 60
+    def test_the_manager_offers_no_answer_check(self):
+        assert not hasattr(UserRecoveryQuestionManager, "verify_answer")
+        assert not hasattr(UserRecoveryQuestionManager, "_verify_lockout_tracker")
