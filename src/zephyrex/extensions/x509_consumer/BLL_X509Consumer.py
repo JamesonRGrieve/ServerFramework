@@ -45,7 +45,7 @@ from fastapi import HTTPException, Request, Response, status
 from pydantic import BaseModel as RouteModel
 from pydantic import Field
 
-from zephyrex.extensions.IdentityLink import sign_in_answer
+from zephyrex.extensions.IdentityLink import sign_in_answer, sign_in_user
 from zephyrex.extensions.x509_consumer.X509Verification import (
     DEFAULT_IDENTITY_ATTRIBUTE,
     CertificateEncodingError,
@@ -657,12 +657,15 @@ class UserX509LinkManager(AbstractBLLManager, RouterMixin):
             if user_id is None:
                 user_id = str(self._registered(identity, email)["id"])
             link = self._link(anchor.id, identity, user_id)
-        refuse_internal_account(link.user_id)
+        # A deleted account answers as a disabled one: a different code
+        # would tell the caller which state the account is in.
+        sign_in_user(
+            self.model_registry,
+            link.user_id,
+            status.HTTP_403_FORBIDDEN,
+            "The account is disabled",
+        )
         user = self._user(str(link.user_id))
-        if user.get("active") is False:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN, detail="The account is disabled"
-            )
         self.DB.update(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,

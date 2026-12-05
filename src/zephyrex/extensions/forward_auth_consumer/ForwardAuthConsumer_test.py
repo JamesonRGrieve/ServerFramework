@@ -721,7 +721,8 @@ class TestForwardAuthSignIn(ExtensionServerMixin):
             requester_id=env("ROOT_ID"), model_registry=registry, id=user.id
         )
         response = server.get(LOGIN_PATH, headers=browser(authelia.login("mallory")))
-        assert response.status_code == 404
+        # As a disabled account: the code does not tell deleted from disabled.
+        assert response.status_code == 403
 
     def test_a_user_cannot_claim_an_identity(self, server, service, user_b):
         """Claiming another's identity would take over their sign-in."""

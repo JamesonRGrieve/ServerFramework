@@ -1021,7 +1021,8 @@ class TestCertificateSignIn(ExtensionServerMixin):
         UserModel.DB(registry.DB.manager.Base).delete(
             requester_id=env("ROOT_ID"), model_registry=registry, id=user.id
         )
-        assert self.login(proxied, pki.client(name), pki.issuing).status_code == 404
+        # As a disabled account: the code does not tell deleted from disabled.
+        assert self.login(proxied, pki.client(name), pki.issuing).status_code == 403
 
     def test_a_user_cannot_claim_a_certificate_identity(
         self, server, user_b, pki, anchor
