@@ -5,7 +5,7 @@ until released, ``PRIVACY_ERASURE=off`` erases no data, settings that do not
 fit fail the boot, and ``retention_for`` can be replaced per user."""
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterator, List
+from typing import Any, Dict, FrozenSet, Iterator, List
 
 import pytest
 from sqlalchemy import (
@@ -20,6 +20,7 @@ from sqlalchemy import (
     insert,
     select,
 )
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from zephyrex import ExtensionLoadError
@@ -183,6 +184,14 @@ reactions = Table(
     Column("message_id", String, ForeignKey("messages.id")),
     Column("deleted_at", DateTime),
 )
+holds = Table(
+    Purge.HOLDS_TABLE,
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("user_id", String),
+    Column("released_at", DateTime),
+    Column("deleted_at", DateTime),
+)
 
 
 @pytest.fixture
@@ -297,6 +306,138 @@ class TestPurgeUnderAHold:
             "conversations": 2,
             "users": 1,
         }
+
+    def test_only_a_live_unreleased_hold_holds(self, session: Session) -> None:
+        session.execute(
+            insert(holds),
+            [
+                {"id": "h1", "user_id": "a", "released_at": None, "deleted_at": None},
+                {"id": "h2", "user_id": "b", "released_at": NOW, "deleted_at": None},
+                {"id": "h3", "user_id": "c", "released_at": None, "deleted_at": NOW},
+            ],
+        )
+        session.commit()
+        assert Purge.held_in(metadata, session) == frozenset({"a"})
+
+    def test_the_purge_reads_the_holds_itself(self, session: Session) -> None:
+        _seed(session)
+        _hold(session, "held")
+        Purge.purge_deleted(metadata, session, CUTOFF, accounts="users")
+        assert _ids(session, users) == {"held", "other"}
+        assert _ids(session, conversations) == {"c-held"}
+        assert _ids(session, messages) == {"m-held"}
+        assert _ids(session, reactions) == {"r-held"}
+
+
+def _hold(session: Session, user_id: str) -> None:
+    session.execute(
+        insert(holds),
+        [
+            {
+                "id": f"hold-{user_id}",
+                "user_id": user_id,
+                "released_at": None,
+                "deleted_at": None,
+            }
+        ],
+    )
+    session.commit()
+
+
+def _held_survive(session: Session) -> None:
+    assert _ids(session, users) == {"held", "other"}
+    assert _ids(session, conversations) == {"c-held"}
+    assert _ids(session, messages) == {"m-held"}
+    assert _ids(session, reactions) == {"r-held"}
+
+
+class TestAHoldPlacedDuringAPurge:
+    """A hold placed after a purge pass read the holds, before it committed:
+    the held user's rows survive, on SQLite and under READ COMMITTED."""
+
+    @pytest.fixture
+    def engines(self, tmp_path: Any) -> Iterator[Any]:
+        """Two connections to one SQLite file in WAL mode, as the app runs it:
+        the purge's, and another transaction's."""
+        url = f"sqlite:///{tmp_path / 'purge.db'}"
+        purging = create_engine(url)
+
+        @event.listens_for(purging, "connect")
+        def _foreign_keys(connection: Any, _record: Any) -> None:
+            connection.execute("PRAGMA foreign_keys=ON")
+
+        other = create_engine(url)
+        with purging.connect() as connection:
+            connection.exec_driver_sql("PRAGMA journal_mode=WAL")
+        metadata.create_all(purging)
+        with Session(purging) as session:
+            _seed(session)
+        yield purging, other
+        purging.dispose()
+        other.dispose()
+
+    def test_another_transactions_hold_fails_the_pass_on_sqlite(
+        self, engines: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Another connection commits a hold after the pass read the holds
+        (none) and before its first delete. The pass's snapshot predates the
+        hold, so its first delete fails and nothing is purged; the next run
+        sees the hold and keeps the held user's rows."""
+        purging, other = engines
+        original = Purge._purge_table
+        placed: List[str] = []
+
+        def hold_placed_meanwhile(table: Table, *args: Any) -> int:
+            if not placed:
+                with Session(other) as elsewhere:
+                    _hold(elsewhere, "held")
+                placed.append("held")
+            return original(table, *args)
+
+        monkeypatch.setattr(Purge, "_purge_table", hold_placed_meanwhile)
+        with Session(purging) as session:
+            with pytest.raises(OperationalError):
+                Purge.purge_deleted(metadata, session, CUTOFF, accounts="users")
+        assert placed == ["held"]
+        with Session(purging) as session:
+            _held_survive(session)
+            Purge.purge_deleted(metadata, session, CUTOFF, accounts="users")
+            _held_survive(session)
+
+    def test_a_hold_seen_before_commit_undoes_the_pass(
+        self, engines: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Under READ COMMITTED (PostgreSQL) the pass does not fail: the read
+        just before it commits sees the new hold. Here that read is made to
+        see it: the pass's deletes are rolled back, and it runs again keeping
+        the held user's rows."""
+        purging, _other = engines
+        reads: List[FrozenSet[str]] = []
+
+        def holds_appear_after_the_first_read(*_args: Any) -> FrozenSet[str]:
+            seen: FrozenSet[str] = frozenset() if not reads else frozenset({"held"})
+            reads.append(seen)
+            return seen
+
+        monkeypatch.setattr(Purge, "held_in", holds_appear_after_the_first_read)
+        warnings: List[str] = []
+        sink = logger.add(warnings.append, level="WARNING", format="{message}")
+        try:
+            with Session(purging) as session:
+                Purge.purge_deleted(metadata, session, CUTOFF, accounts="users")
+                _held_survive(session)
+        finally:
+            logger.remove(sink)
+        assert any("placed during a purge pass" in line for line in warnings)
+
+    def test_without_a_hold_the_same_pass_purges_them(self, engines: Any) -> None:
+        """The control: the same seed with no hold purges the held user's rows,
+        so a hold is what keeps them above."""
+        purging, _other = engines
+        with Session(purging) as session:
+            Purge.purge_deleted(metadata, session, CUTOFF, accounts="users")
+            assert _ids(session, users) == {"other"}
+            assert _ids(session, messages) == set()
 
 
 # -- Deleting accounts ----------------------------------------------------------
@@ -508,26 +649,32 @@ class TestRetentionOnAccountDeletion(ExtensionServerMixin):
     def test_purge_keeps_a_held_users_rows(
         self, server: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """A real purge pass on the app's database reads the hold, through
+        its own session, from the hold model's own table."""
         user = create_user(server)
         self._hold(server, user)
-        seen: Dict[str, Any] = {}
+        reads: List[FrozenSet[str]] = []
+        original = Purge.held_in
 
-        def recorded(metadata: Any, session: Any, cutoff: Any, keep: Any) -> Dict:
-            seen["keep"] = keep
-            return {}
+        def recorded(metadata: Any, session: Any) -> FrozenSet[str]:
+            held = original(metadata, session)
+            reads.append(held)
+            return held
 
-        monkeypatch.setattr(Purge, "purge_deleted", recorded)
+        monkeypatch.setattr(Purge, "held_in", recorded)
         service = Purge.PurgeService(
             requester_id=env("ROOT_ID"),
             model_registry=self._registry(server),
             retention=timedelta(days=30),
         )
+        assert BLL_Retention.PrivacyLegalHoldModel.__tablename__ == Purge.HOLDS_TABLE
         service.purge()
-        assert (user.id,) in seen["keep"].get("users", set())
+        assert reads and all(user.id in held for held in reads)
 
         self._release(server, user)
+        reads.clear()
         service.purge()
-        assert (user.id,) not in seen["keep"].get("users", set())
+        assert reads and all(user.id not in held for held in reads)
 
     def test_one_hold_at_a_time_and_none_to_release(self, server: Any) -> None:
         from fastapi import HTTPException

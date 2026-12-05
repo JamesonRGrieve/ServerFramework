@@ -18,6 +18,14 @@ every row naming them as its user or creator, and every row whose foreign keys
 lead to one of those, at any depth (a message in their deleted conversation).
 Once the hold is released, the next pass purges them as any other.
 
+Each pass is one transaction. Holds are read inside it, at its start, and read
+again just before it commits: a hold placed while a pass ran (seen there under
+READ COMMITTED) undoes that pass, which then runs again keeping the newly held
+user's rows. On SQLite the pass's first read fixes its snapshot, so a hold
+committed after it makes the pass's first delete fail instead, and nothing is
+purged until the next run, which keeps them. A hold committed after the last
+read is ordered after the purge, as a hold placed once the rows were gone.
+
 Purging removes rows only. An extension that keeps files beside its rows
 deletes them when the row is deleted, as recordings and media do.
 """
@@ -45,6 +53,8 @@ MAX_PASSES = 50
 OWNER_COLUMNS = ("user_id", "created_by_user_id")
 # Values per IN list.
 CHUNK = 500
+# BLL_Retention.PrivacyLegalHoldModel's table, read through the purge's own session.
+HOLDS_TABLE = "privacy_legal_holds"
 
 Kept = Dict[str, Set[Tuple[Any, ...]]]
 
@@ -93,6 +103,26 @@ def _key(table: Table) -> Any:
 
 def _chunks(values: List[Any]) -> List[List[Any]]:
     return [values[at : at + CHUNK] for at in range(0, len(values), CHUNK)]
+
+
+def _in_list(rows: List[Tuple[Any, ...]]) -> List[Any]:
+    """Primary keys for ``_key(table).in_``: the value for a one-column key."""
+    return [row[0] if len(row) == 1 else row for row in rows]
+
+
+def held_in(metadata: MetaData, session: Session) -> FrozenSet[str]:
+    """The users a hold is in place on, read through ``session`` (so inside
+    its transaction); none when the app has no hold table."""
+    table = metadata.tables.get(HOLDS_TABLE)
+    if table is None:
+        return frozenset()
+    live = [table.c.released_at.is_(None)]
+    if "deleted_at" in table.c:
+        live.append(table.c.deleted_at.is_(None))
+    return frozenset(
+        str(user_id)
+        for user_id in session.execute(select(table.c.user_id).where(*live)).scalars()
+    )
 
 
 def held_rows(
@@ -150,8 +180,8 @@ def _referenced(
     if keys == [column]:
         return [row[0] for row in rows]
     values: List[Any] = []
-    for chunk in _chunks(sorted(rows)):
-        match = _key(table).in_([row[0] if len(row) == 1 else row for row in chunk])
+    for chunk in _chunks(list(rows)):
+        match = _key(table).in_(_in_list(chunk))
         found: List[Any] = list(session.execute(select(column).where(match)).scalars())
         values.extend(item for item in found if item is not None)
     return values
@@ -176,10 +206,7 @@ def _purge_table(
         table.c.deleted_at.is_not(None),
         table.c.deleted_at < cutoff,
         *_unreferenced(table, metadata),
-        *(
-            not_(_key(table).in_([row[0] if len(row) == 1 else row for row in chunk]))
-            for chunk in _chunks(sorted(keep))
-        ),
+        *(not_(_key(table).in_(_in_list(chunk))) for chunk in _chunks(list(keep))),
     )
     try:
         return _deleted(session, table, expired)
@@ -202,30 +229,77 @@ def _purge_table(
     return purged
 
 
+def _begin(session: Session) -> None:
+    """Open the pass's transaction. pysqlite begins none before a SAVEPOINT,
+    so the first savepoint would start one and its release commit it: each
+    table's deletes would commit as they went, and a pass could not be undone.
+    Other databases begin one on the first statement already."""
+    connection = session.connection()
+    if connection.dialect.name != "sqlite":
+        return
+    raw = connection.connection.dbapi_connection
+    if raw is not None and not getattr(raw, "in_transaction", True):
+        connection.exec_driver_sql("BEGIN")
+
+
+def _joined(first: Kept, second: Kept) -> Kept:
+    joined: Kept = {name: set(rows) for name, rows in first.items()}
+    for name, rows in second.items():
+        joined.setdefault(name, set()).update(rows)
+    return joined
+
+
 def purge_deleted(
     metadata: MetaData,
     session: Session,
     cutoff: datetime,
     keep: Optional[Kept] = None,
+    accounts: Optional[str] = None,
 ) -> Dict[str, int]:
     """Remove every row deleted before ``cutoff`` (naive UTC, as ``deleted_at``
-    is stored) that nothing points at and ``keep`` (``held_rows``) does not
-    hold, and return how many went from each table."""
-    kept = keep or {}
+    is stored) that nothing points at and nothing keeps, and return how many
+    went from each table.
+
+    ``keep`` is kept as given. With ``accounts`` (the users table's name),
+    each pass also reads the holds through ``session`` and keeps their rows
+    (``held_rows``), then reads them again before committing: a hold placed
+    meanwhile rolls the pass back, and it runs again keeping that user."""
+    given = keep or {}
     tables = [table for table in metadata.sorted_tables if "deleted_at" in table.c]
     purged: Dict[str, int] = {}
     for _ in range(MAX_PASSES):
-        progress = 0
+        # One transaction per pass: the holds below are read inside it (on
+        # SQLite in WAL mode the first read fixes its snapshot, and a hold
+        # committed after it makes the first delete fail: nothing is purged).
+        _begin(session)
+        held = held_in(metadata, session) if accounts else frozenset()
+        kept = (
+            _joined(given, held_rows(metadata, session, held, accounts))
+            if accounts and held
+            else given
+        )
+        counts: Dict[str, int] = {}
         # Referrers before what they refer to, where the schema orders them.
         for table in reversed(tables):
             count = _purge_table(
                 table, metadata, session, cutoff, kept.get(table.name, set())
             )
             if count:
-                purged[table.name] = purged.get(table.name, 0) + count
-                progress += count
+                counts[table.name] = count
+        if accounts:
+            placed = held_in(metadata, session) - held
+            if placed:
+                session.rollback()
+                logger.warning(
+                    "privacy: a hold on %s was placed during a purge pass; "
+                    "the pass was undone and runs again",
+                    ", ".join(sorted(placed)),
+                )
+                continue
         session.commit()
-        if progress == 0:
+        for name, count in counts.items():
+            purged[name] = purged.get(name, 0) + count
+        if not counts:
             break
     return purged
 
@@ -253,17 +327,15 @@ class PurgeService(AbstractService):
     def purge(self, now: Optional[datetime] = None) -> Dict[str, int]:
         moment = now or datetime.now(timezone.utc)
         cutoff = moment.astimezone(timezone.utc).replace(tzinfo=None) - self.retention
-        from zephyrex.extensions.privacy.BLL_Retention import held_user_ids
         from zephyrex.logic.BLL_Auth.user import UserModel
         from zephyrex.logic.RootAccess import db_for
 
-        held = held_user_ids(self.model_registry)
         accounts = str(db_for(UserModel, self.model_registry).__tablename__)
         metadata = self.model_registry.DB.manager.Base.metadata
         session = self.model_registry.DB.session()
         try:
-            keep = held_rows(metadata, session, held, accounts)
-            return purge_deleted(metadata, session, cutoff, keep)
+            # Holds are read inside each pass's own transaction, not here.
+            return purge_deleted(metadata, session, cutoff, accounts=accounts)
         finally:
             session.close()
 

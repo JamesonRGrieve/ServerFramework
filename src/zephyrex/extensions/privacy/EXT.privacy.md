@@ -90,6 +90,11 @@ those at any depth (a message from someone else in their deleted
 conversation). Released, what fell due meanwhile is erased on the next daily
 pass, and Purge takes their rows again.
 
+Purge reads the holds inside the transaction that deletes, at the start of
+each pass and again just before it commits. A hold placed while a pass runs
+undoes that pass (PostgreSQL), or fails it so nothing is purged until the
+next run (SQLite); either way the next pass keeps the newly held user's rows.
+
 Holds are ROOT's alone (ability `privacy_legal_hold`), each with a reason:
 
 | Route | |
