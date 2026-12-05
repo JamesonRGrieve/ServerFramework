@@ -13,6 +13,7 @@ import zephyrex.logic.AbstractLogicManager.manager as manager_module
 import zephyrex.logic.BLL_Auth.user as user_module
 from zephyrex.logic.AbstractLogicManager_cache_test import _Cache
 from zephyrex.logic.BLL_Auth import TeamManager, UserManager, _metadata_hooks
+from zephyrex.logic.RootAccess import root_id
 from zephyrex.testing.factories import create_user
 
 
@@ -81,8 +82,11 @@ def test_a_failing_cache_read_is_logged_at_debug(
     owner = create_user(server)
     teams = TeamManager(requester_id=owner.id, model_registry=model_registry)
     team = teams.create(name="read-through")
+    # Only ROOT reading by id alone is answered from the cache (its rows
+    # carry no access rules); anyone else reads the database.
+    as_root = TeamManager(requester_id=root_id(), model_registry=model_registry)
     log = _Log()
     monkeypatch.setattr(manager_module, "logger", log)
     cache.fail = True
-    assert teams.get(id=team.id).name == "read-through"  # the database answers
+    assert as_root.get(id=team.id).name == "read-through"  # the database answers
     assert any("Entity cache read" in line for line in log.at("debug"))
