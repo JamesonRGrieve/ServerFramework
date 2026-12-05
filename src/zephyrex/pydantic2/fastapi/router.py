@@ -61,7 +61,13 @@ def serves_updates(manager_class: Any, model_registry: Any = None) -> bool:
             return True
     if hasattr(model, "Update"):
         return True
-    return getattr(manager_class, "update", None) is not AbstractBLLManager.update
+    # Unwrapped: the hook layer wraps each subclass's ``update``
+    # (functools.update_wrapper, so ``__wrapped__`` leads to the original),
+    # and a wrapped inherited ``update`` is still the inherited one.
+    update = getattr(manager_class, "update", None)
+    if update is None:
+        return True
+    return inspect.unwrap(update) is not inspect.unwrap(AbstractBLLManager.update)
 
 
 def create_router_from_manager(
