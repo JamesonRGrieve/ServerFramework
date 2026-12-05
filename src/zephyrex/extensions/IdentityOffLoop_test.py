@@ -64,10 +64,6 @@ REVIEWED: FrozenSet[str] = frozenset(
 # else their synchronous calls through ``call_off_loop``.
 PENDING: FrozenSet[str] = frozenset(
     {
-        "saml_provider SamlIdPEndpointsManager.metadata_route",
-        "saml_provider SamlIdPEndpointsManager.sso_redirect_route",
-        "saml_provider SamlIdPEndpointsManager.sso_post_route",
-        "saml_provider SamlIdPEndpointsManager.continue_route",
         "scim_provider ScimLinkManager.reconcile_route",
     }
 )
@@ -84,7 +80,6 @@ REVIEWED_ABILITIES: FrozenSet[str] = frozenset(
 # Ability coroutines still to fix.
 PENDING_ABILITIES: FrozenSet[str] = frozenset(
     {
-        "saml_provider EXT_SAMLProvider.saml_idp_metadata",
         "scim_provider EXT_SCIMProvider.push_scim_target",
         "scim_provider EXT_SCIMProvider.reconcile_scim_target",
     }
