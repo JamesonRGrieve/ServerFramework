@@ -204,6 +204,7 @@ def list_records(ctx: CommandContext, args: argparse.Namespace) -> List[Any]:
         sort_order=args.sort_order,
         limit=args.limit,
         offset=args.offset,
+        include_deleted=args.include_deleted,
         **filters,
     )
     return [_only(manager._visible_payload(row), args.fields) for row in rows]
