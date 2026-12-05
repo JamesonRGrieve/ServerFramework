@@ -172,6 +172,19 @@ class TestSymPyThroughTheRotation:
         finally:
             PRV_SymPy_Math._worker.stop()
 
+    async def test_a_busy_worker_fails_over_rather_than_queueing(self, monkeypatch):
+        """The worker held by another computation: the provider answers a
+        transient error (the rotation fails over, else 503), not a wait in line."""
+        worker = SymbolicWorker(busy_wait_seconds=0.2)
+        monkeypatch.setattr(PRV_SymPy_Math, "_worker", worker)
+        assert worker._lock.acquire()
+        try:
+            with pytest.raises(TransientExternalError):
+                await PRV_SymPy_Math._run("calculate", "1+1")
+        finally:
+            worker._lock.release()
+            worker.stop()
+
 
 class TestWolframPods:
     def test_solutions_come_from_every_solution_subpod(self):

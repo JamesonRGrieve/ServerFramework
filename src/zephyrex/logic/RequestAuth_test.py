@@ -379,3 +379,47 @@ def test_a_revoked_session_is_refused_on_the_next_request(
     assert server.get("/v1/user", headers=headers).status_code == 200
     assert server.post("/v1/user/logout", headers=headers).status_code < 300
     assert server.get("/v1/user", headers=headers).status_code == 401
+
+
+def test_a_manager_reuses_the_requester_the_auth_dependency_read(
+    server: Any, model_registry: Any, no_entity_cache: None
+) -> None:
+    """The route's auth dependency read the requester's row and kept it to
+    itself: the route's first manager read the same row again (sf-logic-24's
+    trace: every traced route, one extra users read)."""
+    from zephyrex.logic.BLL_Auth import TeamManager
+
+    user = create_user(server)
+    table = _user_table(model_registry)
+    with request_auth_scope():
+        UserManager.auth(model_registry, authorization=f"Bearer {user.jwt}")
+        with _selects(table) as counts:
+            teams = TeamManager(requester_id=user.id, model_registry=model_registry)
+        assert counts[table] == 0
+        assert teams.requester.id == user.id
+        assert teams.requester.email == user.email
+
+
+def test_what_the_auth_dependency_returns_is_unchanged(
+    server: Any, model_registry: Any, no_entity_cache: None
+) -> None:
+    """Called again in the same request, it still answers with the live row."""
+    user = create_user(server)
+    with request_auth_scope():
+        first = UserManager.auth(model_registry, authorization=f"Bearer {user.jwt}")
+        again = UserManager.auth(model_registry, authorization=f"Bearer {user.jwt}")
+    assert first.id == again.id == user.id
+    assert again.email == user.email
+
+
+def test_a_deactivated_requester_is_not_handed_on(
+    server: Any, model_registry: Any, no_entity_cache: None
+) -> None:
+    user = create_user(server)
+    UserManager(requester_id=env("ROOT_ID"), model_registry=model_registry).update(
+        id=user.id, active=False
+    )
+    with request_auth_scope():
+        with pytest.raises(HTTPException):
+            UserManager.auth(model_registry, authorization=f"Bearer {user.jwt}")
+        assert remembered_requester(user.id) is None

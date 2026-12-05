@@ -14,13 +14,13 @@ else, and accepting it would bypass the factor.
 """
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import Any, List, Optional, Tuple
 
 import bcrypt
 from fastapi import HTTPException
 from sqlalchemy import or_
 
+from zephyrex.extensions.IdentityLink import live_team_ids
 from zephyrex.extensions.radius_provider.BLL_RADIUSProvider import (
     RadiusClientModel,
     RadiusTeamPolicyManager,
@@ -28,14 +28,12 @@ from zephyrex.extensions.radius_provider.BLL_RADIUSProvider import (
     root_manager,
 )
 from zephyrex.extensions.radius_provider.RADIUSPackets import ReplyValue
-from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import LockoutPolicy, LockoutTracker
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Auth import (
     UserManager,
     UserModel,
-    UserTeamModel,
     _lockout_hooks,
 )
 from zephyrex.logic.BLL_Auth._shared import _DUMMY_BCRYPT_HASH
@@ -129,7 +127,7 @@ class PAPAuthenticator:
             logger.info("radius_provider: user %s has a second factor", user_id)
             return REJECT
 
-        teams = self._active_team_ids(user_id)
+        teams = live_team_ids(self.model_registry, user_id)
         if client.required_team_id and client.required_team_id not in teams:
             return REJECT
 
@@ -160,22 +158,3 @@ class PAPAuthenticator:
         record = _lockout_hooks["record_failure"]
         if record is not None:
             record(user_id, source, self.model_registry)
-
-    def _active_team_ids(self, user_id: str) -> List[str]:
-        """Teams the user is an enabled, unexpired member of."""
-        now = datetime.now(timezone.utc)
-        UserTeam = UserTeamModel.DB(self._base)
-        memberships: List[UserTeamModel] = UserTeam.list(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            user_id=user_id,
-            enabled=True,
-            filters=[UserTeam.deleted_at.is_(None)],
-            return_type="dto",
-            override_dto=UserTeamModel,
-        )
-        return [
-            m.team_id
-            for m in memberships
-            if m.expires_at is None or ensure_utc(m.expires_at) > now
-        ]

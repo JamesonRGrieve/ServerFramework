@@ -962,7 +962,7 @@ class FederatedManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("Federated",),
         summary="Every typed model the requester may use: routes, GraphQL names, schemas",
     )
-    async def catalogue_route(self) -> FederatedCatalogue:
+    def catalogue_route(self) -> FederatedCatalogue:
         managers = [
             manager
             for manager in self.model_registry.external_managers()

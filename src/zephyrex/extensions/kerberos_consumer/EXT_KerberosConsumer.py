@@ -25,6 +25,7 @@ from zephyrex.lib.Dependencies import (
     PIP_Dependency,
     SYS_Dependency,
 )
+from zephyrex.lib.OffLoop import off_loop
 
 GSSAPI_REQUIREMENT = ">=1.12.0"
 
@@ -72,9 +73,8 @@ class EXT_KerberosConsumer(AbstractStaticExtension):
 
     @classmethod
     @ability("kerberos_linked_principals")
-    async def kerberos_linked_principals(
-        cls, requester_id: str
-    ) -> List[Dict[str, Any]]:
+    @off_loop
+    def kerberos_linked_principals(cls, requester_id: str) -> List[Dict[str, Any]]:
         """The Kerberos principals that sign in as ``requester_id``."""
         from zephyrex.extensions.kerberos_consumer.BLL_KerberosConsumer import (
             KerberosPrincipalManager,

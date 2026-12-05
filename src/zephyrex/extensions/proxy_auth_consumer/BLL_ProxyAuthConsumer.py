@@ -64,6 +64,7 @@ from zephyrex.lib.InboundSecurity import (
     _parse_trusted_proxies,
     rate_limit,
 )
+from zephyrex.extensions.IdentityLink import sign_in_answer
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -452,16 +453,12 @@ class UserProxyAuthLinkManager(AbstractBLLManager, RouterMixin):
         summary="Sign in as the user the trusted proxy asserts",
     )
     @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
-    async def login_route(
+    def login_route(
         self, body: ProxyLoginRequest, request: Request, response: Response
     ) -> ProxyLoginResponse:
         asserted = asserted_identity(request)
         user = self.resolve_user(asserted)
-        user_id = str(user["id"])
-        challenge = UserManager.mfa_challenge(user_id, self.model_registry)
-        if challenge is not None:
-            return ProxyLoginResponse(
-                identity=asserted.identity, user_id=user_id, **challenge
-            )
-        login = UserManager._complete_login(user, self.model_registry, response)
-        return ProxyLoginResponse(identity=asserted.identity, user_id=user_id, **login)
+        answer = sign_in_answer(user, self.model_registry, response)
+        return ProxyLoginResponse(
+            identity=asserted.identity, user_id=str(user["id"]), **answer
+        )

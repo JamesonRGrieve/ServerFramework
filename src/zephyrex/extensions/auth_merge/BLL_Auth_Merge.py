@@ -158,7 +158,9 @@ def make_merge_registrar(name: str, handler: MergeHandler) -> Callable[[], None]
         try:
             register_merge_handler(name, handler)
         except Exception:  # pragma: no cover — defensive
-            pass
+            # A merge would then leave this extension's rows on the absorbed
+            # account: say so, rather than fail the extension's boot.
+            logger.exception(f"Merge handler {name!r} could not be registered")
 
     return _register
 
@@ -474,7 +476,7 @@ class UserMergeManager(AbstractBLLManager, RouterMixin):
         summary="Merge target user into initiating user",
     )
     @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
-    async def merge_route(self, body: UserMergeRequest) -> UserMergeResponse:
+    def merge_route(self, body: UserMergeRequest) -> UserMergeResponse:
         result = self.merge_users(
             initiating_user_id=body.initiating_user_id,
             target_user_id=body.target_user_id,
@@ -496,9 +498,7 @@ class UserMergeManager(AbstractBLLManager, RouterMixin):
         summary="Mint a target-user consent token for a pending merge",
     )
     @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
-    async def consent_route(
-        self, body: UserMergeConsentRequest
-    ) -> UserMergeConsentResponse:
+    def consent_route(self, body: UserMergeConsentRequest) -> UserMergeConsentResponse:
         """The *target* user calls this from their own session to authorise
         being merged into ``initiating_user_id``. The returned token is
         single-use and short-lived (10 minutes); the initiating user

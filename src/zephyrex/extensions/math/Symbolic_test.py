@@ -5,10 +5,13 @@ timeout, its recovery, its memory ceiling)."""
 
 import os
 import sys
+import threading
 import time
 
 import pytest
 import sympy
+
+import zephyrex.extensions.math.Symbolic as symbolic
 
 from zephyrex.extensions.math.Symbolic import (
     MAX_EXPRESSION_LENGTH,
@@ -187,3 +190,87 @@ class TestWorker:
         os.kill(worker._process.pid, 9)
         worker._process.wait()
         assert worker.run("calculate", "2")[0] == "ok"
+
+
+# A refusal comes within the busy wait; this bound only stops a hang (the old
+# worker queued every caller behind its lock with no limit).
+HANG_SECONDS = 60.0
+
+
+def _in_thread(worker, *request):
+    """Start ``worker.run(*request)`` in a thread: the thread, and the dict
+    that will hold what it returned or raised."""
+    outcome = {}
+
+    def call():
+        try:
+            outcome["returned"] = worker.run(*request)
+        except Exception as exc:  # noqa: BLE001 - the outcome is the test's
+            outcome["raised"] = exc
+
+    thread = threading.Thread(target=call, daemon=True)
+    thread.start()
+    return thread, outcome
+
+
+class TestBusyWorker:
+    def test_a_caller_does_not_queue_behind_a_held_worker(self):
+        # The default wait, so this runs against the old worker too: there it
+        # queues until HANG_SECONDS and fails.
+        worker = SymbolicWorker()
+        assert worker._lock.acquire()
+        try:
+            started = time.monotonic()
+            thread, outcome = _in_thread(worker, "calculate", "1+1")
+            thread.join(HANG_SECONDS)
+            assert not thread.is_alive(), "the caller queued behind the worker"
+            assert isinstance(outcome.get("raised"), symbolic.SymbolicBusy)
+            assert time.monotonic() - started < 5
+        finally:
+            worker._lock.release()
+            worker.stop()
+
+    def test_a_slow_computation_turns_other_callers_away(self):
+        worker = SymbolicWorker(timeout_seconds=3.0, busy_wait_seconds=0.2)
+        try:
+            slow, slow_outcome = _in_thread(
+                worker, "integrate", SLOW_INTEGRAND, "x", None, None
+            )
+            deadline = time.monotonic() + HANG_SECONDS
+            while not worker._lock.locked() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            other, outcome = _in_thread(worker, "calculate", "2+2")
+            other.join(HANG_SECONDS)
+            assert not other.is_alive(), "the caller queued behind the worker"
+            assert isinstance(outcome.get("raised"), symbolic.SymbolicBusy)
+            slow.join(HANG_SECONDS)
+            assert isinstance(slow_outcome.get("raised"), SymbolicTimeout)
+            # The worker is free again and serves the next call.
+            worker.timeout_seconds = RECOVERY_TIMEOUT_SECONDS
+            assert worker.run("calculate", "2+2")[0] == "ok"
+        finally:
+            worker.stop()
+
+    def test_a_refusal_or_an_answer_leaves_the_worker_free(self, worker):
+        worker.busy_wait_seconds = 0.2
+        assert worker._lock.acquire()
+        with pytest.raises(symbolic.SymbolicBusy):
+            worker.run("calculate", "1")
+        worker._lock.release()
+        assert worker.run("calculate", "x")[0] == "refused"
+        assert not worker._lock.locked()
+        assert worker.run("calculate", "3*3")[0] == "ok"
+        assert not worker._lock.locked()
+
+    def test_a_timeout_leaves_the_worker_free(self):
+        worker = SymbolicWorker(timeout_seconds=2.0, busy_wait_seconds=0.2)
+        try:
+            with pytest.raises(SymbolicTimeout):
+                worker.run("integrate", SLOW_INTEGRAND, "x", None, None)
+            assert not worker._lock.locked()
+        finally:
+            worker.stop()
+
+    def test_callers_in_turn_are_all_answered(self, worker):
+        results = [worker.run("calculate", f"{n}+1") for n in range(3)]
+        assert [status for status, _ in results] == ["ok", "ok", "ok"]

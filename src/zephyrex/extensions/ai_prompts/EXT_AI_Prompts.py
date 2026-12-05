@@ -15,6 +15,7 @@ from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import (
 )
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
+from zephyrex.lib.OffLoop import off_loop
 
 
 def _row(model: Any) -> Dict[str, Any]:
@@ -54,7 +55,8 @@ class EXT_AI_Prompts(AbstractStaticExtension):
 
     @classmethod
     @ability("list_prompts")
-    async def list_prompts(
+    @off_loop
+    def list_prompts(
         cls, requester_id: str, favourites_only: bool = False
     ) -> List[Dict[str, Any]]:
         """The prompts the user can see: id, name, description, favourite."""
@@ -72,7 +74,8 @@ class EXT_AI_Prompts(AbstractStaticExtension):
 
     @classmethod
     @ability("get_prompt")
-    async def get_prompt(cls, requester_id: str, prompt_id: str) -> Dict[str, Any]:
+    @off_loop
+    def get_prompt(cls, requester_id: str, prompt_id: str) -> Dict[str, Any]:
         """A prompt with its arguments and their defaults."""
         prompts = cls.prompts(requester_id)
         return {
@@ -82,7 +85,8 @@ class EXT_AI_Prompts(AbstractStaticExtension):
 
     @classmethod
     @ability("build_prompt")
-    async def build_prompt(
+    @off_loop
+    def build_prompt(
         cls,
         requester_id: str,
         prompt_id: str,
@@ -98,7 +102,8 @@ class EXT_AI_Prompts(AbstractStaticExtension):
 
     @classmethod
     @ability("save_prompt")
-    async def save_prompt(
+    @off_loop
+    def save_prompt(
         cls,
         requester_id: str,
         name: str,

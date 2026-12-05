@@ -190,6 +190,43 @@ class TestAddresses:
         with pytest.raises(InvalidInputExternalError):
             PRV_Ethereum_Crypto.endpoint(instance, "rpc_url")
 
+    def test_ccip_read_is_off(self, provider_instance):
+        instance = provider_instance(
+            PRV_Ethereum_Crypto, settings={"rpc_url": SEPOLIA_RPC}
+        )
+        web3 = PRV_Ethereum_Crypto._web3(instance)
+        assert web3.provider.global_ccip_read_enabled is False
+
+    async def test_a_contracts_offchain_lookup_is_never_fetched(
+        self, provider_instance, monkeypatch
+    ):
+        """A token contract is the caller's to name; one answering with an
+        EIP-3668 OffchainLookup must not make the server fetch its URLs
+        (CVE-2026-40072: SSRF past the guard)."""
+        from web3.eth import async_eth
+        from web3.exceptions import OffchainLookup
+
+        fetched = []
+
+        async def handler(payload, *args, **kwargs):
+            fetched.append(payload["urls"])
+            raise AssertionError("the server followed a contract's lookup")
+
+        async def reverted(*args, **kwargs):
+            raise OffchainLookup({"urls": ["http://169.254.169.254/{data}"]})
+
+        monkeypatch.setattr(async_eth, "async_handle_offchain_lookup", handler)
+        instance = provider_instance(
+            PRV_Ethereum_Crypto, settings={"rpc_url": SEPOLIA_RPC}
+        )
+        web3 = PRV_Ethereum_Crypto._web3(instance)
+        # The node's answer: the contract reverted with OffchainLookup. (On the
+        # instance: web3's Method descriptor refuses reads off the class.)
+        monkeypatch.setattr(web3.eth, "_call", reverted)
+        with pytest.raises(OffchainLookup):
+            await web3.eth.call({"to": ZERO_ADDRESS, "data": "0x70a08231"})
+        assert fetched == []
+
 
 class TestChainReads:
     @reachable("https://blockstream.info")

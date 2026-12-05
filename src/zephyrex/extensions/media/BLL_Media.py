@@ -37,7 +37,13 @@ from zephyrex.extensions.ExternalErrors import (
 from zephyrex.extensions.media.EXT_Media import MEDIA_KINDS, EXT_Media
 from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.Environment import env
+from zephyrex.logic.RootAccess import (
+    create_as,
+    live_rows,
+    root_delete,
+    root_id,
+    root_update,
+)
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -210,45 +216,6 @@ class Pick(ResponseModel):
     of: int = Field(..., description="How many are on the list")
 
 
-def _root() -> str:
-    return str(env("ROOT_ID"))
-
-
-def _db(model: Any, model_registry: Any) -> Any:
-    return model.DB(model_registry.DB.manager.Base)
-
-
-def _rows(model: Any, model_registry: Any, conditions: Any) -> List[Any]:
-    db = _db(model, model_registry)
-    return (
-        db.list(
-            requester_id=_root(),
-            model_registry=model_registry,
-            filters=[*conditions(db), db.deleted_at.is_(None)],
-            return_type="dto",
-            override_dto=model,
-        )
-        or []
-    )
-
-
-def _create(model: Any, model_registry: Any, requester: str, **fields: Any) -> Any:
-    return _db(model, model_registry).create(
-        requester_id=requester,
-        model_registry=model_registry,
-        return_type="dto",
-        override_dto=model,
-        **fields,
-    )
-
-
-def _delete(model: Any, model_registry: Any, row_id: str) -> None:
-    db = _db(model, model_registry)
-    db.delete(
-        requester_id=_root(), model_registry=model_registry, filters=[db.id == row_id]
-    )
-
-
 def tonight(titles: List[TitleEntry], people: int, list_id: str, today: date) -> Pick:
     """Tonight's pick from ``titles``: unwatched ones everyone (``people``)
     wants, else those the most want; among equals, one chosen by the day, so
@@ -320,17 +287,17 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
     def _members(self, list_id: str) -> List[str]:
         return [
             str(m.user_id)
-            for m in _rows(
+            for m in live_rows(
                 WatchListMemberModel,
                 self.model_registry,
-                lambda db: [db.list_id == list_id],
+                where=lambda db: [db.list_id == list_id],
             )
         ]
 
     def _list(self, list_id: str) -> tuple[Any, Set[str]]:
         """The list and everyone on it, when the requester is; else 404."""
-        found = _rows(
-            WatchListModel, self.model_registry, lambda db: [db.id == list_id]
+        found = live_rows(
+            WatchListModel, self.model_registry, where=lambda db: [db.id == list_id]
         )
         if not found:
             raise HTTPException(status_code=404, detail="Watch-list not found")
@@ -348,8 +315,10 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
         return watch_list
 
     def _title(self, title_id: str) -> tuple[Any, Set[str]]:
-        found = _rows(
-            WatchListTitleModel, self.model_registry, lambda db: [db.id == title_id]
+        found = live_rows(
+            WatchListTitleModel,
+            self.model_registry,
+            where=lambda db: [db.id == title_id],
         )
         if not found:
             raise HTTPException(status_code=404, detail="Title not found")
@@ -360,13 +329,17 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
         return found[0], everyone
 
     def _titles(self, list_id: str) -> List[TitleEntry]:
-        titles = _rows(
-            WatchListTitleModel, self.model_registry, lambda db: [db.list_id == list_id]
+        titles = live_rows(
+            WatchListTitleModel,
+            self.model_registry,
+            where=lambda db: [db.list_id == list_id],
         )
         ids = [title.id for title in titles]
         wants: Dict[str, List[str]] = {}
-        for want in _rows(
-            WatchListWantModel, self.model_registry, lambda db: [db.title_id.in_(ids)]
+        for want in live_rows(
+            WatchListWantModel,
+            self.model_registry,
+            where=lambda db: [db.title_id.in_(ids)],
         ):
             wants.setdefault(str(want.title_id), []).append(
                 str(want.created_by_user_id)
@@ -430,16 +403,16 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
     def mine_route(self) -> WatchLists:
         on = {
             str(m.list_id)
-            for m in _rows(
+            for m in live_rows(
                 WatchListMemberModel,
                 self.model_registry,
-                lambda db: [db.user_id == self._me],
+                where=lambda db: [db.user_id == self._me],
             )
         }
-        lists = _rows(
+        lists = live_rows(
             WatchListModel,
             self.model_registry,
-            lambda db: [(db.created_by_user_id == self._me) | (db.id.in_(on))],
+            where=lambda db: [(db.created_by_user_id == self._me) | (db.id.in_(on))],
         )
         return WatchLists(
             lists=[self._entry(w) for w in sorted(lists, key=lambda w: w.name)]
@@ -456,7 +429,7 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
         expose_in=(ExposeIn.REST,),
     )
     def start_route(self, body: NewList) -> WatchListEntry:
-        watch_list = _create(
+        watch_list = create_as(
             WatchListModel, self.model_registry, self._me, name=body.name
         )
         return self._entry(watch_list)
@@ -481,10 +454,10 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
                 status_code=422,
                 detail=f"A list is shared with at most {MAX_MEMBERS} people",
             )
-        _create(
+        create_as(
             WatchListMemberModel,
             self.model_registry,
-            _root(),
+            root_id(),
             list_id=list_id,
             user_id=body.user_id,
         )
@@ -508,12 +481,16 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=403, detail="Only the list's keeper changes who is on it"
             )
-        for member in _rows(
+        for member in live_rows(
             WatchListMemberModel,
             self.model_registry,
-            lambda db: [db.list_id == list_id, db.user_id == user_id],
+            where=lambda db: [db.list_id == list_id, db.user_id == user_id],
         ):
-            _delete(WatchListMemberModel, self.model_registry, member.id)
+            root_delete(
+                WatchListMemberModel,
+                self.model_registry,
+                where=lambda db: [db.id == member.id],
+            )
         return self._entry(watch_list)
 
     @custom_route(
@@ -528,8 +505,10 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
     )
     async def add_title_route(self, list_id: str, body: NewTitle) -> TitleEntry:
         self._list(list_id)
-        titles = _rows(
-            WatchListTitleModel, self.model_registry, lambda db: [db.list_id == list_id]
+        titles = live_rows(
+            WatchListTitleModel,
+            self.model_registry,
+            where=lambda db: [db.list_id == list_id],
         )
         if any(title.media_id == body.media_id for title in titles):
             raise HTTPException(
@@ -540,7 +519,7 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
                 status_code=422, detail=f"A list holds at most {MAX_TITLES} titles"
             )
         found = _item(await _asked(EXT_Media.get_media_info(body.media_id)))
-        title = _create(
+        title = create_as(
             WatchListTitleModel,
             self.model_registry,
             self._me,
@@ -553,7 +532,7 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
             url=found.url,
             image=found.image,
         )
-        _create(WatchListWantModel, self.model_registry, self._me, title_id=title.id)
+        create_as(WatchListWantModel, self.model_registry, self._me, title_id=title.id)
         return next(
             entry for entry in self._titles(list_id) if entry.title_id == title.id
         )
@@ -570,18 +549,24 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
     )
     def want_route(self, title_id: str, body: Want) -> TitleEntry:
         title, _ = self._title(title_id)
-        mine = _rows(
+        mine = live_rows(
             WatchListWantModel,
             self.model_registry,
-            lambda db: [db.title_id == title_id, db.created_by_user_id == self._me],
+            where=lambda db: [
+                db.title_id == title_id,
+                db.created_by_user_id == self._me,
+            ],
         )
         if body.want and not mine:
-            _create(
+            create_as(
                 WatchListWantModel, self.model_registry, self._me, title_id=title_id
             )
-        if not body.want:
-            for want in mine:
-                _delete(WatchListWantModel, self.model_registry, want.id)
+        if not body.want and mine:
+            root_delete(
+                WatchListWantModel,
+                self.model_registry,
+                where=lambda db: [db.id.in_([want.id for want in mine])],
+            )
         return next(
             entry
             for entry in self._titles(str(title.list_id))
@@ -600,16 +585,11 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
     )
     def watched_route(self, title_id: str, body: Watched) -> TitleEntry:
         title, _ = self._title(title_id)
-        db = _db(WatchListTitleModel, self.model_registry)
-        db.update(
-            requester_id=_root(),
-            model_registry=self.model_registry,
-            new_properties={
-                "watched_on": (
-                    datetime.now(timezone.utc).date() if body.watched else None
-                )
-            },
-            filters=[db.id == title_id],
+        root_update(
+            WatchListTitleModel,
+            self.model_registry,
+            title_id,
+            watched_on=datetime.now(timezone.utc).date() if body.watched else None,
         )
         return next(
             entry
@@ -638,13 +618,16 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
                 status_code=403,
                 detail="The keeper, or whoever added it, takes a title off",
             )
-        for want in _rows(
+        root_delete(
             WatchListWantModel,
             self.model_registry,
-            lambda db: [db.title_id == title_id],
-        ):
-            _delete(WatchListWantModel, self.model_registry, want.id)
-        _delete(WatchListTitleModel, self.model_registry, title_id)
+            where=lambda db: [db.title_id == title_id],
+        )
+        root_delete(
+            WatchListTitleModel,
+            self.model_registry,
+            where=lambda db: [db.id == title_id],
+        )
         return self._entry(watch_list)
 
     @custom_route(
@@ -675,16 +658,16 @@ def erase_watch_lists(user_id: str, model_registry: Any) -> None:
     others' lists stay theirs. Safe to run twice."""
     kept = [
         w.id
-        for w in _rows(
+        for w in live_rows(
             WatchListModel,
             model_registry,
-            lambda db: [db.created_by_user_id == user_id],
+            where=lambda db: [db.created_by_user_id == user_id],
         )
     ]
     titles = [
         t.id
-        for t in _rows(
-            WatchListTitleModel, model_registry, lambda db: [db.list_id.in_(kept)]
+        for t in live_rows(
+            WatchListTitleModel, model_registry, where=lambda db: [db.list_id.in_(kept)]
         )
     ]
     doomed = [
@@ -700,8 +683,7 @@ def erase_watch_lists(user_id: str, model_registry: Any) -> None:
         (WatchListModel, lambda db: [db.created_by_user_id == user_id]),
     ]
     for model, conditions in doomed:
-        for row in _rows(model, model_registry, conditions):
-            _delete(model, model_registry, row.id)
+        root_delete(model, model_registry, where=conditions)
 
 
 register_eraser("media", erase_watch_lists)
