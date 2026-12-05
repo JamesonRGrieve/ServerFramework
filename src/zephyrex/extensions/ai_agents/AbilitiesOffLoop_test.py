@@ -117,7 +117,9 @@ def test_a_converted_ability_keeps_its_face(extension, name):
     method = getattr(extension, name)
     assert inspect.iscoroutinefunction(method)
     assert not inspect.iscoroutinefunction(inspect.unwrap(method))
-    assert method.__doc__ and method.__name__ == name
+    # The wrapper carries the function's own doc (some have none) and name.
+    assert method.__doc__ == inspect.unwrap(method).__doc__
+    assert method.__name__ == name
     assert ability_to_tool_schema(name, method)["function"]["name"] == name
     if "requester_id" in inspect.signature(method).parameters:
         assert acts_for_user(method)
