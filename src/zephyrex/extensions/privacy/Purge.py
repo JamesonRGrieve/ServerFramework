@@ -152,11 +152,8 @@ def _referenced(
     values: List[Any] = []
     for chunk in _chunks(sorted(rows)):
         match = _key(table).in_([row[0] if len(row) == 1 else row for row in chunk])
-        values.extend(
-            value
-            for value in session.execute(select(column).where(match)).scalars()
-            if value is not None
-        )
+        found: List[Any] = list(session.execute(select(column).where(match)).scalars())
+        values.extend(item for item in found if item is not None)
     return values
 
 

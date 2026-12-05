@@ -207,7 +207,14 @@ def _seed(session: Session) -> None:
     """A held user's deleted conversation, with a deleted message in it from
     someone else and a deleted reaction to that; and an unheld user's."""
     for table, rows in (
-        (users, [{"id": "held", "deleted_at": LONG_AGO}, {"id": "other"}]),
+        # One key set per insert: executemany binds every row by the first's keys.
+        (
+            users,
+            [
+                {"id": "held", "deleted_at": LONG_AGO},
+                {"id": "other", "deleted_at": None},
+            ],
+        ),
         (
             conversations,
             [
