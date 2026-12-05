@@ -2929,6 +2929,107 @@ class RotationManager(AbstractBLLManager, RouterMixin):
         return ordered_instances
 
 
+def _root_link_id(rotation_name: str, instance_name: str) -> str:
+    """A seeded root link's id: the same for the same rotation and
+    instance on every seed, so a reseed finds it rather than adding it
+    again."""
+    return str(
+        uuid.uuid5(uuid.NAMESPACE_URL, f"zephyrex:{rotation_name}:{instance_name}")
+    )
+
+
+def _root_link_order(provider_class: Any) -> Tuple[bool, float, str]:
+    """Where a provider's root instance goes in its extension's root
+    rotation: by its declared ``priority`` (lower first) when it has one,
+    then by provider name. Never the database's row order."""
+    priority = getattr(provider_class, "priority", None)
+    declared = isinstance(priority, (int, float)) and not isinstance(priority, bool)
+    return (
+        not declared,
+        float(priority) if declared else 0.0,
+        _resolve_provider_name(provider_class, warn_missing=False) or "",
+    )
+
+
+def _rotation_has_links(model_registry: Any, rotation_name: str) -> bool:
+    """Whether the rotation named ``rotation_name`` already holds any link:
+    an existing rotation keeps the order it has (the operator's, or an
+    earlier seed's)."""
+    try:
+        base = model_registry.DB.manager.Base
+        RotationDB = RotationModel.DB(base)
+        LinkDB = RotationProviderInstanceModel.DB(base)
+        session = model_registry.DB.session()
+    except Exception:
+        return False
+    try:
+        rotation_id = (
+            session.query(RotationDB.id)
+            .filter(RotationDB.name == rotation_name)
+            .scalar()
+        )
+        if rotation_id is None:
+            return False
+        return (
+            session.query(LinkDB.id)
+            .filter(LinkDB.rotation_id == rotation_id, LinkDB.deleted_at.is_(None))
+            .first()
+            is not None
+        )
+    finally:
+        session.close()
+
+
+def _root_rotation_links(
+    model_registry: Any, ext_name: str, providers: List[Any]
+) -> List[Dict[str, Any]]:
+    """Seed links of ``ext_name``'s root rotation: each configured
+    provider's root instance, chained (each link's parent the one before)
+    in :func:`_root_link_order`, so the rotation tries them in the same
+    order on every seed. A rotation that already holds links is left as
+    it is."""
+    configured = []
+    for prv_class in providers:
+        try:
+            required_env_vars = getattr(prv_class, "_env", {}) or {}
+            has_required_vars = any(
+                (env(name) or "").strip() for name in required_env_vars
+            )
+            if not has_required_vars and not getattr(
+                prv_class, "usable_with_defaults", False
+            ):
+                continue
+            configured.append(prv_class)
+        except Exception as e:
+            logger.error(
+                f"Error reading the configuration of {prv_class.__name__}: {e}"
+            )
+    if not configured:
+        return []
+    rotation_name = root_rotation_name(ext_name)
+    if _rotation_has_links(model_registry, rotation_name):
+        return []
+    links: List[Dict[str, Any]] = []
+    parent_id: Optional[str] = None
+    names = []
+    for prv_class in sorted(configured, key=_root_link_order):
+        provider_name = _resolve_provider_name(prv_class, warn_missing=True)
+        instance_name = root_instance_name(provider_name)
+        link_id = _root_link_id(rotation_name, instance_name)
+        links.append(
+            {
+                "id": link_id,
+                "_rotation_name": rotation_name,
+                "_provider_instance_name": instance_name,
+                "parent_id": parent_id,
+            }
+        )
+        parent_id = link_id
+        names.append(provider_name)
+    logger.info(f"Seeding {rotation_name} in the order {' -> '.join(names)}")
+    return links
+
+
 class RotationProviderInstanceModel(
     ApplicationModel,
     UpdateMixinModel,
@@ -2966,55 +3067,9 @@ class RotationProviderInstanceModel(
                     ext_name,
                     providers,
                 ) in extension_registry.extension_providers.items():
-                    for prv_class in providers:
-                        try:
-                            provider_name = _resolve_provider_name(
-                                prv_class, warn_missing=True
-                            )
-
-                            # Check if provider has required environment variables set
-                            required_env_vars = getattr(prv_class, "_env", {})
-                            has_required_vars = False
-
-                            for (
-                                env_var_name,
-                                default_value,
-                            ) in required_env_vars.items():
-                                current_value = env(env_var_name)
-                                if current_value and current_value.strip():
-                                    has_required_vars = True
-                                    break
-
-                            if not has_required_vars and not getattr(
-                                prv_class, "usable_with_defaults", False
-                            ):
-                                # No instance created for this provider, skip linking
-                                logger.debug(
-                                    f"Provider '{provider_name}' has no environment variables set, skipping rotation links"
-                                )
-                                continue
-
-                            # Must match the rotation seeder's name exactly, or
-                            # the link never resolves for multi-word extensions.
-                            rotation_name = root_rotation_name(ext_name)
-
-                            instance_name = root_instance_name(provider_name)
-
-                            link_data = {
-                                "_rotation_name": rotation_name,  # Will be resolved to rotation_id
-                                "_provider_instance_name": instance_name,  # Instance name
-                                "parent_id": None,  # Root level in hierarchy
-                            }
-
-                            seed_data.append(link_data)
-                            logger.debug(
-                                f"Added rotation/provider-instance instance link for rotation '{rotation_name}' and instance '{instance_name}'"
-                            )
-
-                        except Exception as e:
-                            logger.error(
-                                f"Error creating rotation/provider-instance instance link for {prv_class.__name__}: {e}"
-                            )
+                    seed_data.extend(
+                        _root_rotation_links(model_registry, ext_name, providers)
+                    )
             else:
                 logger.warning(
                     "No ExtensionRegistry available in ModelRegistry, no rotation/provider-instance links to seed"
