@@ -52,11 +52,20 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Literal, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
 from pyrad.dictionary import Dictionary
 from pyrad.packet import AuthPacket, Packet, PacketError
 
+from zephyrex.extensions.RADIUSWire import (
+    AUTHENTICATOR_LENGTH,
+    HEADER_LENGTH,
+    MAX_PACKET_LENGTH,
+    MalformedPacket,
+    message_authenticators,
+    packet_header,
+    signed_by,
+)
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
@@ -79,13 +88,6 @@ REPLY_CODES: Dict[int, Outcome] = {
     ACCESS_CHALLENGE: "challenge",
 }
 
-HEADER_LENGTH = 20
-AUTHENTICATOR_LENGTH = 16
-ATTRIBUTE_HEADER_LENGTH = 2
-# RFC 2865 section 3: a packet is at most 4096 octets.
-MAX_PACKET_LENGTH = 4096
-MESSAGE_AUTHENTICATOR = 80
-MESSAGE_AUTHENTICATOR_LENGTH = ATTRIBUTE_HEADER_LENGTH + AUTHENTICATOR_LENGTH
 # RFC 2865 section 5.1/5.2: User-Name and an attribute value are at most
 # 253 octets; a hidden password at most 128.
 MAX_ATTRIBUTE_VALUE_LENGTH = 253
@@ -298,44 +300,14 @@ def build_access_request(
     return Request(raw)
 
 
-def _attributes(body: bytes) -> Iterator[Tuple[int, int, bytes]]:
-    """Each attribute of a packet body: its offset, type and value."""
-    offset = 0
-    while offset < len(body):
-        if len(body) - offset < ATTRIBUTE_HEADER_LENGTH:
-            raise DiscardedReply("a truncated attribute")
-        kind, length = body[offset], body[offset + 1]
-        if length < ATTRIBUTE_HEADER_LENGTH or offset + length > len(body):
-            raise DiscardedReply("an attribute with a bad length")
-        yield offset, kind, body[offset + ATTRIBUTE_HEADER_LENGTH : offset + length]
-        offset += length
-
-
-def message_authenticator(
-    secret: bytes, packet: bytes, authenticator: bytes, at: Optional[int]
-) -> bytes:
-    """The HMAC-MD5 of ``packet`` with ``authenticator`` in its header and,
-    when ``at`` names the Message-Authenticator value's offset, that value
-    zeroed (RFC 3579 section 3.2)."""
-    body = bytearray(packet[HEADER_LENGTH:])
-    if at is not None:
-        body[at : at + AUTHENTICATOR_LENGTH] = bytes(AUTHENTICATOR_LENGTH)
-    digest: bytes = hmac.new(
-        secret, packet[:4] + authenticator + bytes(body), hashlib.md5
-    ).digest()
-    return digest
-
-
 def verify_reply(request: Request, datagram: bytes, secret: bytes) -> Packet:
     """The decoded reply when ``datagram`` is a verified reply to
     ``request``; :class:`DiscardedReply` saying why when it is not."""
-    if len(datagram) < HEADER_LENGTH:
-        raise DiscardedReply("a datagram shorter than a RADIUS header")
-    code, identifier, length = struct.unpack("!BBH", datagram[:4])
-    if length < HEADER_LENGTH or length > MAX_PACKET_LENGTH or length > len(datagram):
-        raise DiscardedReply("a packet whose Length is wrong")
-    # RFC 2865 section 3: octets past Length are padding.
-    reply = datagram[:length]
+    try:
+        # RFC 2865 section 3: octets past Length are padding.
+        code, identifier, _, reply = packet_header(datagram)
+    except MalformedPacket as reason:
+        raise DiscardedReply(str(reason)) from None
     if identifier != request.identifier:
         raise DiscardedReply("a reply to another request")
     if code not in REPLY_CODES:
@@ -346,20 +318,15 @@ def verify_reply(request: Request, datagram: bytes, secret: bytes) -> Packet:
         raise DiscardedReply(
             "a Response Authenticator that does not verify (wrong shared secret?)"
         )
-    found = [
-        (offset, value)
-        for offset, kind, value in _attributes(body)
-        if kind == MESSAGE_AUTHENTICATOR
-    ]
+    try:
+        found = message_authenticators(reply)
+    except MalformedPacket as reason:
+        raise DiscardedReply(str(reason)) from None
     if not found:
         raise DiscardedReply("a reply without Message-Authenticator")
-    if len(found) > 1 or len(found[0][1]) != AUTHENTICATOR_LENGTH:
+    if len(found) > 1 or len(found[0].value) != AUTHENTICATOR_LENGTH:
         raise DiscardedReply("a malformed Message-Authenticator")
-    offset, value = found[0]
-    signed = message_authenticator(
-        secret, reply, request.authenticator, offset + ATTRIBUTE_HEADER_LENGTH
-    )
-    if not hmac.compare_digest(signed, value):
+    if not signed_by(secret, reply, request.authenticator, found[0]):
         raise DiscardedReply("a Message-Authenticator that does not verify")
     try:
         return Packet(packet=reply, dict=DICTIONARY, secret=secret)

@@ -1013,3 +1013,58 @@ def test_a_signing_key_must_be_the_certificates():
     assert IdP.SigningIdentity.checked(certificate, key).certificate_pem == certificate
     with pytest.raises(ValueError, match="does not belong"):
         IdP.SigningIdentity.checked(certificate, other_key)
+
+
+class TestSigningOffTheLoop:
+    """The IdP's endpoints read registrations, pending requests and the
+    account between their pysaml2/xmlsec1 steps: they are plain defs the
+    framework runs on a worker thread, and signing is bounded there."""
+
+    def test_the_endpoints_are_not_coroutines(self):
+        import inspect
+
+        from zephyrex.extensions.saml_provider.BLL_SAMLProvider import (
+            SamlIdPEndpointsManager,
+        )
+        from zephyrex.extensions.saml_provider.EXT_SAMLProvider import (
+            EXT_SAMLProvider,
+        )
+
+        for name in (
+            "metadata_route",
+            "sso_redirect_route",
+            "sso_post_route",
+            "continue_route",
+            "initiate_route",
+        ):
+            route = getattr(SamlIdPEndpointsManager, name)
+            assert not inspect.iscoroutinefunction(route), name
+        # The ability stays awaitable for its callers, on a worker thread.
+        assert inspect.iscoroutinefunction(EXT_SAMLProvider.saml_idp_metadata)
+
+    def test_signing_that_outlasts_its_bound_is_a_503(self, monkeypatch):
+        import time
+
+        from fastapi import HTTPException
+
+        from zephyrex.extensions.saml_provider import BLL_SAMLProvider
+
+        monkeypatch.setattr(BLL_SAMLProvider, "SIGNING_TIMEOUT_SECONDS", 0.1)
+        started = time.monotonic()
+        with pytest.raises(HTTPException) as refused:
+            BLL_SAMLProvider.signing_bounded(lambda: time.sleep(1.0))
+        assert refused.value.status_code == 503
+        assert time.monotonic() - started < 0.9
+
+    def test_signing_returns_its_result_and_raises_its_error(self):
+        from zephyrex.extensions.saml_provider.BLL_SAMLProvider import (
+            signing_bounded,
+        )
+
+        assert signing_bounded(lambda: "signed") == "signed"
+
+        def fails() -> str:
+            raise ValueError("bad XML")
+
+        with pytest.raises(ValueError, match="bad XML"):
+            signing_bounded(fails)

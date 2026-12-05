@@ -40,16 +40,20 @@ def _restore_framework_backend_globals():
 
     saved = (
         (_alm, "_entity_cache", _alm._entity_cache),
-        (_eventbus, "_active_bus", _eventbus._active_bus),
         (_replay, "_GLOBAL_REPLAY_CACHE", _replay._GLOBAL_REPLAY_CACHE),
         (_response, "_response_cache", _response._response_cache),
         (_inbound, "_rate_limit_counter", _inbound._rate_limit_counter),
     )
+    # The wiring swaps the event bus and closes the in-memory one it replaced:
+    # each test gets a bus of its own, and the real one comes back through
+    # set_event_bus, so followers move back with it.
+    previous_bus = _eventbus.set_event_bus(_eventbus.InMemoryEventBus())
     try:
         yield
     finally:
         for module, name, value in saved:
             setattr(module, name, value)
+        _eventbus.set_event_bus(previous_bus)
 
 
 class TestWireFrameworkBackends:
@@ -89,6 +93,34 @@ class TestWireFrameworkBackends:
 
         assert isinstance(mock_set.call_args[0][0], ValkeyEntityCache)
 
+    def test_caches_no_table_it_never_cached(self):
+        """Team, role and permission were configured by names no table has,
+        so they never cached: they are not configured at all (by singular or
+        by real name)."""
+        client = _make_mock_client()
+        with patch("zephyrex.logic.AbstractLogicManager.set_entity_cache") as mock_set:
+            EXT_DatabaseMemory.wire_framework_backends(client)
+        cache = mock_set.call_args[0][0]
+        for name in ("team", "role", "permission"):
+            assert not cache.caches(name)
+            assert not cache.caches(f"{name}s")
+        # The users entry awaits SF Logic's REQUESTER_CACHE_TABLE; session
+        # validity and its revocation tombstones are read by that literal name.
+        assert cache._configured == {"user", "session", "session-revoked"}
+
+    def test_a_revoked_session_is_honoured_for_15_seconds_at_most(self):
+        """Auth caches "session" by that literal name (enforce_not_revoked):
+        it stays configured, its TTL bounding the window a failed
+        invalidation leaves; tombstones outlive it."""
+        client = _make_mock_client()
+        with patch("zephyrex.logic.AbstractLogicManager.set_entity_cache") as mock_set:
+            EXT_DatabaseMemory.wire_framework_backends(client)
+        cache = mock_set.call_args[0][0]
+        assert cache.caches("session") and cache._ttl_for("session") == 15
+        assert cache._index_fields["session"] == {"session_key"}
+        assert cache.caches("session-revoked")
+        assert cache._ttl_for("session-revoked") == 45
+
     def test_wires_response_cache(self):
         client = _make_mock_client()
         with patch("zephyrex.lib.ResponseCache.set_response_cache") as mock_set:
@@ -119,6 +151,35 @@ class TestWireFrameworkBackends:
             assert isinstance(get_event_bus(), RedisStreamsEventBus)
         finally:
             set_event_bus(original_bus)
+
+    def test_the_swap_closes_the_bus_it_replaced_and_moves_its_followers(self):
+        import asyncio
+
+        from pydantic import BaseModel
+
+        from zephyrex.logic.EventBus import (
+            InMemoryEventBus,
+            RedisStreamsEventBus,
+            follow,
+            get_event_bus,
+        )
+
+        class Ping(BaseModel):
+            n: int
+
+        replaced = get_event_bus()  # the fixture's own in-memory bus
+        assert isinstance(replaced, InMemoryEventBus)
+        got: list = []
+        following = follow(Ping, got.append)
+        try:
+            EXT_DatabaseMemory.wire_framework_backends(_make_mock_client())
+            streams = get_event_bus()
+            assert isinstance(streams, RedisStreamsEventBus)
+            assert following.bus is streams
+            with pytest.raises(RuntimeError, match="closed"):
+                asyncio.run(replaced.publish(Ping(n=1)))
+        finally:
+            following.stop()
 
     def test_does_not_replace_non_inmemory_bus(self):
         client = _make_mock_client()
@@ -184,3 +245,14 @@ class TestResponseCacheAccessor:
             assert get_response_cache() is sentinel
         finally:
             set_response_cache(original)
+
+
+async def test_a_revocation_tombstone_is_stored_and_readable():
+    from zephyrex.extensions.database_memory.ValkeyEntityCache_test import Store
+
+    store = Store()
+    with patch("zephyrex.logic.AbstractLogicManager.set_entity_cache") as wired:
+        EXT_DatabaseMemory.wire_framework_backends(store)
+    cache = wired.call_args[0][0]
+    await cache.put("session-revoked", "k1", {"revoked": True})
+    assert await cache.get_by_id("session-revoked", "k1") == {"revoked": True}

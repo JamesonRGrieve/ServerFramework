@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any, ClassVar, Dict, List, Optional, Set
 
 from zephyrex.extensions.AbstractExtensionProvider import (
+    SERVER_AUTHORITY,
     AbstractStaticExtension,
     ability,
 )
@@ -150,7 +151,7 @@ class EXT_AI_Agents(AbstractStaticExtension):
         return [_row(agent) for agent in cls.agents(requester_id).list()]
 
     @classmethod
-    @ability("take_turn")
+    @ability("take_turn", authority=SERVER_AUTHORITY)
     async def take_turn(
         cls, requester_id: str, agent_id: str, payload: Optional[str] = None
     ) -> Dict[str, Any]:
@@ -217,8 +218,9 @@ class EXT_AI_Agents(AbstractStaticExtension):
         return _row(cls.triggers(requester_id).update(id=task_id, enabled=False))
 
     @classmethod
-    @ability("grant_ability")
-    async def grant_ability(
+    @ability("grant_ability", authority=SERVER_AUTHORITY)
+    @off_loop
+    def grant_ability(
         cls, requester_id: str, agent_id: str, ability_id: str, enabled: bool = True
     ) -> Dict[str, Any]:
         """Let an agent use an ability, or (``enabled`` false) stop it."""

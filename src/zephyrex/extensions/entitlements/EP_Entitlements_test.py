@@ -11,7 +11,7 @@ payment stands, a partial refund withdrawing its share."""
 
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Dict
+from typing import Any, Dict, cast
 
 import pytest
 from fastapi import HTTPException
@@ -330,6 +330,45 @@ class TestEntitlements(ExtensionServerMixin):
             headers=self._headers(buyer),
         )
         assert response.status_code == 409, response.text
+
+    def test_a_purchase_vets_off_the_event_loop(self, server, monkeypatch):
+        """The purchase awaits its payment, so it is a coroutine; the plan
+        and product reads before it must still run off the loop."""
+        import asyncio
+        import time
+
+        from zephyrex.extensions.entitlements import BLL_Entitlements
+
+        slow_seconds = 1.0
+        held = Plans.PLANS[PLUS_FOREVER.plan]
+
+        def slow_plan(user_id: str, model_registry: Any) -> Plan:
+            time.sleep(slow_seconds)  # a plan read that takes its time
+            # held is read in an unannotated test, so it is Any to mypy.
+            return cast(Plan, held)
+
+        monkeypatch.setattr(BLL_Entitlements, "own_plan", slow_plan)
+        buyer = self._new_user(server)
+        manager = BLL_Entitlements.EntitlementSeatManager(
+            model_registry=server.app.state.model_registry, requester_id=buyer.id
+        )
+
+        async def concurrently() -> Any:
+            buying = asyncio.ensure_future(
+                manager.purchase_route(
+                    BLL_Entitlements.PurchaseRequest(product_id=PLUS_FOREVER.id)
+                )
+            )
+            started = time.monotonic()
+            await asyncio.sleep(0.05)  # another request's turn on the loop
+            waited = time.monotonic() - started
+            with pytest.raises(HTTPException) as refused:
+                await buying
+            return waited, refused.value.status_code
+
+        waited, status_code = asyncio.run(concurrently())
+        assert waited < slow_seconds / 2, waited
+        assert status_code == 409
 
     def test_a_purchase_needs_a_session(self, server):
         response = server.post(

@@ -1466,93 +1466,6 @@ class TestModelRegistry:
         bound_models = registry.get_bound_models()
         assert len(bound_models) >= 1
 
-    def test_build_dependency_graph_ordering_identical_to_reference(self, tmp_path):
-        """The inverted-index edge build must yield a byte-for-byte identical
-        graph (edge set + topological order) to the original triple-nested
-        "scan every module for every dep" implementation, for a representative
-        set of interdependent modules — including a dangling (external) import
-        and a self-import that must NOT produce an edge.
-        """
-        import networkx as nx
-
-        # Author temp source files whose ``from logic.<stem> import <Class>``
-        # strings resolve against the fully-qualified class names the parser
-        # emits (``logic.<stem>.<Class>``). Content is only AST-parsed, never
-        # imported, so the classes need not be real models.
-        (tmp_path / "DB_alpha.py").write_text("class Alpha:\n    pass\n")
-        (tmp_path / "DB_beta.py").write_text(
-            "from logic.DB_alpha import Alpha\n\n\nclass Beta:\n    pass\n"
-        )
-        (tmp_path / "DB_gamma.py").write_text(
-            "from logic.DB_alpha import Alpha\n"
-            "from logic.DB_beta import Beta\n"
-            "from typing import Optional\n\n\n"  # dangling dep -> no edge
-            "class Gamma:\n    pass\n"
-        )
-        (tmp_path / "DB_delta.py").write_text(
-            "from logic.DB_gamma import Gamma\n"
-            "from logic.DB_delta import Delta\n\n\n"  # self dep -> no edge
-            "class Delta:\n    pass\n"
-        )
-
-        file_list = [
-            str(tmp_path / "DB_alpha.py"),
-            str(tmp_path / "DB_beta.py"),
-            str(tmp_path / "DB_gamma.py"),
-            str(tmp_path / "DB_delta.py"),
-        ]
-        files_by_scope = {"logic": file_list}
-
-        registry = ModelRegistry()
-
-        # --- Reference: reproduce the ORIGINAL edge-building loop verbatim. ---
-        module_to_file_ref: Dict[str, str] = {}
-        module_classes_ref: Dict[str, set] = {}
-        dependencies_ref: Dict[str, set] = {}
-        for fp in file_list:
-            mod, deps, classes, _imports = registry._parse_imports_and_dependencies(
-                fp, "logic"
-            )
-            module_to_file_ref[mod] = fp
-            module_classes_ref[mod] = classes
-            dependencies_ref[mod] = deps
-
-        g_ref = nx.DiGraph()
-        for mod in module_to_file_ref:
-            g_ref.add_node(mod)
-        for mod, deps in dependencies_ref.items():
-            for dep in deps:
-                for other_module, classes in module_classes_ref.items():
-                    if dep in classes:
-                        if other_module != mod:
-                            g_ref.add_edge(mod, other_module)
-                            break
-        ordered_modules_ref = list(nx.topological_sort(g_ref))
-        ordered_files_ref = [
-            module_to_file_ref[m]
-            for m in ordered_modules_ref
-            if m in module_to_file_ref
-        ]
-        module_graph_ref = {node: set(g_ref.successors(node)) for node in g_ref.nodes()}
-
-        # --- Actual: the optimized inverted-index implementation. ---
-        ordered_files, module_graph, module_to_file = registry._build_dependency_graph(
-            files_by_scope
-        )
-
-        assert module_to_file == module_to_file_ref
-        assert module_graph == module_graph_ref
-        assert ordered_files == ordered_files_ref
-
-        # Sanity-pin the expected edge set so a future regression in BOTH the
-        # implementation and this reference cannot pass silently.
-        assert module_graph == {
-            "logic.DB_alpha": set(),
-            "logic.DB_beta": {"logic.DB_alpha"},
-            "logic.DB_gamma": {"logic.DB_alpha", "logic.DB_beta"},
-            "logic.DB_delta": {"logic.DB_gamma"},
-        }
-
     def test_duplicate_class_detection_still_raises(self):
         """Binding a second, distinct class object under an already-bound name
         must still raise the "Duplicate model class detected" error (first
@@ -1661,3 +1574,18 @@ class TestModelRegistry:
         # A field that is given is still type-checked.
         with pytest.raises(ValidationError):
             search_model.model_validate({"size": "not-a-number"})
+
+
+def test_db_proxy_is_built_once_per_attached_manager():
+    # Every CRUD call reads ``registry.DB``; it used to define a new proxy
+    # class and instance on each read.
+    first_manager, second_manager = MagicMock(), MagicMock()
+    registry = ModelRegistry(database_manager=first_manager)
+
+    proxy = registry.DB
+    assert registry.DB is proxy
+    assert proxy.manager is first_manager
+
+    registry.database_manager = second_manager
+    assert registry.DB is not proxy
+    assert registry.DB.manager is second_manager

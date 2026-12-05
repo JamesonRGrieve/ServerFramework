@@ -278,13 +278,19 @@ class TestSeeding(ExtensionServerMixin):
         self, server, monkeypatch
     ):
         from zephyrex.logic.BLL_Providers import (
-            RotationProviderInstanceModel,
             root_instance_name,
+            root_rotation_seed_links,
         )
 
         for name in (*PRV_OpenStreetMap_Maps._env, "GOOGLE_MAPS_API_KEY"):
             monkeypatch.delenv(name, raising=False)
-        links = RotationProviderInstanceModel.seed_data(server.app.state.model_registry)
+        # What a fresh Root_Maps is seeded with: seed_data itself seeds
+        # nothing into a rotation that already has links, as this
+        # session's booted one does.
+        registry = server.app.state.model_registry
+        links = root_rotation_seed_links(
+            "maps", registry.extension_registry.extension_providers["maps"]
+        )
         linked = {
             link["_provider_instance_name"]
             for link in links

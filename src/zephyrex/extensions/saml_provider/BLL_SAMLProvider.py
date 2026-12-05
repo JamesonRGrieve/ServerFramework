@@ -36,9 +36,12 @@ attributes its registration lists (see ``RELEASABLE_ATTRIBUTES``).
 
 from __future__ import annotations
 
-import asyncio
+import contextvars
+import os
 import re
 import secrets
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timedelta, timezone
 from typing import (
     Any,
@@ -570,13 +573,22 @@ def signing_identity(model_registry: Any) -> SigningIdentity:
         raise HTTPException(status_code=503, detail=str(exc)) from None
 
 
-async def signing_off_loop(work: Callable[[], T]) -> T:
-    """Run blocking pysaml2/xmlsec1 work on a worker thread, bounded."""
+# pysaml2/xmlsec1 work runs here, so a request waits for it at most
+# SIGNING_TIMEOUT_SECONDS (as many workers as asyncio's default executor).
+_SIGNING_WORKERS = ThreadPoolExecutor(
+    max_workers=min(32, (os.cpu_count() or 1) + 4),
+    thread_name_prefix="saml-signing",
+)
+
+
+def signing_bounded(work: Callable[[], T]) -> T:
+    """Run blocking pysaml2/xmlsec1 work on a signing worker, bounded: 503
+    when it outlasts SIGNING_TIMEOUT_SECONDS (the worker finishes on its
+    own). Synchronous: the routes that call it run on a worker thread."""
+    future = _SIGNING_WORKERS.submit(contextvars.copy_context().run, work)
     try:
-        return await asyncio.wait_for(
-            asyncio.to_thread(work), timeout=SIGNING_TIMEOUT_SECONDS
-        )
-    except asyncio.TimeoutError:
+        return future.result(timeout=SIGNING_TIMEOUT_SECONDS)
+    except FutureTimeout:
         raise HTTPException(status_code=503, detail="SAML signing timed out") from None
 
 
@@ -654,7 +666,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
             ),
         )
 
-    async def _with_server(
+    def _with_server(
         self,
         identity: SigningIdentity,
         sp: Optional[ServiceProvider],
@@ -670,9 +682,9 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
             ) as server:
                 return work(server)
 
-        return await signing_off_loop(run)
+        return signing_bounded(run)
 
-    async def _error_page(
+    def _error_page(
         self,
         identity: SigningIdentity,
         sp: ServiceProvider,
@@ -683,7 +695,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         status: str,
         message: str,
     ) -> HTMLResponse:
-        xml = await self._with_server(
+        xml = self._with_server(
             identity,
             sp,
             lambda server: IdP.error_response(
@@ -752,7 +764,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
                 ) from None
         return urls[0]
 
-    async def _receive(
+    def _receive(
         self,
         encoded: str,
         binding: str,
@@ -786,7 +798,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
                     raise _forbidden(str(exc)) from None
         identity = signing_identity(self.model_registry)
         try:
-            request = await self._with_server(
+            request = self._with_server(
                 identity,
                 sp,
                 lambda server: IdP.parse_authn_request(server, encoded, binding),
@@ -808,7 +820,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
             saml.NAMEID_FORMAT_UNSPECIFIED,
             sp.name_id_format,
         ):
-            return await self._error_page(
+            return self._error_page(
                 identity,
                 sp,
                 acs_url=acs_url,
@@ -867,10 +879,10 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("SAML Identity Provider",),
         summary="The IdP's SAML metadata",
     )
-    async def metadata_route(self) -> Response:
+    def metadata_route(self) -> Response:
         identity = signing_identity(self.model_registry)
         site = idp_site()
-        xml = await signing_off_loop(lambda: IdP.metadata_xml(site, identity))
+        xml = signing_bounded(lambda: IdP.metadata_xml(site, identity))
         return Response(xml, media_type=METADATA_MEDIA_TYPE)
 
     @custom_route(
@@ -882,11 +894,11 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("SAML Identity Provider",),
         summary="Single sign-on, HTTP-Redirect binding (SAMLRequest, RelayState, SigAlg, Signature)",
     )
-    async def sso_redirect_route(self, request: Request) -> Response:
+    def sso_redirect_route(self, request: Request) -> Response:
         encoded = request.query_params.get("SAMLRequest")
         if not encoded:
             raise _bad_request("SAMLRequest is required")
-        return await self._receive(
+        return self._receive(
             encoded,
             BINDING_HTTP_REDIRECT,
             request.query_params.get("RelayState"),
@@ -903,10 +915,8 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("SAML Identity Provider",),
         summary="Single sign-on, HTTP-POST binding",
     )
-    async def sso_post_route(self, body: PostBindingForm) -> Response:
-        return await self._receive(
-            body.SAMLRequest, BINDING_HTTP_POST, body.RelayState, None
-        )
+    def sso_post_route(self, body: PostBindingForm) -> Response:
+        return self._receive(body.SAMLRequest, BINDING_HTTP_POST, body.RelayState, None)
 
     @custom_route(
         method="GET",
@@ -941,7 +951,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("SAML Identity Provider",),
         summary="Answer a parked request for the signed-in user",
     )
-    async def continue_route(self, request: Request, ticket: str) -> Response:
+    def continue_route(self, request: Request, ticket: str) -> Response:
         pending_requests = self._pending()
         found = pending_requests.by_ticket(ticket)
         now = _now()
@@ -968,9 +978,9 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         sp = protocol_view(registration)
         identity = signing_identity(self.model_registry)
 
-        async def refusal(status: str, message: str) -> HTMLResponse:
+        def refusal(status: str, message: str) -> HTMLResponse:
             pending_requests.update(pending.id, consumed_at=now)
-            return await self._error_page(
+            return self._error_page(
                 identity,
                 sp,
                 acs_url=pending.acs_url,
@@ -983,9 +993,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         user = self._signed_in(request)
         if user is None:
             if pending.is_passive:
-                return await refusal(
-                    samlp.STATUS_NO_PASSIVE, "the user is not signed in"
-                )
+                return refusal(samlp.STATUS_NO_PASSIVE, "the user is not signed in")
             return self._to_sign_in(pending)
         if is_any_internal_id(user.id):
             raise _forbidden("a system account cannot sign in to a service provider")
@@ -994,7 +1002,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         requested_at = ensure_utc(pending.created_at).replace(microsecond=0)
         if pending.force_authn and user.authenticated_at < requested_at:
             if pending.login_redirected or pending.is_passive:
-                return await refusal(
+                return refusal(
                     samlp.STATUS_AUTHN_FAILED, "a fresh sign-in was required"
                 )
             return self._to_sign_in(pending)
@@ -1004,7 +1012,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         ).get(id=user.id)
         if registration.name_id_format == "email":
             if not account.email:
-                return await refusal(
+                return refusal(
                     samlp.STATUS_INVALID_NAMEID_POLICY, "the user has no email address"
                 )
             subject_value = str(account.email)
@@ -1014,7 +1022,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
             ).pairwise_id(registration.id, user.id)
         site = idp_site()
         attributes = self._released(registration, account)
-        xml = await self._with_server(
+        xml = self._with_server(
             identity,
             sp,
             lambda server: IdP.authn_response(

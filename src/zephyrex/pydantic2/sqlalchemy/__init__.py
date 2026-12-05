@@ -31,7 +31,6 @@ from zephyrex.pydantic2.sqlalchemy.mixins import (
 from zephyrex.pydantic2.sqlalchemy.builder import (
     clear_registry_cache as clear_registry_cache,
     create_sqlalchemy_model as create_sqlalchemy_model,
-    get_entity_module_class as get_entity_module_class,
     get_relationship_target as get_relationship_target,
     get_scaffolded_model as get_scaffolded_model,
     list_scaffolded_models as list_scaffolded_models,
@@ -44,7 +43,6 @@ from zephyrex.pydantic2.sqlalchemy.builder import (
     _find_pydantic_model_by_name as _find_pydantic_model_by_name,
     _fix_null_type_columns as _fix_null_type_columns,
     _get_existing_columns as _get_existing_columns,
-    _is_database_model as _is_database_model,
     _process_reference_fields as _process_reference_fields,
     _queue_pending_relationship as _queue_pending_relationship,
     _resolve_sqlalchemy_model as _resolve_sqlalchemy_model,

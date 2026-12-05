@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""AI models: chat (with tool calls), text, embeddings, images,
+"""AI models: chat (with tool calls), text completion, embeddings, images,
 transcription and speech, across OpenAI, Anthropic, Google, Azure OpenAI,
 DeepSeek, xAI, Hugging Face, ElevenLabs and any OpenAI-compatible server
 (Ollama, vLLM, LM Studio, Bifrost, AGInYourPC).
@@ -24,14 +24,22 @@ A chat answers ``{"message": {"role": "assistant", "content",
 "model", "usage": {"input_tokens", "output_tokens"}}``. The tokens each
 call uses are recorded against its instance (ProviderInstanceUsage), and
 against the user it ran for when one is named.
+
+A text completion continues one prompt as it stands, with no chat template
+around it (the prompt carries its own markup): it answers ``{"text",
+"finish_reason", "model", "usage"}``, and only providers that declare
+:data:`TEXT_COMPLETION` serve it.
 """
 
+import asyncio
 import base64
 import binascii
 import json
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar
+
+from fastapi import HTTPException, status
 
 from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractProviderInstance,
@@ -40,13 +48,22 @@ from zephyrex.extensions.AbstractExtensionProvider import (
     InstanceSetting,
     ability,
 )
+from zephyrex.extensions.ai.Decide import (
+    JSON_RESPONSE_FORMAT,
+    answer_scores,
+    batch_questions,
+    decide_message,
+    read_answers,
+)
 from zephyrex.extensions.ExternalErrors import (
+    BaseExternalError,
     InvalidInputExternalError,
     PermanentExternalError,
     TransientExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies
 from zephyrex.lib.Environment import env
+from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 AI_REQUEST_TIMEOUT_SECONDS = 120.0
@@ -54,16 +71,23 @@ DEFAULT_MAX_TOKENS = 4096
 MAX_MESSAGES = 1000
 MAX_EMBEDDING_INPUTS = 2048
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
+# The longest base64 text that can decode to MAX_AUDIO_BYTES: a longer one is
+# refused before it is decoded, so an oversized upload never costs its bytes.
+MAX_AUDIO_BASE64 = 4 * -(-MAX_AUDIO_BYTES // 3)
 MAX_SPEECH_CHARACTERS = 4096
 ROLES = ("system", "user", "assistant", "tool")
 CHAT, EMBEDDINGS, IMAGES = "chat", "embeddings", "image_generation"
 TRANSCRIPTION, SPEECH = "transcription", "text_to_speech"
 # Transcription with each segment's start and end (captions, read-along).
 TIMED_TRANSCRIPTION = "timed_transcription"
+# One prompt continued as it stands (an OpenAI-style /completions, a Horde job).
+TEXT_COMPLETION = "text_completion"
+# A count of a text's tokens by the model server's own tokenizer.
+TOKEN_COUNT = "token_count"
 IMAGE_SIZES = ("1024x1024", "1024x1536", "1536x1024", "auto")
 # Request fields a caller's ``params`` never replace: what is asked, of which
 # model, and how it is answered are the provider's to set.
-PROTECTED_REQUEST_FIELDS = frozenset({"messages", "model", "stream"})
+PROTECTED_REQUEST_FIELDS = frozenset({"messages", "prompt", "model", "stream"})
 # An instance's own request fields (an endpoint's extra_body), sent with every
 # chat it serves, under the caller's ``params``.
 EXTRA_BODY_SETTING = InstanceSetting(
@@ -80,6 +104,14 @@ def checked_params(params: Any) -> dict[str, Any] | None:
     if not isinstance(params, Mapping) or not all(isinstance(k, str) for k in params):
         raise InvalidInputExternalError("params is an object of request fields")
     return dict(params)
+
+
+def checked_prompt(prompt: Any) -> str:
+    """A text completion's prompt: non-empty text, kept exactly as given
+    (its whitespace is part of what the model continues)."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise InvalidInputExternalError("prompt is non-empty text")
+    return prompt
 
 
 def _image_reference(url: Any) -> str:
@@ -169,6 +201,10 @@ def checked_texts(texts: Any) -> list[str]:
 
 
 def audio_bytes(audio_base64: str) -> bytes:
+    if len(audio_base64) > MAX_AUDIO_BASE64:
+        raise InvalidInputExternalError(
+            f"audio is at most {MAX_AUDIO_BYTES // (1024 * 1024)} MiB"
+        )
     try:
         audio = base64.b64decode(audio_base64, validate=True)
     except (binascii.Error, ValueError) as exc:
@@ -230,6 +266,23 @@ def chat_answer(
     }
 
 
+def completion_answer(
+    text: str | None,
+    finish_reason: str | None,
+    model: str,
+    input_tokens: int | None,
+    output_tokens: int | None,
+) -> dict[str, Any]:
+    """A text completion's answer: the continuation, why it stopped, the
+    model that wrote it and the tokens used."""
+    return {
+        "text": text or "",
+        "finish_reason": finish_reason,
+        "model": model,
+        "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens},
+    }
+
+
 @dataclass
 class PrimedStream:
     """A chat stream whose first event has arrived: what the rotation hands
@@ -256,6 +309,20 @@ def sse_data(line: str) -> str | None:
 def arguments_text(arguments: Any) -> str:
     """A tool call's arguments as JSON text, whichever form they came in."""
     return arguments if isinstance(arguments, str) else json.dumps(arguments or {})
+
+
+def model_ids(answer: Any) -> list[str] | None:
+    """The model names in a model list (the OpenAI and Anthropic shape,
+    ``{"data": [{"id"}]}``; Gemini's ``models/`` prefix dropped), or None
+    when the answer isn't one."""
+    listed = answer.get("data") if isinstance(answer, Mapping) else None
+    if not isinstance(listed, list):
+        return None
+    return [
+        model["id"].removeprefix("models/")
+        for model in listed
+        if isinstance(model, Mapping) and isinstance(model.get("id"), str)
+    ]
 
 
 class AbstractAIProvider(AbstractStaticProvider):
@@ -358,7 +425,12 @@ class AbstractAIProvider(AbstractStaticProvider):
         """:meth:`stream` started: it returns once the first event has
         arrived, so the rotation can still move on when an instance fails
         before answering (a refused key, a stall, a dead server)."""
-        events = cls.stream(instance, *args, **kwargs)
+        return await cls.primed(cls.stream(instance, *args, **kwargs))
+
+    @classmethod
+    async def primed(cls, events: AsyncIterator[dict[str, Any]]) -> PrimedStream:
+        """``events`` once its first event has arrived; a stream that ends
+        before then is a failure the rotation moves on from."""
         try:
             first = await events.__anext__()
         except StopAsyncIteration:
@@ -367,6 +439,95 @@ class AbstractAIProvider(AbstractStaticProvider):
                 provider=cls.name,
             )
         return PrimedStream(first, events)
+
+    @classmethod
+    async def continue_text(
+        cls,
+        instance: ProviderInstanceModel,
+        prompt: str,
+        max_tokens: int | None,
+        temperature: float | None,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """``prompt`` continued in this provider's API: a :func:`completion_answer`
+        (``max_tokens`` and ``params`` as for :meth:`complete`). A provider
+        that offers it declares :data:`TEXT_COMPLETION`."""
+        raise cls.unsupported("text completion")
+
+    @classmethod
+    async def continue_text_stream(
+        cls,
+        instance: ProviderInstanceModel,
+        prompt: str,
+        max_tokens: int | None,
+        temperature: float | None,
+        params: dict[str, Any] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """:meth:`continue_text` as it is written: ``{"content": …}`` deltas,
+        then one final ``{"finish_reason", "usage", "model"}``. Without
+        streaming of the provider's own, it answers whole."""
+        answer = await cls.continue_text(
+            instance, prompt, max_tokens, temperature, params=params
+        )
+        if answer.get("text"):
+            yield {"content": answer["text"]}
+        yield {
+            "finish_reason": answer.get("finish_reason"),
+            "usage": answer.get("usage") or {},
+            "model": answer.get("model"),
+        }
+
+    @classmethod
+    async def complete_text(
+        cls,
+        instance: ProviderInstanceModel,
+        prompt: str,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        requester_id: str | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """:meth:`continue_text`, its tokens recorded as :meth:`chat`
+        records them."""
+        answer = await cls.continue_text(
+            instance,
+            checked_prompt(prompt),
+            max_tokens,
+            temperature,
+            params=checked_params(params),
+        )
+        record_usage(instance, answer.get("usage") or {}, requester_id)
+        return answer
+
+    @classmethod
+    async def complete_text_stream(
+        cls,
+        instance: ProviderInstanceModel,
+        prompt: str,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        requester_id: str | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """:meth:`continue_text_stream`, its tokens recorded when the final
+        event arrives."""
+        async for event in cls.continue_text_stream(
+            instance,
+            checked_prompt(prompt),
+            max_tokens,
+            temperature,
+            params=checked_params(params),
+        ):
+            if "finish_reason" in event:
+                record_usage(instance, event.get("usage") or {}, requester_id)
+            yield event
+
+    @classmethod
+    async def open_text_stream(
+        cls, instance: ProviderInstanceModel, *args: Any, **kwargs: Any
+    ) -> PrimedStream:
+        """:meth:`complete_text_stream` started, as :meth:`open_stream`."""
+        return await cls.primed(cls.complete_text_stream(instance, *args, **kwargs))
 
     @classmethod
     def request_params(
@@ -419,6 +580,20 @@ class AbstractAIProvider(AbstractStaticProvider):
         return answer
 
     @classmethod
+    async def count_tokens(
+        cls, instance: ProviderInstanceModel, text: str
+    ) -> int | None:
+        """``text``'s length in tokens by the model's own tokenizer, or None
+        when the server offers no count (the caller estimates). A provider
+        that counts declares :data:`TOKEN_COUNT`."""
+        return None
+
+    @classmethod
+    async def list_models(cls, instance: ProviderInstanceModel) -> list[str]:
+        """The models ``instance``'s server offers, by name."""
+        raise cls.unsupported("a model list")
+
+    @classmethod
     async def embed(
         cls, instance: ProviderInstanceModel, texts: list[str]
     ) -> dict[str, Any]:
@@ -462,12 +637,76 @@ class AbstractAIProvider(AbstractStaticProvider):
         raise cls.unsupported("speech")
 
     @classmethod
+    async def embed_for(
+        cls,
+        instance: ProviderInstanceModel,
+        texts: list[str],
+        requester_id: str | None = None,
+    ) -> dict[str, Any]:
+        """:meth:`embed`, recorded against ``instance`` and the user named
+        by ``requester_id`` (as :meth:`chat` records its tokens)."""
+        return served(instance, await cls.embed(instance, texts), requester_id)
+
+    @classmethod
+    async def image_for(
+        cls,
+        instance: ProviderInstanceModel,
+        prompt: str,
+        size: str,
+        requester_id: str | None = None,
+    ) -> dict[str, Any]:
+        """:meth:`image`, recorded as :meth:`embed_for` records."""
+        return served(instance, await cls.image(instance, prompt, size), requester_id)
+
+    @classmethod
+    async def transcribe_for(
+        cls,
+        instance: ProviderInstanceModel,
+        audio: bytes,
+        filename: str,
+        language: str | None,
+        requester_id: str | None = None,
+    ) -> dict[str, Any]:
+        """:meth:`transcribe`, recorded as :meth:`embed_for` records."""
+        answer = await cls.transcribe(instance, audio, filename, language)
+        return served(instance, answer, requester_id)
+
+    @classmethod
+    async def transcribe_timed_for(
+        cls,
+        instance: ProviderInstanceModel,
+        audio: bytes,
+        filename: str,
+        language: str | None,
+        requester_id: str | None = None,
+    ) -> dict[str, Any]:
+        """:meth:`transcribe_timed`, recorded as :meth:`embed_for` records."""
+        answer = await cls.transcribe_timed(instance, audio, filename, language)
+        return served(instance, answer, requester_id)
+
+    @classmethod
+    async def speak_for(
+        cls,
+        instance: ProviderInstanceModel,
+        text: str,
+        voice: str | None,
+        requester_id: str | None = None,
+    ) -> dict[str, Any]:
+        """:meth:`speak`, recorded as :meth:`embed_for` records."""
+        return served(instance, await cls.speak(instance, text, voice), requester_id)
+
+    @classmethod
     def model(cls, instance: ProviderInstanceModel) -> str:
         return str(cls.setting(instance, "model") or "")
 
     @classmethod
     def services(cls) -> list[str]:
         return ["ai"]
+
+
+# What a call's usage is recorded as: its tokens, and (for a call that has
+# none, made for a user) the request itself.
+USAGE_KEYS = ("input_tokens", "output_tokens", "requests")
 
 
 def record_usage(
@@ -486,7 +725,7 @@ def record_usage(
     usages = ProviderInstanceUsageManager(
         model_registry=registry, requester_id=env("ROOT_ID")
     )
-    for key in ("input_tokens", "output_tokens"):
+    for key in USAGE_KEYS:
         if isinstance(usage.get(key), int) and usage[key] > 0:
             usages.create(
                 provider_instance_id=instance.id,
@@ -494,6 +733,20 @@ def record_usage(
                 value=usage[key],
                 user_id=requester_id,
             )
+
+
+def served(
+    instance: ProviderInstanceModel,
+    answer: dict[str, Any],
+    requester_id: str | None,
+) -> dict[str, Any]:
+    """``answer`` once recorded: the tokens it reports, if any, and, for a
+    call made for a user, one request against ``instance`` and that user
+    (an image or a voice has no tokens, so the request is its cost)."""
+    record_usage(instance, answer.get("usage") or {}, requester_id)
+    if requester_id:
+        record_usage(instance, {"requests": 1}, requester_id)
+    return answer
 
 
 class EXT_AI(AbstractStaticExtension):
@@ -508,8 +761,13 @@ class EXT_AI(AbstractStaticExtension):
     dependencies: ClassVar[Dependencies] = Dependencies([])
     _abilities: ClassVar[set[str]] = {
         "list_ai_models",
+        "list_instance_models",
+        "count_tokens",
         "chat",
         "chat_stream",
+        "complete_text",
+        "complete_text_stream",
+        "decide",
         "generate_text",
         "embed",
         "generate_image",
@@ -524,6 +782,52 @@ class EXT_AI(AbstractStaticExtension):
     async def list_ai_models(cls) -> list[dict[str, Any]]:
         """The configured model instances: id, name and provider."""
         return cls.instances_of()
+
+    @classmethod
+    @ability("list_instance_models")
+    async def list_instance_models(
+        cls, instance_id: str, as_user: str | None = None
+    ) -> list[str]:
+        """The models one instance's server offers (its own model list),
+        by name. ``as_user`` asks for an instance that user may use, as
+        :meth:`chat`'s ``instance_ids``; one they may not is a 404."""
+        if not isinstance(instance_id, str) or not instance_id.strip():
+            raise InvalidInputExternalError("instance_id names an instance")
+        result: list[str] = await cls.rotate_among(
+            [provider.name for provider in cls.providers],
+            "list_models",
+            as_user=as_user,
+            instance_ids=[instance_id],
+        )
+        return result
+
+    @classmethod
+    @ability("count_tokens")
+    async def count_tokens(
+        cls,
+        text: str,
+        as_user: str | None = None,
+        instance_ids: list[str] | None = None,
+    ) -> int | None:
+        """``text``'s length in tokens by the tokenizer of the model that
+        would serve the call (the first instance of the chain that counts:
+        llama.cpp, vLLM, KoboldCpp), or None when none can, and the caller
+        estimates. ``as_user`` and ``instance_ids`` are as for :meth:`chat`."""
+        if not isinstance(text, str):
+            raise InvalidInputExternalError("text is text")
+        try:
+            count: int | None = await cls.rotate_capable(
+                TOKEN_COUNT,
+                "count_tokens",
+                text,
+                as_user=as_user,
+                instance_ids=instance_ids,
+            )
+        except HTTPException as exc:
+            if exc.status_code != status.HTTP_503_SERVICE_UNAVAILABLE:
+                raise
+            return None
+        return count
 
     @classmethod
     @ability("chat")
@@ -596,6 +900,137 @@ class EXT_AI(AbstractStaticExtension):
             yield event
 
     @classmethod
+    @ability("complete_text")
+    async def complete_text(
+        cls,
+        prompt: str,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        requester_id: str | None = None,
+        as_user: str | None = None,
+        instance_ids: list[str] | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """``prompt`` continued as it stands, with no chat template around
+        it: ``{text, finish_reason, model, usage}``. Only instances of
+        providers that offer text completion serve it; ``as_user``,
+        ``instance_ids`` and ``params`` are as for :meth:`chat`."""
+        result: dict[str, Any] = await cls.rotate_capable(
+            TEXT_COMPLETION,
+            "complete_text",
+            checked_prompt(prompt),
+            max_tokens,
+            temperature,
+            requester_id or as_user,
+            checked_params(params),
+            as_user=as_user,
+            instance_ids=instance_ids,
+        )
+        return result
+
+    @classmethod
+    @ability("complete_text_stream")
+    async def complete_text_stream(
+        cls,
+        prompt: str,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+        requester_id: str | None = None,
+        as_user: str | None = None,
+        instance_ids: list[str] | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """:meth:`complete_text` as it is written: ``{"content": …}`` deltas,
+        then one final ``{"finish_reason", "usage", "model"}``. The rotation
+        moves on only until the first delta, as :meth:`chat_stream`."""
+        primed: PrimedStream = await cls.rotate_capable(
+            TEXT_COMPLETION,
+            "open_text_stream",
+            checked_prompt(prompt),
+            max_tokens,
+            temperature,
+            requester_id or as_user,
+            checked_params(params),
+            as_user=as_user,
+            instance_ids=instance_ids,
+        )
+        async for event in primed:
+            yield event
+
+    @classmethod
+    @ability("decide")
+    async def decide(
+        cls,
+        state: str,
+        questions: dict[str, dict[str, Any]],
+        requester_id: str | None = None,
+        as_user: str | None = None,
+        instance_ids: list[str] | None = None,
+        params: dict[str, Any] | None = None,
+        token_budget: int | None = None,
+    ) -> dict[str, Any]:
+        """Questions over ``state`` put to a decision model (the decide
+        protocol, :mod:`zephyrex.extensions.ai.Decide`): a chat whose one
+        user message is ``{state, questions}`` as JSON, asking for a JSON
+        object. Answers ``{answers: {key: answer or None}, scores: {key:
+        {option: probability}}, model, usage}``; an answer outside the
+        options is None, never used. Name the decider with ``instance_ids``
+        (a chat model elsewhere in the rotation would be asked too).
+
+        With ``token_budget``, questions are split into requests that each
+        fit it (the state repeats in each), asked together; ``as_user``,
+        ``instance_ids`` and ``params`` are as for :meth:`chat`."""
+        message = decide_message(state, questions)
+        wire = message["questions"]
+        keys = list(wire)
+        if token_budget is None:
+            batches = [keys]
+        else:
+            if not isinstance(token_budget, int) or token_budget < 1:
+                raise InvalidInputExternalError("token_budget is a positive integer")
+            batches = [
+                [keys[i] for i in batch]
+                for batch in batch_questions(
+                    len(state),
+                    [len(json.dumps({k: wire[k]})) for k in keys],
+                    token_budget,
+                )
+            ]
+        fields = {
+            "response_format": JSON_RESPONSE_FORMAT,
+            **(checked_params(params) or {}),
+        }
+
+        async def ask(batch: list[str]) -> dict[str, Any]:
+            asked = {"state": state, "questions": {k: wire[k] for k in batch}}
+            answer: dict[str, Any] = await cls.chat(
+                [{"role": "user", "content": json.dumps(asked)}],
+                requester_id=requester_id,
+                as_user=as_user,
+                instance_ids=instance_ids,
+                params=fields,
+            )
+            return answer
+
+        replies = await asyncio.gather(*(ask(batch) for batch in batches))
+        answers: dict[str, Any] = {}
+        scores: dict[str, Any] = {}
+        usage = {"input_tokens": 0, "output_tokens": 0}
+        for batch, reply in zip(batches, replies):
+            asked = {k: wire[k] for k in batch}
+            content = (reply.get("message") or {}).get("content")
+            answers.update(read_answers(asked, content))
+            scores.update(answer_scores(asked, content))
+            for key in usage:
+                usage[key] += (reply.get("usage") or {}).get(key) or 0
+        return {
+            "answers": {k: answers[k] for k in keys},
+            "scores": scores,
+            "model": replies[-1].get("model"),
+            "usage": usage,
+        }
+
+    @classmethod
     @ability("generate_text")
     async def generate_text(
         cls,
@@ -630,19 +1065,39 @@ class EXT_AI(AbstractStaticExtension):
     async def embed(
         cls,
         texts: list[str],
+        requester_id: str,
         as_user: str | None = None,
         instance_ids: list[str] | None = None,
     ) -> dict[str, Any]:
-        """An embedding vector per text (``as_user`` and ``instance_ids`` as
-        for :meth:`chat`)."""
+        """An embedding vector per text, recorded against ``requester_id``,
+        the user it is made for (``as_user`` and ``instance_ids`` as for
+        :meth:`chat`). The requester is required: an embedding made for
+        nobody was recorded against nobody."""
         result: dict[str, Any] = await cls.rotate_capable(
             EMBEDDINGS,
-            "embed",
+            "embed_for",
             checked_texts(texts),
+            requester_id,
             as_user=as_user,
             instance_ids=instance_ids,
         )
         return result
+
+    @classmethod
+    async def embed_or_none(
+        cls, texts: list[str], requester_id: str
+    ) -> tuple[list[list[float]] | None, str | None]:
+        """An embedding vector per text and the model that made them, made
+        for ``requester_id`` and recorded against them; ``(None, None)``
+        when no instance could embed them, with one warning saying why.
+        For a caller that carries on without embeddings (a memory kept and
+        recalled by its words) rather than failing."""
+        try:
+            found = await cls.embed(texts, requester_id=requester_id)
+        except (HTTPException, BaseExternalError) as exc:
+            logger.warning("No embedding for {}: {}", requester_id, exc)
+            return None, None
+        return found.get("embeddings") or None, found.get("model")
 
     @classmethod
     @ability("generate_image")
@@ -650,18 +1105,20 @@ class EXT_AI(AbstractStaticExtension):
         cls,
         prompt: str,
         size: str = "1024x1024",
+        requester_id: str | None = None,
         as_user: str | None = None,
         instance_ids: list[str] | None = None,
     ) -> dict[str, Any]:
-        """An image for ``prompt`` (``as_user`` and ``instance_ids`` as for
-        :meth:`chat`)."""
+        """An image for ``prompt`` (``requester_id``, ``as_user`` and
+        ``instance_ids`` as for :meth:`embed`)."""
         if not prompt or not prompt.strip():
             raise InvalidInputExternalError("an image needs a prompt")
         result: dict[str, Any] = await cls.rotate_capable(
             IMAGES,
-            "image",
+            "image_for",
             prompt,
             image_size(size),
+            requester_id or as_user,
             as_user=as_user,
             instance_ids=instance_ids,
         )
@@ -674,10 +1131,22 @@ class EXT_AI(AbstractStaticExtension):
         audio_base64: str,
         filename: str = "audio.mp3",
         language: str | None = None,
+        requester_id: str | None = None,
+        as_user: str | None = None,
+        instance_ids: list[str] | None = None,
     ) -> dict[str, Any]:
-        """The text spoken in the audio (mp3, wav, m4a, ogg, webm, flac)."""
+        """The text spoken in the audio (mp3, wav, m4a, ogg, webm, flac);
+        ``requester_id``, ``as_user`` and ``instance_ids`` as for
+        :meth:`embed`."""
         result: dict[str, Any] = await cls.rotate_capable(
-            TRANSCRIPTION, "transcribe", audio_bytes(audio_base64), filename, language
+            TRANSCRIPTION,
+            "transcribe_for",
+            audio_bytes(audio_base64),
+            filename,
+            language,
+            requester_id or as_user,
+            as_user=as_user,
+            instance_ids=instance_ids,
         )
         return result
 
@@ -688,15 +1157,23 @@ class EXT_AI(AbstractStaticExtension):
         audio_base64: str,
         filename: str = "audio.mp3",
         language: str | None = None,
+        requester_id: str | None = None,
+        as_user: str | None = None,
+        instance_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         """The text spoken in the audio, in segments with their start and end
-        (seconds): what captions and transcripts are made from."""
+        (seconds): what captions and transcripts are made from.
+        ``requester_id``, ``as_user`` and ``instance_ids`` as for
+        :meth:`embed`."""
         result: dict[str, Any] = await cls.rotate_capable(
             TIMED_TRANSCRIPTION,
-            "transcribe_timed",
+            "transcribe_timed_for",
             audio_bytes(audio_base64),
             filename,
             language,
+            requester_id or as_user,
+            as_user=as_user,
+            instance_ids=instance_ids,
         )
         return result
 
@@ -706,16 +1183,19 @@ class EXT_AI(AbstractStaticExtension):
         cls,
         text: str,
         voice: str | None = None,
+        requester_id: str | None = None,
         as_user: str | None = None,
         instance_ids: list[str] | None = None,
     ) -> dict[str, Any]:
-        """``text`` as speech: base64 audio and its content type (``as_user``
-        and ``instance_ids`` as for :meth:`chat`)."""
+        """``text`` as speech: base64 audio and its content type
+        (``requester_id``, ``as_user`` and ``instance_ids`` as for
+        :meth:`embed`)."""
         result: dict[str, Any] = await cls.rotate_capable(
             SPEECH,
-            "speak",
+            "speak_for",
             speech_text(text),
             voice,
+            requester_id or as_user,
             as_user=as_user,
             instance_ids=instance_ids,
         )

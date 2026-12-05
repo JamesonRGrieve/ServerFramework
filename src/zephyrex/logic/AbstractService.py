@@ -102,20 +102,10 @@ class AbstractService(ABC):
         service_id: Optional[str] = None,
         **kwargs,
     ):
-        """
-        Initialize the service.
-
-        Args:
-            requester_id: ID of the user requesting the service
-            db: Optional database session
-            interval_seconds: Time between service update executions in seconds.
-                0 runs passes back to back (yielding between them) and spins a
-                core; use it only for tests or drains that stop themselves.
-            max_failures: Maximum number of consecutive failures before service stops
-            retry_delay_seconds: Time to wait after a failure before retrying
-            service_id: Optional unique identifier for the service instance. Auto-generated if None.
-            **kwargs: Additional service-specific parameters
-        """
+        """``interval_seconds`` is the time between passes. 0 runs passes back to
+        back (yielding between them) and spins a core; use it only for tests
+        or drains that stop themselves. After ``max_failures`` consecutive
+        failures the service stops; each failure waits ``retry_delay_seconds``."""
         self.requester_id = requester_id
         self._db = db
         self._close_db_on_exit = db is None
@@ -202,18 +192,8 @@ class AbstractService(ABC):
         logger.debug(f"Resumed {self.__class__.__name__} ({self.service_id})")
 
     def _handle_failure(self, error: Exception) -> bool:
-        """
-        Handle a failure and determine if retrying is appropriate.
-
-        Args:
-            error: Exception that occurred
-
-        Returns:
-            True if the operation should be retried, False otherwise
-
-        Raises:
-            Exception: If max failures reached
-        """
+        """Count ``error``: True to retry. Past ``max_failures`` the service
+        enters the failed state and this raises."""
         self.failures += 1
         logger.error(
             f"{self.__class__.__name__} ({self.service_id}) error: {str(error)}"

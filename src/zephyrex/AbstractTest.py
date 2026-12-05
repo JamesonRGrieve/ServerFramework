@@ -7,7 +7,7 @@ from functools import wraps
 from typing import Any, Callable, ClassVar, Dict, List, Optional, Type
 
 import pytest
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 from pydantic import BaseModel, Field
 
 from zephyrex.lib.Environment import env
@@ -140,7 +140,7 @@ class AbstractTest:
     test_config: ClassOfTestsConfig = ClassOfTestsConfig()
 
     # Create a faker instance for generating test data
-    faker = Faker()
+    faker = lazy_faker()
     create_fields: Dict[str, Any] | None = None
     update_fields: Dict[str, Any] | None = None
     unique_fields: List[str] = []

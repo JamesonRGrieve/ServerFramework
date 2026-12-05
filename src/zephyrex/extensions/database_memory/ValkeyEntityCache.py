@@ -33,10 +33,34 @@ import os
 from typing import Any, Optional, cast
 
 from zephyrex.extensions.database_memory.ValkeyHomeLoop import on_home_loop
+from zephyrex.lib.SignedValues import sign, verify
 
 _logger = logging.getLogger(__name__)
 
 _DEFAULT_TTL = 300
+
+# Every value is signed under its key: whoever else can write this Valkey
+# (a shared instance, another app) cannot plant a cached session marker
+# ({"valid": true} skips the revocation check), a user row (active again),
+# or an index entry pointing an email at another user's id. A value that
+# does not verify is a miss, and the database answers.
+SIGNING_CONTEXT = "zephyrex-entity-cache"
+
+
+def _signed(key: str, payload: str) -> bytes:
+    return sign(key, payload.encode(), SIGNING_CONTEXT)
+
+
+def _verified(key: str, raw: Any) -> Optional[bytes]:
+    if isinstance(raw, str):
+        raw = raw.encode()
+    payload = verify(key, raw, SIGNING_CONTEXT)
+    if payload is None:
+        # Debug, not warning: after an upgrade every value written before
+        # signing misses this way until its TTL ends, and without JWT_SECRET
+        # each worker signs with its own key.
+        _logger.debug("ValkeyEntityCache: an unsigned or altered value at %s", key)
+    return payload
 
 
 class ValkeyEntityCache:
@@ -89,10 +113,14 @@ class ValkeyEntityCache:
         if table not in self._configured:
             return None
         try:
-            raw = await self._client.get(self._entity_key(table, entity_id))
+            key = self._entity_key(table, entity_id)
+            raw = await self._client.get(key)
             if raw is None:
                 return None
-            return cast(dict, json.loads(raw))
+            payload = _verified(key, raw)
+            if payload is None:
+                return None
+            return cast(dict, json.loads(payload))
         except Exception as exc:
             _logger.debug("ValkeyEntityCache.get_by_id miss/error: %s", exc)
             return None
@@ -103,10 +131,12 @@ class ValkeyEntityCache:
         if table not in self._configured:
             return None
         try:
-            raw = await self._client.get(self._index_key(table, field, value))
+            key = self._index_key(table, field, value)
+            raw = await self._client.get(key)
             if raw is None:
                 return None
-            return raw.decode() if isinstance(raw, bytes) else str(raw)
+            payload = _verified(key, raw)
+            return None if payload is None else payload.decode()
         except Exception as exc:
             _logger.debug("ValkeyEntityCache.get_by_field miss/error: %s", exc)
             return None
@@ -134,19 +164,13 @@ class ValkeyEntityCache:
         ttl = self._ttl_for(table)
         try:
             pipe = self._client.pipeline(transaction=False)
-            pipe.set(
-                self._entity_key(table, entity_id),
-                json.dumps(dto_dict, default=str),
-                ex=ttl,
-            )
+            key = self._entity_key(table, entity_id)
+            pipe.set(key, _signed(key, json.dumps(dto_dict, default=str)), ex=ttl)
             if index_fields:
                 for field, value in index_fields.items():
                     if value is not None:
-                        pipe.set(
-                            self._index_key(table, field, str(value)),
-                            entity_id,
-                            ex=ttl,
-                        )
+                        index_key = self._index_key(table, field, str(value))
+                        pipe.set(index_key, _signed(index_key, str(entity_id)), ex=ttl)
             await pipe.execute()
         except Exception as exc:
             _logger.debug("ValkeyEntityCache.put error: %s", exc)
@@ -157,18 +181,26 @@ class ValkeyEntityCache:
         table: str,
         entity_id: str,
         old_index_values: dict[str, str] | None = None,
-    ) -> None:
-        """Delete the entity key and any old index keys."""
+    ) -> bool:
+        """Delete the entity key and any old index keys. Whether the delete
+        went through: a caller that must not leave a stale entry (a revoked
+        session) acts on False; one that ignores the result is unaffected."""
         try:
             keys_to_del = [self._entity_key(table, entity_id)]
             if old_index_values:
                 for field, value in old_index_values.items():
                     if value is not None:
                         keys_to_del.append(self._index_key(table, field, str(value)))
-            if keys_to_del:
-                await self._client.delete(*keys_to_del)
+            await self._client.delete(*keys_to_del)
+            return True
         except Exception as exc:
-            _logger.warning("ValkeyEntityCache.invalidate error: %s", exc)
+            _logger.warning(
+                "ValkeyEntityCache.invalidate of %s:%s failed: %s",
+                table,
+                entity_id,
+                exc,
+            )
+            return False
 
     @on_home_loop
     async def invalidate_table(self, table: str) -> None:

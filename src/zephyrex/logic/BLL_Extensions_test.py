@@ -1,11 +1,11 @@
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 
 from zephyrex.AbstractTest import ParentEntity
 from zephyrex.logic.AbstractBLLTest import AbstractBLLTest
 from zephyrex.logic.BLL_Extensions import AbilityManager, ExtensionManager
 
 # Initialize faker for generating test data once
-faker = Faker()
+faker = lazy_faker()
 
 
 class TestExtensionManager(AbstractBLLTest):

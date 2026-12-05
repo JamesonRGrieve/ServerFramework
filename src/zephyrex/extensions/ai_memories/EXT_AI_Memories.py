@@ -14,6 +14,8 @@ from zephyrex.extensions.AbstractExtensionProvider import (
     ability,
 )
 from zephyrex.extensions.ai_memories.BLL_AI_Memories import (
+    DEFAULT_EMBEDDING_CACHE_BYTES,
+    EMBEDDING_CACHE_SETTING,
     MAX_MEMORY_CHARACTERS,
     MAX_RECALL,
     MemoryManager,
@@ -57,7 +59,10 @@ class EXT_AI_Memories(AbstractStaticExtension):
         "Long-term memories in the app database, recalled by meaning or by words"
     )
 
-    _env: ClassVar[Dict[str, Any]] = {}
+    _env: ClassVar[Dict[str, Any]] = {
+        # Bytes of decoded embeddings kept between recalls; 0 turns it off.
+        EMBEDDING_CACHE_SETTING: str(DEFAULT_EMBEDDING_CACHE_BYTES),
+    }
     dependencies: ClassVar[Dependencies] = Dependencies(
         [
             EXT_Dependency(

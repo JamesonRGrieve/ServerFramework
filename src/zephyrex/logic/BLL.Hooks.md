@@ -591,23 +591,12 @@ def non_critical_analytics(context: HookContext) -> None:
         logger.error(f"Analytics tracking failed: {e}")
         # Operation continues successfully
 
-# Wrapper for making hooks non-critical
-def non_critical_hook(hook_func):
-    """Decorator to make any hook non-critical."""
-    def wrapper(context: HookContext) -> None:
-        try:
-            hook_func(context)
-        except Exception as e:
-            logger.error(f"Non-critical hook {hook_func.__name__} failed: {e}")
-    return wrapper
-
-@hook_bll(UserManager.create, timing=HookTiming.AFTER, priority=35)
-@non_critical_hook
+# blocking=False: a failure is logged and counted, never raised
+@hook_bll(UserManager.create, timing=HookTiming.AFTER, priority=35, blocking=False)
 def optional_third_party_sync(context: HookContext) -> None:
-    """Third-party sync - wrapped to be non-critical."""
+    """Third-party sync - non-critical."""
     if context.result:
         third_party_api.sync_user(context.result)
-    # Any exception here will be caught and logged by wrapper
 ```
 
 ### Exception Propagation
@@ -649,7 +638,6 @@ def required_validation(context: HookContext) -> None:
 - `blocking=False`: Exception logged, operation continues
 - Use `blocking=False` carefully in BEFORE hooks (can cause inconsistent state)
 
-**Current workaround:** Use try/except blocks or `@non_critical_hook` wrapper.
 
 ## Target ID and Caching Patterns
 

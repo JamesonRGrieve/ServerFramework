@@ -1,5 +1,4 @@
 import inspect
-import sys
 from typing import (
     Any,
     Dict,
@@ -95,44 +94,32 @@ def clear_registry_cache() -> None:
 # Note: register_model function removed - models now use isolated ModelRegistry from app state
 
 
-def _is_database_model(obj: Any) -> bool:
-    """Check if obj is a database model without triggering DatabaseDescriptor."""
-    return isinstance(obj, type) and issubclass(obj, BaseModel)
+def _reference_target_candidates(entity_name: str) -> List[str]:
+    """Class names a ``<entity_name>_id`` reference may target, most specific
+    first: the whole name (``owner_user`` -> ``OwnerUserModel``), then each
+    shorter tail of it (``UserModel``), so ``owner_user_id`` reaches the user
+    table when no ``OwnerUser`` model exists."""
+    whole = stringcase.pascalcase(entity_name)
+    candidates = [f"{whole}Model", whole, f"{whole}Entity", f"{whole}Table"]
+    segments = entity_name.split("_")
+    for index in range(1, len(segments)):
+        tail = stringcase.pascalcase("_".join(segments[index:]))
+        candidates += [f"{tail}Model", tail]
+    return candidates
 
 
-def get_entity_module_class(
-    entity_class_name: str,
-) -> Tuple[Optional[str], Optional[Type[BaseModel]]]:
-    """
-    Get entity class from modules or calling frame.
-    Returns a tuple of (module_name, class).
-
-    Note: Global registries removed - this now searches modules directly.
-    """
-
-    # Try to find in calling frame first
-    calling_frame = inspect.currentframe().f_back  # type: ignore[union-attr]
-    if calling_frame:
-        # Check the caller's globals first
-        caller_globals = calling_frame.f_globals
-        if entity_class_name in caller_globals:
-            obj = caller_globals[entity_class_name]
-            if _is_database_model(obj):
-                return obj.__module__, obj
-
-    # Check all loaded modules as a fallback: what each one has defined,
-    # never ``getattr``, which runs a lazy module's ``__getattr__`` and so
-    # imports whatever it fronts (transformers then needs torchvision). A
-    # copy, as an import can change ``sys.modules`` mid-scan.
-    candidates = (entity_class_name, f"{entity_class_name}Model")
-    for module_name, module in list(sys.modules.items()):
-        namespace = vars(module) if module is not None else {}
-        for candidate in candidates:
-            obj = namespace.get(candidate)
-            if _is_database_model(obj):
-                return module_name, obj
-
-    return None, None
+def _bound_reference_target(
+    entity_name: str, bound_models: Dict[str, Type[BaseModel]]
+) -> Optional[Type[BaseModel]]:
+    """The model a reference targets, among the models bound to the registry
+    being built. Only those: a same-named class anywhere else in the process
+    (another app's extension, a test module) has no table here."""
+    for candidate in _reference_target_candidates(entity_name):
+        for name in (candidate, f"{candidate}Model"):
+            model = bound_models.get(name)
+            if model is not None:
+                return model
+    return None
 
 
 def get_relationship_target(entity_class_name: str) -> str:
@@ -543,6 +530,7 @@ def _process_reference_fields(
     class_dict: Dict[str, Any],
     existing_columns: Set[str],
     tablename: str,
+    bound_models: Dict[str, Type[BaseModel]],
 ) -> List[Dict[str, Any]]:
     """Collect reference metadata and inject placeholder columns."""
 
@@ -647,42 +635,7 @@ def _process_reference_fields(
         entity_class_name_with_model = reference_target_model_name(name)
         is_optional = name in all_optional_fields
 
-        entity_module, entity_class = get_entity_module_class(
-            entity_class_name_with_model
-        )
-
-        if entity_class is None:
-            entity_module, entity_class = get_entity_module_class(entity_class_name)
-
-        if entity_class is None:
-            variations = [
-                entity_class_name,
-                entity_class_name_with_model,
-                f"{entity_class_name}Entity",
-                f"{entity_class_name}Table",
-            ]
-
-            for variation in variations:
-                entity_module, entity_class = get_entity_module_class(variation)
-                if entity_class is not None:
-                    entity_class_name = variation
-                    break
-
-        if entity_class is None and "_" in entity_name:
-            segments = entity_name.split("_")
-            for index in range(1, len(segments)):
-                candidate = stringcase.pascalcase("_".join(segments[index:]))
-                entity_module, entity_class = get_entity_module_class(
-                    f"{candidate}Model"
-                )
-                if entity_class is not None:
-                    entity_class_name = f"{candidate}Model"
-                    break
-
-                entity_module, entity_class = get_entity_module_class(candidate)
-                if entity_class is not None:
-                    entity_class_name = candidate
-                    break
+        entity_class = _bound_reference_target(entity_name, bound_models)
 
         if name in existing_columns:
             logger.debug(
@@ -691,7 +644,7 @@ def _process_reference_fields(
                 entity_class_name_with_model,
             )
 
-        if entity_class and _is_database_model(entity_class):
+        if entity_class is not None:
             ref_table_name = default_name_processor.generate_resource_name(
                 entity_class.__name__, use_plural=True
             )
@@ -870,7 +823,11 @@ def create_sqlalchemy_model(
             class_dict[_sanitize_field_name(field_name)] = column
 
     reference_configs = _process_reference_fields(
-        pydantic_model, class_dict, existing_columns, tablename
+        pydantic_model,
+        class_dict,
+        existing_columns,
+        tablename,
+        model_registry._bound_model_names,
     )
 
     try:

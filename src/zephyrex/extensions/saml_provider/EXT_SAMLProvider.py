@@ -34,9 +34,10 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.extensions.saml_provider.BLL_SAMLProvider import (
     metadata_document,
-    signing_off_loop,
+    signing_bounded,
 )
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency, SYS_Dependency
+from zephyrex.lib.OffLoop import off_loop
 from zephyrex.pydantic2.registry import ModelRegistry
 
 
@@ -73,12 +74,11 @@ class EXT_SAMLProvider(AbstractStaticExtension):
 
     @classmethod
     @ability("saml_idp_metadata")
-    async def saml_idp_metadata(cls) -> Dict[str, str]:
+    @off_loop
+    def saml_idp_metadata(cls) -> Dict[str, str]:
         """The IdP's entity id and SAML metadata, to give an SP."""
         registry = ModelRegistry.attached()
         if registry is None:
             raise HTTPException(status_code=503, detail=f"{cls.name}: no running app")
-        entity_id, metadata = await signing_off_loop(
-            lambda: metadata_document(registry)
-        )
+        entity_id, metadata = signing_bounded(lambda: metadata_document(registry))
         return {"entity_id": entity_id, "metadata": metadata}

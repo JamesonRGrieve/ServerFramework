@@ -68,7 +68,9 @@ def _assert_redeemable(invitation: Any, model_registry: Any) -> None:
         requester_id=env("ROOT_ID"),
         model_registry=model_registry,
         invitation_id=invitation.id,
-        filters=[InviteeDB.accepted_at.isnot(None)],
+        # Read as ROOT, which sees soft-deleted rows: a deleted acceptance
+        # no longer uses up the invitation.
+        filters=[InviteeDB.accepted_at.isnot(None), InviteeDB.deleted_at.is_(None)],
     )
     if used_count >= invitation.max_uses:
         raise HTTPException(

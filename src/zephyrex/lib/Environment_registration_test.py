@@ -113,15 +113,49 @@ def test_defaults_are_recorded_as_strings():
     assert extension_env_defaults()[name] == "30"
 
 
-def test_env_is_unchanged_for_a_registered_name(monkeypatch):
-    """Making declared defaults live is a separate, gated change: today
-    env() still answers the caller's default for an unset registered name."""
+def test_a_declared_default_answers_when_unset(monkeypatch):
+    """B1 gate 2 (2026-12-04): readers no longer restate a declared default."""
     name = _name("H")
     register_extension_env_vars({name: "declared"})
-    assert env(name) == ""
-    assert env(name, "caller") == "caller"
+    assert env(name) == "declared"
+
+
+def test_the_environment_wins_over_a_declared_default(monkeypatch):
+    name = _name("I")
+    register_extension_env_vars({name: "declared"})
     monkeypatch.setenv(name, "set")
     assert env(name) == "set"
+    monkeypatch.setenv(name, "")
+    assert env(name) == "", "an empty value is still a set value"
+
+
+def test_a_callers_default_wins_over_a_declared_default():
+    name = _name("J")
+    register_extension_env_vars({name: "declared"})
+    assert env(name, "caller") == "caller"
+
+
+def test_an_undeclared_unset_name_is_empty():
+    name = _name("K")
+    assert env(name) == ""
+    assert env(name, "caller") == "caller"
+
+
+def test_typed_readers_see_declared_defaults():
+    from zephyrex.lib.Environment import env_bool, env_int
+
+    flag, count = _name("L"), _name("M")
+    register_extension_env_vars({flag: "true", count: 7})
+    assert env_bool(flag) is True
+    assert env_int(count) == 7
+
+
+def test_a_declared_default_never_reaches_a_settings_field(monkeypatch):
+    monkeypatch.delenv("DATABASE_PORT", raising=False)
+    monkeypatch.setattr(Environment, "settings", AppSettings.model_validate({}))
+    configured = env("DATABASE_PORT")
+    register_extension_env_vars({"DATABASE_PORT": "27017"})
+    assert env("DATABASE_PORT") == configured
 
 
 def test_empty_and_none_register_nothing():

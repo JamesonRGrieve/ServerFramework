@@ -26,7 +26,7 @@ from sqlalchemy.orm import configure_mappers
 
 from zephyrex.database.migrations.Migration import MigrationManager
 from zephyrex.lib.AbstractPydantic2 import CacheManager
-from zephyrex.lib.Environment import AbstractRegistry, env, env_bool
+from zephyrex.lib.Environment import env, env_bool
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.TypeUnions import is_union, non_none_args
 from zephyrex.pydantic2.util import wire_resource_name
@@ -79,7 +79,32 @@ def wait_for_database(
             sleep(retry_seconds)
 
 
-class ModelRegistry(AbstractRegistry):
+class _DatabaseProxy:
+    """``ModelRegistry.DB``: session access to the attached DatabaseManager,
+    delegating everything else to it."""
+
+    def __init__(self, db_manager):
+        self._db_manager = db_manager
+
+    def session(self):
+        """Get a new database session."""
+        return self._db_manager.get_session()
+
+    def get_session(self):
+        """Get a new database session (alias for session())."""
+        return self._db_manager.get_session()
+
+    @property
+    def manager(self):
+        """Direct access to the underlying DatabaseManager."""
+        return self._db_manager
+
+    def __getattr__(self, name):
+        """Delegate all other attributes to the DatabaseManager."""
+        return getattr(self._db_manager, name)
+
+
+class ModelRegistry:
     """
     Registry for managing Pydantic models and their database/API bindings.
 
@@ -145,8 +170,8 @@ class ModelRegistry(AbstractRegistry):
         self._cache_manager = CacheManager()
         self._import_cache = self._cache_manager.get_cache("imports")
         # Filesystem module-discovery + dependency-ordered import subsystem
-        # (#226): the registry delegates _scoped_import/_build_dependency_graph/
-        # _parse_imports_and_dependencies here and keeps the "bind models" concern.
+        # (#226): the registry delegates _scoped_import here and keeps the
+        # "bind models" concern.
         self._scoped_importer = ScopedModuleImporter(self._import_cache)
 
         # Committed state
@@ -155,8 +180,8 @@ class ModelRegistry(AbstractRegistry):
         self.model_relationships: List[Tuple] = []
         self.declarative_base = None  # Will be set during commit()
 
-        # Router and schema storage
-        self.ep_routers = []
+        # Router and schema storage: manager name -> its APIRouter.
+        self.ep_routers: Dict[str, Any] = {}
         self.gql = None
 
         logger.debug("Initialized new ModelRegistry")
@@ -589,29 +614,13 @@ class ModelRegistry(AbstractRegistry):
         if not self.database_manager:
             raise RuntimeError("No DatabaseManager attached to this ModelRegistry")
 
-        # Return a wrapper that provides convenient session access
-        class DatabaseProxy:
-            def __init__(self, db_manager):
-                self._db_manager = db_manager
-
-            def session(self):
-                """Get a new database session."""
-                return self._db_manager.get_session()
-
-            def get_session(self):
-                """Get a new database session (alias for session())."""
-                return self._db_manager.get_session()
-
-            @property
-            def manager(self):
-                """Direct access to the underlying DatabaseManager."""
-                return self._db_manager
-
-            def __getattr__(self, name):
-                """Delegate all other attributes to the DatabaseManager."""
-                return getattr(self._db_manager, name)
-
-        return DatabaseProxy(self.database_manager)
+        # One proxy per attached manager: each CRUD call reads this property,
+        # and a class statement here made a new class (and proxy) every time.
+        proxy = self.__dict__.get("_db_proxy")
+        if proxy is None or proxy._db_manager is not self.database_manager:
+            proxy = _DatabaseProxy(self.database_manager)
+            self._db_proxy = proxy
+        return proxy
 
     def bind(self, model: Type[BaseModel], **metadata) -> None:
         """
@@ -956,6 +965,7 @@ class ModelRegistry(AbstractRegistry):
             # A database migrated before reference columns were indexed gets
             # the indexes now.
             migration_manager.ensure_reference_indexes()
+            migration_manager.close()
 
         # Phase 3.5: external federation (Item 16).
         self._bootstrap_federation()
@@ -1484,14 +1494,6 @@ class ModelRegistry(AbstractRegistry):
             file_type=file_type, scopes=scopes, clean=clean
         )
 
-    def _build_dependency_graph(self, files_by_scope):
-        """Delegate to the ScopedModuleImporter collaborator."""
-        return self._scoped_importer._build_dependency_graph(files_by_scope)
-
-    def _parse_imports_and_dependencies(self, file_path, scope="database"):
-        """Delegate to the ScopedModuleImporter collaborator."""
-        return self._scoped_importer._parse_imports_and_dependencies(file_path, scope)
-
     def router_managers(self) -> list:
         """Return the RouterMixin-tagged manager classes for this registry.
 
@@ -1657,8 +1659,9 @@ class ModelRegistry(AbstractRegistry):
         """
         self.bind_app(app)
 
-        # Include any generated routers
-        for router in self.ep_routers:
+        # Include any generated routers (a dict: iterating it gave the
+        # manager names, and include_router failed on the first one).
+        for router in self.ep_routers.values():
             app.include_router(router)
 
         # Add GraphQL if available
@@ -1667,7 +1670,16 @@ class ModelRegistry(AbstractRegistry):
 
             from zephyrex.lib.Environment import graphql_router_options
 
-            graphql_app = GraphQLRouter(schema=self.gql, **graphql_router_options())
+            from strawberry.subscriptions import GRAPHQL_TRANSPORT_WS_PROTOCOL
+
+            # Subscriptions speak graphql-transport-ws only: the legacy
+            # graphql-ws subprotocol is what nothing of ours uses, and where
+            # Strawberry's subscription advisories have been.
+            graphql_app = GraphQLRouter(
+                schema=self.gql,
+                subscription_protocols=(GRAPHQL_TRANSPORT_WS_PROTOCOL,),
+                **graphql_router_options(),
+            )
             app.include_router(graphql_app, prefix="/graphql")
 
         logger.debug("Attached registry to FastAPI app")

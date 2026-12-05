@@ -38,6 +38,16 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
 
+VALKEY_URL_VARIABLES = ("DATABASE_MEMORY_URL", "VALKEY_URI", "VALKEY_URL")
+
+
+def valkey_url_configured() -> bool:
+    """Whether the operator named a Valkey, in any of the names
+    PRV_Valkey reads."""
+    from zephyrex.lib.Environment import env
+
+    return any((env(name) or "").strip() for name in VALKEY_URL_VARIABLES)
+
 
 class AbstractDatabaseMemoryProvider(AbstractStaticProvider):
     """Abstract base class for in-memory data store providers.
@@ -70,7 +80,9 @@ class AbstractDatabaseMemoryProvider(AbstractStaticProvider):
     }
 
     _env: ClassVar[Dict[str, Any]] = {
-        "DATABASE_MEMORY_URL": "redis://localhost:6379/0",
+        # No default: no URL means no Valkey (a default here would win over
+        # VALKEY_URI / VALKEY_URL in PRV_Valkey's read order).
+        "DATABASE_MEMORY_URL": "",
         "DATABASE_MEMORY_USERNAME": "",
         "DATABASE_MEMORY_PASSWORD": "",
         "DATABASE_MEMORY_TLS": "false",
@@ -136,7 +148,9 @@ class EXT_DatabaseMemory(AbstractStaticExtension):
     _providers: ClassVar[List[Type]] = []
 
     _env: ClassVar[Dict[str, Any]] = {
-        "DATABASE_MEMORY_URL": "redis://localhost:6379/0",
+        # No default: no URL means no Valkey (a default here would win over
+        # VALKEY_URI / VALKEY_URL in PRV_Valkey's read order).
+        "DATABASE_MEMORY_URL": "",
         "DATABASE_MEMORY_USERNAME": "",
         "DATABASE_MEMORY_PASSWORD": "",
         "DATABASE_MEMORY_TLS": "false",
@@ -182,6 +196,20 @@ class EXT_DatabaseMemory(AbstractStaticExtension):
         from zephyrex.extensions.database_memory.PRV_Valkey import PRV_Valkey
 
         return PRV_Valkey
+
+    @classmethod
+    def on_start(cls) -> None:
+        """Say so when no Valkey URL is set: there is no localhost default
+        any more (no URL, no Valkey), so a setup that relied on one would
+        otherwise lose its Valkey backends without a word."""
+        if not valkey_url_configured():
+            import logging
+
+            logging.getLogger(__name__).info(
+                "database_memory loaded with no Valkey URL; the Valkey "
+                "backends are off (set DATABASE_MEMORY_URL, VALKEY_URI or "
+                "VALKEY_URL)"
+            )
 
     @classmethod
     def wire_framework_backends(cls, client: Any) -> None:
@@ -236,18 +264,31 @@ class EXT_DatabaseMemory(AbstractStaticExtension):
             set_home_loop(None)
 
         from zephyrex.lib.Environment import env_bool
+        from zephyrex.logic.AbstractLogicManager import REQUESTER_CACHE_TABLE
 
         if env_bool("VALKEY_ENTITY_CACHE", default=True):
             # Only these tables: every write to them goes through the BLL,
             # which refreshes the cached row. Any other table is left uncached.
+            # Team, role and permission were listed here by singular names,
+            # which match no table (upkeep goes by __tablename__), so they
+            # never cached; they are not listed, so as not to switch on
+            # caching that has never run. The requester entry is the name auth
+            # and the logic managers read and write it by (REQUESTER_CACHE_TABLE).
             entity_cache = ValkeyEntityCache(client)
-            entity_cache.configure_entity("user", ttl=600, index_fields={"email"})
-            entity_cache.configure_entity("team", ttl=600)
-            entity_cache.configure_entity("role", ttl=3600)
-            entity_cache.configure_entity("permission", ttl=3600)
             entity_cache.configure_entity(
-                "session", ttl=120, index_fields={"session_key"}
+                REQUESTER_CACHE_TABLE, ttl=600, index_fields={"email"}
             )
+            # Session validity markers: auth reads and writes "session" by
+            # that literal name (enforce_not_revoked's cache), and revocation
+            # invalidates it. 15 s bounds how long a revoked session can stay
+            # honoured if Valkey's delete fails while its reads still work.
+            entity_cache.configure_entity(
+                "session", ttl=15, index_fields={"session_key"}
+            )
+            # Revocation tombstones (SF Identity writes one when a session's
+            # invalidation fails; auth refuses while it stands). Unconfigured,
+            # put would drop them and the check would never find one.
+            entity_cache.configure_entity("session-revoked", ttl=45)
 
             from zephyrex.logic.AbstractLogicManager import set_entity_cache
 
@@ -280,5 +321,9 @@ class EXT_DatabaseMemory(AbstractStaticExtension):
             transport = cls.get_root_instance().build_streams_transport(
                 _stub, consumer_group="zephyrex"
             )
-            set_event_bus(RedisStreamsEventBus(transport=transport))
+            replaced = set_event_bus(RedisStreamsEventBus(transport=transport))
+            # The in-memory bus it replaced is ours to close: its followers
+            # have moved, and anything else still subscribed there is dropped.
+            if isinstance(replaced, InMemoryEventBus):
+                replaced.close_now()
             _wire_logger.info("Valkey: EventBus streams transport wired")

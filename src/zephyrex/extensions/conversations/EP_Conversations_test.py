@@ -3,7 +3,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 import pytest
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 
 from zephyrex.AbstractTest import (
     CategoryOfTest,
@@ -44,7 +44,7 @@ os.environ["JWT_ISSUER"] = "test-iss"
 refresh_settings()
 
 # Initialize faker
-faker = Faker()
+faker = lazy_faker()
 
 
 @pytest.mark.ep

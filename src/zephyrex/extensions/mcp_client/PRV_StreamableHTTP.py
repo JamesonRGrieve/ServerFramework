@@ -8,10 +8,10 @@ SSRF guard, so a server on a private network must be named in
 ``EGRESS_ALLOWED_HOSTS``. The SDK follows a redirect only within the
 endpoint's origin."""
 
-import asyncio
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any, AsyncIterator, ClassVar, Dict, List, Tuple
 
+import httpcore2
 import httpx2
 from mcp.client.streamable_http import streamable_http_client
 
@@ -22,7 +22,11 @@ from zephyrex.extensions.ExternalErrors import (
 )
 from zephyrex.extensions.mcp_client.EXT_MCPClient import AbstractMCPServerProvider
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
-from zephyrex.lib.ProviderHTTPClient import SSRFGuardError, validate_outbound_url
+from zephyrex.lib.ProviderHTTPClient import (
+    SSRFGuardError,
+    checked_async_backend,
+    refuse_statically,
+)
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 CONNECT_TIMEOUT_SECONDS = 30.0
@@ -35,11 +39,17 @@ class PRV_StreamableHTTP_MCPClient(AbstractMCPServerProvider):
     dependencies: ClassVar[Dependencies] = Dependencies(
         [
             PIP_Dependency(
+                name="httpcore2",
+                friendly_name="HTTPCore2",
+                semver=">=2.13",
+                reason="The connection pool, connecting only to guard-checked addresses",
+            ),
+            PIP_Dependency(
                 name="httpx2",
                 friendly_name="HTTPX2",
                 semver=">=2.13",
                 reason="The HTTP client the MCP SDK's transport takes",
-            )
+            ),
         ]
     )
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
@@ -65,12 +75,14 @@ class PRV_StreamableHTTP_MCPClient(AbstractMCPServerProvider):
     def http_client(
         cls, instance: ProviderInstanceModel, statuses: List[int]
     ) -> httpx2.AsyncClient:
-        """A client that checks each request's destination and notes each
-        error status it is answered with."""
+        """A client that connects only to checked addresses (resolved once,
+        at connect, so a name cannot answer the check one address and the
+        connection another), checks each request's URL as it leaves, and
+        notes each error status it is answered with."""
 
         async def guard(request: httpx2.Request) -> None:
             try:
-                await asyncio.to_thread(validate_outbound_url, str(request.url))
+                refuse_statically(str(request.url))
             except SSRFGuardError as exc:
                 raise InvalidInputExternalError(
                     f"Outbound URL refused by SSRF guard: {exc}", provider=cls.name
@@ -84,8 +96,18 @@ class PRV_StreamableHTTP_MCPClient(AbstractMCPServerProvider):
         token = cls.setting(instance, "api_key")
         if token:
             headers["Authorization"] = f"Bearer {token}"
+        transport = httpx2.AsyncHTTPTransport()
+        limits = httpx2.Limits()
+        transport._pool = httpcore2.AsyncConnectionPool(
+            ssl_context=httpx2.create_ssl_context(),
+            max_connections=limits.max_connections,
+            max_keepalive_connections=limits.max_keepalive_connections,
+            keepalive_expiry=limits.keepalive_expiry,
+            network_backend=checked_async_backend(httpcore2),
+        )
         return httpx2.AsyncClient(
             headers=headers,
+            transport=transport,
             timeout=httpx2.Timeout(
                 CONNECT_TIMEOUT_SECONDS, read=cls.http_timeout_seconds
             ),
@@ -99,7 +121,7 @@ class PRV_StreamableHTTP_MCPClient(AbstractMCPServerProvider):
     ) -> AbstractAsyncContextManager[Any]:
         url = cls.endpoint(instance)
         try:
-            validate_outbound_url(url)
+            refuse_statically(url)
         except SSRFGuardError as exc:
             raise InvalidInputExternalError(
                 f"Outbound URL refused by SSRF guard: {exc}", provider=cls.name

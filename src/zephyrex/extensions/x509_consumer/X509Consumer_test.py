@@ -1009,6 +1009,21 @@ class TestCertificateSignIn(ExtensionServerMixin):
         )
         assert self.login(proxied, pki.client(name), pki.issuing).status_code == 403
 
+    def test_a_deleted_account_cannot_sign_in(self, server, proxied, pki, anchor):
+        """A deleted account's link still names it; sign-in refuses it."""
+        row = anchor(pki.root)
+        user = create_user(server, email=generate_test_email("x509_deleted"))
+        name = self.unique("grace")
+        self.root_links(server).create(
+            user_id=user.id, trust_anchor_id=str(row.id), identity=name
+        )
+        registry = server.app.state.model_registry
+        UserModel.DB(registry.DB.manager.Base).delete(
+            requester_id=env("ROOT_ID"), model_registry=registry, id=user.id
+        )
+        # As a disabled account: the code does not tell deleted from disabled.
+        assert self.login(proxied, pki.client(name), pki.issuing).status_code == 403
+
     def test_a_user_cannot_claim_a_certificate_identity(
         self, server, user_b, pki, anchor
     ):
