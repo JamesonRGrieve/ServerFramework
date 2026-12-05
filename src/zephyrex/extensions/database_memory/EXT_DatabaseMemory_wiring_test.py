@@ -40,16 +40,20 @@ def _restore_framework_backend_globals():
 
     saved = (
         (_alm, "_entity_cache", _alm._entity_cache),
-        (_eventbus, "_active_bus", _eventbus._active_bus),
         (_replay, "_GLOBAL_REPLAY_CACHE", _replay._GLOBAL_REPLAY_CACHE),
         (_response, "_response_cache", _response._response_cache),
         (_inbound, "_rate_limit_counter", _inbound._rate_limit_counter),
     )
+    # The wiring swaps the event bus and closes the in-memory one it replaced:
+    # each test gets a bus of its own, and the real one comes back through
+    # set_event_bus, so followers move back with it.
+    previous_bus = _eventbus.set_event_bus(_eventbus.InMemoryEventBus())
     try:
         yield
     finally:
         for module, name, value in saved:
             setattr(module, name, value)
+        _eventbus.set_event_bus(previous_bus)
 
 
 class TestWireFrameworkBackends:
@@ -147,6 +151,35 @@ class TestWireFrameworkBackends:
             assert isinstance(get_event_bus(), RedisStreamsEventBus)
         finally:
             set_event_bus(original_bus)
+
+    def test_the_swap_closes_the_bus_it_replaced_and_moves_its_followers(self):
+        import asyncio
+
+        from pydantic import BaseModel
+
+        from zephyrex.logic.EventBus import (
+            InMemoryEventBus,
+            RedisStreamsEventBus,
+            follow,
+            get_event_bus,
+        )
+
+        class Ping(BaseModel):
+            n: int
+
+        replaced = get_event_bus()  # the fixture's own in-memory bus
+        assert isinstance(replaced, InMemoryEventBus)
+        got: list = []
+        following = follow(Ping, got.append)
+        try:
+            EXT_DatabaseMemory.wire_framework_backends(_make_mock_client())
+            streams = get_event_bus()
+            assert isinstance(streams, RedisStreamsEventBus)
+            assert following.bus is streams
+            with pytest.raises(RuntimeError, match="closed"):
+                asyncio.run(replaced.publish(Ping(n=1)))
+        finally:
+            following.stop()
 
     def test_does_not_replace_non_inmemory_bus(self):
         client = _make_mock_client()
