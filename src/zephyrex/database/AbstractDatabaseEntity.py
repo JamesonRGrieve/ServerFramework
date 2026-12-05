@@ -33,6 +33,7 @@ from sqlalchemy import (
     inspect,
     or_,
     select,
+    update,
 )
 from sqlalchemy.orm import (
     ORMExecuteState,
@@ -2093,9 +2094,21 @@ class UpdateMixin(SoftDeleteMixin):
             values["deleted_at"] = datetime.now(timezone.utc)
         if hasattr(cls, "deleted_by_user_id"):
             values["deleted_by_user_id"] = requester_id
-        deleted = (
-            db.query(cls).filter(*conditions).update(values, synchronize_session=False)
+        statement = (
+            update(cls)
+            .where(*conditions)
+            .values(values)
+            .execution_options(synchronize_session=False)
         )
+        # Count by RETURNING where the dialect has it: the DELETE filter's
+        # team-hierarchy CTEs render as ``WITH RECURSIVE ... UPDATE``, which
+        # Python 3.11's sqlite3 does not recognise as DML, so its rowcount
+        # is -1.
+        if db.get_bind().dialect.update_returning:
+            key = cls.__mapper__.primary_key[0]  # type: ignore[attr-defined]
+            deleted = len(db.execute(statement.returning(key)).all())
+        else:
+            deleted = db.execute(statement).rowcount
         db.commit()
         return int(deleted)
 
