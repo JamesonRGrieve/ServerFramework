@@ -38,6 +38,16 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
 
+VALKEY_URL_VARIABLES = ("DATABASE_MEMORY_URL", "VALKEY_URI", "VALKEY_URL")
+
+
+def valkey_url_configured() -> bool:
+    """Whether the operator named a Valkey, in any of the names
+    PRV_Valkey reads."""
+    from zephyrex.lib.Environment import env
+
+    return any((env(name) or "").strip() for name in VALKEY_URL_VARIABLES)
+
 
 class AbstractDatabaseMemoryProvider(AbstractStaticProvider):
     """Abstract base class for in-memory data store providers.
@@ -186,6 +196,20 @@ class EXT_DatabaseMemory(AbstractStaticExtension):
         from zephyrex.extensions.database_memory.PRV_Valkey import PRV_Valkey
 
         return PRV_Valkey
+
+    @classmethod
+    def on_start(cls) -> None:
+        """Say so when no Valkey URL is set: there is no localhost default
+        any more (no URL, no Valkey), so a setup that relied on one would
+        otherwise lose its Valkey backends without a word."""
+        if not valkey_url_configured():
+            import logging
+
+            logging.getLogger(__name__).info(
+                "database_memory loaded with no Valkey URL; the Valkey "
+                "backends are off (set DATABASE_MEMORY_URL, VALKEY_URI or "
+                "VALKEY_URL)"
+            )
 
     @classmethod
     def wire_framework_backends(cls, client: Any) -> None:

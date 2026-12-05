@@ -445,3 +445,25 @@ def test_with_no_url_anywhere_there_is_no_valkey(monkeypatch):
         PRV_Valkey._resolve_url(ValkeyConnectionStub())
     with pytest.raises(PermanentExternalError):
         PRV_Valkey.connect(_FakeInstance(api_key=None))
+
+
+def test_boot_says_so_when_there_is_no_valkey(monkeypatch, caplog):
+    import logging
+
+    for name in VALKEY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    with caplog.at_level(logging.INFO):
+        EXT_DatabaseMemory.on_start()
+    assert "no Valkey URL; the Valkey backends are off" in caplog.text
+
+
+@pytest.mark.parametrize("name", VALKEY_VARIABLES)
+def test_boot_is_quiet_when_a_valkey_is_named(monkeypatch, caplog, name):
+    import logging
+
+    for variable in VALKEY_VARIABLES:
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv(name, "redis://valkey.internal:6379/0")
+    with caplog.at_level(logging.INFO):
+        EXT_DatabaseMemory.on_start()
+    assert "no Valkey URL" not in caplog.text
