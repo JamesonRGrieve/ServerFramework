@@ -101,17 +101,16 @@ REVIEWED: FrozenSet[str] = frozenset(
         "websearch EXT_Websearch.web_search",
         "websearch EXT_Websearch.fetch_page",
         "websearch EXT_Websearch.research",
-    }
-)
-
-# Still to fix: the turn and the chain engine read and write their records
-# on the loop between model calls.
-PENDING: FrozenSet[str] = frozenset(
-    {
+        # The turn executor and the chain engine read and write their
+        # records off the loop between model calls (TurnOffLoop_test,
+        # ChainOffLoop_test).
         "ai_agents EXT_AI_Agents.take_turn",
         "ai_chains EXT_AI_Chains.run_chain",
     }
 )
+
+# Still to fix.
+PENDING: FrozenSet[str] = frozenset()
 
 # Converted abilities marked authority="server" though they take a requester.
 MARKED_SERVER = {"grant_ability": SERVER_AUTHORITY}
