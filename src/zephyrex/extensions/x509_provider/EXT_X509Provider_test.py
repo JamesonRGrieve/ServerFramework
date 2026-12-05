@@ -657,3 +657,29 @@ class TestX509Provider(ExtensionServerMixin):
 
     def test_the_provider_declares_the_key_secret(self):
         assert PRV_X509CertificateAuthority.instance_setting(KEY_SETTING).secret
+
+    def test_an_account_deleted_by_root_has_its_certificates_revoked(
+        self, server, model_registry, active, published
+    ):
+        """A server-side deletion (SCIM deprovisioning, admin tooling) goes
+        through UserManager.delete and so the account-deletion event: the
+        account's certificate is on the CRL as cessationOfOperation."""
+        from zephyrex.logic.BLL_Auth import UserManager
+
+        owner = create_user(server, email=generate_test_email("x509-root-del"))
+        issued = self._issue(server, owner).json()
+        serial = leaf_of(issued).serial_number
+        fp = active["fingerprint_sha256"]
+        assert (
+            self._crl(server, fp).get_revoked_certificate_by_serial_number(serial)
+            is None
+        )
+
+        UserManager(requester_id=env("ROOT_ID"), model_registry=model_registry).delete(
+            id=owner.id
+        )
+
+        entry = self._crl(server, fp).get_revoked_certificate_by_serial_number(serial)
+        assert entry is not None
+        reason = entry.extensions.get_extension_for_class(x509.CRLReason).value.reason
+        assert reason == x509.ReasonFlags.cessation_of_operation

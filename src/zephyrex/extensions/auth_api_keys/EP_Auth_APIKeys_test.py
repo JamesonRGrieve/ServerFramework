@@ -263,15 +263,15 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
     def test_erasing_an_account_revokes_its_keys_and_only_its_keys(
         self, server, model_registry, admin_a
     ):
-        """The privacy eraser revokes every key the account owns, leaves
-        another account's alone, and is safe to run twice."""
+        """The account-deletion handler revokes every key the account owns,
+        leaves another account's alone, and is safe to run twice."""
         from zephyrex.extensions.auth_api_keys.BLL_Auth_APIKeys import (
             erase_api_keys,
         )
-        from zephyrex.extensions.privacy.Erasure import _ERASERS
+        from zephyrex.logic.BLL_Auth import account_deletion
         from zephyrex.testing.factories import create_user
 
-        assert _ERASERS.get("auth_api_keys") is erase_api_keys
+        assert account_deletion._handlers.count(erase_api_keys) == 1
         owner, bystander = create_user(server), create_user(server)
         first = self._issue(model_registry, owner.id, name="one")
         second = self._issue(model_registry, owner.id, name="two")
@@ -292,6 +292,32 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
             assert row.is_revoked is revoked, issued.name
         assert not self._is_valid(model_registry, first.key)
         assert self._is_valid(model_registry, kept.key)
+
+    def test_an_account_deleted_by_root_has_its_keys_revoked(
+        self, server, model_registry, admin_a
+    ):
+        """A server-side deletion (SCIM deprovisioning, admin tooling) goes
+        through UserManager.delete and so the account-deletion event: the
+        account's keys are revoked rows, not merely refused."""
+        from zephyrex.testing.factories import create_user
+
+        owner = create_user(server)
+        issued = self._issue(model_registry, owner.id, name="doomed")
+        assert self._is_valid(model_registry, issued.key)
+
+        UserManager(requester_id=env("ROOT_ID"), model_registry=model_registry).delete(
+            id=owner.id
+        )
+
+        row = APIKeyModel.DB(model_registry.DB.manager.Base).get(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            id=issued.id,
+            return_type="dto",
+            override_dto=APIKeyModel,
+        )
+        assert row.is_revoked is True
+        assert not self._is_valid(model_registry, issued.key)
 
     def test_validate_does_not_stamp_a_refused_key(
         self, server, model_registry, admin_a

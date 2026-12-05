@@ -77,7 +77,7 @@ from zephyrex.logic.AbstractLogicManager import (
     UpdateMixinModel,
 )
 from zephyrex.logic.AbstractLogicManager.ownership import server_side
-from zephyrex.logic.BLL_Auth import UserManager, UserModel
+from zephyrex.logic.BLL_Auth import UserManager, UserModel, on_account_deleted
 from zephyrex.logic.BLL_Providers import (
     ProviderInstanceManager,
     ProviderInstanceModel,
@@ -573,6 +573,12 @@ def revoke_certificates_of(user_id: str, model_registry: Any) -> int:
             continue
         revoked += 1
     return revoked
+
+
+@on_account_deleted
+def _revoke_on_account_deletion(user_id: str, model_registry: Any) -> None:
+    """However the account was deleted, its certificates go on the CRL."""
+    revoke_certificates_of(user_id, model_registry)
 
 
 def revocation_list_der(model_registry: Any, ca_fingerprint: str) -> bytes:

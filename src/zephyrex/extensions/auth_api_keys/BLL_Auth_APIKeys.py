@@ -29,7 +29,6 @@ from zephyrex.lib.DateTimeUtils import ensure_utc
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.lib.CustomRoute import custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
@@ -46,6 +45,7 @@ from zephyrex.logic.BLL_Auth import (
     RoleModel,
     TeamModel,
     UserModel,
+    on_account_deleted,
     register_api_key_hooks,
     require_team_membership,
 )
@@ -549,15 +549,13 @@ def _merge_handler(ctx) -> None:
     )
 
 
+@on_account_deleted
 def erase_api_keys(user_id: str, model_registry: Any) -> None:
     """A deleted account's keys are revoked, kept as the audit trail of
-    what was issued (``delete`` on a key is revocation too). Registered
-    with the privacy extension's erasers; ``validate_api_key`` refuses a
-    deleted account's key whether or not the app loads ``privacy``."""
+    what was issued (``delete`` on a key is revocation too), however the
+    account was deleted (self, SCIM deprovisioning, admin tooling).
+    ``validate_api_key`` refuses a deleted account's key in any case."""
     _revoke_keys_of(user_id, model_registry)
-
-
-register_eraser("auth_api_keys", erase_api_keys)
 
 
 def register_merge_participation() -> None:
