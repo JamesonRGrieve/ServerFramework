@@ -273,7 +273,9 @@ class TestFormats:
             env={**os.environ, FORCE_UNAVAILABLE: "llama.cpp,PyTorch"},
         )
         out = done.stdout + done.stderr
-        assert "2 skipped" in out, out
+        # Collect-only says "2 skipped" or, under some plugins, "no tests
+        # collected" with the two skips listed: the two reasons are the check.
+        assert out.count("cannot run on this machine (forced by") == 2, out
         assert "llama.cpp cannot run on this machine (forced by" in out, out
         assert "PyTorch cannot run on this machine (forced by" in out, out
         assert "EXT_Local_AI_GGUF_test.py::" not in out, out

@@ -13,9 +13,8 @@ The probe abilities stand in for a server-authority ability and a user one,
 so these tests do not depend on which extension's abilities take a
 requester; the grants, the catalog and the turn are the real ones."""
 
-import logging
 import uuid
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 import pytest
 from fastapi import HTTPException
@@ -199,8 +198,20 @@ class TestServerAuthorityGrants(ExtensionServerMixin):
             self._grant(user.id, agent_id, SERVER_PROBE, model_registry)
 
     async def test_a_grant_made_before_the_rule_is_refused_at_use(
-        self, probes, admin_a, model_registry, caplog
+        self, probes, admin_a, model_registry, monkeypatch
     ):
+        warnings: List[str] = []
+        real = invoker_module.logger
+
+        class Recorder:
+            def warning(self, message, *args, **kwargs):
+                warnings.append(message % args if args else message)
+                real.warning(message, *args, **kwargs)
+
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+        monkeypatch.setattr(invoker_module, "logger", Recorder())
         agent = self._agent(admin_a, model_registry)
         self._grant_made_before_the_rule(admin_a, agent.id, model_registry)
         allowed = self._allowed(admin_a, agent.id, model_registry)
@@ -209,14 +220,15 @@ class TestServerAuthorityGrants(ExtensionServerMixin):
             model_registry=model_registry, requester_id=admin_a.id, agent_id=agent.id
         )
         assert invoker.build_tools(allowed) == []
-        with caplog.at_level(logging.WARNING):
-            with pytest.raises(AbilityAccessDenied, match="administrator"):
-                await invoker.invoke(SERVER_PROBE, {"statement": "drop"}, allowed)
+        with pytest.raises(AbilityAccessDenied, match="administrator"):
+            await invoker.invoke(SERVER_PROBE, {"statement": "drop"}, allowed)
         assert RAN == []
-        warning = next(r for r in caplog.records if "refused" in r.getMessage())
-        assert agent.id in warning.getMessage()
-        assert admin_a.id in warning.getMessage()
-        assert f"{PROBE_EXTENSION}.{SERVER_PROBE}" in warning.getMessage()
+        # The log is loguru's: caplog sees it only where an earlier test set
+        # up propagation, so the invoker's logger is read directly.
+        warning = next(line for line in warnings if "refused" in line)
+        assert agent.id in warning
+        assert admin_a.id in warning
+        assert f"{PROBE_EXTENSION}.{SERVER_PROBE}" in warning
 
     async def test_a_turn_tells_the_agent_and_carries_on(
         self, probes, admin_a, model_registry

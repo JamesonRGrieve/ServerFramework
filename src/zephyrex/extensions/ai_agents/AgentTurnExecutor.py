@@ -558,13 +558,18 @@ class AgentTurnExecutor:
         agent: Any,
         instance: Any,
         acting: str,
-        invocation: str,
-        recent: str,
+        invocation: Optional[str] = None,
+        recent: Optional[str] = None,
     ) -> Dict[str, Any]:
         """The {{PLACEHOLDER}}s of the sentience-style prompt: timing,
         continuity and memory, from the agent's real turns. Each is a bounded
         query: a turn's prompt costs the same however many turns came
-        before it."""
+        before it. ``invocation`` and ``recent`` are passed in when the
+        caller has already worked them out, else worked out here."""
+        if invocation is None:
+            invocation = self._invocation_context(instance, acting)
+        if recent is None:
+            recent = self._recent_activity(agent, acting)
         turns = self._as(InvocationInstanceManager, acting)
         prior = self._turn_before(turns, agent.id, instance)
         previous_thought = ""
