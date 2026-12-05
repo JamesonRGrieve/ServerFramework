@@ -203,14 +203,16 @@ class AgentTurnExecutor:
             summary = await self._run_turn(instance)
         except (BaseExternalError, HTTPException, ToolInvocationError) as failed:
             reason = failed.detail if isinstance(failed, HTTPException) else str(failed)
-            return await call_off_loop(
+            failure: Dict[str, Any] = await call_off_loop(
                 self._failed, lifecycle, instance.id, str(reason)
             )
+            return failure
         except Exception:  # the task-runner boundary: record, never propagate
             logger.exception("Agent turn %s failed", instance.id)
-            return await call_off_loop(
+            crashed: Dict[str, Any] = await call_off_loop(
                 self._failed, lifecycle, instance.id, "internal error"
             )
+            return crashed
         await call_off_loop(
             lifecycle.update,
             id=instance.id,
