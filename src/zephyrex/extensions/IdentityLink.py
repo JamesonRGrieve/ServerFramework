@@ -12,7 +12,9 @@ used to carry its own copy of these reads; they live here:
   so an identity linked to one signs no one in.
 - :func:`sign_in_user`: the account an identity may sign in as: not an
   internal account (ROOT, SYSTEM, the template user), not deleted, active.
-  Each protocol keeps its own answer for a refusal, passed as ``refused``.
+  Each protocol keeps its own answer for a refusal (status and detail).
+- :func:`sign_in_answer`: what a proven first factor earns: the second
+  factor's challenge for a user who has one, otherwise the session.
 - :func:`live_teams` / :func:`live_team_ids`: the teams a user is a live
   member of (an enabled, undeleted, unexpired membership of an undeleted
   team), for protocols that gate or shape access by team.
@@ -21,12 +23,13 @@ used to carry its own copy of these reads; they live here:
 from datetime import datetime, timezone
 from typing import Any, Dict, FrozenSet, List, Optional
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 
 from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Auth import (
     TeamModel,
+    UserManager,
     UserModel,
     UserTeamModel,
     refuse_internal_account,
@@ -54,16 +57,31 @@ def live_user(model_registry: Any, user_id: Any) -> Optional[UserModel]:
 
 
 def sign_in_user(
-    model_registry: Any, user_id: Any, refused: HTTPException
+    model_registry: Any, user_id: Any, status_code: int, detail: str
 ) -> UserModel:
     """The account an external identity signs in as. An internal account
     is refused as everywhere (403, ``refuse_internal_account``); a deleted
-    or disabled one with ``refused``, the protocol's own answer."""
+    or disabled one with ``status_code`` and ``detail``, the protocol's own
+    answer."""
     refuse_internal_account(str(user_id))
     user = live_user(model_registry, user_id)
     if user is None or user.active is False:
-        raise refused
+        raise HTTPException(status_code=status_code, detail=detail)
     return user
+
+
+def sign_in_answer(
+    user: Dict[str, Any], model_registry: Any, response: Response
+) -> Dict[str, Any]:
+    """The answer to a proven first factor for ``user``: the second
+    factor's challenge (``mfa_required``, ``challenge_token``, ``methods``)
+    when the user has one, otherwise the session ``_complete_login`` issues.
+    Synchronous: a coroutine route runs it through ``call_off_loop``."""
+    challenge = UserManager.mfa_challenge(str(user["id"]), model_registry)
+    if challenge is not None:
+        return challenge
+    login: Dict[str, Any] = UserManager._complete_login(user, model_registry, response)
+    return login
 
 
 def live_teams(model_registry: Any, user_id: Any) -> Dict[str, str]:

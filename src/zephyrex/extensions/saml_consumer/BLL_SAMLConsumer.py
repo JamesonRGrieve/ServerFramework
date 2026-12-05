@@ -43,6 +43,7 @@ from pydantic import BaseModel as RouteModel
 from pydantic import Field
 from sqlalchemy.exc import IntegrityError
 
+from zephyrex.extensions.IdentityLink import sign_in_user
 from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
     InvalidInputExternalError,
@@ -94,7 +95,6 @@ from zephyrex.logic.BLL_Auth import (
     UserModel,
     _invitation_hooks,
     make_user_id_grant_validator,
-    refuse_internal_account,
 )
 from zephyrex.logic.BLL_Auth.user import issue_browser_session
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
@@ -988,7 +988,7 @@ class SamlAccounts:
         email = UserManager._normalize_identifier(email) if email else None
         linked = self._linked(identity.issuer, subject)
         if linked is not None:
-            user = self._active_user(linked.user_id)
+            user = self._sign_in_user(linked.user_id)
             self._touch(linked, email)
             return user
         user = self._by_verified_email(email) or self._registered(identity, email)
@@ -1010,24 +1010,10 @@ class SamlAccounts:
         )
         return rows[0] if rows else None
 
-    def _user(self, **filters: Any) -> Optional[UserModel]:
-        UserDB = self._db(UserModel)
-        rows: List[UserModel] = UserDB.list(
-            requester_id=self.root_id,
-            model_registry=self.model_registry,
-            filters=[UserDB.deleted_at.is_(None)]
-            + [getattr(UserDB, k) == v for k, v in filters.items()],
-            return_type="dto",
-            override_dto=UserModel,
+    def _sign_in_user(self, user_id: Any) -> UserModel:
+        return sign_in_user(
+            self.model_registry, user_id, 403, "This account is disabled"
         )
-        return rows[0] if rows else None
-
-    def _active_user(self, user_id: str) -> UserModel:
-        refuse_internal_account(user_id)
-        user = self._user(id=user_id)
-        if user is None or user.active is False:
-            raise HTTPException(status_code=403, detail="This account is disabled")
-        return user
 
     def _by_verified_email(self, email: Optional[str]) -> Optional[UserModel]:
         """The account an asserted email names. Linking to it needs the IdP
@@ -1040,7 +1026,7 @@ class SamlAccounts:
                 status_code=409,
                 detail="An account already uses this email; this IdP is not trusted to prove it",
             )
-        return self._active_user(user_id)
+        return self._sign_in_user(user_id)
 
     def _registered(
         self, identity: AssertedIdentity, email: Optional[str]

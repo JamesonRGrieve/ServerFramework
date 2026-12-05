@@ -23,7 +23,7 @@ from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Auth import TeamModel, UserModel, UserTeamModel
 from zephyrex.testing.factories import add_user_to_team, create_team, create_user
 
-REFUSED = HTTPException(status_code=401, detail="Invalid credentials")
+REFUSED = (401, "Invalid credentials")
 
 
 def _stamp(model_registry: Any, model: Any, **columns: Any) -> None:
@@ -66,7 +66,7 @@ class TestIdentityLink(ExtensionServerMixin):
     # -- signing in -----------------------------------------------------------
 
     def test_a_live_active_account_signs_in(self, model_registry, user):
-        assert sign_in_user(model_registry, user.id, REFUSED).id == user.id
+        assert sign_in_user(model_registry, user.id, *REFUSED).id == user.id
 
     @pytest.mark.parametrize(
         "lapse",
@@ -78,13 +78,13 @@ class TestIdentityLink(ExtensionServerMixin):
     ):
         _stamp(model_registry, UserModel, where={"id": user.id}, **lapse)
         with pytest.raises(HTTPException) as refused:
-            sign_in_user(model_registry, user.id, REFUSED)
-        assert refused.value is REFUSED
+            sign_in_user(model_registry, user.id, *REFUSED)
+        assert (refused.value.status_code, refused.value.detail) == REFUSED
 
     @pytest.mark.parametrize("internal", ["ROOT_ID", "SYSTEM_ID"])
     def test_an_internal_account_never_signs_in(self, model_registry, internal):
         with pytest.raises(HTTPException) as refused:
-            sign_in_user(model_registry, env(internal), REFUSED)
+            sign_in_user(model_registry, env(internal), *REFUSED)
         assert refused.value.status_code == 403
 
     # -- teams ----------------------------------------------------------------
