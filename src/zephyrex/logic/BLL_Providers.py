@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
 import inspect
 import random
 import time
@@ -126,36 +128,80 @@ def _drive_rotation(steps: RotationSteps, callable_func: Callable[..., Any]) -> 
         return done.value
 
 
+def _advance(steps: RotationSteps, how: str, value: Any = None) -> Tuple[bool, Any]:
+    """One move of the rotation's steps: ``(done, next step)``, or
+    ``(True, result)`` once they finish. StopIteration is turned into a
+    value here: raised out of a worker thread into a coroutine it would
+    become a RuntimeError."""
+    try:
+        if how == "next":
+            return False, next(steps)
+        if how == "send":
+            return False, steps.send(value)
+        return False, steps.throw(value)
+    except StopIteration as done:
+        return True, done.value
+
+
 async def _adrive_rotation(
     steps: RotationSteps, callable_func: Callable[..., Any]
 ) -> Any:
-    """Run rotation steps on the event loop (``RotationManager.arotate``).
+    """Run rotation steps for an async caller (``RotationManager.arotate``).
 
     The callable's awaitable is awaited inside the attempt, so a failing
     coroutine is retried/advanced by the rotation policy, and backoff waits
-    do not block the loop. A synchronous callable runs on a worker thread
-    (``call_off_loop``): a provider method that blocks on its database or
-    its network, or ``provider_call``'s own provider lookup, would otherwise
-    hold every other request on the loop until it returned."""
-    from zephyrex.lib.OffLoop import call_off_loop
+    do not block the loop. Nothing synchronous runs on the loop: the steps
+    themselves read the database (the rotation's instances, each attempt's
+    instance, its jurisdiction), so each move of them runs on a worker
+    thread, as does a synchronous callable (``call_off_loop``): a provider
+    method that blocks on its database or its network, or
+    ``provider_call``'s own provider lookup."""
+    from starlette.concurrency import run_in_threadpool
 
-    try:
-        step = next(steps)
-        while True:
-            if isinstance(step, _Wait):
-                await asyncio.sleep(step.seconds)
-                step = steps.send(None)
-                continue
-            try:
-                result = await call_off_loop(
-                    callable_func, step.provider_instance, *step.args, **step.kwargs
-                )
-            except Exception as exc:
-                step = steps.throw(exc)
-            else:
-                step = steps.send(result)
-    except StopIteration as done:
-        return done.value
+    from zephyrex.lib.OffLoop import runs_on_loop
+
+    # One context for the whole rotation, the caller's as it stands: the
+    # steps open spans (a context variable set on enter and reset on exit,
+    # across yields), so every move of them, and every attempt, runs in it,
+    # whichever thread or task runs them. Never two at once: the steps wait
+    # while an attempt runs.
+    context = contextvars.copy_context()
+
+    async def move(how: str, value: Any = None) -> Tuple[bool, Any]:
+        moved: Tuple[bool, Any] = await run_in_threadpool(
+            context.run, _advance, steps, how, value
+        )
+        return moved
+
+    async def attempt(step: _CallProvider) -> Any:
+        call = (step.provider_instance, *step.args)
+        if runs_on_loop(callable_func):
+            result = context.run(callable_func, *call, **step.kwargs)
+        else:
+            result = await run_in_threadpool(
+                context.run, functools.partial(callable_func, **step.kwargs), *call
+            )
+        if inspect.isawaitable(result):
+            result = await asyncio.create_task(_awaited(result), context=context)
+        return result
+
+    done, step = await move("next")
+    while not done:
+        if isinstance(step, _Wait):
+            await asyncio.sleep(step.seconds)
+            done, step = await move("send")
+            continue
+        try:
+            result = await attempt(step)
+        except Exception as exc:
+            done, step = await move("throw", exc)
+        else:
+            done, step = await move("send", result)
+    return step
+
+
+async def _awaited(awaitable: Any) -> Any:
+    return await awaitable
 
 
 def root_rotation_name(extension_name: str) -> str:

@@ -116,3 +116,36 @@ def test_a_sync_ability_stays_sync(chosen):
         "ask", own, {"remote": lambda x: "backend"}, lambda *_: chosen
     )
     assert dispatch(1) == ("backend" if chosen else "native")
+
+
+SPAN: contextvars.ContextVar[str] = contextvars.ContextVar("span", default="none")
+
+
+def blocking_steps() -> Any:
+    """A rotation whose own work blocks (its database reads), with a span
+    (a context variable set before a yield and reset after it)."""
+    time.sleep(0.5)  # Reading the rotation's instances.
+    token = SPAN.set("rotate")
+    try:
+        result = yield _CallProvider("instance-1", (), {})
+        time.sleep(0.5)  # Recording the attempt.
+    finally:
+        SPAN.reset(token)  # A reset in another context would raise.
+    return result
+
+
+async def test_the_rotations_own_blocking_work_does_not_stall_the_loop():
+    async def answer(instance: str) -> str:
+        return f"{instance} in {SPAN.get()}"
+
+    result, ticks = await ticks_during(_adrive_rotation(blocking_steps(), answer))
+    assert result == "instance-1 in rotate"  # The attempt sees the step's span.
+    assert ticks >= 15
+    assert SPAN.get() == "none"  # The caller's context is its own.
+
+
+def test_a_sync_attempt_sees_the_steps_context_too():
+    def answer(instance: str) -> str:
+        return SPAN.get()
+
+    assert asyncio.run(_adrive_rotation(blocking_steps(), answer)) == "rotate"
