@@ -1,6 +1,5 @@
 import inspect
 import os
-import sys
 import unittest
 from enum import Enum
 from typing import Dict, List, Optional, Union, get_args, get_origin
@@ -9,8 +8,6 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic import BaseModel, Field, ValidationError
 
-# Add parent directory to sys.path to import Pydantic
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from zephyrex.lib.Logging import logger
 from zephyrex.pydantic2.registry import ModelRegistry, PydanticUtility, obj_to_dict
 from zephyrex.pydantic2.sqlalchemy import DatabaseMixin
