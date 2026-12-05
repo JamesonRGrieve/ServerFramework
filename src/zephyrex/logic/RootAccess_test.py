@@ -76,3 +76,40 @@ def test_root_update_writes_a_live_row_and_refuses_a_deleted_one(
 def test_root_delete_refuses_to_delete_everything(model_registry: Any) -> None:
     with pytest.raises(ValueError):
         root_delete(TeamModel, model_registry)
+
+
+def test_where_builds_the_filters_from_the_database_class(
+    server: Any, model_registry: Any
+) -> None:
+    owner = create_user(server)
+    kept = _team(model_registry, owner.id, "where")
+    gone = _team(model_registry, owner.id, "where-gone")
+    ids = [kept.id, gone.id]
+    root_delete(TeamModel, model_registry, where=lambda db: [db.id == gone.id])
+
+    alone = live_rows(TeamModel, model_registry, where=lambda db: [db.id.in_(ids)])
+    assert [row.id for row in alone] == [kept.id]  # never the tombstone
+    found = live_row(TeamModel, model_registry, where=lambda db: [db.id == kept.id])
+    assert found is not None and found.id == kept.id
+    assert (
+        live_row(TeamModel, model_registry, where=lambda db: [db.id == gone.id]) is None
+    )
+
+
+def test_where_combines_with_positional_filters(
+    server: Any, model_registry: Any
+) -> None:
+    owner = create_user(server)
+    first = _team(model_registry, owner.id, "combined-a")
+    second = _team(model_registry, owner.id, "combined-b")
+    Team = db_for(TeamModel, model_registry)
+    both = Team.id.in_([first.id, second.id])
+    found = live_rows(
+        TeamModel, model_registry, both, where=lambda db: [db.id == second.id]
+    )
+    assert [row.id for row in found] == [second.id]
+
+
+def test_root_delete_refuses_a_where_that_builds_nothing(model_registry: Any) -> None:
+    with pytest.raises(ValueError):
+        root_delete(TeamModel, model_registry, where=lambda db: [])
