@@ -9,6 +9,7 @@ swallowed error with metric, argument mutation, result override, etc.).
 
 from __future__ import annotations
 
+import inspect
 from typing import Any, Dict, List, Optional, Union
 from unittest.mock import MagicMock
 
@@ -889,3 +890,33 @@ def test_get_hooks_does_not_recompute_sort_on_cache_hit(monkeypatch):
     assert (
         call_count["n"] == first_count
     ), "topological sort must not be recomputed on a memoized cache hit"
+
+
+# ---------------------------------------------------------------------------
+# Override detection sees through the hook wrapper
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_an_inherited_hooked_method_still_unwraps_to_the_base_one():
+    """Every manager subclass gets its own hook wrapper, even around a method
+    it only inherits, so ``cls.update is not AbstractBLLManager.update`` is
+    always true. ``inspect.unwrap`` on both sides is the override check."""
+
+    class InheritsUpdate(AbstractBLLManager):
+        _model = None
+
+    class InheritsAgain(InheritsUpdate):
+        pass
+
+    class OverridesUpdate(AbstractBLLManager):
+        _model = None
+
+        def update(self, id: str, **kwargs: Any) -> Any:
+            return None
+
+    base_update = inspect.unwrap(AbstractBLLManager.update)
+    for inherits in (InheritsUpdate, InheritsAgain):
+        assert inherits.update is not AbstractBLLManager.update  # the wrapper
+        assert inspect.unwrap(inherits.update) is base_update, inherits.__name__
+    assert inspect.unwrap(OverridesUpdate.update) is not base_update
