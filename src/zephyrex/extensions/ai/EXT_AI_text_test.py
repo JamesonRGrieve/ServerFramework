@@ -76,7 +76,7 @@ def test_only_providers_that_declare_it_serve_text_completion():
 @pytest.mark.parametrize("prompt", ["", "   ", None, ["Hi"]])
 async def test_a_prompt_is_non_empty_text(prompt):
     with pytest.raises(InvalidInputExternalError):
-        await EXT_AI.complete_text(prompt)
+        await EXT_AI.complete_text(prompt, requester_id=env("SYSTEM_ID"))
 
 
 class TestOpenAICompatible:
@@ -213,7 +213,7 @@ class TestOpenAICompatible:
         monkeypatch.setattr(
             EXT_AI, "_root_rotation_cache", rotation_over(chat_only, capable)
         )
-        answer = await EXT_AI.complete_text(PROMPT)
+        answer = await EXT_AI.complete_text(PROMPT, requester_id=env("SYSTEM_ID"))
         assert answer["text"] == "Hello."
         assert [r.path for r in server.requests] == ["/whole/completions"]
 
@@ -225,7 +225,7 @@ class TestOpenAICompatible:
         )
         monkeypatch.setattr(EXT_AI, "_root_rotation_cache", rotation_over(chat_only))
         with pytest.raises(HTTPException) as raised:
-            await EXT_AI.complete_text(PROMPT)
+            await EXT_AI.complete_text(PROMPT, requester_id=env("SYSTEM_ID"))
         assert raised.value.status_code == 503
         assert server.requests == []
 
@@ -235,7 +235,9 @@ class TestOpenAICompatible:
         down = self.instance(provider_instance, server, "down")
         up = self.instance(provider_instance, server, "ok")
         monkeypatch.setattr(EXT_AI, "_root_rotation_cache", rotation_over(down, up))
-        events = await collect(EXT_AI.complete_text_stream(PROMPT))
+        events = await collect(
+            EXT_AI.complete_text_stream(PROMPT, requester_id=env("SYSTEM_ID"))
+        )
         assert "".join(e.get("content", "") for e in events) == "Hello."
         assert events[-1]["finish_reason"] == "length"
         assert [r.path for r in server.requests][-1] == "/ok/completions"
@@ -248,7 +250,9 @@ class TestOpenAICompatible:
         monkeypatch.setattr(
             EXT_AI, "_root_rotation_cache", rotation_over(first, chosen)
         )
-        answer = await EXT_AI.complete_text(PROMPT, instance_ids=[str(chosen.id)])
+        answer = await EXT_AI.complete_text(
+            PROMPT, instance_ids=[str(chosen.id)], requester_id=env("SYSTEM_ID")
+        )
         assert answer["text"] == "Hello."
         assert [r.path for r in server.requests] == ["/whole/completions"]
 
