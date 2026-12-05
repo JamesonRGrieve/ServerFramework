@@ -40,6 +40,11 @@ from zephyrex.logic.BLL_Auth.user import (
     UserModel as UserModel,
     refuse_email_like_username as refuse_email_like_username,
 )
+from zephyrex.logic.BLL_Auth.account_deletion import (
+    AccountDeletedHandler as AccountDeletedHandler,
+    account_deleted as account_deleted,
+    on_account_deleted as on_account_deleted,
+)
 from zephyrex.logic.BLL_Auth.team import (
     TeamManager as TeamManager,
     TeamModel as TeamModel,
@@ -122,6 +127,9 @@ __all__ = [
     "UserCredentialModel",
     "UserCredentialManager",
     "TeamModel",
+    "AccountDeletedHandler",
+    "account_deleted",
+    "on_account_deleted",
     "TeamManager",
     "RoleModel",
     "RoleManager",

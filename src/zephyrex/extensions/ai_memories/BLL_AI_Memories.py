@@ -10,9 +10,13 @@ Embeddings are stored with the model that made them, and only compared
 with embeddings from the same model.
 """
 
+import asyncio
 import json
 import math
-from typing import Any, ClassVar, List, Optional, Sequence, Tuple
+from typing import Any, ClassVar, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+from sqlalchemy import or_
 
 from pydantic import BaseModel as RouteModel
 from pydantic import Field
@@ -38,6 +42,9 @@ MAX_RECALL = 50
 RECALL_CANDIDATES = 2_000
 # Below this cosine similarity a memory is not considered related.
 MIN_SIMILARITY = 0.2
+# A query of more words than this ranks the most recent candidates without
+# narrowing them by its words first (a query is not a thousand-way OR).
+MAX_FILTER_TERMS = 32
 
 
 async def embedding_of(text: str) -> Tuple[Optional[List[float]], Optional[str]]:
@@ -52,7 +59,7 @@ async def embedding_of(text: str) -> Tuple[Optional[List[float]], Optional[str]]
     try:
         found = await EXT_AI.embed([text])
     except (HTTPException, BaseExternalError) as exc:
-        logger.warning(f"Memory kept without an embedding: {exc}")
+        logger.warning("Memory kept without an embedding: %s", exc)
         return None, None
     embeddings = found.get("embeddings") or []
     return (embeddings[0] if embeddings else None), found.get("model")
@@ -72,6 +79,33 @@ def words(text: str) -> List[str]:
     ]
 
 
+def similarities(
+    memories: List[Any],
+    query_embedding: Optional[List[float]],
+    embedding_model: Optional[str],
+) -> Dict[int, float]:
+    """Each memory's cosine similarity to the query, by its index: those
+    with an embedding from the same model and of the query's length, at
+    once as one matrix product."""
+    if not query_embedding:
+        return {}
+    indexes, rows = [], []
+    for index, memory in enumerate(memories):
+        if memory.embedding and memory.embedding_model == embedding_model:
+            vector = json.loads(memory.embedding)
+            if len(vector) == len(query_embedding):
+                indexes.append(index)
+                rows.append(vector)
+    if not rows:
+        return {}
+    matrix = np.asarray(rows, dtype=np.float64)
+    query = np.asarray(query_embedding, dtype=np.float64)
+    norms = np.linalg.norm(matrix, axis=1) * np.linalg.norm(query)
+    dots = matrix @ query
+    scores = np.divide(dots, norms, out=np.zeros_like(dots), where=norms != 0)
+    return dict(zip(indexes, scores.tolist()))
+
+
 def rank(
     memories: List[Any],
     query: str,
@@ -81,22 +115,18 @@ def rank(
 ) -> List[Any]:
     """The ``limit`` memories most related to ``query``: by embedding
     similarity where both sides have one from the same model, then by the
-    share of the query's words they contain; newest first among equals."""
+    share of the query's words they contain; newest first among equals.
+    CPU work: the async caller runs it off the event loop."""
     terms = set(words(query))
+    similar = similarities(memories, query_embedding, embedding_model)
 
-    def score(memory: Any) -> tuple:
-        similarity = 0.0
-        if (
-            query_embedding
-            and memory.embedding
-            and memory.embedding_model == embedding_model
-        ):
-            similarity = cosine(query_embedding, json.loads(memory.embedding))
+    def score(index: int, memory: Any) -> tuple:
+        similarity = similar.get(index, 0.0)
         present = set(words(f"{memory.key or ''} {memory.content}"))
         overlap = len(terms & present) / len(terms) if terms else 0.0
         return (similarity if similarity >= MIN_SIMILARITY else 0.0, overlap)
 
-    scored = [(score(m), m) for m in memories]
+    scored = [(score(i, m), m) for i, m in enumerate(memories)]
     related = [(s, m) for s, m in scored if s[0] > 0 or s[1] > 0]
     related.sort(key=lambda pair: (pair[0], str(pair[1].created_at)), reverse=True)
     return [m for _, m in related[:limit]]
@@ -223,14 +253,62 @@ class MemoryManager(AbstractBLLManager, RouterMixin):
         )
         return result
 
+    def candidates(
+        self,
+        agent_id: str,
+        terms: List[str],
+        by_embedding: bool,
+        embedding_model: Optional[str],
+    ) -> List[Any]:
+        """The most recent memories that could rank: (``by_embedding``)
+        those with an embedding from ``embedding_model``, or holding one of ``terms`` (in
+        the query, a superset of :func:`words`' match). Every recent memory
+        when the terms can't be put to the database: too many of them, or
+        not ASCII (SQLite folds only ASCII case)."""
+        if len(terms) > MAX_FILTER_TERMS or not all(t.isascii() for t in terms):
+            return self.recent(agent_id, RECALL_CANDIDATES)
+        could_rank = [
+            column.ilike(f"%{term}%")
+            for term in terms
+            for column in (self.DB.content, self.DB.key)
+        ]
+        if by_embedding:
+            could_rank.append(
+                self.DB.embedding_model == embedding_model
+                if embedding_model is not None
+                else self.DB.embedding_model.is_(None)
+            )
+        if not could_rank:
+            return []
+        found: List[Any] = self.list(
+            agent_id=agent_id,
+            filters=[or_(*could_rank)],
+            sort_by="created_at",
+            sort_order="desc",
+            limit=RECALL_CANDIDATES,
+        )
+        return found
+
+    def _ranked(
+        self,
+        agent_id: str,
+        query: str,
+        vector: Optional[List[float]],
+        model: Optional[str],
+        limit: int,
+    ) -> List[Any]:
+        terms = sorted(set(words(query)))
+        found = self.candidates(agent_id, terms, bool(vector), model)
+        return rank(found, query, vector, model, limit)
+
     async def recall(self, agent_id: str, query: str, limit: int) -> List[Any]:
         """The memories most related to ``query`` (the most recent, for an
-        empty query)."""
+        empty query). The read and the ranking run off the event loop."""
         if not query.strip():
-            return self.recent(agent_id, limit)
+            return await asyncio.to_thread(self.recent, agent_id, limit)
         vector, model = await embedding_of(query)
-        return rank(
-            self.recent(agent_id, RECALL_CANDIDATES), query, vector, model, limit
+        return await asyncio.to_thread(
+            self._ranked, agent_id, query, vector, model, limit
         )
 
     @custom_route(

@@ -11,13 +11,20 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator, Dict, List, Mapping
+from urllib.parse import quote, urlparse
 
 import httpx
 from fastapi import FastAPI
 from mcp import types
 from mcp.server import Server
-from starlette.applications import Starlette
+from mcp.server.streamable_http_manager import (
+    StreamableHTTPASGIApp,
+    StreamableHTTPSessionManager,
+)
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.routing import Route
 
 from zephyrex.lib.Logging import logger
 
@@ -85,6 +92,14 @@ def _build_tools_from_openapi(schema: dict) -> list[types.Tool]:
     return tools
 
 
+def _is_path_segment(value: str) -> bool:
+    """Whether ``value`` can stand as one path segment: no separator and no
+    dot segment."""
+    return (
+        bool(value) and value not in (".", "..") and not any(c in value for c in "/\\")
+    )
+
+
 async def _call_tool_via_app(
     app: FastAPI,
     name: str,
@@ -116,8 +131,20 @@ async def _call_tool_via_app(
             else:
                 query_params[param_name] = str(val)
 
+    # Each value fills one path segment, so "../admin" or "x?y=z" cannot turn
+    # one tool's call into another route's. Quoting alone can't hold a slash:
+    # the app routes on the decoded path, where %2F is a separator again.
     for pname, pval in path_params.items():
-        path = path.replace(f"{{{pname}}}", pval)
+        if not _is_path_segment(pval):
+            return types.CallToolResult(
+                content=[
+                    types.TextContent(
+                        type="text", text=f"Invalid value for path parameter {pname}"
+                    )
+                ],
+                is_error=True,
+            )
+        path = path.replace(f"{{{pname}}}", quote(pval, safe=""))
 
     headers = {**forwarded_headers}
     if "accept" not in {k.lower() for k in headers}:
@@ -178,9 +205,84 @@ def mount_mcp(app: FastAPI, *, name: str, mount_path: str = "/mcp") -> Server:
         on_call_tool=on_call_tool,
     )
 
-    mcp_app = server.streamable_http_app(streamable_http_path=mount_path)
+    # Stateless: the bridge keeps nothing per session (its tools are fixed and
+    # each call forwards that request's own credentials), so there is no
+    # session table for anonymous clients to fill (GHSA-84m7-p3x7-pcfv).
+    manager_options: Dict[str, Any] = {
+        "app": server,
+        "stateless": True,
+        "security_settings": transport_security(),
+    }
+    endpoint = StreamableHTTPASGIApp(StreamableHTTPSessionManager(**manager_options))
+    app.router.routes.append(Route(mount_path, endpoint=endpoint))
 
-    for route in mcp_app.routes:
-        app.routes.append(route)
+    # The session manager serves requests only inside its run(), which the
+    # mcp app runs in its own lifespan; mounted into this app, it runs in this
+    # app's. A manager runs once, so each lifespan gets a fresh one.
+    app_lifespan = app.router.lifespan_context
 
+    @asynccontextmanager
+    async def lifespan(target: Any) -> AsyncIterator[Any]:
+        endpoint.session_manager = StreamableHTTPSessionManager(**manager_options)
+        async with endpoint.session_manager.run():
+            async with app_lifespan(target) as state:
+                yield state
+
+    app.router.lifespan_context = lifespan
     return server
+
+
+LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "[::1]")
+
+
+def _host_of(entry: str) -> str:
+    """The host (with any port) an ``ALLOWED_DOMAINS``/``SERVER_URI`` entry
+    names, whether written as a URL or a bare name."""
+    entry = entry.strip()
+    if not entry:
+        return ""
+    parsed = urlparse(entry if "://" in entry else f"//{entry}")
+    return (parsed.netloc or "").lower()
+
+
+def transport_security(
+    environ: Mapping[str, str] | None = None,
+) -> TransportSecuritySettings:
+    """DNS-rebinding protection for the MCP endpoint, allowing the hosts this
+    server answers as: ``SERVER_URI``'s, each of ``ALLOWED_DOMAINS`` and
+    loopback, on any port. Origins: ``APP_CORS_ALLOWED_ORIGINS``, https on
+    those hosts, and loopback. mcp's own default allows loopback alone, so
+    every deployed request was refused. ``ALLOWED_DOMAINS=*`` (development
+    only: production refuses it) turns the check off."""
+    from zephyrex.lib.Environment import env
+
+    def read(name: str) -> str:
+        return (environ.get(name, "") if environ is not None else env(name)) or ""
+
+    domains = [d.strip() for d in read("ALLOWED_DOMAINS").split(",") if d.strip()]
+    if "*" in domains:
+        return TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    hosts: List[str] = []
+    for entry in [read("SERVER_URI"), *domains]:
+        host = _host_of(entry)
+        if host and host not in hosts:
+            hosts.append(host)
+    allowed_hosts: List[str] = []
+    allowed_origins: List[str] = []
+    for host in hosts:
+        bare = host.rsplit(":", 1)[0] if not host.endswith("]") else host
+        allowed_hosts += [host, bare, f"{bare}:*"]
+        allowed_origins += [f"https://{host}", f"https://{bare}", f"https://{bare}:*"]
+    for host in LOOPBACK_HOSTS:
+        allowed_hosts += [host, f"{host}:*"]
+        allowed_origins += [f"http://{host}", f"http://{host}:*"]
+    allowed_origins += [
+        o.strip().rstrip("/")
+        for o in read("APP_CORS_ALLOWED_ORIGINS").split(",")
+        if o.strip() and o.strip() != "*"
+    ]
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=list(dict.fromkeys(allowed_hosts)),
+        allowed_origins=list(dict.fromkeys(allowed_origins)),
+    )

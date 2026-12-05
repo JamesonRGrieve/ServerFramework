@@ -7,6 +7,7 @@ entities, returning the created object.
 """
 
 import base64
+import os
 import uuid
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, Mapping, Optional
@@ -298,6 +299,9 @@ def bind_test_models(registry, *models):
 
 def create_test_extension_server(extension_names):
     from zephyrex.app import instance
+    from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
+
+    prepare_test_registry()
 
     extensions = (
         ",".join(extension_names)
@@ -309,7 +313,10 @@ def create_test_extension_server(extension_names):
         if isinstance(extension_names, list)
         else extension_names.split(",")[0]
     ).strip()
-    db_prefix = f"test.{first_extension}"
+    # One database per xdist worker: workers sharing a SQLite file seed and
+    # migrate it at the same time.
+    worker_id = os.environ.get("PYTEST_XDIST_WORKER", "main")
+    db_prefix = f"test.{first_extension}.{worker_id}"
     return TestClient(instance(db_prefix=db_prefix, extensions=extensions))
 
 
