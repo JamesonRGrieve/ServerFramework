@@ -35,7 +35,7 @@ def header(rate: int, channels: int, width: int, data_bytes: int) -> bytes:
     return struct.pack(
         "<4sI4s4sIHHIIHH4sI",
         b"RIFF",
-        36 + data_bytes,
+        min(36 + data_bytes, 0xFFFFFFFF),
         b"WAVE",
         b"fmt ",
         16,
@@ -89,7 +89,7 @@ async def test_an_over_limit_file_is_refused_without_reading_it(limited, reads):
     [
         # Claims 10 MB of samples, holds 1 KB: a truncated or lying header.
         header(16000, 1, 2, 10_000_000) + bytes(1000),
-        # Claims a size that wraps to almost 4 GB.
+        # Claims almost 4 GB, the most a WAV header can (its RIFF size capped).
         header(16000, 1, 2, 0xFFFFFFF0) + bytes(64),
     ],
 )
