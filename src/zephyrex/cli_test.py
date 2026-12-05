@@ -67,3 +67,34 @@ def test_run_forwards_extensions_and_port(monkeypatch):
     assert rc == 0
     assert captured_kwargs["extensions"] == "payment"
     assert captured_kwargs["port"] == 9000
+
+
+@pytest.mark.parametrize("ok, code", [(True, 0), (False, 1)])
+def test_bootstrap_returns_the_bootstrap_result(monkeypatch, ok, code):
+    import zephyrex.bootstrap
+
+    monkeypatch.setattr(zephyrex.bootstrap, "run_venv_bootstrap", lambda: ok)
+    from zephyrex.cli import main
+
+    assert main(["bootstrap"]) == code
+
+
+def test_bootstrap_has_no_subprocess_fallback(monkeypatch):
+    """A failing import used to fall back to running a "zephyrex.bootstrap.py"
+    that does not exist, in an untimed child process, hiding the error; it
+    now fails as any command does (logged, exit 1)."""
+    import subprocess
+    import sys
+
+    children = []
+
+    def record_child(*args, **kwargs):
+        children.append(args)
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(subprocess, "run", record_child)
+    monkeypatch.setitem(sys.modules, "zephyrex.bootstrap", None)
+    from zephyrex.cli import main
+
+    assert main(["bootstrap"]) == 1
+    assert children == []

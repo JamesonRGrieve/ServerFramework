@@ -113,6 +113,10 @@ impl HttpClient {{
 """
 
 
+# How long the formatter may take over the emitted files.
+FORMATTER_TIMEOUT_SECONDS = 120
+
+
 def _struct_name(resource: ResourceDescriptor) -> str:
     return f"{stringcase.pascalcase(resource.name)}Sdk"
 
@@ -216,11 +220,16 @@ def _format_rust_sources(files: List[Path]) -> None:
     rustfmt = shutil.which("rustfmt")
     if not rustfmt:
         return
-    subprocess.run(
-        [rustfmt, "--edition", SDK_RS_EDITION, *[str(f) for f in files]],
-        check=False,
-        capture_output=True,
-    )
+    # Best-effort, and bounded: a formatter that hangs leaves the files as emitted.
+    try:
+        subprocess.run(
+            [rustfmt, "--edition", SDK_RS_EDITION, *[str(f) for f in files]],
+            check=False,
+            capture_output=True,
+            timeout=FORMATTER_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return
 
 
 def generate_rust_sdk(*, model_registry: Any) -> None:

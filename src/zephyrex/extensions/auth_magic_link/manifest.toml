@@ -16,4 +16,4 @@ system_dependencies = []
 
 [[extension_dependencies]]
 name = "email"
-optional = true
+optional = false

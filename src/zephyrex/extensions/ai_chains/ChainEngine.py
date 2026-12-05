@@ -357,13 +357,19 @@ class ChainEngine:
 
     def _grant(self, state: RunState, step: Any) -> AbilityGrant:
         """The step's ability as a grant the invoker runs, read as the
-        owner."""
+        owner. Its granter is whoever last set the step: an ability acting
+        with the server's authority runs only from a step ROOT or SYSTEM
+        set (AbilityInvoker.may_grant)."""
         ability = self._as(AbilityManager, state.acting).get(id=step.ability_id)
         extension = self._as(ExtensionManager, state.acting).get(
             id=ability.extension_id
         )
         return AbilityGrant(
-            ability_id=str(step.ability_id), name=ability.name, extension=extension.name
+            ability_id=str(step.ability_id),
+            name=ability.name,
+            extension=extension.name,
+            granted_by=getattr(step, "updated_by_user_id", None)
+            or step.created_by_user_id,
         )
 
     async def _ability(self, state: RunState, step: Any) -> StepOutcome:

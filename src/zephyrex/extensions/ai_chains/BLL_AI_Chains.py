@@ -40,7 +40,11 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel as RouteModel
 from pydantic import Field, ValidationError
 
-from zephyrex.extensions.ai_agents.AbilityInvoker import NEVER_AGENT_INVOCABLE
+from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
+from zephyrex.extensions.ai_agents.AbilityInvoker import (
+    NEVER_AGENT_INVOCABLE,
+    may_grant,
+)
 from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptManager, PromptModel
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
@@ -62,7 +66,11 @@ from zephyrex.logic.AbstractLogicManager.ownership import (
     without,
 )
 from zephyrex.logic.BLL_Auth import TeamModel, UserModel
-from zephyrex.logic.BLL_Extensions import AbilityManager, AbilityModel
+from zephyrex.logic.BLL_Extensions import (
+    AbilityManager,
+    AbilityModel,
+    ExtensionManager,
+)
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.fastapi.types import RouteType
 from zephyrex.pydantic2.registry import BaseModel
@@ -522,6 +530,27 @@ class ChainStepManager(AbstractBLLManager, RouterMixin):
                 raise HTTPException(
                     status_code=403, detail=f"No chain may call {ability.name!r}"
                 )
+            self._refuse_server_authority(ability)
+
+    def _refuse_server_authority(self, ability: Any) -> None:
+        """403 for a step only ROOT or SYSTEM may set: an ability that acts
+        with the server's authority (as for an agent's grant)."""
+        extension = (
+            ExtensionManager(
+                requester_id=env("SYSTEM_ID"), model_registry=self.model_registry
+            )
+            .get(id=ability.extension_id)
+            .name
+        )
+        method = loaded_ability(self.model_registry, extension, ability.name)
+        if not may_grant(self.requester.id, extension, ability.name, method):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"{extension}.{ability.name} acts with the server's authority: "
+                    "only an administrator may put it in a chain"
+                ),
+            )
 
     def _unique_name(self, chain_id: str, name: str, step_id: Optional[str]) -> None:
         clash = [s for s in self.list(chain_id=chain_id, name=name) if s.id != step_id]

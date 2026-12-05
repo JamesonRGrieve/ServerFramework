@@ -184,7 +184,7 @@ class PRV_Valkey(AbstractDatabaseMemoryProvider):
             from redis import asyncio as redis_asyncio
         except ImportError as exc:
             raise RuntimeError(
-                "PRV_Valkey requires the `redis>=4.2` package on the "
+                "PRV_Valkey requires the `redis>=4.5.4` package on the "
                 "Python path. The DatabaseMemory extension declares the "
                 "dependency; install missing dependencies via the "
                 "framework's dependency manager."

@@ -172,3 +172,64 @@ class TestAgentAbilityMark:
         await invoker.invoke("probe", None, allowed)
         assert seen == [True]
         assert IN_AGENT_ABILITY.get() is False
+
+
+class TestOffTheLoop:
+    """A synchronous ability runs on a worker thread: its blocking work
+    never stalls the loop the turn and every other request share."""
+
+    async def test_a_sync_ability_does_not_stall_the_loop(self, monkeypatch):
+        import asyncio
+        import threading
+        import time
+
+        ran_on = []
+
+        def ability(cls, requester_id: str) -> str:
+            ran_on.append(threading.get_ident())
+            time.sleep(1)
+            return f"done for {requester_id}"
+
+        invoker = AbilityInvoker(model_registry=None, requester_id="u")
+        monkeypatch.setattr(invoker, "resolve", lambda _grant: ability.__get__(object))
+        ticks = 0
+
+        async def ticking() -> None:
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.05)
+                ticks += 1
+
+        ticker = asyncio.ensure_future(ticking())
+        try:
+            result = await invoker.invoke("probe", None, {"probe": grant("probe")})
+        finally:
+            ticker.cancel()
+        assert result == "done for u"
+        assert ran_on and ran_on[0] != threading.get_ident()
+        # On the loop, a 1 s sleep would have let none through.
+        assert ticks >= 10
+
+    async def test_an_async_ability_still_runs(self, monkeypatch):
+        async def ability(cls, requester_id: str) -> str:
+            return f"awaited for {requester_id}"
+
+        invoker = AbilityInvoker(model_registry=None, requester_id="u")
+        monkeypatch.setattr(invoker, "resolve", lambda _grant: ability.__get__(object))
+        assert (
+            await invoker.invoke("probe", None, {"probe": grant("probe")})
+            == "awaited for u"
+        )
+
+    async def test_a_sync_ability_runs_marked_as_the_agents(self, monkeypatch):
+        """The #277 mark crosses to the worker thread."""
+        seen = []
+
+        def ability(cls, requester_id: str) -> None:
+            seen.append(IN_AGENT_ABILITY.get())
+
+        invoker = AbilityInvoker(model_registry=None, requester_id="u")
+        monkeypatch.setattr(invoker, "resolve", lambda _grant: ability.__get__(object))
+        await invoker.invoke("probe", None, {"probe": grant("probe")})
+        assert seen == [True]
+        assert IN_AGENT_ABILITY.get() is False

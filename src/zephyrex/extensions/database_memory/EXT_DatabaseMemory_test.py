@@ -219,7 +219,7 @@ def test_prv_valkey_connect_raises_clear_error_when_redis_missing(monkeypatch):
     instance = _FakeInstance(api_key="redis://no-host/0")
     PRV_Valkey._connections.clear()
     try:
-        with pytest.raises(RuntimeError, match="redis>=4.2"):
+        with pytest.raises(RuntimeError, match="redis>=4.5.4"):
             PRV_Valkey.connect(instance)
     finally:
         for k, v in (("redis", original), ("redis.asyncio", original_async)):
