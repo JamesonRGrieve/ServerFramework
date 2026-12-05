@@ -33,7 +33,7 @@ def _fake_provider(env_vars: Dict[str, Any]) -> type:
         {
             "_env": env_vars,
             "name": "fake",
-            "is_configured": classmethod(AbstractStaticProvider.is_configured.__func__),
+            "is_configured": AbstractStaticProvider.__dict__["is_configured"],
         },
     )
 

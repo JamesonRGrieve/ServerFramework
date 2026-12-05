@@ -835,7 +835,7 @@ class MessageManager(AbstractBLLManager, RouterMixin):
         ConversationManager(
             requester_id=self.requester.id, model_registry=self.model_registry
         ).get(id=body.conversation_id)
-        text = await _transcribe(body.audio_base64, body.filename)
+        text = await _transcribe(body.audio_base64, body.filename, self.requester.id)
         message: MessageModel = self.create(
             conversation_id=body.conversation_id,
             content=text,
@@ -1075,12 +1075,14 @@ def _revoke(model_registry: Any, conversation_id: str, user_id: str) -> None:
         permissions.delete(id=grant.id)
 
 
-async def _transcribe(audio_base64: str, filename: str) -> str:
-    """The text of a recording, through the AI extension's transcription
-    (503 when no transcribing model is configured)."""
+async def _transcribe(audio_base64: str, filename: str, requester_id: str) -> str:
+    """The text of a recording, through the AI extension's transcription made
+    for ``requester_id`` (503 when no transcribing model is configured)."""
     from zephyrex.extensions.ai.EXT_AI import EXT_AI
 
-    transcript: Dict[str, Any] = await EXT_AI.transcribe(audio_base64, filename)
+    transcript: Dict[str, Any] = await EXT_AI.transcribe(
+        audio_base64, filename, requester_id=requester_id
+    )
     text = str(transcript.get("text", "")).strip()
     if not text:
         raise HTTPException(status_code=422, detail="No speech was heard")

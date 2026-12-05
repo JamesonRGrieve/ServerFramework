@@ -21,6 +21,7 @@ from zephyrex.extensions.ai.Decide import (
 from zephyrex.extensions.ai.EXT_AI import EXT_AI
 from zephyrex.extensions.ai.PRV_OpenAICompatible import PRV_OpenAICompatible_AI
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
+from zephyrex.lib.Environment import env
 
 CASES = json.loads((Path(__file__).parent / "Decide_cases.json").read_text())
 JSON = {"Content-Type": "application/json"}
@@ -142,6 +143,7 @@ class TestTheAbility:
             {"speaker": SPEAKER, "fight": {"type": "noul", "instructions": "Fight?"}},
             instance_ids=[str(decider.id)],
             params={"temperature": 0},
+            requester_id=env("SYSTEM_ID"),
         )
         assert result == {
             "answers": {
@@ -171,6 +173,7 @@ class TestTheAbility:
             "x" * 400,
             {"speaker": SPEAKER, "fight": {"type": "noul", "instructions": "Fight?"}},
             token_budget=120,
+            requester_id=env("SYSTEM_ID"),
         )
         assert len(server.requests) == 2
         asked = [
@@ -186,5 +189,6 @@ class TestTheAbility:
             await EXT_AI.decide(
                 "A tea party.",
                 {"q": {"type": "choice", "instructions": "?", "criteria": ["A"]}},
+                requester_id=env("SYSTEM_ID"),
             )
         assert server.requests == []

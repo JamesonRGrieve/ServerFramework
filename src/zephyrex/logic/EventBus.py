@@ -609,8 +609,10 @@ def get_event_bus() -> AbstractEventBus:
 
 
 def on_event(event_class: type[BaseModel]):
-    """Decorator: subscribe a handler to an event class on the active bus,
-    whichever bus that is (it follows ``set_event_bus``; see :func:`follow`).
+    """Decorator: subscribe a handler to an event class on the active bus.
+
+    The handler stays on whichever bus is active: it follows
+    ``set_event_bus`` (see :func:`follow`).
 
     Usage::
 
