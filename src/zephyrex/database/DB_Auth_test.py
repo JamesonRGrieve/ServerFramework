@@ -13,19 +13,23 @@ from zephyrex.database.AbstractDBTest import AbstractDBTest
 from zephyrex.lib.Environment import env
 
 # Import BLL models which will be converted to SQLAlchemy models via .DB()
-from zephyrex.logic.BLL_Auth import (
-    SessionModel,
-    FailedLoginAttemptModel,
-    InviteeModel,
+from zephyrex.extensions.acl_rbac.BLL_ACL import PermissionModel
+from zephyrex.extensions.auth_invitations.BLL_Invitations import (
     InvitationModel,
-    MetadataModel,
-    PermissionModel,
+    InviteeModel,
+)
+from zephyrex.extensions.auth_lockout.BLL_Lockout import FailedLoginAttemptModel
+from zephyrex.extensions.auth_recovery_questions.BLL_Recovery_Questions import (
+    UserRecoveryQuestionModel,
+)
+from zephyrex.extensions.auth_session.BLL_Session import SessionModel
+from zephyrex.extensions.metadata.BLL_Metadata import MetadataModel
+from zephyrex.logic.BLL_Auth import (
     RateLimitPolicyModel,
     RoleModel,
     TeamModel,
     UserCredentialModel,
     UserModel,
-    UserRecoveryQuestionModel,
     UserTeamModel,
 )
 from zephyrex.testing.factories import (

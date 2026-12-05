@@ -1,7 +1,7 @@
 """Tests for hook-system extensions (Items 21, 22, 41).
 
 Pure-utility tests for the topological sort, the blocking flag, the
-non_critical_hook alias, and the typed HookContext accessors. Mocks are
+and the typed HookContext accessors. Mocks are
 acceptable here per the test mark contract.
 """
 
@@ -20,7 +20,6 @@ from zephyrex.logic.AbstractLogicManager import (
     _hook_blocking,
     _hook_extension_name,
     _sort_hooks_topologically,
-    non_critical_hook,
 )
 
 # ---------------------------------------------------------------------------
@@ -141,7 +140,7 @@ def test_extension_name_helper_falls_back_to_leaf():
 
 
 # ---------------------------------------------------------------------------
-# Item 22 -- blocking parameter / non_critical_hook alias / metric
+# Item 22 -- blocking parameter / metric
 # ---------------------------------------------------------------------------
 
 
@@ -180,17 +179,6 @@ def test_emit_non_blocking_failure_metric_increments_counter():
     keys = [k for k in NON_BLOCKING_HOOK_FAILURES if "some_hook" in k]
     assert keys, "metric key for some_hook should be present"
     assert NON_BLOCKING_HOOK_FAILURES[keys[0]] == 1
-
-
-@pytest.mark.unit
-def test_non_critical_hook_alias_is_callable():
-    """Smoke test: non_critical_hook is invocable as a decorator factory.
-
-    The full hook-execution behavior is covered by the mainline
-    AbstractLogicManager_test.py::test_hook_error_handling case (Item 22
-    delivery is exercised end-to-end there).
-    """
-    assert callable(non_critical_hook)
 
 
 # ---------------------------------------------------------------------------

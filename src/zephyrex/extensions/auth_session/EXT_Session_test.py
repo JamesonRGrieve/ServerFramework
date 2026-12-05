@@ -3,8 +3,7 @@
 These tests exercise the registration contract — they do not spin up the
 full ModelRegistry/database stack. Integration tests for the SessionModel
 + SessionManager surface live alongside the parent ``BLL_Auth_test``
-suite, which still imports ``SessionModel``/``SessionManager`` through the
-PEP 562 ``__getattr__`` shim in core ``BLL_Auth``.
+suite.
 """
 
 from __future__ import annotations
@@ -61,19 +60,6 @@ def test_register_hooks_wires_all_four_hooks():
     assert _session_hooks["enforce_not_revoked"] is session_mod.enforce_not_revoked
     assert _session_hooks["manager_factory"] is session_mod.session_manager_factory
     assert _session_hooks["revoke_user_sessions"] is session_mod.revoke_user_sessions
-
-
-def test_pep562_lazy_import_resolves_session_model():
-    """``BLL_Auth.SessionModel`` resolves to the extension's class via
-    the PEP 562 ``__getattr__`` shim. This is the migration-compat path
-    for code that still does ``from BLL_Auth import SessionModel``."""
-    from zephyrex.logic import BLL_Auth as core
-    from zephyrex.extensions.auth_session.BLL_Session import (
-        SessionModel as ExtSessionModel,
-    )
-
-    assert core.SessionModel is ExtSessionModel
-    assert core.SessionManager is ExtSessionModel.Manager
 
 
 def test_enforce_not_revoked_requires_jti_when_no_extension():

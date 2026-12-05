@@ -25,7 +25,8 @@ from zephyrex.extensions.saml_consumer.EXT_SAMLConsumer import EXT_SAMLConsumer
 from zephyrex.extensions.saml_consumer.LocalIdP_test import LocalIdP, encoded, key_pair
 from zephyrex.lib.Environment import env
 from zephyrex.lib.SessionCookies import SESSION_COOKIE
-from zephyrex.logic.BLL_Auth import SessionModel, UserManager, UserModel, UserTeamModel
+from zephyrex.extensions.auth_session.BLL_Session import SessionModel
+from zephyrex.logic.BLL_Auth import UserManager, UserModel, UserTeamModel
 from zephyrex.testing.factories import (
     INTERNAL_ACCOUNTS,
     create_user,
