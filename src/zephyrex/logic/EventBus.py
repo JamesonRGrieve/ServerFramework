@@ -69,10 +69,12 @@ configured DLQ topic when one is supplied.
 import asyncio
 import json
 import logging
+import threading
 from abc import ABC, abstractmethod
 from collections import defaultdict, deque
-from collections.abc import Awaitable, Callable
-from typing import TypeVar
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from typing import Optional, TypeVar
 
 from pydantic import BaseModel
 
@@ -95,6 +97,7 @@ class AbstractEventBus(ABC):
       best-effort for in-memory).
     - subscribe(event_class, handler) registers a handler keyed by the
       event's full class name.
+    - unsubscribe(event_class, handler) removes it again, idempotently.
     - close() cleanly drains subscribers.
     """
 
@@ -105,6 +108,22 @@ class AbstractEventBus(ABC):
     def subscribe(
         self, event_class: type[BaseModel], handler: EventHandler
     ) -> None: ...
+
+    @abstractmethod
+    def unsubscribe(self, event_class: type[BaseModel], handler: EventHandler) -> bool:
+        """``handler`` gets no more ``event_class`` events: every registration
+        of it goes. Whether it had one; a second call is a no-op."""
+
+    @contextmanager
+    def subscription(
+        self, event_class: type[BaseModel], handler: EventHandler
+    ) -> Iterator[None]:
+        """``handler`` subscribed for the length of the block."""
+        self.subscribe(event_class, handler)
+        try:
+            yield
+        finally:
+            self.unsubscribe(event_class, handler)
 
     @abstractmethod
     async def close(self) -> None: ...
@@ -136,6 +155,16 @@ class InMemoryEventBus(AbstractEventBus):
     def subscribe(self, event_class: type[BaseModel], handler: EventHandler) -> None:
         key = f"{event_class.__module__}.{event_class.__name__}"
         self._subscribers[key].append(handler)
+
+    def unsubscribe(self, event_class: type[BaseModel], handler: EventHandler) -> bool:
+        key = f"{event_class.__module__}.{event_class.__name__}"
+        handlers = self._subscribers.get(key, [])
+        kept = [registered for registered in handlers if registered != handler]
+        if kept:
+            self._subscribers[key] = kept
+        else:
+            self._subscribers.pop(key, None)
+        return len(kept) != len(handlers)
 
     async def close(self) -> None:
         self._closed = True
@@ -303,6 +332,18 @@ class _BrokerEventBus(AbstractEventBus):
                 # No event loop available; subscription is deferred.
                 pass
 
+    def unsubscribe(self, event_class: type[BaseModel], handler: EventHandler) -> bool:
+        """The topic stays wired on the transport (it has no unsubscribe);
+        with no handlers left, its dispatch delivers to no one."""
+        topic = self._topic_for(event_class)
+        entries = self._handlers.get(topic, [])
+        kept = [entry for entry in entries if entry[1] != handler]
+        if kept:
+            self._handlers[topic] = kept
+        else:
+            self._handlers.pop(topic, None)
+        return len(kept) != len(entries)
+
     async def _wire_subscription(self, topic: str, broadcast: bool = False) -> None:
         dispatch = self._dispatch_factory(topic)
         if broadcast:
@@ -396,11 +437,62 @@ class RedisStreamsEventBus(_BrokerEventBus):
 
 
 _active_bus: AbstractEventBus = InMemoryEventBus()
+_followers: list["Following"] = []
+_followers_lock = threading.RLock()
+
+
+class Following:
+    """A subscription that moves with the active bus (see :func:`follow`)."""
+
+    def __init__(self, event_class: type[BaseModel], handler: EventHandler) -> None:
+        self.event_class = event_class
+        self.handler = handler
+        self.bus: Optional[AbstractEventBus] = None
+
+    def _move_to(self, bus: Optional[AbstractEventBus]) -> None:
+        if self.bus is not None:
+            self.bus.unsubscribe(self.event_class, self.handler)
+        if bus is not None:
+            bus.subscribe(self.event_class, self.handler)
+        self.bus = bus
+
+    def stop(self) -> None:
+        """Unsubscribe, and stop following; a second call is a no-op."""
+        with _followers_lock:
+            if self in _followers:
+                _followers.remove(self)
+            self._move_to(None)
+
+    def __enter__(self) -> "Following":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.stop()
+
+
+def follow(event_class: type[BaseModel], handler: EventHandler) -> Following:
+    """Subscribe ``handler`` to the active bus, and keep it on whichever bus
+    is active: :func:`set_event_bus` moves it off the old bus onto the new.
+    For process-wide subscribers (a conversation feed, a room), which would
+    otherwise stay on a swapped-out bus and keep it, and its handlers,
+    alive."""
+    following = Following(event_class, handler)
+    with _followers_lock:
+        _followers.append(following)
+        following._move_to(_active_bus)
+    return following
 
 
 def set_event_bus(bus: AbstractEventBus) -> None:
+    """Make ``bus`` the active bus, moving every :func:`follow` subscription
+    onto it."""
     global _active_bus
-    _active_bus = bus
+    with _followers_lock:
+        if bus is _active_bus:
+            return
+        _active_bus = bus
+        for following in list(_followers):
+            following._move_to(bus)
 
 
 def get_event_bus() -> AbstractEventBus:
@@ -408,7 +500,8 @@ def get_event_bus() -> AbstractEventBus:
 
 
 def on_event(event_class: type[BaseModel]):
-    """Decorator: subscribe a handler to an event class on the active bus.
+    """Decorator: subscribe a handler to an event class on the active bus,
+    whichever bus that is (it follows ``set_event_bus``; see :func:`follow`).
 
     Usage::
 
@@ -418,7 +511,7 @@ def on_event(event_class: type[BaseModel]):
     """
 
     def deco(fn: EventHandler) -> EventHandler:
-        get_event_bus().subscribe(event_class, fn)
+        follow(event_class, fn)
         return fn
 
     return deco
@@ -428,11 +521,13 @@ __all__ = [
     "AbstractEventBus",
     "BrokerTransport",
     "EventHandler",
+    "Following",
     "InMemoryBrokerTransport",
     "InMemoryEventBus",
     "KafkaEventBus",
     "NATSEventBus",
     "RedisStreamsEventBus",
+    "follow",
     "get_event_bus",
     "on_event",
     "set_event_bus",
