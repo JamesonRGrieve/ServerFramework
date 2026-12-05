@@ -2,14 +2,23 @@
 """Right to erasure on account deletion.
 
 Extensions register an eraser for the data they hold about a user
-(``register_eraser``). With the privacy extension enabled, an account
-deleting itself (``DELETE /v1/user``) first runs every eraser: after the
-request's If-Match on the account has been checked, so a stale request
-erases nothing, and before the account goes, so a failed eraser stops the
-deletion and the user can simply try again (erasers are idempotent).
+(``register_eraser``). With the privacy extension enabled, every account
+deletion runs every eraser, whoever deletes it:
+
+* Through ``UserManager.delete`` (an account deleting itself, or ROOT or
+  SYSTEM deleting one: admin tooling, SCIM deprovisioning) the erasers run
+  first: after the request's If-Match on the account has been checked, so
+  a stale request erases nothing, and before the account goes, so a failed
+  eraser stops the deletion and it can simply be tried again (erasers are
+  idempotent). A user deleting someone else's account is refused by the
+  delete itself, and erases nothing.
+* Any other deletion reported through ``account_deleted`` runs them after
+  the account is gone; a failure there is logged, the account staying
+  deleted.
 """
 
-from typing import Any, Callable, Dict, Set
+from contextvars import ContextVar
+from typing import Any, Callable, Dict, FrozenSet, Set
 
 from fastapi import HTTPException
 
@@ -24,6 +33,11 @@ _ERASERS: Dict[str, Callable[[str, Any], None]] = {}
 _SIGNING_OUT: Set[str] = set()
 
 _HOOKED = False
+# The accounts this context erased before deleting them: the deletion's
+# after-event then has nothing left to erase.
+_ERASED_FIRST: ContextVar[FrozenSet[str]] = ContextVar(
+    "privacy_erased_first", default=frozenset()
+)
 
 
 def register_eraser(
@@ -108,33 +122,55 @@ def _bound(
 
 def _erase_before_deleting(context: Any) -> None:
     from zephyrex.lib.Preconditions import check_route_record
+    from zephyrex.logic.AbstractLogicManager.ownership import server_side
 
     manager = context.manager
     me = str(manager.requester.id)
-    target = (
+    target = str(
         context.kwargs.get("id") or (context.args[0] if context.args else None) or me
     )
-    if str(target) != me:
-        return
-    check_route_record(manager, me)
-    report = erase_user(me, manager.model_registry)
+    if target != me and not server_side(me):
+        return  # The delete refuses a user deleting someone else (403).
+    check_route_record(manager, target)
+    report = erase_user(target, manager.model_registry)
     if not report.succeeded:
-        logger.error("Erasure failed for %s: %s", me, report.failed_extensions)
+        logger.error("Erasure failed for %s: %s", target, report.failed_extensions)
+        whose = "Your data" if target == me else "The account's data"
         raise HTTPException(
             status_code=500,
-            detail="Your data could not all be erased, so your account was kept. Try again.",
+            detail=f"{whose} could not all be erased, so the account was kept. Try again.",
+        )
+    _ERASED_FIRST.set(_ERASED_FIRST.get() | {target})
+
+
+def _erase_after_deleting(user_id: str, model_registry: Any) -> None:
+    """Erase an account deleted without the manager's before-hook (one
+    erased first in this context is skipped: it was erased already)."""
+    first = _ERASED_FIRST.get()
+    if user_id in first:
+        _ERASED_FIRST.set(first - {user_id})
+        return
+    report = erase_user(user_id, model_registry)
+    if not report.succeeded:
+        logger.error(
+            "Erasure after deleting %s failed (the account stays deleted; "
+            "erasers are idempotent, so re-run erase_user): %s",
+            user_id,
+            report.failed_extensions,
         )
 
 
 def hook_account_deletion() -> None:
-    """Run the erasers before an account deletes itself (once per process)."""
+    """Run the erasers on every account deletion (once per process): before
+    one through ``UserManager.delete``, after any other."""
     global _HOOKED
     if _HOOKED:
         return
     from zephyrex.logic.AbstractLogicManager import HookTiming, hook_bll
-    from zephyrex.logic.BLL_Auth import UserManager
+    from zephyrex.logic.BLL_Auth import UserManager, on_account_deleted
 
     hook_bll(UserManager.delete, timing=HookTiming.BEFORE, priority=10)(
         _erase_before_deleting
     )
+    on_account_deleted(_erase_after_deleting)
     _HOOKED = True

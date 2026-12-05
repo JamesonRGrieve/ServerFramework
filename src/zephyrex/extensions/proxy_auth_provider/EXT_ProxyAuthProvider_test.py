@@ -195,6 +195,47 @@ class TestProxy(ExtensionServerMixin):
 
         return _declare
 
+    def test_the_admission_reads_do_not_hold_the_event_loop(
+        self, server, user_b, monkeypatch
+    ):
+        """``forward`` is a coroutine (it streams); its database reads (the
+        account, its teams, the upstream) run on a worker thread, so a slow
+        read does not stall the other requests on the loop."""
+        import asyncio
+
+        from fastapi import HTTPException
+
+        from zephyrex.extensions.proxy_auth_provider import BLL_ProxyAuthProvider
+        from zephyrex.extensions.proxy_auth_provider.BLL_ProxyAuthProvider import (
+            ProxyAuthManager,
+        )
+
+        slow_seconds = 1.0
+
+        def slow_live_user(model_registry: Any, user_id: str) -> Any:
+            time.sleep(slow_seconds)  # a database that takes its time
+            return None  # as for a deleted account: 403
+
+        monkeypatch.setattr(BLL_ProxyAuthProvider, "live_user", slow_live_user)
+        manager = ProxyAuthManager(
+            requester_id=user_b.id, model_registry=server.app.state.model_registry
+        )
+
+        async def concurrently() -> Tuple[float, Any]:
+            forwarded = asyncio.ensure_future(manager.forward(None, "anything"))
+            started = time.monotonic()
+            await asyncio.sleep(0.05)  # another request's turn on the loop
+            waited = time.monotonic() - started
+            try:
+                await forwarded
+            except HTTPException as refused:
+                return waited, refused.status_code
+            return waited, None
+
+        waited, refused = asyncio.run(concurrently())
+        assert waited < slow_seconds / 2, waited
+        assert refused == 403
+
     # Who gets through.
 
     def test_identity_goes_up_and_credentials_never_do(

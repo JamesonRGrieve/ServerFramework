@@ -302,7 +302,11 @@ def operator_instances(model_registry: Any) -> List[ERPInstance]:
         model_registry=model_registry,
         return_type="dto",
         override_dto=ProviderModel,
-        filters=[provider_db.name.in_(names)],
+        filters=[
+            provider_db.name.in_(names),
+            # ROOT sees deleted rows; a deleted provider serves nothing.
+            provider_db.deleted_at.is_(None),
+        ],
     )
     by_id = {str(provider.id): provider for provider in providers}
     if not by_id:

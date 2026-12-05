@@ -279,6 +279,36 @@ class TestDevicePairing(ExtensionServerMixin):
         # The stream reports state; the session is delivered by status reads.
         assert '"token":null' in chunks[0]
 
+    def test_sse_reads_do_not_hold_the_event_loop(self, model_registry, admin_a):
+        """A stream polls for the pairing's whole TTL; a slow read on one
+        stream must not stall every other request on the worker's loop."""
+        import time
+
+        slow_seconds = 1.0
+        manager = self._manager(model_registry)
+        result = manager.request_pairing(device_type="mobile")
+        raw_token = _extract_raw_token_from_payload(result.qr_payload)
+        manager.approve_pairing(token=raw_token, approver_user_id=admin_a.id)
+        read = manager._get_row_by_id
+
+        def slow_read(pairing_id):
+            time.sleep(slow_seconds)  # a database that takes its time
+            return read(pairing_id)
+
+        setattr(manager, "_get_row_by_id", slow_read)
+
+        async def concurrently():
+            agen = manager.stream_status(result.pairing_id, poll_interval=0.05)
+            first = asyncio.ensure_future(agen.__anext__())
+            started = time.monotonic()
+            await asyncio.sleep(0.05)  # another request's turn on the loop
+            waited = time.monotonic() - started
+            return waited, await first
+
+        waited, chunk = asyncio.run(concurrently())
+        assert waited < slow_seconds / 2, waited
+        assert chunk.startswith("event: approved\n")
+
     def test_sse_generator_emits_denied_event(self, model_registry, admin_a):
         manager = self._manager(model_registry)
         result = manager.request_pairing(device_type="mobile")

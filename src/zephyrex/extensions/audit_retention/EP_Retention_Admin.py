@@ -7,7 +7,10 @@ from typing import Any, Callable, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 
-from zephyrex.extensions.audit_retention.BLL_RetentionService import RetentionService
+from zephyrex.extensions.audit_retention.BLL_RetentionService import (
+    LegalHoldReleaseUnaudited,
+    RetentionService,
+)
 
 
 class LegalHoldReleaseRequest(BaseModel):
@@ -89,11 +92,16 @@ def create_retention_admin_router(
     ) -> dict:
         svc = _resolve_service()
         requester_id = _resolve_requester(principal)
-        event_id = svc.release_legal_hold(
-            body.registration_name,
-            reason=body.reason,
-            requester_id=requester_id,
-        )
+        try:
+            event_id = svc.release_legal_hold(
+                body.registration_name,
+                reason=body.reason,
+                requester_id=requester_id,
+            )
+        except LegalHoldReleaseUnaudited as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+            ) from exc
         return {
             "status": "released",
             "registration_name": body.registration_name,

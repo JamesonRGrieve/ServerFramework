@@ -67,6 +67,7 @@ from zephyrex.extensions.x509_provider.PRV_X509CertificateAuthority import (
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -76,7 +77,7 @@ from zephyrex.logic.AbstractLogicManager import (
     UpdateMixinModel,
 )
 from zephyrex.logic.AbstractLogicManager.ownership import server_side
-from zephyrex.logic.BLL_Auth import UserManager, UserModel
+from zephyrex.logic.BLL_Auth import UserManager, UserModel, on_account_deleted
 from zephyrex.logic.BLL_Providers import (
     ProviderInstanceManager,
     ProviderInstanceModel,
@@ -551,6 +552,35 @@ class X509IssuedCertificateManager(AbstractBLLManager, RouterMixin):
         return revoked
 
 
+ACCOUNT_DELETED_REASON = "cessation_of_operation"
+
+
+def revoke_certificates_of(user_id: str, model_registry: Any) -> int:
+    """Revoke every certificate still unrevoked that was issued to
+    ``user_id``, for a deleted account (reason ``cessationOfOperation``), so
+    the CRL tells every relying party; how many. Safe to run twice: one
+    already revoked, here or concurrently, is left as it is."""
+    manager = X509IssuedCertificateManager(
+        model_registry=model_registry, requester_id=_root()
+    )
+    revoked = 0
+    for record in manager.list(user_id=user_id, is_revoked=False):
+        try:
+            manager.revoke(str(record.id), ACCOUNT_DELETED_REASON)
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+            continue
+        revoked += 1
+    return revoked
+
+
+@on_account_deleted
+def _revoke_on_account_deletion(user_id: str, model_registry: Any) -> None:
+    """However the account was deleted, its certificates go on the CRL."""
+    revoke_certificates_of(user_id, model_registry)
+
+
 def revocation_list_der(model_registry: Any, ca_fingerprint: str) -> bytes:
     """The CRL of the CA with this fingerprint, signed now (DER)."""
     authority = Authorities(model_registry).by_fingerprint(ca_fingerprint)
@@ -669,7 +699,10 @@ class X509AuthorityManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=503, detail="CA key generation timed out"
             ) from None
-        return Authorities(self.model_registry).store(body.name, authority)
+        stored: AuthorityView = await call_off_loop(
+            Authorities(self.model_registry).store, body.name, authority
+        )
+        return stored
 
     @custom_route(
         method="POST",

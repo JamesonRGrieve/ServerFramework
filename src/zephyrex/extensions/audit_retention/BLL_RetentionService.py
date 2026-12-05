@@ -42,6 +42,12 @@ from zephyrex.extensions.audit_retention.BLL_RetentionPolicy import (
 )
 
 
+class LegalHoldReleaseUnaudited(RuntimeError):
+    """A legal-hold release refused because its audit event could not be
+    emitted: the hold stays in force, since a release that lifts the hold on
+    held data must never happen without a record of who lifted it."""
+
+
 @dataclass(frozen=True)
 class RetentionRegistration:
     """One entry in the retention registry.
@@ -143,9 +149,14 @@ class RetentionService:
         Emits an audit event with class ``retention_legal_hold_release`` and
         returns its event id. Idempotent — re-releasing is allowed but each
         call emits a fresh audit event.
+
+        The event is emitted first, and the hold is released only once it is
+        recorded: if ``audit_emit`` raises, nothing is released, the failure
+        is logged with the event, and :class:`LegalHoldReleaseUnaudited` is
+        raised. With no ``audit_emit`` configured the release stands, and a
+        warning names the hold and who released it.
         """
         event_id = uuid.uuid4().hex
-        self._released.add(registration_name)
         if self._audit_emit is not None:
             payload: Dict[str, Any] = {
                 "event_id": event_id,
@@ -161,8 +172,30 @@ class RetentionService:
             }
             try:
                 self._audit_emit(payload)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                from zephyrex.lib.Logging import logger
+
+                logger.error(
+                    "legal-hold release refused, its audit event failed: %s",
+                    json.dumps(payload, default=str),
+                    exc_info=True,
+                )
+                raise LegalHoldReleaseUnaudited(
+                    f"the release of {registration_name!r} could not be audited; "
+                    "the legal hold stays in force"
+                ) from exc
+        else:
+            from zephyrex.lib.Logging import logger
+
+            # The deployment chose no auditor: the release stands, but is
+            # never silent.
+            logger.warning(
+                "legal hold on %s released by %s with no audit_emit configured; "
+                "the release is unaudited",
+                registration_name,
+                requester_id,
+            )
+        self._released.add(registration_name)
         return event_id
 
     def clear_release(self, registration_name: str) -> None:
@@ -330,6 +363,7 @@ def make_retention_scheduled_service(
 
 
 __all__ = [
+    "LegalHoldReleaseUnaudited",
     "RetentionRegistration",
     "RetentionPassReport",
     "RetentionService",

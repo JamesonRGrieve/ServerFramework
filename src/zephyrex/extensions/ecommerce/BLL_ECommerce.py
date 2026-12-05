@@ -41,6 +41,8 @@ from zephyrex.pydantic2.registry import BaseModel
 
 READ_ONLY = [RouteType.GET, RouteType.LIST, RouteType.SEARCH]
 TOP_SKUS = 10
+# Platform ids looked up per read when mirroring (under SQLite's 999 bound).
+MIRROR_LOOKUP_BATCH = 500
 # Orders whose money did not stay with the store.
 UNSOLD = {"cancelled", "refunded"}
 
@@ -265,15 +267,15 @@ def mirror(
         model_registry=model_registry, requester_id=owner.requester_id
     )
     now = datetime.now(UTC)
+    existing = _mirrored(manager, provider_instance_id, key, records)
     for record in records:
         fields = {**_stored(kind, record), "synced_at": now}
-        existing = manager.list(
-            provider_instance_id=provider_instance_id, **{key: record[key]}
-        )
-        if existing:
-            manager.update(existing[0].id, **fields)
+        found = existing.get(str(record[key]))
+        if found is not None:
+            manager.update(found.id, **fields)
         else:
-            manager.create(
+            # A platform id the batch names twice: the second one updates.
+            existing[str(record[key])] = manager.create(
                 **fields,
                 provider=provider.name,
                 provider_instance_id=provider_instance_id,
@@ -281,6 +283,27 @@ def mirror(
                 team_id=owner.team_id,
             )
     return len(records)
+
+
+def _mirrored(
+    manager: Any,
+    provider_instance_id: str,
+    key: str,
+    records: Sequence[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """The store's rows already mirrored for ``records``, by platform id (the
+    first found, for an id stored twice): one read per ``MIRROR_LOOKUP_BATCH``
+    ids, not one per record."""
+    ids = list(dict.fromkeys(str(record[key]) for record in records))
+    column = getattr(manager.DB, key)
+    found: Dict[str, Any] = {}
+    for start in range(0, len(ids), MIRROR_LOOKUP_BATCH):
+        for row in manager.list(
+            provider_instance_id=provider_instance_id,
+            filters=[column.in_(ids[start : start + MIRROR_LOOKUP_BATCH])],
+        ):
+            found.setdefault(str(getattr(row, key)), row)
+    return found
 
 
 def sales_report(

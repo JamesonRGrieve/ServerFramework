@@ -56,12 +56,42 @@ class Compiled:
     log: str
 
 
+def without_comments(code: str) -> str:
+    """``code`` with every comment blanked to spaces (newlines kept), as
+    OpenSCAD's lexer drops them: ``import/**/("x")`` is still a call. A
+    ``//`` or ``/*`` inside a string is text, not a comment, so a pair of
+    strings cannot hide the code between them."""
+    out: List[str] = []
+    index, length = 0, len(code)
+    while index < length:
+        char = code[index]
+        pair = code[index : index + 2]
+        if char == '"':
+            end = index + 1
+            while end < length and code[end] != '"':
+                end += 2 if code[end] == "\\" else 1
+            out.append(code[index : end + 1])
+            index = end + 1
+        elif pair in ("//", "/*"):
+            closer = "\n" if pair == "//" else "*/"
+            found = code.find(closer, index + 2)
+            # A line comment ends before its newline; a block comment after
+            # its "*/"; an unterminated one runs to the end.
+            end = length if found < 0 else found + (0 if pair == "//" else 2)
+            out.append("".join(c if c == "\n" else " " for c in code[index:end]))
+            index = end
+        else:
+            out.append(char)
+            index += 1
+    return "".join(out)
+
+
 def checked_code(code: str) -> str:
     if not code.strip():
         raise Refused("the model has no code")
     if len(code) > MAX_CODE_CHARS:
         raise Refused(f"model code is at most {MAX_CODE_CHARS} characters")
-    found = _FILE_ACCESS.search(code)
+    found = _FILE_ACCESS.search(without_comments(code))
     if found:
         raise Refused(
             f"model code may not read files ({found.group(0).strip()!r}); "

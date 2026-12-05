@@ -693,3 +693,47 @@ class TestSAMLSignIn(ExtensionServerMixin):
             headers={"Authorization": f"Bearer {token}", **if_match_of(identity)},
         )
         assert unlinked.status_code in (200, 204), unlinked.text
+
+    def test_a_metadata_refresh_reads_the_database_off_the_event_loop(
+        self, server: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Refresh awaits the metadata fetch, so it is a coroutine; its
+        permission check and database reads must still run off the loop."""
+        import asyncio
+        import time
+
+        from fastapi import HTTPException
+
+        from zephyrex.extensions.saml_consumer.BLL_SAMLConsumer import (
+            MetadataRefresh,
+            SamlIdentityProviderManager,
+        )
+
+        slow_seconds = 1.0
+
+        def slow_check(_manager: Any) -> None:
+            time.sleep(slow_seconds)  # a requester read that takes its time
+            raise HTTPException(status_code=403, detail="server side only")
+
+        monkeypatch.setattr(
+            SamlIdentityProviderManager, "_require_server_side", slow_check
+        )
+        manager = SamlIdentityProviderManager(
+            model_registry=server.app.state.model_registry,
+            requester_id=env("ROOT_ID"),
+        )
+
+        async def concurrently() -> Tuple[float, int]:
+            refreshing = asyncio.ensure_future(
+                manager.refresh_route(str(uuid.uuid4()), MetadataRefresh())
+            )
+            started = time.monotonic()
+            await asyncio.sleep(0.05)  # another request's turn on the loop
+            waited = time.monotonic() - started
+            with pytest.raises(HTTPException) as refused:
+                await refreshing
+            return waited, refused.value.status_code
+
+        waited, status_code = asyncio.run(concurrently())
+        assert waited < slow_seconds / 2, waited
+        assert status_code == 403

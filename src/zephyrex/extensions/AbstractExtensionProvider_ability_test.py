@@ -53,7 +53,7 @@ class TestMarkedScanIsCached:
             def ask(cls) -> str:
                 return "answer"
 
-        Probe.ask.__func__._ability_info = {"name": "ask"}  # type: ignore[attr-defined]
+        Probe.ask.__func__._ability_info = {"name": "ask"}
         scans = []
         real = inspect.getmembers_static
         monkeypatch.setattr(
