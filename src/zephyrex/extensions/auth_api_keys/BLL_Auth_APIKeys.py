@@ -29,6 +29,7 @@ from zephyrex.lib.DateTimeUtils import ensure_utc
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
+from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.lib.CustomRoute import custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
@@ -394,8 +395,43 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
 APIKeyModel.Manager = APIKeyManager
 
 
+def _owners_are_live(record: APIKeyModel, model_registry: Any) -> bool:
+    """Whether what the key speaks for still stands: its user, undeleted
+    and active, and its team, undeleted. A ROOT read returns deleted rows
+    too, so each read filters ``deleted_at`` itself."""
+    root_id = env("ROOT_ID")
+    base = model_registry.DB.manager.Base
+    if record.user_id is not None:
+        UserDB = UserModel.DB(base)
+        users: List[UserModel] = (
+            UserDB.list(
+                requester_id=root_id,
+                model_registry=model_registry,
+                filters=[UserDB.id == record.user_id, UserDB.deleted_at.is_(None)],
+                return_type="dto",
+                override_dto=UserModel,
+            )
+            or []
+        )
+        if not users or users[0].active is False:
+            return False
+    if record.team_id is not None:
+        TeamDB = TeamModel.DB(base)
+        if not TeamDB.exists(
+            requester_id=root_id,
+            model_registry=model_registry,
+            filters=[TeamDB.id == record.team_id, TeamDB.deleted_at.is_(None)],
+        ):
+            return False
+    return True
+
+
 def validate_api_key(raw: str, model_registry: Any) -> Optional[APIKeyModel]:
-    """Resolve ``raw`` to an active (unrevoked, unexpired) key record, or None.
+    """Resolve ``raw`` to a live key record, or None: unrevoked, undeleted,
+    unexpired, and speaking for a user and team that still stand (see
+    ``_owners_are_live``). ``POST /validate`` answers relying services from
+    this, so a deleted or disabled account's key must not pass here even
+    though core's request auth re-checks the user itself.
 
     Stamps ``last_used_at`` on a match. Constant-time comparison after a
     hash-indexed lookup defeats timing attacks even though the hash is the
@@ -412,6 +448,7 @@ def validate_api_key(raw: str, model_registry: Any) -> Optional[APIKeyModel]:
             filters=[
                 KeyDB.key_hash == candidate_hash,
                 KeyDB.is_revoked == False,  # noqa: E712
+                KeyDB.deleted_at.is_(None),
             ],
             return_type="dto",
             override_dto=APIKeyModel,
@@ -421,6 +458,8 @@ def validate_api_key(raw: str, model_registry: Any) -> Optional[APIKeyModel]:
     now = datetime.now(timezone.utc)
     for record in rows:
         if record.expires_at is not None and ensure_utc(record.expires_at) < now:
+            continue
+        if not _owners_are_live(record, model_registry):
             continue
         if record.key_hash is not None and hmac.compare_digest(
             record.key_hash, candidate_hash
@@ -469,6 +508,33 @@ register_api_key_auth()
 # ---------------------------------------------------------------------------
 
 
+def _revoke_keys_of(user_id: str, model_registry: Any, **also: Any) -> None:
+    """Revoke every unrevoked key ``user_id`` owns, writing ``also`` with
+    the revocation. Safe to run twice."""
+    root_id = env("ROOT_ID")
+    KeyDB = APIKeyModel.DB(model_registry.DB.manager.Base)
+    keys: List[APIKeyModel] = (
+        KeyDB.list(
+            requester_id=root_id,
+            model_registry=model_registry,
+            filters=[
+                KeyDB.user_id == user_id,
+                KeyDB.is_revoked == False,  # noqa: E712
+            ],
+            return_type="dto",
+            override_dto=APIKeyModel,
+        )
+        or []
+    )
+    for key in keys:
+        KeyDB.update(
+            requester_id=root_id,
+            model_registry=model_registry,
+            id=key.id,
+            new_properties={"is_revoked": True, **also},
+        )
+
+
 def _merge_handler(ctx) -> None:
     """Revoke (don't migrate) the target user's API keys.
 
@@ -478,32 +544,22 @@ def _merge_handler(ctx) -> None:
     fresh keys and re-distribute, which is the correct security posture
     for a merge.
     """
-    from datetime import datetime, timezone
-
-    from zephyrex.lib.Environment import env as _env
-
-    KeyDB = APIKeyModel.DB(ctx.model_registry.DB.manager.Base)
-    target_keys = (
-        KeyDB.list(
-            requester_id=_env("ROOT_ID"),
-            model_registry=ctx.model_registry,
-            filters=[
-                KeyDB.user_id == ctx.target_user_id,
-                KeyDB.is_revoked == False,  # noqa: E712
-            ],
-            return_type="dto",
-            override_dto=APIKeyModel,
-        )
-        or []
+    _revoke_keys_of(
+        ctx.target_user_id,
+        ctx.model_registry,
+        last_used_at=datetime.now(timezone.utc),
     )
-    now = datetime.now(timezone.utc)
-    for key in target_keys:
-        KeyDB.update(
-            requester_id=_env("ROOT_ID"),
-            model_registry=ctx.model_registry,
-            id=key.id,
-            new_properties={"is_revoked": True, "last_used_at": now},
-        )
+
+
+def erase_api_keys(user_id: str, model_registry: Any) -> None:
+    """A deleted account's keys are revoked, kept as the audit trail of
+    what was issued (``delete`` on a key is revocation too). Registered
+    with the privacy extension's erasers; ``validate_api_key`` refuses a
+    deleted account's key whether or not the app loads ``privacy``."""
+    _revoke_keys_of(user_id, model_registry)
+
+
+register_eraser("auth_api_keys", erase_api_keys)
 
 
 def register_merge_participation() -> None:
