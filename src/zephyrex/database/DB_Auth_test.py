@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime, timedelta
 
 import pytest
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 from fastapi import HTTPException
 
 from zephyrex.AbstractTest import ParentEntity
@@ -35,7 +35,7 @@ from zephyrex.testing.factories import (
     generate_test_email,
 )
 
-faker = Faker()
+faker = lazy_faker()
 
 
 # Dynamically generate dependency name from filename

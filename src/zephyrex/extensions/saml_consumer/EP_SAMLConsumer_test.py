@@ -719,7 +719,7 @@ class TestSAMLSignIn(ExtensionServerMixin):
             SamlIdentityProviderManager, "_require_server_side", slow_check
         )
         manager = SamlIdentityProviderManager(
-            model_registry=server.app.state.model_registry,
+            model_registry=server.app.state.model_registry,  # type: ignore[attr-defined]
             requester_id=env("ROOT_ID"),
         )
 

@@ -97,6 +97,23 @@ USERS_EMAIL_UNIQUE_INDEX = "uq_users_email_live"
 USERNAME_MAY_NOT_CONTAIN = "@"
 
 
+def _remember_for_managers(user_db: Any, row: Any) -> None:
+    """Hand the requester row the auth dependency just read to the request's
+    managers (RequestAuth), so none reads it again. A detached copy of its
+    columns, like the row a manager reads for itself: the dependency's own
+    row stays bound to the dependency's session, where a later commit could
+    expire it."""
+    from sqlalchemy import inspect as sa_inspect
+
+    from zephyrex.logic.RequestAuth import remember_requester
+
+    columns = {
+        attr.key: getattr(row, attr.key)
+        for attr in sa_inspect(user_db).mapper.column_attrs
+    }
+    remember_requester(str(columns["id"]), user_db(**columns))
+
+
 def refuse_email_like_username(username: Optional[str]) -> None:
     """A username may not contain ``@``. Login matches email or username in
     one namespace, so a username shaped like an email nobody has registered
@@ -978,8 +995,8 @@ class UserManager(AbstractBLLManager, RouterMixin):
                 if cached is not None and not session_revoked(session_key):
                     remember_session(session_key)
                     return
-            except Exception:
-                pass
+            except Exception as error:  # the database answers instead
+                logger.debug("Session cache read failed: %s", error)
 
         enforce_hook(payload, model_registry, db)
         remember_session(session_key)
@@ -994,8 +1011,8 @@ class UserManager(AbstractBLLManager, RouterMixin):
                         {"session_key": session_key},
                     )
                 )
-            except Exception:
-                pass
+            except Exception as error:  # the next request reads the database
+                logger.debug("Session cache write failed: %s", error)
 
     @staticmethod
     def _decode_jwt(token: str) -> Dict[str, Any]:
@@ -1058,8 +1075,8 @@ class UserManager(AbstractBLLManager, RouterMixin):
                         return {"id": user.id, "email": user.email}
                 except HTTPException:
                     raise
-                except Exception:
-                    pass
+                except Exception as error:  # the database answers instead
+                    logger.debug("Token user cache read failed: %s", error)
 
             # ROOT's reads include deleted rows; a deleted user's token is
             # void. (A soft delete through the manager evicts the cache.)
@@ -1096,8 +1113,8 @@ class UserManager(AbstractBLLManager, RouterMixin):
                             ),
                         )
                     )
-                except Exception:
-                    pass
+                except Exception as error:  # the next request reads the database
+                    logger.debug("Token user cache write failed: %s", error)
 
             return {"id": user.id, "email": user.email}
         except jwt.ExpiredSignatureError:
@@ -1342,6 +1359,8 @@ class UserManager(AbstractBLLManager, RouterMixin):
                         )
                         .first()
                     )
+                    if user and user.active:
+                        _remember_for_managers(UserDB, user)
                     if not user:
                         raise HTTPException(status_code=401, detail="Invalid token")
 
@@ -1465,8 +1484,10 @@ class UserManager(AbstractBLLManager, RouterMixin):
         if list_prefs is not None:
             try:
                 preferences = list_prefs(user["id"], model_registry) or {}
-            except Exception:
-                pass
+            except Exception as error:  # an extension's bug: no preferences
+                logger.warning(
+                    "list_preferences hook failed for user %s: %s", user["id"], error
+                )
 
         # Get user teams with roles
         from zephyrex.logic.BLL_Auth.user_team import UserTeamModel
@@ -1925,11 +1946,19 @@ class UserManager(AbstractBLLManager, RouterMixin):
         return super().list(*args, **kwargs)
 
     def get_current_user(self, fields: Optional[List[str]] | None = None):
-        """Get the current user's profile."""
+        """Get the current user's profile, with ``is_root``: whether the
+        requester is the ROOT_ID account. It is a UI hint (a client hides
+        root-only pages); every root-only route still refuses others itself."""
+        from zephyrex.database.StaticPermissions import is_root_id
+
+        wants_root = fields is None or "is_root" in fields
+        if fields is not None:
+            fields = [name for name in fields if name != "is_root"] or None
         user = self.get(id=self.requester.id, fields=fields)
-        if hasattr(user, "model_dump"):
-            return user.model_dump()
-        return user
+        profile = user.model_dump() if hasattr(user, "model_dump") else user
+        if wants_root and isinstance(profile, dict):
+            profile["is_root"] = is_root_id(str(self.requester.id))
+        return profile
 
     def update_current_user(self, body: Dict[str, Any]):
         """Update the current user's profile. The path names no record, so

@@ -29,9 +29,9 @@ def _placeholders(path: str) -> str:
 
 
 @pytest.fixture(scope="module")
-def served() -> Set[Tuple[str, str]]:
+def served(request) -> Set[Tuple[str, str]]:
     """(normalised path, METHOD) for every operation the app documents."""
-    from zephyrex.app import instance
+    from zephyrex.testing.apps import build_for
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
     prepare_test_registry()
@@ -41,8 +41,8 @@ def served() -> Set[Tuple[str, str]]:
         if entry.is_dir() and not entry.name.startswith("__")
     )
     worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
-    app = instance(
-        db_prefix=f"test.sdkroutes.{worker}", extensions=",".join(extensions)
+    app = build_for(
+        request, db_prefix=f"test.sdkroutes.{worker}", extensions=",".join(extensions)
     )
     return {
         (_placeholders(path), method.upper())

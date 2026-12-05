@@ -21,8 +21,10 @@ from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ai.EXT_AI import (
     CHAT,
     IMAGES,
+    TEXT_COMPLETION,
     AbstractAIProvider,
     chat_answer,
+    completion_answer,
 )
 from zephyrex.extensions.ExternalErrors import TransientExternalError
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
@@ -125,7 +127,7 @@ class PRV_Horde_AI(AbstractAIProvider):
     name: ClassVar[str] = "horde"
     friendly_name: ClassVar[str] = "AI Horde"
     description: ClassVar[str] = "Text generation by the AI Horde's volunteer workers"
-    _abilities: ClassVar[Set[str]] = {CHAT, IMAGES}
+    _abilities: ClassVar[Set[str]] = {CHAT, IMAGES, TEXT_COMPLETION}
     _env: ClassVar[Dict[str, Any]] = {}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting("base_url", "API address", default="https://aihorde.net/api"),
@@ -224,12 +226,30 @@ class PRV_Horde_AI(AbstractAIProvider):
         temperature: Optional[float],
         params: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        models = cls.models(instance)
-        base = str(cls.setting(instance, "base_url")).rstrip("/")
-        headers = cls.headers(instance)
         prompt = instruct_prompt(
             messages, str(cls.setting(instance, "instruct_template") or "chatml")
         )
+        answer = await cls.continue_text(
+            instance, prompt, max_tokens, temperature, params=params
+        )
+        return chat_answer(
+            answer["text"], None, answer["finish_reason"], answer["model"], None, None
+        )
+
+    @classmethod
+    async def continue_text(
+        cls,
+        instance: ProviderInstanceModel,
+        prompt: str,
+        max_tokens: Optional[int],
+        temperature: Optional[float],
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """A Horde text job for ``prompt`` as it stands: the first
+        generation's text."""
+        models = cls.models(instance)
+        base = str(cls.setting(instance, "base_url")).rstrip("/")
+        headers = cls.headers(instance)
         job = await cls.http().post(
             f"{base}/v2/generate/text/async",
             json={
@@ -249,9 +269,8 @@ class PRV_Horde_AI(AbstractAIProvider):
         status_url = f"{base}/v2/generate/text/status/{job_id}"
         status = await cls._wait(instance, status_url, status_url, headers)
         first = cls._first_generation(status)
-        return chat_answer(
+        return completion_answer(
             str(first.get("text") or ""),
-            None,
             "stop",
             str(first.get("model") or models[0]),
             None,

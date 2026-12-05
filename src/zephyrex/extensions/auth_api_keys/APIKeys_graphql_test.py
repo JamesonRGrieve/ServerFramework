@@ -39,7 +39,7 @@ class TestCustomRoutesOverGraphQL(ExtensionServerMixin):
             "userId": admin_a.id,
         }
 
-    def test_each_app_runs_the_route_on_its_own_database(self, server):
+    def test_each_app_runs_the_route_on_its_own_database(self, request, server):
         """Resolvers are shared by every app in the process; a second app
         must not run its callers' routes against the first app's database."""
         import uuid
@@ -47,13 +47,14 @@ class TestCustomRoutesOverGraphQL(ExtensionServerMixin):
         from fastapi.testclient import TestClient
 
         from conftest import CORE_COMPANION_EXTENSIONS
-        from zephyrex.app import instance
+        from zephyrex.testing.apps import build_for
         from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
         from zephyrex.testing.factories import create_user
 
         prepare_test_registry()
         second = TestClient(
-            instance(
+            build_for(
+                request,
                 db_prefix=f"test.api_keys_second.{uuid.uuid4().hex[:8]}",
                 extensions=",".join(["auth_api_keys", *CORE_COMPANION_EXTENSIONS]),
             )

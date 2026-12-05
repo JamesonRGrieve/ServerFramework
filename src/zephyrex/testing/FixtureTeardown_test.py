@@ -84,3 +84,36 @@ def test_extension_app_is_disposed_with_its_module(
     with pytest.raises(StopIteration):
         next(lifetime)
     assert calls == [app.state.model_registry.database_manager]
+
+
+# Filled by the first test below and read by the second, which runs after
+# the first one's isolated_extension_server has been torn down.
+_isolated_files: List[str] = []
+
+
+def test_each_isolated_extension_server_gets_its_own_database(
+    isolated_extension_server: Any,
+) -> None:
+    """Two servers of the same extension in one test, and one in each test,
+    never share a database file, so nothing one leaves reaches the other."""
+    import os
+
+    paths = [
+        isolated_extension_server(
+            "email"
+        ).app.state.model_registry.database_manager._database_file_path
+        for _ in range(2)
+    ]
+    assert paths[0] != paths[1]
+    assert all(path and os.path.exists(path) for path in paths)
+    assert not set(paths) & set(_isolated_files)
+    _isolated_files.extend(paths)
+
+
+def test_isolated_extension_server_databases_are_deleted() -> None:
+    import os
+
+    assert len(_isolated_files) == 2, "runs after the test above, in order"
+    for path in _isolated_files:
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            assert not os.path.exists(f"{path}{suffix}"), f"{path}{suffix} kept"

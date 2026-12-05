@@ -25,7 +25,17 @@ import hmac
 import json
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, ClassVar, Dict, List, Optional, Type
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    ClassVar,
+    Dict,
+    List,
+    Optional,
+    Tuple,
+    Type,
+)
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
@@ -34,6 +44,7 @@ from sqlalchemy import update
 
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.SecretEncryption import decrypt_secret, encrypt_secret
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -436,11 +447,12 @@ def _failed(model_registry: Any, delivery_id: str, attempts: int, error: str) ->
     )
 
 
-async def deliver(
-    model_registry: Any, delivery: Any, http_post: Optional[HttpPost] = None
-) -> None:
-    """Send one claimed delivery and record how it went."""
-    attempts = delivery.attempts + 1
+def _prepared(
+    model_registry: Any, delivery: Any
+) -> Optional[Tuple[str, bytes, Dict[str, str]]]:
+    """The target, body and signed headers of ``delivery``; None (recorded
+    dead) when its subscription is gone, inactive or has no secret.
+    Database work: run off the loop."""
     found = _live_subscriptions(model_registry, id=delivery.webhook_subscription_id)
     subscription = found[0] if found else None
     if subscription is None or not subscription.active or not subscription.secret:
@@ -450,7 +462,7 @@ async def deliver(
             status=DEAD,
             last_error="The subscription is gone, inactive or has no secret",
         )
-        return
+        return None
     body = delivery.payload.encode("utf-8")
     headers = {
         "Content-Type": "application/json",
@@ -458,16 +470,37 @@ async def deliver(
         EVENT_HEADER: delivery.event_type,
         DELIVERY_ID_HEADER: str(delivery.id),
     }
+    return subscription.target_url, body, headers
+
+
+async def deliver(
+    model_registry: Any, delivery: Any, http_post: Optional[HttpPost] = None
+) -> None:
+    """Send one claimed delivery and record how it went. The send is awaited
+    on the loop; every database step runs on a worker thread, so a slow
+    database never holds the loop."""
+    attempts = delivery.attempts + 1
+    prepared = await call_off_loop(_prepared, model_registry, delivery)
+    if prepared is None:
+        return
+    target_url, body, headers = prepared
     try:
         response = await (http_post or _default_http_post)(
-            subscription.target_url, content=body, headers=headers
+            target_url, content=body, headers=headers
         )
     except Exception as exc:  # the network, TLS, or the SSRF guard: retried
-        _failed(model_registry, delivery.id, attempts, f"{type(exc).__name__}: {exc}")
+        await call_off_loop(
+            _failed,
+            model_registry,
+            delivery.id,
+            attempts,
+            f"{type(exc).__name__}: {exc}",
+        )
         return
     status = int(getattr(response, "status_code", 0))
     if 200 <= status < 300:
-        _record(
+        await call_off_loop(
+            _record,
             model_registry,
             delivery.id,
             status=DELIVERED,
@@ -475,7 +508,13 @@ async def deliver(
             last_error=None,
         )
         return
-    _failed(model_registry, delivery.id, attempts, f"The endpoint answered {status}")
+    await call_off_loop(
+        _failed,
+        model_registry,
+        delivery.id,
+        attempts,
+        f"The endpoint answered {status}",
+    )
 
 
 async def deliver_due(model_registry: Any, http_post: Optional[HttpPost] = None) -> int:
@@ -483,19 +522,24 @@ async def deliver_due(model_registry: Any, http_post: Optional[HttpPost] = None)
     each by the one worker that claims it. The number this run sent."""
     now = _now()
     DeliveryDB = WebhookDeliveryModel.DB(model_registry.DB.manager.Base)
-    due = WebhookDeliveryManager(
+    manager = WebhookDeliveryManager(
         requester_id=env("ROOT_ID"), model_registry=model_registry
-    ).list(
-        filters=[
-            DeliveryDB.status == PENDING,
-            DeliveryDB.next_attempt_at <= now,
-            DeliveryDB.deleted_at.is_(None),
-        ],
-        limit=DELIVERIES_PER_RUN,
+    )
+    due = await call_off_loop(
+        lambda: list(
+            manager.list(
+                filters=[
+                    DeliveryDB.status == PENDING,
+                    DeliveryDB.next_attempt_at <= now,
+                    DeliveryDB.deleted_at.is_(None),
+                ],
+                limit=DELIVERIES_PER_RUN,
+            )
+        )
     )
     sent = 0
     for delivery in due:
-        if not _claim(model_registry, delivery, now):
+        if not await call_off_loop(_claim, model_registry, delivery, now):
             continue
         await deliver(model_registry, delivery, http_post)
         sent += 1

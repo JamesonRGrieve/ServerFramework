@@ -88,14 +88,20 @@ def graphql_field(namespace: str, slug: str, operation: str) -> str:
     return first + "".join(part.capitalize() for part in rest)
 
 
-def _build(prefix: str, frappe: FrappeServer, unreachable: str, egress: str) -> Booted:
+def _build(
+    request: pytest.FixtureRequest,
+    prefix: str,
+    frappe: FrappeServer,
+    unreachable: str,
+    egress: str,
+) -> Booted:
     """Boot an app, make the instances, then boot again on the same database
     so the typed models are read from them."""
-    from zephyrex.app import instance
+    from zephyrex.testing.apps import build_for
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
     prepare_test_registry()
-    first_app = instance(db_prefix=prefix, extensions=EXTENSIONS)
+    first_app = build_for(request, db_prefix=prefix, extensions=EXTENSIONS)
     first = TestClient(first_app)
     registry = first_app.state.model_registry
     admin, other = make_admin_a(first), make_admin_b(first)
@@ -123,7 +129,9 @@ def _build(prefix: str, frappe: FrappeServer, unreachable: str, egress: str) -> 
     warnings: List[str] = []
     sink = logger.add(warnings.append, level="WARNING", format="{message}")
     try:
-        restarted = TestClient(instance(db_prefix=prefix, extensions=EXTENSIONS))
+        restarted = TestClient(
+            build_for(request, db_prefix=prefix, extensions=EXTENSIONS)
+        )
     finally:
         logger.remove(sink)
     return Booted(
@@ -143,7 +151,7 @@ def _build(prefix: str, frappe: FrappeServer, unreachable: str, egress: str) -> 
 
 
 @pytest.fixture(scope="module")
-def booted() -> Iterator[Booted]:
+def booted(request: pytest.FixtureRequest) -> Iterator[Booted]:
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
     worker = os.environ.get("PYTEST_XDIST_WORKER", "")
@@ -160,7 +168,7 @@ def booted() -> Iterator[Booted]:
         # so no other module on this worker inherits it.
         with pytest.MonkeyPatch.context() as patch:
             patch.setenv("EGRESS_ALLOWED_HOSTS", egress)
-            built = _build(prefix, frappe, unreachable, egress)
+            built = _build(request, prefix, frappe, unreachable, egress)
         yield built
         prepare_test_registry()
 

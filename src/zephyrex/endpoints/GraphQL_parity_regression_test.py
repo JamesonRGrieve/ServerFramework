@@ -24,13 +24,14 @@ pyotp = pytest.importorskip("pyotp")
 
 
 @pytest.fixture(scope="module")
-def app() -> FastAPI:
-    from zephyrex.app import instance
+def app(request) -> FastAPI:
+    from zephyrex.testing.apps import build_for
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
     prepare_test_registry()
     worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
-    built: FastAPI = instance(
+    built: FastAPI = build_for(
+        request,
         db_prefix=f"test.graphql_parity.{worker}",
         extensions=",".join(["auth_mfa", "auth_api_keys", *CORE_COMPANION_EXTENSIONS]),
     )

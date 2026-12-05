@@ -12,7 +12,7 @@ Face is unreachable), checked against their SHA-256 and pinned commit.
 import json
 import math
 import uuid
-from typing import Any
+from typing import Any, Iterator
 
 import httpx
 import pytest
@@ -33,7 +33,7 @@ from zephyrex.extensions.local_ai_gguf.PRV_GGUF_Chat import PRV_GGUF_Chat
 from zephyrex.extensions.local_ai_gguf.PRV_GGUF_Embedding import PRV_GGUF_Embedding
 from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Auth import UserModel
-from zephyrex.extensions.conftest import build_extension_app
+from zephyrex.extensions.conftest import extension_app_lifetime
 from zephyrex.logic.BLL_Providers import ProviderInstanceUsageManager
 
 STORIES = {
@@ -95,10 +95,10 @@ def cosine(a, b):
 
 
 @pytest.fixture(scope="module")
-def extension_app(request: pytest.FixtureRequest) -> Any:
+def extension_app(request: pytest.FixtureRequest) -> Iterator[Any]:
     """This extension's app with the auth companions: tests here look provider
     instances up as a user, which the permission query needs them for."""
-    return build_extension_app(request, with_companions=True)
+    yield from extension_app_lifetime(request, with_companions=True)
 
 
 @pytest.fixture

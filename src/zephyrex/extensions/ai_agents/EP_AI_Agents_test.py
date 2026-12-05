@@ -3,7 +3,7 @@ import uuid
 from typing import Any, Dict, Optional
 
 import pytest
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 
 from zephyrex.AbstractTest import (
     CategoryOfTest,
@@ -45,7 +45,7 @@ from zephyrex.extensions.conversations.EP_Conversations_test import (
 )
 
 # Initialize faker
-faker = Faker()
+faker = lazy_faker()
 
 
 @pytest.mark.ep

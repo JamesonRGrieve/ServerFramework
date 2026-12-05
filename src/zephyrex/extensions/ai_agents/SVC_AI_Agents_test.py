@@ -6,6 +6,7 @@ triggers, instances, turns and bookkeeping run against the database."""
 
 import asyncio
 import os
+import threading
 import types
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -58,14 +59,14 @@ class TestInvocationMonitorService(ExtensionServerMixin):
     extension_class = EXT_AI_Agents
 
     @pytest.fixture(scope="module")
-    def server(self):
+    def server(self, request):
         """A database of its own: the monitor fires every due trigger in
         it, and the other modules' (thousands, in the EP suite) are not
         this module's to fire."""
         from fastapi.testclient import TestClient
 
         from conftest import CORE_COMPANION_EXTENSIONS
-        from zephyrex.app import instance
+        from zephyrex.testing.apps import build_for
         from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
         prepare_test_registry()
@@ -73,7 +74,9 @@ class TestInvocationMonitorService(ExtensionServerMixin):
         names = wanted + [c for c in CORE_COMPANION_EXTENSIONS if c not in wanted]
         worker = os.environ.get("PYTEST_XDIST_WORKER", "")
         prefix = f"test.ai_agents_monitor{'.' + worker if worker else ''}"
-        yield TestClient(instance(db_prefix=prefix, extensions=",".join(names)))
+        yield TestClient(
+            build_for(request, db_prefix=prefix, extensions=",".join(names))
+        )
 
     def _monitor(self, model_registry):
         return InvocationMonitorService(
@@ -236,6 +239,33 @@ class TestInvocationMonitorService(ExtensionServerMixin):
         )
         await self._monitor(model_registry).update()
         assert self._turns(agent.id, admin_a, model_registry) == []
+
+    async def test_a_slow_scan_does_not_stall_the_loop(
+        self, model_registry, monkeypatch
+    ):
+        """The scan is a synchronous database read: on the loop, every
+        request on the worker would wait for it, every pass."""
+        loop_thread = threading.get_ident()
+        started, release = threading.Event(), threading.Event()
+        scanned_on, released_in_time = [], []
+
+        def slow_list(self, *args, **kwargs):
+            scanned_on.append(threading.get_ident())
+            started.set()
+            # On the loop this blocks the very task that would release it.
+            released_in_time.append(release.wait(5))
+            return []
+
+        monkeypatch.setattr(InvocationTriggerManager, "list", slow_list)
+        sweep = asyncio.ensure_future(self._monitor(model_registry).update())
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        ticked = await asyncio.wait_for(asyncio.sleep(0, result="ticked"), 1)
+        release.set()
+        await sweep
+        assert ticked == "ticked"
+        assert released_in_time == [True]
+        assert scanned_on and loop_thread not in scanned_on
 
     def test_register_services_returns_the_monitor(self, model_registry):
         services = EXT_AI_Agents.register_services(

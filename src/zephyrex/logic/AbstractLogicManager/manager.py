@@ -558,8 +558,8 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                     remember_requester(requester_id, self.requester)
                     self._register_search_transformers()
                     return
-            except Exception:
-                pass
+            except Exception as error:  # the database answers instead
+                logger.debug("Requester cache read failed: %s", error)
 
         User = UserModel.DB(self.model_registry.DB.manager.Base)
 
@@ -598,8 +598,8 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                         {f: dto_dict.get(f) for f in ("email",) if dto_dict.get(f)},
                     )
                 )
-            except Exception:
-                pass
+            except Exception as error:  # the next request reads the database
+                logger.debug("Requester cache write failed: %s", error)
         # Initialize any search transformers
         self._register_search_transformers()
 
@@ -1691,8 +1691,10 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                         ModelT,
                         self.model_registry.apply(self.Model).model_validate(cached),
                     )
-            except Exception:
-                pass
+            except Exception as error:  # the database answers instead
+                logger.debug(
+                    "Entity cache read of %s failed: %s", self.DB.__tablename__, error
+                )
 
         options = []
 
@@ -2382,8 +2384,14 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             except Exception:
                 try:
                     _cache_sync_run(cache.invalidate(self.DB.__tablename__, id))
-                except Exception:
-                    pass
+                except Exception as error:
+                    # The deleted row stays cached until its TTL: say so.
+                    logger.warning(
+                        "Could not evict deleted %s %s from the entity cache: %s",
+                        self.DB.__tablename__,
+                        id,
+                        error,
+                    )
 
         self.DB.delete(
             requester_id=self.requester.id,

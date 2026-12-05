@@ -30,6 +30,7 @@ from zephyrex.extensions.ai_agents.AgentTurnExecutor import (
 from zephyrex.extensions.ai_agents.BLL_AI_Agents import InvocationTriggerManager
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractService import AbstractService
 
 # How often the monitor looks for due triggers; a trigger's own schedule
@@ -79,22 +80,12 @@ class InvocationMonitorService(AbstractService):
         )
 
     async def update(self) -> None:
-        """Fire every due trigger this worker owns, most urgent first."""
+        """Fire every due trigger this worker owns, most urgent first. The
+        database work (the scan, each trigger's bookkeeping) runs on a
+        worker thread: every pass would otherwise hold the event loop, and
+        every request on this worker, for as long as it takes."""
         now = datetime.now(timezone.utc)
-        triggers = self._triggers()
-        # The monitor reads as ROOT, whose reads otherwise include deleted
-        # triggers; an event trigger is never polled, so it is left out in
-        # the query.
-        with live_reads():
-            polled = triggers.list(
-                enabled=True,
-                filters=[triggers.DB.invocation_type.in_(POLLED_TYPES)],
-            )
-        due = [
-            trigger
-            for trigger in polled
-            if self._owns(trigger.id) and self._is_due(trigger, now)
-        ]
+        due = await call_off_loop(self._due, now)
         for trigger in due_triggers_first(due, now):
             try:
                 await self._fire(trigger, now)
@@ -104,13 +95,32 @@ class InvocationMonitorService(AbstractService):
                 logger.warning(
                     "Disabling invocation trigger %s: %s", trigger.id, refused.detail
                 )
-                self._triggers().update(id=trigger.id, enabled=False)
+                await self._record(trigger.id, enabled=False)
             except Exception:  # one trigger's failure must not stop the sweep
                 logger.exception("Failed firing invocation trigger %s", trigger.id)
                 # Not retried every poll: it next fires when it is next due.
-                self._triggers().update(
-                    id=trigger.id, **self._after_firing(trigger, now)
-                )
+                await self._record(trigger.id, **self._after_firing(trigger, now))
+
+    def _due(self, now: datetime) -> List[Any]:
+        """The polled triggers this worker owns that are due."""
+        triggers = self._triggers()
+        # The monitor reads as ROOT, whose reads otherwise include deleted
+        # triggers; an event trigger is never polled, so it is left out in
+        # the query.
+        with live_reads():
+            polled = triggers.list(
+                enabled=True,
+                filters=[triggers.DB.invocation_type.in_(POLLED_TYPES)],
+            )
+        return [
+            trigger
+            for trigger in polled
+            if self._owns(trigger.id) and self._is_due(trigger, now)
+        ]
+
+    async def _record(self, trigger_id: str, **fields: Any) -> None:
+        """A trigger's bookkeeping, written on a worker thread."""
+        await call_off_loop(self._triggers().update, id=trigger_id, **fields)
 
     def _is_due(self, trigger: Any, now: datetime) -> bool:
         """A trigger with a next firing is due once it has passed. A timer
@@ -137,7 +147,7 @@ class InvocationMonitorService(AbstractService):
                 self._executor_factory() if self._executor_factory is not None else None
             ),
         )
-        self._triggers().update(id=trigger.id, **self._after_firing(trigger, now))
+        await self._record(trigger.id, **self._after_firing(trigger, now))
 
     @staticmethod
     def _after_firing(trigger: Any, now: datetime) -> Dict[str, Any]:

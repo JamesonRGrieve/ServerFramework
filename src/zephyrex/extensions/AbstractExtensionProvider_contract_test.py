@@ -2,7 +2,7 @@
 
 Items 26 (AbstractProviderInstance), 27 (HealthReport / cached_health_check),
 37 (Settings/EnvSchema), 10 (auth_strategy_name + build_auth_strategy),
-17 (rate_limit / concurrency_limit ClassVars), 50 (environment_source).
+17 (rate_limit / concurrency_limit ClassVars).
 Marked `unit` per AGENTS.md — pure-utility tests, no DB or extension load.
 """
 
@@ -148,15 +148,15 @@ def test_cached_health_check_returns_same_within_ttl(monkeypatch):
     assert rep1 is rep2  # cached identity
 
 
-# ----- Item 10 / Item 17 / Item 50 ----------------------------------------
+# ----- Item 10 / Item 17 ----------------------------------------
 
 
 @pytest.mark.unit
 def test_provider_classvars_have_documented_defaults():
-    """auth_strategy_name defaults to 'api_key', environment_source to APP_ENV,
-    rate_limit / concurrency_limit / rotation_policy default None."""
+    """auth_strategy_name defaults to 'api_key'; rate_limit,
+    concurrency_limit and rotation_policy default None."""
     assert AbstractStaticProvider.auth_strategy_name == "api_key"
-    assert AbstractStaticProvider.environment_source == "APP_ENV"
+    assert not hasattr(AbstractStaticProvider, "environment_source")
     assert AbstractStaticProvider.rate_limit is None
     assert AbstractStaticProvider.concurrency_limit is None
     assert AbstractStaticProvider.rotation_policy is None
