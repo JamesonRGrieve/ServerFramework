@@ -303,3 +303,17 @@ async def test_an_empty_check_connects_nowhere(monkeypatch, sync):
         backend = module._CheckedAsyncBackend(core=httpcore)
         with pytest.raises(httpcore.ConnectError, match="no address"):
             await backend.connect_tcp("localhost", 1)
+
+
+def test_a_trusted_localhost_still_passes():
+    """The operator's configuration naming localhost (``trusted_hosts``,
+    as for an identity provider's issuer) passes as before."""
+    with module.trusted_hosts("localhost"):
+        module.refuse_statically("http://localhost:8080/realms/x")
+
+
+def test_a_loopback_name_was_already_refused_by_its_address(monkeypatch):
+    """No regression for the HTTP clients: unallowed, localhost resolved to
+    the loopback and was refused at the full check before; it still is."""
+    with pytest.raises(module.SSRFGuardError):
+        module.validate_outbound_url("http://127.0.0.1:8080/")

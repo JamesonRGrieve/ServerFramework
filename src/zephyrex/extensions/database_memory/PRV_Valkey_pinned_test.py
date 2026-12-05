@@ -148,3 +148,36 @@ def test_the_operators_valkey_is_not_pinned(monkeypatch):
 
     client = PRV_Valkey.connect(Operator())
     assert not client.connection_pool.connection_class.__name__.startswith("Pinned")
+
+
+@pytest.mark.parametrize("scope", ["root", "system"])
+@pytest.mark.parametrize(
+    "url", ["redis://localhost:6379/0", "redis://valkey.localhost:6379/0"]
+)
+def test_the_operators_valkey_on_localhost_still_connects(scope, url):
+    scope_name = scope
+    """A co-located Valkey is the usual operator deployment: the static
+    localhost refusal is a user's or team's only."""
+
+    class Operator:
+        api_key = url
+        scope = scope_name
+
+    assert PRV_Valkey._resolve_url(Operator()) == url
+    client = PRV_Valkey.connect(Operator())
+    assert client.connection_pool.connection_kwargs["host"].endswith("localhost")
+    assert not client.connection_pool.connection_class.__name__.startswith("Pinned")
+
+
+@pytest.mark.parametrize("scope", ["user", "team"])
+def test_a_users_valkey_on_localhost_is_refused(scope):
+    from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
+
+    scope_name = scope
+
+    class User:
+        api_key = "redis://localhost:6379/0"
+        scope = scope_name
+
+    with pytest.raises(InvalidInputExternalError, match="loopback"):
+        PRV_Valkey._resolve_url(User())
