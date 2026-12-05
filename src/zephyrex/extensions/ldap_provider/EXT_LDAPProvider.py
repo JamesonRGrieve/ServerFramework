@@ -70,7 +70,7 @@ class EXT_LDAPProvider(AbstractStaticExtension):
             PIP_Dependency(
                 name="pyasn1",
                 friendly_name="ASN.1 BER codec",
-                semver=">=0.6.1",
+                semver=">=0.6.5",
                 reason="Decoding and encoding LDAP messages",
             ),
         ]

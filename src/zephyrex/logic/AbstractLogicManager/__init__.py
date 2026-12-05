@@ -50,6 +50,8 @@ from zephyrex.logic.AbstractLogicManager.manager import (
     bridged_from_loop as bridged_from_loop,
     _fire_and_forget as _fire_and_forget,
     _escape_like as _escape_like,
+    REQUESTER_CACHE_TABLE as REQUESTER_CACHE_TABLE,
+    evict_cached_requester as evict_cached_requester,
     get_entity_cache as get_entity_cache,
     set_entity_cache as set_entity_cache,
 )

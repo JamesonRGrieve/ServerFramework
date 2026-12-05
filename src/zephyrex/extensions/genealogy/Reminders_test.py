@@ -113,3 +113,62 @@ def test_reminders_reach_the_tree_owner_once(server):
         "user_notifications"
     ]
     assert len(deliveries) == len(inbox)
+
+
+def _people(server, owner, count, birth_date):
+    for index in range(count):
+        made = server.post(
+            "/v1/person",
+            json={"person": {"name": f"Kin {index}", "birth_date": birth_date}},
+            headers=_headers(owner),
+        )
+        assert made.status_code == 201, made.text
+
+
+def _notification_reads(registry):
+    """A recorder of the SELECTs on the notification table."""
+    from sqlalchemy import event
+
+    from zephyrex.extensions.auth_notifications.BLL_Auth_Notifications import (
+        NotificationModel,
+    )
+
+    table = NotificationModel.DB(registry.DB.manager.Base).__tablename__
+    engine = registry.DB.manager.engine
+    seen = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT") and table in statement:
+            seen.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    return seen, lambda: event.remove(engine, "before_cursor_execute", record)
+
+
+def test_what_was_sent_is_read_once_however_many_reminders(server):
+    """Telling the reminders already sent from the new ones is one read for
+    the run, not one per reminder."""
+    registry = server.app.state.model_registry
+    send_reminders(registry, TODAY)  # whatever earlier tests left due
+    owner = create_user(server)
+    _people(server, owner, 5, "1990-06-14T00:00:00")
+    assert send_reminders(registry, TODAY) == 5
+    seen, stop = _notification_reads(registry)
+    try:
+        assert send_reminders(registry, TODAY) == 0
+    finally:
+        stop()
+    assert len(seen) == 1
+
+
+def test_a_second_owner_gets_their_own_reminders(server):
+    """Two accounts with the same person's birthday each hear of it once:
+    what one was sent does not count for the other."""
+    registry = server.app.state.model_registry
+    send_reminders(registry, TODAY)
+    first, second = create_user(server), create_user(server)
+    _people(server, first, 1, "1985-06-14T00:00:00")
+    assert send_reminders(registry, TODAY) == 1
+    _people(server, second, 1, "1985-06-14T00:00:00")
+    assert send_reminders(registry, TODAY) == 1
+    assert send_reminders(registry, TODAY) == 0

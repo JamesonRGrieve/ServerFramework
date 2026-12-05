@@ -9,10 +9,14 @@ a coroutine method on the loop and run any other method on a worker thread
 context variables into the thread).
 """
 
+import functools
 import inspect
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable, ParamSpec, TypeVar
 
 from starlette.concurrency import run_in_threadpool
+
+P = ParamSpec("P")
+R = TypeVar("R")
 
 
 def runs_on_loop(func: Callable[..., Any]) -> bool:
@@ -31,3 +35,20 @@ async def call_off_loop(func: Callable[..., Any], *args: Any, **kwargs: Any) -> 
     if inspect.isawaitable(result):
         result = await result
     return result
+
+
+def off_loop(func: Callable[P, R]) -> Callable[P, Awaitable[R]]:
+    """A synchronous function as a coroutine function that runs it on a
+    worker thread, the request's context variables carried. For a method
+    callers ``await`` (an ability, by convention a coroutine) whose body
+    only calls synchronous managers: write it as a plain ``def`` under
+    ``@off_loop``, and it stays awaitable without holding the loop. The
+    signature, name and docs are the function's (``__wrapped__``), so an
+    ability catalogue reads them unchanged. Under ``@classmethod`` and
+    ``@ability``, put ``@off_loop`` nearest the ``def``."""
+
+    @functools.wraps(func)
+    async def run(*args: P.args, **kwargs: P.kwargs) -> R:
+        return await run_in_threadpool(func, *args, **kwargs)
+
+    return run

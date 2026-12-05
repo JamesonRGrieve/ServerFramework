@@ -27,18 +27,28 @@ keywords = ["api", "server", "framework", "fastapi", "extensions", "graphql"]
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.100",
+    # Security floors for transitive deps (SF security pass, 2026-12-04):
+    # starlette CVE-2026-54283/54282/48710, python-multipart CVE-2026-24486 et al.,
+    # h11 CVE-2025-43859.
+    "starlette>=1.3.1",
+    "python-multipart>=0.0.31",
+    "h11>=0.16.0",
     "uvicorn",
-    "pydantic[email]>=2.0",
+    # pydantic 2.14.2: the 2026-10-29 advisories (CVE-2026-133424/133429 et al.).
+    "pydantic[email]>=2.14.2",
+    # graphql-core 3.3.2: CVE-2026-134795 (parser DoS) and CVE-2026-119286
+    # (GHSA-mpqx-q82w-9x46, validate() memory leak); reachable unauthenticated.
+    "graphql-core>=3.3.2",
     "ordered_set",
     "alembic",
     "aiosqlite",
     "SQLAlchemy>=2.0",
     "broadcaster",
     "greenlet",
-    "strawberry-graphql[fastapi]",
+    "strawberry-graphql[fastapi]>=0.327.2",
     "bcrypt",
-    "cryptography",
-    "pyjwt",
+    "cryptography>=50.0.0",
+    "pyjwt>=2.15.0",
     "httpx",
     "colorama",
     "defusedxml",
@@ -49,9 +59,9 @@ dependencies = [
     "loguru",
     "networkx",
     "numpy",
-    "python-dotenv",
+    "python-dotenv>=1.2.2",
     "resolvelib",
-    "semver",
+    "semver>=3.1.3",  # GHSA-3qgw-g8j9-rcg4
     "stringcase",
     "tldextract",
     "tomli_w",
@@ -69,10 +79,10 @@ zephyrex = "zephyrex.cli:main"
 
 [project.optional-dependencies]
 # Core's own: the Valkey/Redis cache, rate limiter and replay store.
-cache = ["redis>=4.2.0"]
+cache = ["redis>=4.5.4"]
 # Core's own: the MCP server mounted when MCP=true, exposing this API's
 # endpoints as MCP tools (the mcp-client extension calls out instead).
-mcp-server = ["mcp>=2.0"]
+mcp-server = ["mcp>=2.2"]  # GHSA-qx49-fqc8-xw99, GHSA-5h93-6whr-6q8j
 # Core's own: the drivers for DATABASE_TYPE=postgresql. The sync engine (setup and
 # migrations) uses SQLAlchemy 2.1's default postgresql:// driver, psycopg 3; the async
 # engine rewrites the URL to postgresql+asyncpg:// (DatabaseManager._sync_to_async_url).
@@ -87,6 +97,7 @@ ai-chains = []
 ai-memories = []
 ai-prompts = []
 ai-tuning = []
+attachments = []
 audit-retention = []
 auth-api-keys = []
 auth-device-pairing = []
@@ -109,13 +120,14 @@ calendar = ["icalendar>=7.3"]
 cloud = ["azure-core>=1.29.0", "azure-storage-blob>=12.19.0", "boto3>=1.26.0", "botocore>=1.29.0", "dropbox>=11.36.0", "google-api-core>=2.11.0", "google-auth>=2.0.0", "google-cloud-storage>=2.10.0"]
 contacts = ["vobject>=0.9.9"]
 conversations = []
-crypto = ["bitcoinlib>=0.7.9", "eth-account>=0.13", "solana>=0.40", "solders>=0.29", "web3>=7.0"]
-database = ["gql>=3.4.0", "influxdb-client>=1.36.0", "influxdb>=5.3.0", "mysql-connector-python>=9.0.0", "psycopg2-binary>=2.9.0", "pymongo>=4.0.0", "pyodbc>=5.0.0", "requests-toolbelt>=1.0.0", "requests>=2.28.0"]
-database-memory = ["redis>=4.2.0"]
+crypto = ["bitcoinlib>=0.7.9", "eth-account>=0.13", "solana>=0.40", "solders>=0.29", "web3>=7.15"]
+database = ["gql>=3.4.0", "influxdb-client>=1.36.0", "influxdb>=5.3.0", "mysql-connector-python>=9.0.0", "psycopg2-binary>=2.9.12", "pymongo>=4.18.3", "pyodbc>=5.0.0", "requests-toolbelt>=1.0.0", "requests>=2.28.0"]
+database-memory = ["redis>=4.5.4"]
 ecommerce = []
 email = ["aiosmtplib>=3.0.0", "google-api-python-client>=2.0.0", "google-auth>=2.0.0", "httpx>=0.27.0", "requests>=2.28.0", "sendgrid>=6.10.0"]
 entitlements = []
 erp = []
+external-vtt = []
 fdm-sla-printing = []
 federation = []
 fileio = ["psutil>=5.9.0"]
@@ -127,7 +139,7 @@ health = []
 kerberos-consumer = ["gssapi>=1.12.0"]
 kerberos-provider = []
 ldap-consumer = ["ldap3>=2.9.1"]
-ldap-provider = ["ldap3>=2.9.1", "pyasn1>=0.6.1"]
+ldap-provider = ["ldap3>=2.9.1", "pyasn1>=0.6.5"]
 live-sync = []
 local-ai = ["psutil>=5.9.0"]
 local-ai-gguf = ["llama-cpp-python>=0.3.35"]
@@ -153,6 +165,7 @@ proxy-auth-provider = []
 quota = []
 radius-consumer = ["pyrad>=2.5.4"]
 radius-provider = ["pyrad>=2.5.4"]
+rooms = []
 rota = []
 saml-consumer = ["defusedxml>=0.7.1", "pysaml2>=7.5.5,<8"]
 saml-provider = ["pysaml2>=7.5.5"]
@@ -170,10 +183,10 @@ websearch = []
 wiki = []
 x509-consumer = ["cryptography>=45.0.0"]
 x509-provider = ["cryptography>=45.0.0"]
-all = ["zephyrex[acl-rbac]", "zephyrex[agreements]", "zephyrex[ai]", "zephyrex[ai-agents]", "zephyrex[ai-chains]", "zephyrex[ai-memories]", "zephyrex[ai-prompts]", "zephyrex[ai-tuning]", "zephyrex[audit-retention]", "zephyrex[auth-api-keys]", "zephyrex[auth-device-pairing]", "zephyrex[auth-invitations]", "zephyrex[auth-lockout]", "zephyrex[auth-magic-link]", "zephyrex[auth-marketplace]", "zephyrex[auth-merge]", "zephyrex[auth-mfa]", "zephyrex[auth-notifications]", "zephyrex[auth-privacy]", "zephyrex[auth-recovery-questions]", "zephyrex[auth-session]", "zephyrex[automotive]", "zephyrex[backup-restore]", "zephyrex[billing]", "zephyrex[book]", "zephyrex[cache]", "zephyrex[cad]", "zephyrex[calendar]", "zephyrex[cloud]", "zephyrex[contacts]", "zephyrex[conversations]", "zephyrex[crypto]", "zephyrex[database]", "zephyrex[database-memory]", "zephyrex[ecommerce]", "zephyrex[email]", "zephyrex[entitlements]", "zephyrex[erp]", "zephyrex[fdm-sla-printing]", "zephyrex[federation]", "zephyrex[fileio]", "zephyrex[forward-auth-consumer]", "zephyrex[forward-auth-provider]", "zephyrex[genealogy]", "zephyrex[gifts]", "zephyrex[health]", "zephyrex[kerberos-consumer]", "zephyrex[kerberos-provider]", "zephyrex[ldap-consumer]", "zephyrex[ldap-provider]", "zephyrex[live-sync]", "zephyrex[local-ai]", "zephyrex[local-ai-gguf]", "zephyrex[local-ai-torch]", "zephyrex[maps]", "zephyrex[math]", "zephyrex[mcp-client]", "zephyrex[mcp-server]", "zephyrex[media]", "zephyrex[messaging]", "zephyrex[meta-labels]", "zephyrex[meta-logging]", "zephyrex[meta-sdk-py]", "zephyrex[meta-sdk-rs]", "zephyrex[meta-sdk-ts]", "zephyrex[metadata]", "zephyrex[oauth-consumer]", "zephyrex[oauth-provider]", "zephyrex[observability]", "zephyrex[payment]", "zephyrex[privacy]", "zephyrex[proxy-auth-consumer]", "zephyrex[proxy-auth-provider]", "zephyrex[quota]", "zephyrex[radius-consumer]", "zephyrex[radius-provider]", "zephyrex[rota]", "zephyrex[saml-consumer]", "zephyrex[saml-provider]", "zephyrex[scim-consumer]", "zephyrex[scim-provider]", "zephyrex[secret-vault]", "zephyrex[sms]", "zephyrex[social]", "zephyrex[source]", "zephyrex[wearable]", "zephyrex[webauthn-consumer]", "zephyrex[webauthn-provider]", "zephyrex[webhooks]", "zephyrex[websearch]", "zephyrex[wiki]", "zephyrex[x509-consumer]", "zephyrex[x509-provider]"]
+all = ["zephyrex[acl-rbac]", "zephyrex[agreements]", "zephyrex[ai]", "zephyrex[ai-agents]", "zephyrex[ai-chains]", "zephyrex[ai-memories]", "zephyrex[ai-prompts]", "zephyrex[ai-tuning]", "zephyrex[attachments]", "zephyrex[audit-retention]", "zephyrex[auth-api-keys]", "zephyrex[auth-device-pairing]", "zephyrex[auth-invitations]", "zephyrex[auth-lockout]", "zephyrex[auth-magic-link]", "zephyrex[auth-marketplace]", "zephyrex[auth-merge]", "zephyrex[auth-mfa]", "zephyrex[auth-notifications]", "zephyrex[auth-privacy]", "zephyrex[auth-recovery-questions]", "zephyrex[auth-session]", "zephyrex[automotive]", "zephyrex[backup-restore]", "zephyrex[billing]", "zephyrex[book]", "zephyrex[cache]", "zephyrex[cad]", "zephyrex[calendar]", "zephyrex[cloud]", "zephyrex[contacts]", "zephyrex[conversations]", "zephyrex[crypto]", "zephyrex[database]", "zephyrex[database-memory]", "zephyrex[ecommerce]", "zephyrex[email]", "zephyrex[entitlements]", "zephyrex[erp]", "zephyrex[external-vtt]", "zephyrex[fdm-sla-printing]", "zephyrex[federation]", "zephyrex[fileio]", "zephyrex[forward-auth-consumer]", "zephyrex[forward-auth-provider]", "zephyrex[genealogy]", "zephyrex[gifts]", "zephyrex[health]", "zephyrex[kerberos-consumer]", "zephyrex[kerberos-provider]", "zephyrex[ldap-consumer]", "zephyrex[ldap-provider]", "zephyrex[live-sync]", "zephyrex[local-ai]", "zephyrex[local-ai-gguf]", "zephyrex[local-ai-torch]", "zephyrex[maps]", "zephyrex[math]", "zephyrex[mcp-client]", "zephyrex[mcp-server]", "zephyrex[media]", "zephyrex[messaging]", "zephyrex[meta-labels]", "zephyrex[meta-logging]", "zephyrex[meta-sdk-py]", "zephyrex[meta-sdk-rs]", "zephyrex[meta-sdk-ts]", "zephyrex[metadata]", "zephyrex[oauth-consumer]", "zephyrex[oauth-provider]", "zephyrex[observability]", "zephyrex[payment]", "zephyrex[postgresql]", "zephyrex[privacy]", "zephyrex[proxy-auth-consumer]", "zephyrex[proxy-auth-provider]", "zephyrex[quota]", "zephyrex[radius-consumer]", "zephyrex[radius-provider]", "zephyrex[rooms]", "zephyrex[rota]", "zephyrex[saml-consumer]", "zephyrex[saml-provider]", "zephyrex[scim-consumer]", "zephyrex[scim-provider]", "zephyrex[secret-vault]", "zephyrex[sms]", "zephyrex[social]", "zephyrex[source]", "zephyrex[wearable]", "zephyrex[webauthn-consumer]", "zephyrex[webauthn-provider]", "zephyrex[webhooks]", "zephyrex[websearch]", "zephyrex[wiki]", "zephyrex[x509-consumer]", "zephyrex[x509-provider]"]
 # END generated by zephyrex.extensions.sync_dependencies
 dev = [
-    "pytest",
+    "pytest>=9.2.0",  # 9.1.x loses conftest fixtures when argv walks a dir twice (pytest#14645)
     "pytest-asyncio",
     "pytest-xdist",
     "pytest-cov",

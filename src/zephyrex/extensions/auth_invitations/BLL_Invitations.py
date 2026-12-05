@@ -15,6 +15,7 @@ import secrets
 import string
 from datetime import datetime, timezone
 from typing import Any, ClassVar, Dict, List, Optional, Type, Union
+from urllib.parse import urlencode
 
 from zephyrex.lib.DateTimeUtils import ensure_utc
 
@@ -447,10 +448,10 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
 
     @staticmethod
     def generate_invitation_link(code: str, email: Optional[str] = None) -> str:
-        base_url = env("APP_URI")
-        if not email:
-            return f"{base_url}/join?code={code}"
-        return f"{base_url}/join?code={code}?email={email}"
+        """The join link for ``code``, addressed to ``email`` when given.
+        Both are query values, encoded (an email may hold ``+`` or ``&``)."""
+        query = {"code": code, **({"email": email} if email else {})}
+        return f"{env('APP_URI')}/join?{urlencode(query)}"
 
     def add_invitee(self, invitation_id: str, email: str) -> Dict[str, Any]:
         if not invitation_id:

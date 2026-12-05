@@ -52,7 +52,7 @@ from zephyrex.extensions.ExternalErrors import (
 )
 from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.Environment import env
+from zephyrex.logic.RootAccess import create_as, live_rows, root_delete, root_update
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.SecretEncryption import decrypt_secret, encrypt_secret
 from zephyrex.logic.AbstractLogicManager import (
@@ -221,31 +221,6 @@ class Booked(ResponseModel):
     )
 
 
-def _root() -> str:
-    return str(env("ROOT_ID"))
-
-
-def _rows(model: Any, model_registry: Any, conditions: Any) -> List[Any]:
-    db = model.DB(model_registry.DB.manager.Base)
-    return (
-        db.list(
-            requester_id=_root(),
-            model_registry=model_registry,
-            filters=[*conditions(db), db.deleted_at.is_(None)],
-            return_type="dto",
-            override_dto=model,
-        )
-        or []
-    )
-
-
-def _delete(model: Any, model_registry: Any, row_id: str) -> None:
-    db = model.DB(model_registry.DB.manager.Base)
-    db.delete(
-        requester_id=_root(), model_registry=model_registry, filters=[db.id == row_id]
-    )
-
-
 def provider_class(name: str) -> Type[AbstractCalendarProvider]:
     for provider in EXT_Calendar.providers:
         if provider.name == name and issubclass(provider, AbstractCalendarProvider):
@@ -324,10 +299,10 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
         return str(self.requester.id)
 
     def _accounts(self, user_id: str) -> List[Any]:
-        return _rows(
+        return live_rows(
             CalendarAccountModel,
             self.model_registry,
-            lambda db: [db.created_by_user_id == user_id],
+            where=lambda db: [db.created_by_user_id == user_id],
         )
 
     def _shares_to_me(self) -> Dict[str, bool]:
@@ -335,10 +310,10 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
         they let the requester book."""
         return {
             str(share.created_by_user_id): bool(share.can_book)
-            for share in _rows(
+            for share in live_rows(
                 AvailabilityShareModel,
                 self.model_registry,
-                lambda db: [db.viewer_user_id == self._me],
+                where=lambda db: [db.viewer_user_id == self._me],
             )
         }
 
@@ -450,7 +425,11 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
     def disconnect_route(self, account_id: str, body: NoDetails) -> AccountList:
         if not any(a.id == account_id for a in self._accounts(self._me)):
             raise HTTPException(status_code=404, detail="Calendar not found")
-        _delete(CalendarAccountModel, self.model_registry, account_id)
+        root_delete(
+            CalendarAccountModel,
+            self.model_registry,
+            where=lambda db: [db.id == account_id],
+        )
         return self._account_list()
 
     @custom_route(
@@ -466,10 +445,10 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
         return self._share_list()
 
     def _share_list(self) -> ShareList:
-        shares = _rows(
+        shares = live_rows(
             AvailabilityShareModel,
             self.model_registry,
-            lambda db: [db.created_by_user_id == self._me],
+            where=lambda db: [db.created_by_user_id == self._me],
         )
         return ShareList(
             shares=[
@@ -493,26 +472,26 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=422, detail="Your availability is already yours"
             )
-        db = AvailabilityShareModel.DB(self.model_registry.DB.manager.Base)
-        existing = _rows(
+        existing = live_rows(
             AvailabilityShareModel,
             self.model_registry,
-            lambda d: [
+            where=lambda d: [
                 d.created_by_user_id == self._me,
                 d.viewer_user_id == body.viewer_user_id,
             ],
         )
         if existing:
-            db.update(
-                requester_id=_root(),
-                model_registry=self.model_registry,
-                new_properties={"can_book": body.can_book},
-                filters=[db.id == existing[0].id],
+            root_update(
+                AvailabilityShareModel,
+                self.model_registry,
+                existing[0].id,
+                can_book=body.can_book,
             )
         else:
-            db.create(
-                requester_id=self._me,
-                model_registry=self.model_registry,
+            create_as(
+                AvailabilityShareModel,
+                self.model_registry,
+                self._me,
                 viewer_user_id=body.viewer_user_id,
                 can_book=body.can_book,
             )
@@ -529,15 +508,19 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
         expose_in=(ExposeIn.REST,),
     )
     def unshare_route(self, viewer_user_id: str, body: NoDetails) -> ShareList:
-        for share in _rows(
+        for share in live_rows(
             AvailabilityShareModel,
             self.model_registry,
-            lambda db: [
+            where=lambda db: [
                 db.created_by_user_id == self._me,
                 db.viewer_user_id == viewer_user_id,
             ],
         ):
-            _delete(AvailabilityShareModel, self.model_registry, share.id)
+            root_delete(
+                AvailabilityShareModel,
+                self.model_registry,
+                where=lambda db: [db.id == share.id],
+            )
         return self._share_list()
 
     @custom_route(
@@ -698,8 +681,7 @@ def erase_calendars(user_id: str, model_registry: Any) -> None:
             ],
         ),
     ):
-        for row in _rows(model, model_registry, conditions):
-            _delete(model, model_registry, row.id)
+        root_delete(model, model_registry, where=conditions)
 
 
 register_eraser("calendar", erase_calendars)

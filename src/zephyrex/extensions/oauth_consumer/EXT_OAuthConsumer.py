@@ -20,6 +20,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import off_loop
 
 SIGN_IN_INSTANCE_DEFAULT = "authentik"
 
@@ -174,7 +175,8 @@ class EXT_OAuthConsumer(AbstractStaticExtension):
 
     @classmethod
     @ability("list_oauth_providers")
-    async def list_oauth_providers(cls) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_oauth_providers(cls) -> List[Dict[str, Any]]:
         """The providers users can sign in with: the name to pass as
         ``provider``, the provider, its display name and kind."""
         from zephyrex.extensions.oauth_consumer.BLL_OAuthConsumer import (
@@ -188,7 +190,8 @@ class EXT_OAuthConsumer(AbstractStaticExtension):
 
     @classmethod
     @ability("list_oauth_identities")
-    async def list_oauth_identities(cls, requester_id: str) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_oauth_identities(cls, requester_id: str) -> List[Dict[str, Any]]:
         """The requester's identities at providers (no tokens)."""
         from zephyrex.extensions.oauth_consumer.BLL_OAuthConsumer import (
             OAuthIdentityManager,

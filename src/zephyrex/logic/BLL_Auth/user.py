@@ -954,6 +954,14 @@ class UserManager(AbstractBLLManager, RouterMixin):
         if enforce_hook is None:
             return
 
+        from zephyrex.logic.RequestAuth import remember_session, session_verified
+        from zephyrex.logic.SessionRevocation import session_revoked
+
+        # Checked once per request: the JWT middleware and the route's auth
+        # dependency both ask (RequestAuth; outside a request, always checked).
+        if session_verified(session_key):
+            return
+
         from zephyrex.logic.AbstractLogicManager import (
             _cache_sync_run,
             get_entity_cache,
@@ -965,12 +973,16 @@ class UserManager(AbstractBLLManager, RouterMixin):
                 cached = _cache_sync_run(
                     cache.get_by_field("session", "session_key", session_key)
                 )
-                if cached is not None:
+                # A cached "valid" counts only for a session not revoked since
+                # (its cache delete may have failed): SessionRevocation.
+                if cached is not None and not session_revoked(session_key):
+                    remember_session(session_key)
                     return
             except Exception:
                 pass
 
         enforce_hook(payload, model_registry, db)
+        remember_session(session_key)
 
         if cache is not None:
             try:
@@ -1023,6 +1035,7 @@ class UserManager(AbstractBLLManager, RouterMixin):
             UserManager._enforce_session_not_revoked(payload, model_registry)
 
             from zephyrex.logic.AbstractLogicManager import (
+                REQUESTER_CACHE_TABLE,
                 _cache_sync_run,
                 get_entity_cache,
             )
@@ -1031,9 +1044,14 @@ class UserManager(AbstractBLLManager, RouterMixin):
             if cache is not None:
                 try:
                     cached_user = _cache_sync_run(
-                        cache.get_by_id("user", payload["sub"])
+                        cache.get_by_id(REQUESTER_CACHE_TABLE, payload["sub"])
                     )
                     if cached_user is not None:
+                        # A deleted account's token is void, cached or not.
+                        if isinstance(cached_user, dict) and cached_user.get(
+                            "deleted_at"
+                        ):
+                            raise HTTPException(status_code=401, detail="Invalid token")
                         user = UserModel.model_validate(cached_user)
                         if not user.active:
                             raise HTTPException(status_code=401, detail="Inactive user")
@@ -1068,7 +1086,7 @@ class UserManager(AbstractBLLManager, RouterMixin):
                     )
                     _cache_sync_run(
                         cache.put(
-                            "user",
+                            REQUESTER_CACHE_TABLE,
                             payload["sub"],
                             dto_dict,
                             (
@@ -1555,6 +1573,9 @@ class UserManager(AbstractBLLManager, RouterMixin):
         revoke = _session_hooks["revoke_session_key"]
         if revoke is not None:
             revoke(session_key=session_key, model_registry=model_registry)
+            from zephyrex.logic.RequestAuth import forget_session
+
+            forget_session(session_key)
         clear_session_cookies(response)
 
     @staticmethod
@@ -1927,10 +1948,12 @@ class UserManager(AbstractBLLManager, RouterMixin):
         """Override delete to handle special self-deletion logic. ``DELETE
         /v1/user`` names no record in its path, so the request's If-Match
         is bound to the requester's own row here."""
+        from zephyrex.logic.BLL_Auth.account_deletion import account_deleted
+
         target_id = id or self.requester.id
+        current_model = self.Model.DB(self.model_registry.DB.manager.Base)
 
         if target_id == self.requester.id:
-            current_model = self.Model.DB(self.model_registry.DB.manager.Base)
             with expect_route_record(self, self.requester.id):
                 deleted_user = current_model.delete(
                     requester_id=self.requester.id,
@@ -1940,11 +1963,23 @@ class UserManager(AbstractBLLManager, RouterMixin):
                         current_model.deleted_at == None,
                     ],
                 )
-            return deleted_user
-        else:
-            raise NotImplementedError(
-                "Intentionally not implemented. User cannot delete other users."
+        elif server_side(self.requester.id):
+            # Server-side deletion (SCIM deprovisioning, admin tooling): ROOT
+            # or SYSTEM deletes any account through the same path.
+            deleted_user = current_model.delete(
+                requester_id=self.requester.id,
+                model_registry=self.model_registry,
+                filters=[
+                    current_model.id == target_id,
+                    current_model.deleted_at == None,
+                ],
             )
+        else:
+            raise HTTPException(
+                status_code=403, detail="A user can delete only their own account"
+            )
+        account_deleted(target_id, self.model_registry)
+        return deleted_user
 
     def change_password(self, body: Dict[str, Any]):
         """Change the current user's password. The change is the account's

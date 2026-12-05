@@ -179,6 +179,46 @@ class TestInvocationMonitorService(ExtensionServerMixin):
         ).get(id=trigger.id)
         assert stopped.enabled is False
 
+    async def test_a_deleted_trigger_does_not_fire(self, model_registry):
+        """The monitor reads as ROOT, who also sees deleted rows: a deleted
+        trigger of an agent ROOT owns used to fire on every poll."""
+        root = env("ROOT_ID")
+        agent = AgentManager(requester_id=root, model_registry=model_registry).create(
+            name=f"Agent {uuid.uuid4()}"
+        )
+        triggers = InvocationTriggerManager(
+            requester_id=root, model_registry=model_registry
+        )
+        trigger = triggers.create(
+            agent_id=agent.id, invocation_type="timer", interval_seconds=300
+        )
+        triggers.delete(trigger.id)
+        await self._monitor(model_registry).update()
+        turns = InvocationInstanceManager(
+            requester_id=root, model_registry=model_registry
+        ).list(agent_id=agent.id)
+        assert turns == []
+
+    async def test_a_deleted_agents_trigger_stops(self, model_registry):
+        """Its trigger left live, a deleted agent ROOT owns used to take a
+        turn on every poll: ROOT's read found the deleted agent."""
+        root = env("ROOT_ID")
+        agents = AgentManager(requester_id=root, model_registry=model_registry)
+        agent = agents.create(name=f"Agent {uuid.uuid4()}")
+        triggers = InvocationTriggerManager(
+            requester_id=root, model_registry=model_registry
+        )
+        trigger = triggers.create(
+            agent_id=agent.id, invocation_type="timer", interval_seconds=300
+        )
+        agents.delete(agent.id)
+        await self._monitor(model_registry).update()
+        turns = InvocationInstanceManager(
+            requester_id=root, model_registry=model_registry
+        ).list(agent_id=agent.id)
+        assert turns == []
+        assert triggers.get(id=trigger.id).enabled is False
+
     async def test_a_disabled_trigger_does_not_fire(self, admin_a, model_registry):
         agent = self._agent(admin_a, model_registry)
         triggers = self._triggers(admin_a, model_registry)

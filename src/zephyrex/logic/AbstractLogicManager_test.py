@@ -363,6 +363,11 @@ class BaseManagerForTest(AbstractBLLManager):
         self.register_search_transformer(
             "description", self._transform_description_search
         )
+        self.register_search_transformer("named", self._transform_named_search)
+
+    def _transform_named_search(self, value):
+        """``named``, a search key with no column of its own: the exact name."""
+        return [self.DB.name == value["eq"]]
 
     def _transform_name_search(self, value):
         """Transform name search parameters into SQLAlchemy filters."""
@@ -1044,6 +1049,109 @@ class TestAbstractLogicManager:
             "`after: <year-ago>` must return all rows; "
             f"got {len(all_after_past)} — filter is a no-op."
         )
+
+    def test_a_bound_method_search_transformer_filters(self):
+        """A transformer registered as a bound method, as every manager
+        registers them, applies. It was compared (the manager against its own
+        class, never equal) and dropped, so a key with no column of its own
+        (``named``; RoleManager's ``is_system``) filtered nothing."""
+        self.base_manager.create(name="TransformerKeep", description="t")
+        self.base_manager.create(name="TransformerDrop", description="t")
+        found = self.base_manager.search(named={"eq": "TransformerKeep"})
+        assert [row.name for row in found] == ["TransformerKeep"]
+
+    def test_search_transformers_are_each_manager_s_own(self):
+        """One manager's transformers never reach another's: they were one
+        class-level dict every manager shared."""
+
+        class OtherManager(AbstractBLLManager):
+            Model = AbstractDbBaseEntityTestModel
+
+        other = OtherManager()
+        assert "named" in self.base_manager.search_transformers
+        assert other.search_transformers == {}
+        other.register_search_transformer("only_other", lambda value: [])
+        assert "only_other" not in self.base_manager.search_transformers
+
+    def _tagged_rows(self, count: int = 5):
+        """``count`` rows sharing a fresh description tag, and the filter
+        selecting them."""
+        from zephyrex.logic.AbstractLogicManager import FieldComparison
+
+        tag = uuid.uuid4().hex[:8]
+        for index in range(count):
+            self.base_manager.create(name=f"paged-{tag}-{index}", description=tag)
+        return [
+            FieldComparison(AbstractDbBaseEntityTestModel, "description", "eq", tag)
+        ], tag
+
+    def test_list_s_last_page_is_counted_with_its_filters(self):
+        """page=-1 resolved against a count that ignored ``filters=``: with
+        other rows in the table it landed past the end and returned nothing."""
+        only_tagged, tag = self._tagged_rows()
+        last = self.base_manager.list(
+            filters=only_tagged, sort_by="name", page=-1, page_size=2
+        )
+        assert [row.name for row in last] == [f"paged-{tag}-4"]
+
+    def test_search_pages_from_the_end_as_list_does(self):
+        only_tagged, tag = self._tagged_rows()
+        last = self.base_manager.search(
+            filters=only_tagged, sort_by="name", page=-1, page_size=2
+        )
+        second_last = self.base_manager.search(
+            filters=only_tagged, sort_by="name", page=-2, page_size=2
+        )
+        assert [row.name for row in last] == [f"paged-{tag}-4"]
+        assert [row.name for row in second_last] == [
+            f"paged-{tag}-2",
+            f"paged-{tag}-3",
+        ]
+
+    def test_search_refuses_an_unknown_sort_field_as_list_does(self):
+        """search ignored an unknown sort_by and returned rows in no order."""
+        for query in (self.base_manager.list, self.base_manager.search):
+            with pytest.raises(HTTPException) as refused:
+                query(sort_by="no_such_field")
+            assert refused.value.status_code == 422
+
+    def test_search_and_list_return_the_same_rows(self):
+        only_tagged, _ = self._tagged_rows(3)
+        listed = self.base_manager.list(filters=only_tagged, sort_by="name")
+        searched = self.base_manager.search(filters=only_tagged, sort_by="name")
+        assert [row.id for row in listed] == [row.id for row in searched]
+        assert type(listed[0]) is type(searched[0])
+
+    @pytest.mark.parametrize(
+        "operator, value",
+        [
+            ("contains", "50%_o"),
+            ("contains", "%"),
+            ("contains", "_"),
+            ("startswith", "esc-50%_"),
+            ("endswith", "%_off"),
+        ],
+    )
+    def test_comparison_patterns_take_percent_and_underscore_literally(
+        self, operator, value
+    ):
+        """A client's ``%`` and ``_`` in contains/startswith/endswith match
+        only themselves, as like/ilike's already did; they were LIKE
+        wildcards, so ``50%_o`` matched every ``50...o`` name."""
+        from zephyrex.logic.AbstractLogicManager import FieldComparison
+
+        tag = uuid.uuid4().hex[:6]
+        for name in ("esc-50%_off", "esc-50Xoff", "esc-50 off"):
+            self.base_manager.create(name=f"{name}", description=tag)
+        found = self.base_manager.search(
+            filters=[
+                FieldComparison(
+                    AbstractDbBaseEntityTestModel, "description", "eq", tag
+                ),
+                FieldComparison(AbstractDbBaseEntityTestModel, "name", operator, value),
+            ]
+        )
+        assert [row.name for row in found] == ["esc-50%_off"]
 
     def test_search_filter_building(self):
         """Multiple field operators are ANDed and applied correctly to real rows.

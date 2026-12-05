@@ -123,3 +123,91 @@ class TestErasureOnAccountDeletion(ExtensionServerMixin):
             assert ran == [] and calls == [user.id]
         finally:
             Erasure._ERASERS.pop("not_loaded_here", None)
+
+    # Every deletion path erases, not only an account deleting itself.
+
+    @staticmethod
+    def _alive(server, user) -> bool:
+        return (
+            server.get("/v1/user", headers={"Authorization": f"Bearer {user.jwt}"})
+        ).status_code == 200
+
+    def test_an_admin_deletion_erases_the_account_once(self, server, erased):
+        from zephyrex.logic.BLL_Auth import UserManager
+
+        calls, _ = erased
+        user = create_user(server)
+        registry = server.app.state.model_registry
+        UserManager(model_registry=registry, requester_id=env("ROOT_ID")).delete(
+            id=user.id
+        )
+        assert calls == [user.id]
+        assert not self._alive(server, user)
+
+    def test_a_failed_eraser_keeps_an_admin_deleted_account(self, server, erased):
+        from fastapi import HTTPException
+
+        from zephyrex.logic.BLL_Auth import UserManager
+
+        calls, state = erased
+        user = create_user(server)
+        state["fail"] = True
+        registry = server.app.state.model_registry
+        with pytest.raises(HTTPException) as refused:
+            UserManager(model_registry=registry, requester_id=env("ROOT_ID")).delete(
+                id=user.id
+            )
+        assert refused.value.status_code == 500
+        assert "kept" in str(refused.value.detail)
+        assert calls == [] and self._alive(server, user)
+
+    def test_a_deletion_outside_the_manager_erases_after(self, server, erased):
+        """SCIM-style: the row is deleted at the database layer and the
+        deletion reported; the erasers run then."""
+        from zephyrex.logic.BLL_Auth import account_deleted
+        from zephyrex.logic.BLL_Auth.user import UserModel
+
+        calls, _ = erased
+        user = create_user(server)
+        registry = server.app.state.model_registry
+        db = UserModel.DB(registry.DB.manager.Base)
+        db.delete(
+            requester_id=env("ROOT_ID"),
+            model_registry=registry,
+            filters=[db.id == user.id],
+        )
+        account_deleted(user.id, registry)
+        assert calls == [user.id]
+
+    def test_a_failed_erasure_after_deleting_is_logged_not_raised(self, server, erased):
+        from zephyrex.lib.Logging import logger
+        from zephyrex.logic.BLL_Auth import account_deleted
+
+        calls, state = erased
+        user = create_user(server)
+        state["fail"] = True
+        errors: List[str] = []
+        sink = logger.add(errors.append, level="ERROR", format="{message}")
+        try:
+            account_deleted(user.id, server.app.state.model_registry)
+        finally:
+            logger.remove(sink)
+        assert calls == []
+        assert any(
+            "Erasure after deleting" in line and user.id in line for line in errors
+        )
+
+    def test_a_user_cannot_erase_someone_elses_account(self, server, erased):
+        from fastapi import HTTPException
+
+        from zephyrex.logic.BLL_Auth import UserManager
+
+        calls, _ = erased
+        mallory, victim = create_user(server), create_user(server)
+        registry = server.app.state.model_registry
+        with pytest.raises(HTTPException) as refused:
+            UserManager(model_registry=registry, requester_id=mallory.id).delete(
+                id=victim.id
+            )
+        assert refused.value.status_code == 403
+        assert calls == [] and self._alive(server, victim)
