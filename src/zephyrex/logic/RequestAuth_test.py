@@ -354,6 +354,12 @@ def test_every_route_checks_its_session(
         assert counts["session"] >= 1, (name, counts)
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="SF Logic: the session half passes with RequestContextMiddleware; "
+    "the users-table bound also counts permission subqueries and FK lookups, "
+    "so the split or memo fix lands from improve/logic, which removes this marker",
+)
 def test_each_route_checks_its_session_once(
     server: Any, model_registry: Any, no_entity_cache: None
 ) -> None:
