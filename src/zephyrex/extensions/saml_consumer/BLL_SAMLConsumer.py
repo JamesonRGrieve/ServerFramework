@@ -348,7 +348,7 @@ class SamlAuthnRequestModel(ApplicationModel, UpdateMixinModel, metaclass=ModelM
     identity_provider_id: str = Field(..., description="The IdP it was sent to")
     return_to: str = Field(..., description="Where the browser goes after signing in")
     browser_key_hash: str = Field(
-        ..., description="SHA-256 of the browser's request cookie"
+        ..., description="SHA-256 of the browser's request cookie", exclude=True
     )
     expires_at: datetime = Field(
         ..., description="When the request stops being answerable"

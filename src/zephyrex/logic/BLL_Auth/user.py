@@ -2343,9 +2343,11 @@ class UserCredentialModel(
     metaclass=ModelMeta,
 ):
     Manager: ClassVar[Type["UserCredentialManager"]] = None  # type: ignore[assignment]
-    password_hash: Optional[str] = Field(None, description="Hashed password")
+    password_hash: Optional[str] = Field(
+        None, description="Hashed password", exclude=True
+    )
     password_salt: Optional[str] = Field(
-        None, description="Salt used for hashing the password"
+        None, description="Salt used for hashing the password", exclude=True
     )
     password_changed_at: Optional[datetime] = Field(
         None, description="When password was changed; null indicates current password"

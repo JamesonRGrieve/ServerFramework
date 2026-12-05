@@ -498,6 +498,36 @@ def _start_background_services(app) -> list:
     return tasks
 
 
+def _bus_installed_by_startup(bus_before_startup: Any) -> Any:
+    """The event bus this app's startup installed (Valkey's), or None."""
+    from zephyrex.logic.EventBus import get_event_bus
+
+    active = get_event_bus()
+    return None if active is bus_before_startup else active
+
+
+async def _close_started_event_bus(installed: Any) -> None:
+    """Close the event bus this app's startup installed, whether or not it is
+    still the active one. If it is, a fresh in-memory bus takes its place
+    first, so its followers (and a later app in this process) have an open
+    bus. A bus another app installed is that app's to close; the process's
+    default in-memory bus holds nothing to release."""
+    from zephyrex.logic.EventBus import (
+        InMemoryEventBus,
+        get_event_bus,
+        set_event_bus,
+    )
+
+    if installed is None:
+        return
+    if get_event_bus() is installed:
+        set_event_bus(InMemoryEventBus())
+    try:
+        await installed.close()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Event bus close at shutdown failed: %s", exc)
+
+
 def build_app(model_registry: ModelRegistry):
     """
     FastAPI application factory function with ModelRegistry.
@@ -542,6 +572,11 @@ def build_app(model_registry: ModelRegistry):
             None, compute_source_state, PACKAGE_ROOT
         )
 
+        from zephyrex.logic.EventBus import get_event_bus
+
+        # The bus before startup: if startup swaps in another (Valkey's),
+        # shutdown closes that one, which this app owns.
+        bus_before_startup = get_event_bus()
         valkey_client = None
         valkey_uri = getattr(app.state, "_valkey_uri", None)
         if valkey_uri:
@@ -596,6 +631,7 @@ def build_app(model_registry: ModelRegistry):
         extension_registry = model_registry.extension_registry
         if extension_registry is not None:
             extension_registry.start_extensions()
+        installed_bus = _bus_installed_by_startup(bus_before_startup)
 
         # Opt-in background services (Item: agent invocation monitor et al.).
         # Off by default so existing deployments are unaffected; when
@@ -625,6 +661,7 @@ def build_app(model_registry: ModelRegistry):
                 task.cancel()
             if extension_registry is not None:
                 extension_registry.stop_extensions()
+            await _close_started_event_bus(installed_bus)
             if valkey_client is not None:
                 try:
                     from zephyrex.extensions.database_memory.PRV_Valkey import (
