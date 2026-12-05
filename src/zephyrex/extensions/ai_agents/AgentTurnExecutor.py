@@ -765,6 +765,12 @@ class AgentTurnExecutor:
                 if error.status_code != 404:
                     raise
                 continue
+            # A lookup as ROOT also returns soft-deleted rows, so "the owner
+            # still sees it" is not "it is live" when the agent acts for ROOT.
+            if not instances.list(
+                filters=[instances.DB.deleted_at.is_(None)], id=instance_id
+            ):
+                continue
             if instance.enabled is False:
                 continue
             if instance_id in restricted and not restricted[instance_id] & ability_ids:
