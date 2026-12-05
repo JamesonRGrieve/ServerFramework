@@ -32,7 +32,7 @@ import threading
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, ClassVar, Dict, List, Optional
+from typing import Any, ClassVar, Dict, List, Optional, Set
 
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -474,15 +474,23 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
                 status_code=400, detail="A direct message needs another user"
             )
         _visible_user(self.model_registry, requester_id, other_user_id)
-        conversation = None
-        for candidate in self.list(is_group_chat=False):
-            members = {
-                member.user_id
-                for member in self.conversation_users.list(conversation_id=candidate.id)
-            }
-            if members == {requester_id, other_user_id}:
-                conversation = candidate
-                break
+        candidates = self.list(is_group_chat=False)
+        # Every candidate's members in one read, not one read per conversation.
+        members: Dict[str, Set[str]] = {str(c.id): set() for c in candidates}
+        if members:
+            memberships = self.conversation_users
+            for member in memberships.list(
+                filters=[memberships.DB.conversation_id.in_(list(members))]
+            ):
+                members[str(member.conversation_id)].add(member.user_id)
+        conversation = next(
+            (
+                candidate
+                for candidate in candidates
+                if members[str(candidate.id)] == {requester_id, other_user_id}
+            ),
+            None,
+        )
         if conversation is None:
             conversation = self.create(name="Direct Message", is_group_chat=False)
             self.add_participant(conversation_id=conversation.id, user_id=other_user_id)
@@ -751,13 +759,17 @@ class MessageManager(AbstractBLLManager, RouterMixin):
         thread = [self.get(id=message_id)]
         level = [message_id]
         for _ in range(depth):
-            replies: List[MessageModel] = []
-            for parent_id in level:
-                replies.extend(
-                    self.list(
-                        parent_id=parent_id, sort_by="created_at", sort_order="asc"
-                    )
-                )
+            # One read per level; replies stay grouped under their parents in
+            # the level's order, oldest first under each.
+            found = self.list(
+                filters=[self.DB.parent_id.in_(level)],
+                sort_by="created_at",
+                sort_order="asc",
+            )
+            position = {str(parent): index for index, parent in enumerate(level)}
+            replies: List[MessageModel] = sorted(
+                found, key=lambda reply: position[str(reply.parent_id)]
+            )
             if not replies:
                 break
             thread.extend(replies)

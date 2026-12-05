@@ -54,8 +54,53 @@ class TestRefusals:
         with pytest.raises(Refused):
             checked_code(code)
 
+    @pytest.mark.parametrize(
+        "code",
+        [
+            # OpenSCAD's lexer drops comments, so each of these still calls.
+            'import/**/("/etc/shadow");',
+            'import /* x */ ("/etc/shadow");',
+            'import//\n("/etc/shadow");',
+            'surface(file/**/= "/etc/hosts");',
+            'surface/* */(file = "/etc/hosts");',
+            'dxf_linear_extrude/**/(file="x.dxf", height=1);',
+            'import_stl/*\n*/("x.stl");',
+            # A string holding "/*" is text: the import after it is code.
+            'a = "/*"; import("/etc/shadow"); b = "*/";',
+            'a = "//"; import("/etc/shadow");',
+            # An escaped quote does not end the string early.
+            'a = "\\"/*"; import("/etc/shadow"); b = "*/";',
+            # Block comments do not nest: the first "*/" ends this one.
+            '/* a /* b */ import("/etc/shadow"); /* */',
+        ],
+    )
+    def test_a_comment_does_not_hide_a_file_read(self, code):
+        with pytest.raises(Refused):
+            checked_code(code)
+
     def test_ordinary_code_passes(self):
         assert checked_code(CUBE) == CUBE
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            '// import("x") is how a mesh would be read\ncube(1);\n',
+            '/* surface(file = "x") */ cube(1);',
+            'echo("a // b"); cube(1);',
+            'echo("a /* b"); cube(1); // */',
+            "cube(1); /* unterminated",
+            'cube(1); // import("x") at the end, no newline',
+            "cube(1); //",
+            "/* outer /* inner */ cube(1);",
+        ],
+    )
+    def test_code_and_comments_that_read_nothing_pass(self, code):
+        assert checked_code(code) == code
+
+    def test_comments_blank_to_spaces_keeping_lines(self):
+        from zephyrex.extensions.cad.OpenSCAD import without_comments
+
+        assert without_comments('a/*x\ny*/b // c\n"/*"') == 'a   \n   b     \n"/*"'
 
     @pytest.mark.parametrize(
         "name, value, literal",

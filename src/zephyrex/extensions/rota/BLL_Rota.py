@@ -26,7 +26,7 @@ from pydantic import Field
 
 from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.Environment import env
+from zephyrex.logic.RootAccess import live_rows, root_delete, root_update
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -171,31 +171,15 @@ class SwapAnswer(ResponseModel):
     accept: bool
 
 
-def _root() -> str:
-    return str(env("ROOT_ID"))
-
-
-def _rows(model: Any, model_registry: Any, conditions: Any) -> List[Any]:
-    db = model.DB(model_registry.DB.manager.Base)
-    return (
-        db.list(
-            requester_id=_root(),
-            model_registry=model_registry,
-            filters=[*conditions(db), db.deleted_at.is_(None)],
-            return_type="dto",
-            override_dto=model,
-        )
-        or []
-    )
-
-
 def _rota(rota_id: str, model_registry: Any) -> Any:
-    found = _rows(RotaModel, model_registry, lambda db: [db.id == rota_id])
+    found = live_rows(RotaModel, model_registry, where=lambda db: [db.id == rota_id])
     return found[0] if found else None
 
 
 def _nights(rota_id: str, model_registry: Any) -> List[Any]:
-    return _rows(RotaNightModel, model_registry, lambda db: [db.rota_id == rota_id])
+    return live_rows(
+        RotaNightModel, model_registry, where=lambda db: [db.rota_id == rota_id]
+    )
 
 
 def members(rota: Any, nights: List[Any]) -> Set[str]:
@@ -305,8 +289,8 @@ class RotaSwapManager(AbstractBLLManager, RouterMixin):
         return rota, nights
 
     def _swaps(self, rota_id: str) -> List[Any]:
-        return _rows(
-            RotaSwapModel, self.model_registry, lambda db: [db.rota_id == rota_id]
+        return live_rows(
+            RotaSwapModel, self.model_registry, where=lambda db: [db.rota_id == rota_id]
         )
 
     @custom_route(
@@ -322,14 +306,14 @@ class RotaSwapManager(AbstractBLLManager, RouterMixin):
         me = str(self.requester.id)
         mine = {
             night.rota_id
-            for night in _rows(
-                RotaNightModel, self.model_registry, lambda db: [db.user_id == me]
+            for night in live_rows(
+                RotaNightModel, self.model_registry, where=lambda db: [db.user_id == me]
             )
         }
-        rotas = _rows(
+        rotas = live_rows(
             RotaModel,
             self.model_registry,
-            lambda db: [(db.created_by_user_id == me) | (db.id.in_(mine))],
+            where=lambda db: [(db.created_by_user_id == me) | (db.id.in_(mine))],
         )
         return RotaList(
             rotas=[
@@ -451,7 +435,9 @@ class RotaSwapManager(AbstractBLLManager, RouterMixin):
         expose_in=(ExposeIn.REST,),
     )
     def answer_route(self, swap_id: str, body: SwapAnswer) -> SwapEntry:
-        found = _rows(RotaSwapModel, self.model_registry, lambda db: [db.id == swap_id])
+        found = live_rows(
+            RotaSwapModel, self.model_registry, where=lambda db: [db.id == swap_id]
+        )
         if not found:
             raise HTTPException(status_code=404, detail="Swap not found")
         swap = found[0]
@@ -465,14 +451,11 @@ class RotaSwapManager(AbstractBLLManager, RouterMixin):
             )
         if swap.status != PENDING:
             raise HTTPException(status_code=409, detail="That swap has been answered")
-        db = RotaSwapModel.DB(self.model_registry.DB.manager.Base)
-        answered = db.update(
-            requester_id=_root(),
-            model_registry=self.model_registry,
-            new_properties={"status": ACCEPTED if body.accept else DECLINED},
-            filters=[db.id == swap.id],
-            return_type="dto",
-            override_dto=RotaSwapModel,
+        answered = root_update(
+            RotaSwapModel,
+            self.model_registry,
+            swap.id,
+            status=ACCEPTED if body.accept else DECLINED,
         )
         return _swap_entry(answered)
 
@@ -485,11 +468,12 @@ RotaSwapModel.Manager = RotaSwapManager
 def erase_rota(user_id: str, model_registry: Any) -> None:
     """A deleted account's rotas go, with their nights and swaps; its nights
     in other people's rotas are left open, and its swaps go. Safe to run twice."""
-    base = model_registry.DB.manager.Base
     owned = [
         rota.id
-        for rota in _rows(
-            RotaModel, model_registry, lambda db: [db.created_by_user_id == user_id]
+        for rota in live_rows(
+            RotaModel,
+            model_registry,
+            where=lambda db: [db.created_by_user_id == user_id],
         )
     ]
     doomed = [
@@ -508,13 +492,7 @@ def erase_rota(user_id: str, model_registry: Any) -> None:
         (RotaModel, lambda db: [db.created_by_user_id == user_id]),
     ]
     for model, conditions in doomed:
-        db = model.DB(base)
-        for row in _rows(model, model_registry, conditions):
-            db.delete(
-                requester_id=_root(),
-                model_registry=model_registry,
-                filters=[db.id == row.id],
-            )
+        root_delete(model, model_registry, where=conditions)
 
 
 register_eraser("rota", erase_rota)
