@@ -27,11 +27,11 @@ from zephyrex.extensions.metadata.BLL_Metadata import (
     MetadataManager,
     UserMetadataManager,
 )
+from zephyrex.extensions.auth_session.BLL_Session import SessionManager
 from zephyrex.logic.BLL_Auth import (
     MFAMethodSource,
     PasswordlessGrantRegistry,
     RoleManager,
-    SessionManager,
     TeamManager,
     UserCredentialManager,
     UserCredentialModel,

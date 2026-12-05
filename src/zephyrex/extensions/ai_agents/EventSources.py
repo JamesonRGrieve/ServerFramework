@@ -40,6 +40,7 @@ from zephyrex.extensions.ai_agents.BLL_AI_Agents import (
 from zephyrex.extensions.email.InboundEmail import InboundEmail
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.RequestBody import capped_body
 from zephyrex.lib.SecretEncryption import decrypt_secret
 from zephyrex.lib.SignedRequests import (
@@ -114,7 +115,7 @@ async def receive_webhook(
     """Verify a call to the trigger's webhook and fire its turn, as the
     agent's owner, handed the body."""
     body = await capped_body(request, MAX_WEBHOOK_BODY_BYTES, WEBHOOK_TOO_LARGE)
-    trigger = _stored_trigger(model_registry, trigger_id)
+    trigger = await call_off_loop(_stored_trigger, model_registry, trigger_id)
     if (
         trigger is None
         or trigger.invocation_type != "event"
@@ -142,7 +143,7 @@ async def receive_webhook(
         _payload(trigger, event),
         trigger_id=trigger.id,
     )
-    count_firing(model_registry, trigger)
+    await call_off_loop(count_firing, model_registry, trigger)
     return WebhookFired(invocation_instance_id=turn.id, status=turn.status)
 
 
@@ -177,23 +178,13 @@ def email_event(message: InboundEmail) -> str:
 
 async def receive_email(model_registry: Any, message: InboundEmail) -> List[str]:
     """Fire every enabled email trigger the message is for; the turns'
-    ids. A trigger whose agent cannot take the turn is skipped."""
-    triggers = InvocationTriggerManager(
-        requester_id=env("ROOT_ID"), model_registry=model_registry
+    ids. A trigger whose agent cannot take the turn is skipped. The
+    trigger reads and the firing counts run off the event loop."""
+    candidates: List[Any] = await call_off_loop(
+        _email_triggers, model_registry, message
     )
-    candidates = {
-        trigger.id: trigger
-        for recipient in message.recipients
-        for trigger in triggers.list(
-            invocation_type="event",
-            event_source=EMAIL,
-            enabled=True,
-            email_address=recipient,
-            deleted_at=None,
-        )
-    }
     turns: List[str] = []
-    for trigger in candidates.values():
+    for trigger in candidates:
         if not matches(trigger, message):
             continue
         try:
@@ -208,6 +199,25 @@ async def receive_email(model_registry: Any, message: InboundEmail) -> List[str]
                 "Email trigger %s cannot fire: %s", trigger.id, refused.detail
             )
             continue
-        count_firing(model_registry, trigger)
+        await call_off_loop(count_firing, model_registry, trigger)
         turns.append(turn.id)
     return turns
+
+
+def _email_triggers(model_registry: Any, message: InboundEmail) -> List[Any]:
+    """The enabled email triggers ``message`` is addressed to, once each."""
+    triggers = InvocationTriggerManager(
+        requester_id=env("ROOT_ID"), model_registry=model_registry
+    )
+    candidates = {
+        trigger.id: trigger
+        for recipient in message.recipients
+        for trigger in triggers.list(
+            invocation_type="event",
+            event_source=EMAIL,
+            enabled=True,
+            email_address=recipient,
+            deleted_at=None,
+        )
+    }
+    return list(candidates.values())

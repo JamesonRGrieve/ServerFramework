@@ -1,4 +1,4 @@
-from typing import Any, ClassVar, Dict, List, Optional, cast
+from typing import Any, ClassVar, Dict, List, Optional
 
 import stringcase
 from fastapi import HTTPException
@@ -177,55 +177,6 @@ class ExtensionManager(AbstractBLLManager, RouterMixin):
                 model_registry=self.model_registry,
             )
         return self._abilities
-
-    @staticmethod
-    def list_runtime_extensions() -> List[str]:
-        """
-        Get list of available runtime extensions.
-
-        Returns:
-            List of extension names available at runtime
-        """
-        import glob
-        import logging
-        import os
-
-        from zephyrex.lib.Environment import env
-
-        # Get extensions from APP_EXTENSIONS environment variable
-        app_extensions = env("APP_EXTENSIONS")
-        if app_extensions:
-            from zephyrex.app import parse_extension_csv
-
-            extension_list = parse_extension_csv(app_extensions)
-            if extension_list:
-                logger.debug(f"Using extensions from APP_EXTENSIONS: {extension_list}")
-                return cast(List[str], extension_list)
-
-        # Fallback to finding EXT_*.py files
-        try:
-            # Get the current directory
-            current_dir = os.path.dirname(os.path.abspath(__file__))
-            src_dir = os.path.dirname(current_dir)  # parent of logic dir
-            extensions_dir = os.path.join(src_dir, "extensions")
-
-            logger.debug(f"Looking for extensions in: {extensions_dir}")
-
-            extensions = []
-            # Look for EXT_*.py files in the extensions directory
-            for ext_path in glob.glob(
-                os.path.join(extensions_dir, "**", "EXT_*.py"), recursive=True
-            ):
-                ext_name = os.path.splitext(os.path.basename(ext_path))[0]
-                if ext_name.startswith("EXT_"):
-                    ext_name = ext_name[4:]
-                logger.debug(f"Found extension: {ext_name}")
-                extensions.append(ext_name)
-
-            return extensions
-        except Exception as e:
-            logger.error(f"Error finding extensions: {str(e)}")
-            return []
 
 
 class AbilityModel(

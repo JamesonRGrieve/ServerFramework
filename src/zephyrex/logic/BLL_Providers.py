@@ -909,12 +909,14 @@ class ProviderExtensionManager(AbstractBLLManager, RouterMixin):
 
     def create_validation(self, entity):
         """Validate provider extension creation - check that provider and extension exist."""
-        # Use ROOT_ID to bypass permission filtering for pure existence checks
+        # Use ROOT_ID to bypass permission filtering for pure existence checks;
+        # a ROOT read also returns deleted rows, so only a live one counts.
         if entity.provider_id:
             provider = ProviderModel.DB(self.model_registry.DB.manager.Base).get(
                 requester_id=env("ROOT_ID"),
                 model_registry=self.model_registry,
                 id=entity.provider_id,
+                deleted_at=None,
             )
             if not provider:
                 raise HTTPException(status_code=404, detail="Provider not found")
@@ -924,6 +926,7 @@ class ProviderExtensionManager(AbstractBLLManager, RouterMixin):
                 requester_id=env("ROOT_ID"),
                 model_registry=self.model_registry,
                 id=entity.extension_id,
+                deleted_at=None,
             )
             if not extension:
                 raise HTTPException(status_code=404, detail="Extension not found")
@@ -968,7 +971,8 @@ class ProviderExtensionAbilityManager(AbstractBLLManager, RouterMixin):
 
     def create_validation(self, entity):
         """Validate provider extension ability creation - check that provider extension and ability exist."""
-        # Use ROOT_ID to bypass permission filtering for pure existence checks
+        # Use ROOT_ID to bypass permission filtering for pure existence checks;
+        # a ROOT read also returns deleted rows, so only a live one counts.
         if entity.provider_extension_id:
             provider_extension = ProviderExtensionModel.DB(
                 self.model_registry.DB.manager.Base
@@ -976,6 +980,7 @@ class ProviderExtensionAbilityManager(AbstractBLLManager, RouterMixin):
                 requester_id=env("ROOT_ID"),
                 model_registry=self.model_registry,
                 id=entity.provider_extension_id,
+                deleted_at=None,
             )
             if not provider_extension:
                 raise HTTPException(
@@ -987,6 +992,7 @@ class ProviderExtensionAbilityManager(AbstractBLLManager, RouterMixin):
                 requester_id=env("ROOT_ID"),
                 model_registry=self.model_registry,
                 id=entity.ability_id,
+                deleted_at=None,
             )
             if not ability:
                 raise HTTPException(status_code=404, detail="Ability not found")
@@ -1378,12 +1384,14 @@ class ProviderInstanceManager(AbstractBLLManager, RouterMixin):
     def create_validation(self, entity):
         """Validate provider instance creation - check that provider exists."""
         self._refuse_operator_scope(entity.scope)
-        # Use ROOT_ID to bypass permission filtering for pure existence checks
+        # Use ROOT_ID to bypass permission filtering for pure existence checks;
+        # a ROOT read also returns deleted rows, so only a live one counts.
         if entity.provider_id:
             provider = ProviderModel.DB(self.model_registry.DB.manager.Base).get(
                 requester_id=env("ROOT_ID"),
                 model_registry=self.model_registry,
                 id=entity.provider_id,
+                deleted_at=None,
             )
             if not provider:
                 raise HTTPException(status_code=404, detail="Provider not found")

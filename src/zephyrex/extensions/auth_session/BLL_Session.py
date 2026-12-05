@@ -678,11 +678,10 @@ __all__ = [
 ]
 
 
-# Register the hooks at module-import time. The framework's loader resolves
-# this module either directly (when ``auth_session`` is on ``APP_EXTENSIONS``)
-# or lazily through the PEP 562 ``__getattr__`` shim in ``BLL_Auth`` when a
-# caller imports a session symbol. Either path is sufficient — by the time
-# any session-aware path runs, the hooks are wired. The ImportError guard
+# Register the hooks at module-import time. The framework's loader imports
+# this module when ``auth_session`` is on ``APP_EXTENSIONS``, and any caller
+# that imports a session symbol imports it too. Either path is sufficient —
+# by the time any session-aware path runs, the hooks are wired. The ImportError guard
 # is for the framework-bootstrap window where ``BLL_Auth`` hasn't finished
 # importing yet.
 def register_hooks() -> None:

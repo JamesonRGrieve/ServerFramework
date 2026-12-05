@@ -209,15 +209,12 @@ def _cache_sync_run(coro, timeout: float | None = 2):
         loop = None
 
     if loop is not None and loop.is_running():
-        import concurrent.futures
+        from zephyrex.logic.BackgroundWork import run_bounded
 
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        try:
-            return pool.submit(_run_bridged, coro, loop).result(timeout=timeout)
-        finally:
-            # On a timeout the worker may still be running: never wait for it,
-            # or the bounded call becomes an unbounded one on the caller's loop.
-            pool.shutdown(wait=False)
+        # On a timeout the worker keeps running as tracked unowned work
+        # (BackgroundWork), which shutdown waits for or counts: never waited
+        # for here, or the bounded call becomes an unbounded one on this loop.
+        return run_bounded(_bridged(coro, loop), timeout)
     return asyncio.run(coro)
 
 
@@ -262,14 +259,12 @@ def _db_classmethod(db: Any, name: str) -> Callable[..., Any]:
 _bridge_state = threading.local()
 
 
-def _run_bridged(coro, blocked_loop):
-    """Run ``coro`` on a fresh loop in this worker thread, recording which loop
+async def _bridged(coro, blocked_loop):
+    """``coro``'s result, awaited on its worker thread, recording which loop
     sits blocked waiting for it (see :func:`bridged_from_loop`)."""
-    import asyncio
-
     _bridge_state.blocked_loop = blocked_loop
     try:
-        return asyncio.run(coro)
+        return await coro
     finally:
         _bridge_state.blocked_loop = None
 
@@ -279,33 +274,6 @@ def bridged_from_loop():
     waiting on the current thread, or None. A coroutine running here must not
     hand work back to that loop: it cannot run until this thread returns."""
     return getattr(_bridge_state, "blocked_loop", None)
-
-
-def _fire_and_forget(coro) -> None:
-    """Run an async coroutine to completion in a background daemon thread,
-    WITHOUT waiting for the result — the fire-and-forget counterpart to
-    :func:`_cache_sync_run`. Shared so callers (non-blocking hook dispatch and
-    email provider callbacks) don't each re-roll a new-event-loop-in-a-thread
-    helper. The daemon thread is not joined; error handling is the coroutine's
-    own responsibility; what escapes it is logged here, never lost to the
-    thread's stderr.
-    """
-    import asyncio
-    import threading
-
-    name = getattr(coro, "__qualname__", None) or repr(coro)
-
-    def _run() -> None:
-        loop = asyncio.new_event_loop()
-        try:
-            asyncio.set_event_loop(loop)
-            loop.run_until_complete(coro)
-        except Exception:  # noqa: BLE001 - nobody waits for this result
-            logger.exception("Background coroutine %s failed", name)
-        finally:
-            loop.close()
-
-    threading.Thread(target=_run, name=f"fire-and-forget:{name}", daemon=True).start()
 
 
 # How many changes one ``changes`` page holds at most, and by default.
@@ -603,82 +571,6 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         # Initialize any search transformers
         self._register_search_transformers()
 
-    def _update_models_from_registry(self):
-        """
-        Update the class Model attributes to use registry-bound models with extensions.
-
-        This method finds the registry-bound version of the manager's model and updates
-        the class attributes so all methods use the extended models.
-        """
-        if not self.model_registry or not self.model_registry.is_committed():
-            return
-
-        # Get the manager's model class name (e.g., "UserModel" from UserManager)
-        manager_name = self.__class__.__name__
-        if manager_name.endswith("Manager"):
-            model_name = manager_name[:-7] + "Model"  # Remove "Manager", add "Model"
-        else:
-            # Fallback: try to infer from the existing Model attribute
-            model_name = (
-                self.Model.__name__ if hasattr(self.Model, "__name__") else None
-            )
-
-        if not model_name:
-            logger.debug(f"Could not determine model name for manager {manager_name}")
-            return
-
-        # Find the registry-bound model with the same name and module
-        for bound_model in self.model_registry.bound_models:
-            if (
-                bound_model.__name__ == model_name
-                and bound_model.__module__ == self.Model.__module__
-            ):
-                # Update the class attributes to use the registry-bound model
-                self.__class__._model = bound_model
-                logger.debug(
-                    f"Updated {manager_name}.Model to use registry-bound {model_name}"
-                )
-
-                # Update Reference and Network models using the new programmatic approach
-                if hasattr(bound_model, "Reference"):
-                    self.__class__.ReferenceModel = bound_model.Reference
-                    logger.debug(
-                        f"Updated {manager_name}.ReferenceModel to use {model_name}.Reference"
-                    )
-
-                # For models with NetworkMixin, they have NetworkModel method
-                if hasattr(bound_model, "NetworkModel"):
-                    # Resolve the NetworkModel immediately since we have model_registry available
-                    try:
-                        resolved_network = bound_model.NetworkModel(self.model_registry)
-                        self.__class__.NetworkModel = resolved_network
-                        logger.debug(
-                            f"Updated {manager_name}.NetworkModel to use resolved {model_name}.NetworkModel"
-                        )
-                    except Exception as e:
-                        logger.warning(
-                            f"Failed to resolve NetworkModel for {model_name}: {e}, keeping function reference"
-                        )
-
-                break
-
-        # Also check if NetworkModel is still a callable and needs resolution
-        # This handles cases where NetworkModel was set in __init_subclass__ as Model.NetworkModel
-        if (
-            callable(self.__class__.NetworkModel)
-            and self.model_registry
-            and hasattr(self.__class__.NetworkModel, "__name__")
-            and self.__class__.NetworkModel.__name__ == "NetworkModel"
-        ):
-            try:
-                resolved_network = self.__class__.NetworkModel(self.model_registry)
-                self.__class__.NetworkModel = resolved_network
-                logger.debug(f"Resolved callable NetworkModel for {manager_name}")
-            except Exception as e:
-                logger.warning(
-                    f"Failed to resolve callable NetworkModel for {manager_name}: {e}"
-                )
-
     def __enter__(self):
         return self
 
@@ -720,17 +612,6 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         self._target_loaded = True
         if value and hasattr(value, "id"):
             self.target_id = value.id
-
-    @property
-    def target_team(self):
-        """
-        Get target team.
-
-        Returns:
-            The target team entity
-        """
-
-        return None
 
     @property
     def target_user_id(self) -> Optional[str]:
@@ -1121,20 +1002,8 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
     def validate_fields(
         self, fields: Optional[Union[List[str], str]]
     ) -> Optional[List[str]]:
-        """
-        Validate that requested fields exist in the model.
-        Returns the processed fields list.
-        Raises HTTPException 422 if invalid fields are provided.
-
-        Args:
-            fields: List of field names or CSV string of field names
-
-        Returns:
-            Processed list of valid field names, or None/empty list if no fields provided
-
-        Raises:
-            HTTPException: 422 status if invalid fields are detected
-        """
+        """``fields`` (a list or CSV) as a list of the model's fields; an unknown
+        field is a 422."""
         if not fields:
             return fields  # type: ignore[return-value]
 
@@ -1162,27 +1031,6 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             )
 
         return fields_list
-
-    def validate_includes(
-        self, includes: Optional[Union[List[str], str]]
-    ) -> Optional[List[str]]:
-        """
-        Validate that requested includes exist as valid relationships for the model.
-
-        This is a lightweight wrapper that runs resolve_include_paths() for
-        its validation and discards the paths.
-        """
-        if not includes:
-            return includes  # type: ignore[return-value]
-
-        includes_list = self._parse_includes(includes)
-
-        if not includes_list:
-            return includes_list
-
-        self.resolve_include_paths(self.DB, includes_list)
-
-        return includes_list
 
     def _include_paths(
         self, include: Optional[Union[List[str], str]]
@@ -1499,14 +1347,6 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
 
     def create_validation(self, entity):
         """Override this method to add validation logic for entity creation."""
-        pass
-
-    def update_validation(self, entity):
-        """Override this method to add validation logic for entity update."""
-        pass
-
-    def delete_validation(self, entity):
-        """Override this method to add validation logic for entity deletion."""
         pass
 
     def search_validation(self, params):

@@ -295,15 +295,12 @@ def make_user_id_grant_validator(
             )
         from zephyrex.logic.BLL_Auth.user import UserModel
 
-        UserDB = UserModel.DB(payload.model_registry.DB.manager.Base)
-        user: Optional[UserModel] = UserDB.get(
-            requester_id=env("ROOT_ID"),
-            model_registry=payload.model_registry,
-            id=payload.user_id,
-            filters=[UserDB.deleted_at.is_(None), UserDB.active == True],
-            allow_nonexistent=True,
-            return_type="dto",
-            override_dto=UserModel,
+        from zephyrex.logic.RootAccess import live_row
+
+        user = live_row(
+            UserModel,
+            payload.model_registry,
+            where=lambda db: [db.id == payload.user_id, db.active == True],
         )
         if user is None:
             raise InvalidGrantError(detail=f"{principal} user no longer exists")

@@ -366,7 +366,7 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
         # Tag the issued session row with the pending_state="approved" marker
         # for observability and look up its DB id to wire to the pairing row.
         SessionDB_cls = __import__(
-            "zephyrex.logic.BLL_Auth", fromlist=["SessionModel"]
+            "zephyrex.extensions.auth_session.BLL_Session", fromlist=["SessionModel"]
         ).SessionModel
         SessionDB = SessionDB_cls.DB(self.model_registry.DB.manager.Base)
         session_rows = SessionDB.list(
@@ -465,7 +465,7 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
             new_properties={"consumed_at": datetime.now(UTC)},
         )
         SessionDB_cls = __import__(
-            "zephyrex.logic.BLL_Auth", fromlist=["SessionModel"]
+            "zephyrex.extensions.auth_session.BLL_Session", fromlist=["SessionModel"]
         ).SessionModel
         SessionDB = SessionDB_cls.DB(self.model_registry.DB.manager.Base)
         session_rows = SessionDB.list(

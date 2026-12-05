@@ -19,9 +19,9 @@ from zephyrex.logic.AbstractService import (
     ScheduledService,
 )
 from zephyrex.logic.Outbox import (
+    OutboxDrainService,
     InMemoryOutboxStore,
     OutboxEntry,
-    make_outbox_drain_service,
 )
 
 
@@ -210,7 +210,7 @@ async def test_the_outbox_drain_calls_its_store_off_the_event_loop() -> None:
     async def executor(item: dict) -> None:
         return None
 
-    drain = make_outbox_drain_service(store, executor=executor)
+    drain = OutboxDrainService(store, executor=executor)
     await drain.update()
     entry = store.find_by_idempotency_key("off-loop-1")
     assert entry is not None and entry.status == "complete"
