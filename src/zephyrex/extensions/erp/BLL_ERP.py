@@ -338,7 +338,11 @@ def live_instance(
         model_registry=model_registry,
         return_type="dto",
         override_dto=ProviderModel,
-        filters=[provider_db.id == instances[0].provider_id],
+        filters=[
+            provider_db.id == instances[0].provider_id,
+            # ROOT sees deleted rows; a deleted provider serves nothing.
+            provider_db.deleted_at.is_(None),
+        ],
     )
     provider = _erp_provider_named(providers[0].name) if providers else None
     if provider is None:

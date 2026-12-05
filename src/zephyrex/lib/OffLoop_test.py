@@ -9,7 +9,7 @@ import contextvars
 import inspect
 import threading
 import time
-from typing import Any, List
+from typing import Any, Dict, List
 
 import httpx
 import pytest
@@ -17,11 +17,12 @@ from fastapi import APIRouter, FastAPI
 from pydantic import BaseModel
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
+from zephyrex.extensions.AbstractExtensionProvider import ability
 from zephyrex.extensions.auth_api_keys.EXT_Auth_APIKeys import EXT_Auth_APIKeys
 from zephyrex.lib import LoopWatchdog as watchdog_module
 from zephyrex.lib.CustomRoute import custom_route, register_custom_routes
 from zephyrex.lib.LoopWatchdog import LoopWatchdog
-from zephyrex.lib.OffLoop import call_off_loop, runs_on_loop
+from zephyrex.lib.OffLoop import call_off_loop, off_loop, runs_on_loop
 from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 from zephyrex.pydantic2.fastapi.router import generate_routers_from_model_registry
 
@@ -186,3 +187,71 @@ class TestLoopWatchdog:
             lambda name, default="": "0" if name == "LOOP_STALL_WARN_SECONDS" else "",
         )
         assert watchdog_module.start_loop_watchdog() is None
+
+
+class _Abilities:
+    """An extension's ability as ``@off_loop`` is meant to be used."""
+
+    @classmethod
+    @ability("probe_ability")
+    @off_loop
+    def probe(cls, requester_id: str, label: str = "x") -> Dict[str, Any]:
+        """Reads synchronously; awaited by its callers."""
+        return {"thread": threading.get_ident(), "who": requester_id, "label": label}
+
+
+class TestOffLoopDecorator:
+    async def test_the_body_runs_on_a_worker_thread_and_the_loop_stays_free(self):
+        @off_loop
+        def slow() -> int:
+            time.sleep(SLOW_SECONDS)  # a synchronous query that takes its time
+            return threading.get_ident()
+
+        here = threading.get_ident()
+        running = asyncio.ensure_future(slow())
+        started = time.monotonic()
+        await asyncio.sleep(0.05)  # another request's turn on the loop
+        waited = time.monotonic() - started
+        assert waited < SLOW_SECONDS / 2, waited
+        assert await running != here
+
+    async def test_context_variables_carry_into_the_thread(self):
+        var: contextvars.ContextVar[str] = contextvars.ContextVar("off_loop_probe")
+        var.set("request")
+
+        @off_loop
+        def read() -> str:
+            return var.get()
+
+        assert await read() == "request"
+
+    async def test_exceptions_reach_the_awaiting_caller(self):
+        @off_loop
+        def refuse() -> None:
+            raise ValueError("refused")
+
+        with pytest.raises(ValueError, match="refused"):
+            await refuse()
+
+    def test_it_is_a_coroutine_function_with_the_functions_signature(self):
+        def plain(requester_id: str, limit: int = 3) -> List[str]:
+            """Docs kept."""
+            return []
+
+        wrapped = off_loop(plain)
+        assert inspect.iscoroutinefunction(wrapped)
+        assert runs_on_loop(wrapped)
+        assert inspect.signature(wrapped) == inspect.signature(plain)
+        assert wrapped.__name__ == "plain"
+        assert wrapped.__doc__ == "Docs kept."
+        assert wrapped.__wrapped__ is plain
+
+    async def test_it_composes_under_ability_and_classmethod(self):
+        method = _Abilities.probe
+        assert inspect.iscoroutinefunction(method)
+        assert list(inspect.signature(method).parameters) == ["requester_id", "label"]
+        info = getattr(_Abilities.__dict__["probe"].__func__, "_ability_info")
+        assert info["name"] == "probe_ability"
+        answer = await method("user-1", label="y")
+        assert answer["thread"] != threading.get_ident()
+        assert (answer["who"], answer["label"]) == ("user-1", "y")

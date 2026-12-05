@@ -11,9 +11,18 @@ second pass finds it and sends nothing.
 import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Tuple
+from typing import (
+    Any,
+    Dict,
+    Iterable,
+    List,
+    Literal,
+    Optional,
+    Set,
+    Tuple,
+)
 
-from zephyrex.lib.Environment import env
+from zephyrex.logic.RootAccess import live_rows, root_id
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.AbstractService import AbstractService
 
@@ -23,6 +32,9 @@ SERVICE_ID = "genealogy_reminders"
 # The service looks every few hours; a reminder is sent once, so a busy day is harmless.
 TICK_SECONDS = 6 * 60 * 60
 REFERENCE_TYPE = "genealogy_reminder"
+# Reminders checked per read: their owners and keys stay under SQLite's
+# 999-parameter bound.
+REMINDER_LOOKUP_BATCH = 400
 FEBRUARY, LEAP_DAY, LAST_FEBRUARY_DAY = 2, 29, 28
 
 Kind = Literal["birthday", "anniversary"]
@@ -105,23 +117,6 @@ def _as_date(value: Any) -> Optional[date]:
         return None
 
 
-def _rows(
-    model: Any, model_registry: Any, conditions: Callable[[Any], list]
-) -> List[Any]:
-    """``model``'s live rows matching ``conditions(db)``, read as ROOT."""
-    db = model.DB(model_registry.DB.manager.Base)
-    return (
-        db.list(
-            requester_id=env("ROOT_ID"),
-            model_registry=model_registry,
-            filters=[*conditions(db), db.deleted_at.is_(None)],
-            return_type="dto",
-            override_dto=model,
-        )
-        or []
-    )
-
-
 def occasions_for_all(model_registry: Any, today: date) -> Dict[str, List[Occasion]]:
     """Every account's occasions, by account: the birthdays in its tree (not
     its own), and the anniversaries of its own current partnerships."""
@@ -131,30 +126,33 @@ def occasions_for_all(model_registry: Any, today: date) -> Dict[str, List[Occasi
     )
     from zephyrex.extensions.genealogy.Relationships import PARTNERSHIP
 
-    people = _rows(PersonModel, model_registry, lambda db: [db.birth_date.isnot(None)])
+    # Every live person in one read: names, birthdays and self persons all
+    # come from it.
+    everyone = live_rows(PersonModel, model_registry)
     found: Dict[str, List[Occasion]] = {}
-    names: Dict[str, str] = {}
-    for person in _rows(PersonModel, model_registry, lambda db: []):
-        names[person.id] = person.name or "Someone"
-    for person in people:
+    names: Dict[str, str] = {
+        str(person.id): person.name or "Someone" for person in everyone
+    }
+    for person in everyone:
+        if person.birth_date is None:
+            continue
         owner = person.created_by_user_id
         born = _as_date(person.birth_date)
         if owner is None or born is None or person.linked_user_id == owner:
             continue
         found.setdefault(owner, []).append(
-            occasion("birthday", person.id, names[person.id], born, today)
+            occasion("birthday", str(person.id), names[str(person.id)], born, today)
         )
     selves = {
         person.id
-        for person in _rows(
-            PersonModel, model_registry, lambda db: [db.linked_user_id.isnot(None)]
-        )
-        if person.linked_user_id == person.created_by_user_id
+        for person in everyone
+        if person.linked_user_id is not None
+        and person.linked_user_id == person.created_by_user_id
     }
-    ties = _rows(
+    ties = live_rows(
         RelationshipModel,
         model_registry,
-        lambda db: [
+        where=lambda db: [
             db.kind == PARTNERSHIP,
             db.valid_from.isnot(None),
             db.valid_to.is_(None),
@@ -166,6 +164,8 @@ def occasions_for_all(model_registry: Any, today: date) -> Dict[str, List[Occasi
         if owner is None or began is None or tie.person_id not in selves:
             continue
         partner = tie.target_person_id
+        if partner is None:  # A partnership always names someone; never guess.
+            continue
         found.setdefault(owner, []).append(
             occasion(
                 "anniversary", partner, names.get(partner, "your partner"), began, today
@@ -181,26 +181,44 @@ def send_reminders(model_registry: Any, today: date) -> int:
         notify,
     )
 
-    root = env("ROOT_ID")
+    root = root_id()
     notifications = NotificationModel.DB(model_registry.DB.manager.Base)
-    sent = 0
-    for owner, occasions in occasions_for_all(model_registry, today).items():
-        for found in due(occasions):
-            key = reference(found)
-            already = notifications.list(
+    pending = [
+        (owner, found)
+        for owner, occasions in occasions_for_all(model_registry, today).items()
+        for found in due(occasions)
+    ]
+    # What was sent before: one read per REMINDER_LOOKUP_BATCH reminders, not
+    # one per reminder (a deleted notification still counts as sent).
+    already: Set[Tuple[str, str]] = set()
+    for start in range(0, len(pending), REMINDER_LOOKUP_BATCH):
+        batch = pending[start : start + REMINDER_LOOKUP_BATCH]
+        for row in (
+            notifications.list(
                 requester_id=root,
                 model_registry=model_registry,
                 filters=[
-                    notifications.user_id == owner,
+                    notifications.user_id.in_(sorted({o for o, _ in batch})),
                     notifications.reference_type == REFERENCE_TYPE,
-                    notifications.reference_id == key,
+                    notifications.reference_id.in_(
+                        sorted({reference(f) for _, f in batch})
+                    ),
                 ],
+                return_type="dto",
+                override_dto=NotificationModel,
             )
-            if already:
-                continue
-            title, content = message(found)
-            notify(model_registry, owner, title, content, REFERENCE_TYPE, key)
-            sent += 1
+            or []
+        ):
+            already.add((str(row.user_id), str(row.reference_id)))
+    sent = 0
+    for owner, found in pending:
+        key = reference(found)
+        if (str(owner), key) in already:
+            continue
+        title, content = message(found)
+        notify(model_registry, owner, title, content, REFERENCE_TYPE, key)
+        already.add((str(owner), key))
+        sent += 1
     return sent
 
 

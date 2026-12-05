@@ -28,6 +28,7 @@ from zephyrex.lib.SecretEncryption import (
     MissingFernetKeyError,
     assert_encryption_available,
 )
+from zephyrex.lib.OffLoop import off_loop
 
 
 class EXT_SAMLConsumer(AbstractStaticExtension):
@@ -78,9 +79,8 @@ class EXT_SAMLConsumer(AbstractStaticExtension):
 
     @classmethod
     @ability("list_saml_identity_providers")
-    async def list_saml_identity_providers(
-        cls, requester_id: str
-    ) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_saml_identity_providers(cls, requester_id: str) -> List[Dict[str, Any]]:
         """The IdPs users can sign in through: id, name and login URL."""
         manager: SamlIdentityProviderManager = cls.as_requester(
             SamlIdentityProviderManager, requester_id
@@ -90,7 +90,8 @@ class EXT_SAMLConsumer(AbstractStaticExtension):
 
     @classmethod
     @ability("list_saml_identities")
-    async def list_saml_identities(cls, requester_id: str) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_saml_identities(cls, requester_id: str) -> List[Dict[str, Any]]:
         """The user's identities at SAML IdPs: which IdP, and the subject."""
         manager: SamlIdentityManager = cls.as_requester(
             SamlIdentityManager, requester_id

@@ -1092,3 +1092,39 @@ class TestCertificateSignIn(ExtensionServerMixin):
         ).update(row.id, ca_cert_pem=pki.ca("Swap").pem, name="renamed")
         assert updated.name == "renamed"
         assert updated.fingerprint_sha256 == row.fingerprint_sha256
+
+    def test_the_anchor_read_does_not_hold_the_event_loop(
+        self, server: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Sign-in awaits revocation checks, so it is a coroutine; its trust
+        anchor read must still run off the loop, or a slow database holds
+        every other request on the worker."""
+        import asyncio
+        import time
+
+        from fastapi import HTTPException
+
+        slow_seconds = 1.0
+
+        def slow_anchors(_manager: Any) -> List[Any]:
+            time.sleep(slow_seconds)  # a database that takes its time
+            return []
+
+        monkeypatch.setattr(X509TrustAnchorManager, "enabled_anchors", slow_anchors)
+        manager = UserX509LinkManager(
+            model_registry=server.app.state.model_registry,
+            requester_id=env("ROOT_ID"),
+        )
+
+        async def concurrently() -> Tuple[float, int]:
+            verifying = asyncio.ensure_future(manager.verified([]))
+            started = time.monotonic()
+            await asyncio.sleep(0.05)  # another request's turn on the loop
+            waited = time.monotonic() - started
+            with pytest.raises(HTTPException) as refused:
+                await verifying
+            return waited, refused.value.status_code
+
+        waited, status_code = asyncio.run(concurrently())
+        assert waited < slow_seconds / 2, waited
+        assert status_code == 503

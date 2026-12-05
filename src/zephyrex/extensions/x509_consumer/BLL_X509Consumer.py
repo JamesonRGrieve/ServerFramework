@@ -45,6 +45,7 @@ from fastapi import HTTPException, Request, Response, status
 from pydantic import BaseModel as RouteModel
 from pydantic import Field
 
+from zephyrex.extensions.IdentityLink import sign_in_answer
 from zephyrex.extensions.x509_consumer.X509Verification import (
     DEFAULT_IDENTITY_ATTRIBUTE,
     CertificateEncodingError,
@@ -72,6 +73,7 @@ from zephyrex.lib.InboundSecurity import (
     rate_limit,
 )
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -561,15 +563,18 @@ class UserX509LinkManager(AbstractBLLManager, RouterMixin):
 
     # -- signing in ---------------------------------------------------------
 
+    def _enabled_anchors(self) -> List[TrustAnchor]:
+        return X509TrustAnchorManager(
+            model_registry=self.model_registry, requester_id=env("ROOT_ID")
+        ).enabled_anchors()
+
     async def verified(
         self, chain: List[x509.Certificate]
     ) -> Tuple[TrustAnchor, List[x509.Certificate]]:
         """The anchor that vouches for the presented chain, and the validated
         path to it, revocation checked. 503 without any anchor; 401 when
         the certificate does not verify."""
-        anchors = X509TrustAnchorManager(
-            model_registry=self.model_registry, requester_id=env("ROOT_ID")
-        ).enabled_anchors()
+        anchors = await call_off_loop(self._enabled_anchors)
         if not anchors:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -580,7 +585,9 @@ class UserX509LinkManager(AbstractBLLManager, RouterMixin):
         try:
             check_leaf(leaf, now)
             for anchor in anchors:
-                path = verify_chain(leaf, intermediates, anchor.certificate, now)
+                path = await call_off_loop(
+                    verify_chain, leaf, intermediates, anchor.certificate, now
+                )
                 if path is None:
                     continue
                 await RevocationChecker().check_chain(path, anchor, now)
@@ -687,17 +694,18 @@ class UserX509LinkManager(AbstractBLLManager, RouterMixin):
     ) -> X509LoginResponse:
         chain = presented_chain(request)
         anchor, path = await self.verified(chain)
-        identity, user = self.resolve_user(anchor, path[0])
-        user_id = str(user["id"])
-        challenge = UserManager.mfa_challenge(user_id, self.model_registry)
-        if challenge is not None:
-            return X509LoginResponse(
-                identity=identity,
-                trust_anchor_id=anchor.id,
-                user_id=user_id,
-                **challenge,
-            )
-        login = UserManager._complete_login(user, self.model_registry, response)
-        return X509LoginResponse(
-            identity=identity, trust_anchor_id=anchor.id, user_id=user_id, **login
+        identity, user, answer = await call_off_loop(
+            self._sign_in, anchor, path[0], response
         )
+        return X509LoginResponse(
+            identity=identity,
+            trust_anchor_id=anchor.id,
+            user_id=str(user["id"]),
+            **answer,
+        )
+
+    def _sign_in(
+        self, anchor: TrustAnchor, leaf: x509.Certificate, response: Response
+    ) -> Tuple[str, Dict[str, Any], Dict[str, Any]]:
+        identity, user = self.resolve_user(anchor, leaf)
+        return identity, user, sign_in_answer(user, self.model_registry, response)

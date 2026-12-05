@@ -228,6 +228,8 @@ class OutboxDrainService:
         **service_kwargs,
     ) -> None:
         # Lazy import to avoid module-load cycle.
+        from starlette.concurrency import run_in_threadpool
+
         from zephyrex.logic.AbstractService import QueueConsumerService, QueueSource
 
         class _OutboxQueueSource(QueueSource):
@@ -239,7 +241,9 @@ class OutboxDrainService:
 
             async def pull_one(self) -> Optional[dict]:
                 if not self._claimed:
-                    self._claimed = list(self._store.claim_pending(limit=10))
+                    self._claimed = list(
+                        await run_in_threadpool(self._store.claim_pending, limit=10)
+                    )
                 if not self._claimed:
                     return None
                 entry = self._claimed.pop(0)
@@ -248,7 +252,7 @@ class OutboxDrainService:
             async def ack(self, item: dict) -> None:
                 eid = item.get("_outbox_id") or item.get("id")
                 if eid:
-                    self._store.mark_complete(str(eid))
+                    await run_in_threadpool(self._store.mark_complete, str(eid))
 
             async def nack(self, item: dict) -> None:
                 # The OutboxStore implementation moves the entry back to
@@ -259,8 +263,11 @@ class OutboxDrainService:
             async def move_to_dlq(self, item: dict, reason: str) -> None:
                 eid = item.get("_outbox_id") or item.get("id")
                 if eid:
-                    self._store.mark_failed(
-                        str(eid), RuntimeError(reason), max_retries=0
+                    await run_in_threadpool(
+                        self._store.mark_failed,
+                        str(eid),
+                        RuntimeError(reason),
+                        max_retries=0,
                     )
 
         class _DrainConsumer(QueueConsumerService):
@@ -278,8 +285,11 @@ class OutboxDrainService:
                     await self._executor(item)
                 except Exception as e:
                     if eid is not None:
-                        self._store.mark_failed(
-                            str(eid), e, max_retries=self.max_retries
+                        await run_in_threadpool(
+                            self._store.mark_failed,
+                            str(eid),
+                            e,
+                            max_retries=self.max_retries,
                         )
                     raise
 

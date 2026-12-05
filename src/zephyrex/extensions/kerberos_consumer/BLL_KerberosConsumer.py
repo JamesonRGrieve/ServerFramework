@@ -45,7 +45,9 @@ from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib import Environment
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
+from zephyrex.extensions.IdentityLink import sign_in_answer
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -55,7 +57,7 @@ from zephyrex.logic.AbstractLogicManager import (
     UpdateMixinModel,
 )
 from zephyrex.logic.AbstractLogicManager.ownership import server_side
-from zephyrex.logic.BLL_Auth import UserManager, UserModel, refuse_internal_account
+from zephyrex.logic.BLL_Auth import UserModel, refuse_internal_account
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel, ProviderManager
 from zephyrex.pydantic2.fastapi import AuthType, RouteType, RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
@@ -287,7 +289,7 @@ class KerberosPrincipalManager(AbstractBLLManager, RouterMixin):
     async def accept(self, token: bytes) -> Tuple[AcceptedPrincipal, Acceptor]:
         """The principal ``token`` proves, by the first trusted keytab that
         opens it. 503 when no keytab is configured; 401 when none accepts."""
-        acceptors = self.trusted_acceptors()
+        acceptors = await call_off_loop(self.trusted_acceptors)
         if not acceptors:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -306,6 +308,12 @@ class KerberosPrincipalManager(AbstractBLLManager, RouterMixin):
                 continue
             return accepted, acceptor
         raise unauthorized("Kerberos authentication failed")
+
+    def _sign_in(
+        self, accepted: AcceptedPrincipal, response: Response
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        user = self.resolve_user(accepted)
+        return user, sign_in_answer(user, self.model_registry, response)
 
     def resolve_user(self, accepted: AcceptedPrincipal) -> Dict[str, Any]:
         """The local user ``accepted`` signs in as, created on first sign-in
@@ -371,18 +379,11 @@ class KerberosPrincipalManager(AbstractBLLManager, RouterMixin):
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Sign-in from this Kerberos realm is not allowed",
             )
-        user = self.resolve_user(accepted)
+        user, answer = await call_off_loop(self._sign_in, accepted, response)
         if accepted.reply_token:
             response.headers["WWW-Authenticate"] = (
                 f"{NEGOTIATE} {base64.b64encode(accepted.reply_token).decode()}"
             )
-        user_id = str(user["id"])
-        challenge = UserManager.mfa_challenge(user_id, self.model_registry)
-        if challenge is not None:
-            return KerberosLoginResponse(
-                principal=accepted.principal, user_id=user_id, **challenge
-            )
-        login = UserManager._complete_login(user, self.model_registry, response)
         return KerberosLoginResponse(
-            principal=accepted.principal, user_id=user_id, **login
+            principal=accepted.principal, user_id=str(user["id"]), **answer
         )
