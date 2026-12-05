@@ -42,7 +42,7 @@ def _validate_name_min_length(instance, entity_label: str = "Name"):
 
 from zephyrex.database.DatabaseManager import DatabaseManager
 from zephyrex.lib.CustomRoute import custom_route
-from zephyrex.lib.Environment import env
+from zephyrex.lib.Environment import env, env_is_set
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Metrics import get_metrics_backend
 from zephyrex.pydantic2.registry import BaseModel
@@ -607,7 +607,8 @@ def root_provider_status(
                     RootProviderSetting(
                         key=key,
                         secret=secret,
-                        set=bool(value and value.strip()),
+                        # Set by the deployment; a declared default is not.
+                        set=env_is_set(key),
                         value=None if secret else value,
                     )
                 )
