@@ -159,6 +159,77 @@ class TestPasskeys(_Authenticators):
 class TestRecoveryAnswers(_Authenticators):
     extension_class = AuthRecoveryQuestionsExtension
 
+    def _answers_with(self, registry: Any, row_id: Any, answer: str) -> bool:
+        """Whether ``answer`` matches the stored row as an answer check
+        would: bcrypt over the normalized answer (a stored value that is
+        not a bcrypt hash matches nothing)."""
+        import bcrypt
+
+        from zephyrex.extensions.auth_recovery_questions.BLL_Recovery_Questions import (
+            UserRecoveryQuestionModel,
+            _normalize_answer,
+        )
+
+        row = _deleted_row(registry, UserRecoveryQuestionModel, row_id)
+        assert row is not None, "the wiped row is soft-deleted"
+        try:
+            return bcrypt.checkpw(
+                _normalize_answer(answer).encode(), (row.answer or "").encode()
+            )
+        except ValueError:
+            return False
+
+    def test_a_wiped_answer_matches_no_answer_not_even_an_empty_one(self, server):
+        """Wiped to "" (the column may not be NULL): an empty answer, or
+        the one given, never matches it, after a deletion or a merge."""
+        from zephyrex.extensions.auth_recovery_questions.BLL_Recovery_Questions import (
+            UserRecoveryQuestionManager,
+        )
+
+        registry = server.app.state.model_registry
+        (kind,) = self._kinds()
+        rows = []
+        for merged in (False, True):
+            owner, survivor = create_user(server), create_user(server)
+            row = UserRecoveryQuestionManager(
+                requester_id=owner.id, model_registry=registry
+            ).create(user_id=owner.id, question="First pet?", answer="Rex")
+            assert self._answers_with_live(registry, row.id, "Rex")
+            if merged:
+                kind.merge(
+                    SimpleNamespace(
+                        model_registry=registry,
+                        initiating_user_id=survivor.id,
+                        target_user_id=owner.id,
+                    )
+                )
+            else:
+                UserManager(
+                    requester_id=env("ROOT_ID"), model_registry=registry
+                ).delete(id=owner.id)
+            rows.append(row.id)
+        for row_id in rows:
+            for attempt in ("", " ", "Rex", "rex"):
+                assert not self._answers_with(registry, row_id, attempt), attempt
+
+    def _answers_with_live(self, registry: Any, row_id: Any, answer: str) -> bool:
+        import bcrypt
+
+        from zephyrex.extensions.auth_recovery_questions.BLL_Recovery_Questions import (
+            UserRecoveryQuestionModel,
+            _normalize_answer,
+        )
+
+        DB = UserRecoveryQuestionModel.DB(registry.DB.manager.Base)
+        (row,) = DB.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=registry,
+            filters=[DB.id == str(row_id)],
+            return_type="dto",
+            override_dto=UserRecoveryQuestionModel,
+        )
+        return bcrypt.checkpw(_normalize_answer(answer).encode(), row.answer.encode())
+
 
 class TestMagicLinks(_Authenticators):
     extension_class = EXT_Auth_MagicLink

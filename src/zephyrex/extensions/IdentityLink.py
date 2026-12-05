@@ -284,7 +284,10 @@ def _wipe_and_delete(
 
 def _wiped(DB: Any, column: str) -> Optional[str]:
     """What a wiped secret holds: NULL, or the empty string in a column
-    that may not be NULL (a recovery answer)."""
+    that may not be NULL (a recovery answer). Neither can verify: secrets
+    are compared as hashes ("" is no bcrypt hash, so a check fails) or
+    looked up by fingerprint (NULL matches nothing), and the row is
+    soft-deleted as well."""
     nullable = getattr(DB.__table__.c[column], "nullable", True)
     return None if nullable else ""
 
