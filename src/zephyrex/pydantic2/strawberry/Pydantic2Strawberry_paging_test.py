@@ -85,6 +85,14 @@ def _fields(row: Any) -> dict:
     return row if isinstance(row, dict) else row.model_dump()
 
 
+def _hidden(row: Any, model) -> bool:
+    """The restricted field is answered as null on a row Strawberry can
+    still read: a model instance, by attribute. A dict (what REST's filter
+    returns) resolved every field to an AttributeError, so the whole row
+    came back null."""
+    return isinstance(row, model) and row.id and row.secret is None
+
+
 def _graphql(
     vaults: List[VaultModel], drawers: List[DrawerModel], granted: bool = False
 ):
@@ -201,7 +209,7 @@ def test_a_list_field_hides_restricted_fields():
     graphql, _, drawers, _ = _graphql([], rows)
     resolver, _ = _list_resolver(graphql, drawers)
     result = asyncio.run(resolver(info=_Info(dict(INFO))))
-    assert "secret" not in _fields(result[0])
+    assert _hidden(result[0], DrawerModel)
 
 
 # -- reverse navigation --------------------------------------------------------
@@ -264,7 +272,7 @@ def test_many_parents_children_hide_restricted_fields():
     ]
     for rows in results:
         for row in rows:
-            assert "secret" not in _fields(row)
+            assert _hidden(row, DrawerModel)
 
 
 def test_one_parents_children_hide_restricted_fields():
@@ -272,7 +280,7 @@ def test_one_parents_children_hide_restricted_fields():
     drawers = [DrawerModel(id="d0", name="d", vault_id="v0", secret="hunter2")]
     graphql, _, _, _ = _graphql([vault], drawers)
     result = asyncio.run(_drawers_of(graphql)(vault, _Info(dict(INFO))))
-    assert "secret" not in _fields(result[0])
+    assert _hidden(result[0], DrawerModel)
 
 
 def test_children_show_restricted_fields_to_who_may_read_them():
@@ -292,7 +300,7 @@ def test_a_referenced_row_hides_restricted_fields():
     graphql, _, _, _ = _graphql([vault], [drawer])
     result = asyncio.run(_vault_of(graphql)(drawer, _Info(dict(INFO))))
     assert _fields(result)["id"] == "v0"
-    assert "secret" not in _fields(result)
+    assert _hidden(result, VaultModel)
 
 
 def test_a_referenced_row_shows_restricted_fields_to_who_may_read_them():
@@ -315,3 +323,23 @@ def test_a_broken_field_acl_import_fails_closed(monkeypatch):
         graphql._apply_field_acl(
             drawers(requester_id="req-1"), [DrawerModel(id="d0", name="d")]
         )
+
+
+def test_a_hidden_field_is_masked_under_the_mask_sentinel(monkeypatch):
+    monkeypatch.setenv("FIELD_ACL_SENTINEL", "mask")
+    rows = [DrawerModel(id="d0", name="d", secret="hunter2")]
+    graphql, _, drawers, _ = _graphql([], rows)
+    resolver, _ = _list_resolver(graphql, drawers)
+    result = asyncio.run(resolver(info=_Info(dict(INFO))))
+    assert isinstance(result[0], DrawerModel)
+    assert result[0].secret == "***"
+    assert result[0].name == "d"
+
+
+def test_the_stored_row_is_not_changed():
+    # model_copy: the manager's (possibly cached) row keeps its value.
+    row = DrawerModel(id="d0", name="d", secret="hunter2")
+    graphql, _, drawers, _ = _graphql([], [row])
+    resolver, _ = _list_resolver(graphql, drawers)
+    asyncio.run(resolver(info=_Info(dict(INFO))))
+    assert row.secret == "hunter2"

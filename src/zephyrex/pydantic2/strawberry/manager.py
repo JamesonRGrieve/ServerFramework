@@ -1347,21 +1347,29 @@ class GraphQLManager(ErrorHandlerMixin):
     def _apply_field_acl(self, manager: Any, result: Any) -> Any:
         """Item 45 — apply field-level ACL to a GraphQL resolver result.
 
-        Walks the manager → requester chain to resolve ``has_permission``
-        and removes (or masks) restricted fields from the serialized
-        payload before Strawberry hands it back to the client. Returns
-        ``result`` unchanged when no permission resolver is present
-        (framework-internal callers, system-key audit jobs) so the same
-        resolver code paths work end-to-end with and without ABAC.
+        A restricted field the requester may not read is answered as null
+        (or the mask placeholder, under ``FIELD_ACL_SENTINEL=mask``). Rows
+        stay model instances: Strawberry and the navigation resolvers read
+        them by attribute (``row.id``, ``row.<ref>_id``), and the dict
+        ``apply_field_acl_to_response`` returns for REST resolved every
+        field to an AttributeError, so a filtered row came back all null.
+        A non-null restricted field then errors for a denied requester
+        rather than leak. A row that is not a model (a dict) is filtered
+        as REST filters it.
 
-        The model class for the ACL lookup is derived from
-        the manager class's ``Model`` (the same source
-        ``_generate_components_for_model`` consults). A FieldACL import
+        The model class for the ACL lookup is the manager class's
+        ``Model``. Returns ``result`` unchanged when the manager has no
+        permission check (framework-internal callers). A FieldACL import
         failure propagates: it once returned the result unfiltered.
         """
         if result is None:
             return result
-        from zephyrex.lib.FieldACL import apply_field_acl_to_response
+        from zephyrex.lib.FieldACL import (
+            MASK_PLACEHOLDER,
+            SENTINEL_MASK,
+            apply_field_acl_to_response,
+            collect_restricted_fields,
+        )
 
         has_perm = _field_permission_check(manager)
         if has_perm is None:
@@ -1371,13 +1379,36 @@ class GraphQLManager(ErrorHandlerMixin):
         if model_cls is None:
             return result
 
+        denied = [
+            name
+            for name, required in collect_restricted_fields(model_cls)
+            if not all(has_perm(permission) for permission in required)
+        ]
+        if not denied:
+            return result
+
         import os
 
         sentinel_mode = os.getenv("FIELD_ACL_SENTINEL")
+        hidden = MASK_PLACEHOLDER if sentinel_mode == SENTINEL_MASK else None
         kwargs: Dict[str, Any] = {}
         if sentinel_mode:
             kwargs["sentinel_mode"] = sentinel_mode
-        return apply_field_acl_to_response(result, model_cls, has_perm, **kwargs)
+
+        def hide(row: Any) -> Any:
+            if isinstance(row, BaseModel):
+                return row.model_copy(
+                    update={
+                        name: hidden
+                        for name in denied
+                        if name in type(row).model_fields
+                    }
+                )
+            return apply_field_acl_to_response(row, model_cls, has_perm, **kwargs)
+
+        if isinstance(result, list):
+            return [hide(row) for row in result]
+        return hide(result)
 
     def _add_query_resolver(
         self,
@@ -2223,7 +2254,8 @@ class GraphQLManager(ErrorHandlerMixin):
                 bucket = buckets.get(fk_value)
                 if bucket is not None:
                     bucket.append(row)
-            # Field ACL last: it may answer rows as dicts.
+            # Field ACL after bucketing: it copies rows, and filters a dict row
+            # (not a model) into a new dict, so bucket on the originals.
             return [
                 list(
                     manager_ref._apply_field_acl(
