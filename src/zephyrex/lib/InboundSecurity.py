@@ -41,6 +41,8 @@ from typing import (
     TypeVar,
 )
 
+from starlette.types import Message
+
 
 @functools.lru_cache(maxsize=8)
 def _parse_trusted_proxies(raw: str) -> tuple[ipaddress._BaseNetwork, ...]:
@@ -633,27 +635,36 @@ class JSONDepthMiddleware:
             await self.app(scope, receive, send)
             return
 
+        # Read the whole body (BodySizeLimit, outside this guard, bounds it)
+        # and judge it before the app runs. A too-deep body is answered 400
+        # here and the app is never called. The guard used to hand the app
+        # an http.disconnect and wait for its body read to raise; where it
+        # didn't (a sync endpoint on the runner's Starlette), the request
+        # never completed and its worker hung.
+        messages: list[Message] = []
         chunks: list[bytes] = []
-
-        async def receive_wrapper():
+        while True:
             message = await receive()
-            if message.get("type") == "http.request":
-                body = message.get("body") or b""
-                chunks.append(body)
-                if message.get("more_body", False):
-                    return message
-                full_body = b"".join(chunks)
-                if full_body and self._exceeds_depth(full_body):
-                    return {"type": "http.disconnect"}
-            return message
+            messages.append(message)
+            if message.get("type") != "http.request":
+                break
+            chunks.append(message.get("body") or b"")
+            if not message.get("more_body", False):
+                break
 
-        try:
-            await self.app(scope, receive_wrapper, send)
-        except Exception:
-            if chunks and self._exceeds_depth(b"".join(chunks)):
-                await self._send_400(send)
-            else:
-                raise
+        body = b"".join(chunks)
+        if body and self._exceeds_depth(body):
+            await self._send_400(send)
+            return
+
+        pending = iter(messages)
+
+        async def replay() -> Message:
+            for message in pending:
+                return message
+            return await receive()
+
+        await self.app(scope, replay, send)
 
     def _exceeds_depth(self, body: bytes) -> bool:
         """Whether the body nests deeper than ``max_depth``. Brackets inside

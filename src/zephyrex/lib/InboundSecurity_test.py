@@ -1414,6 +1414,30 @@ async def test_an_event_stream_goes_out_as_it_is_written():
     await serving
 
 
+def _within(request, seconds: float = 10.0):
+    """Run a TestClient request in a daemon thread and fail if it hasn't
+    answered within ``seconds``: a hung request fails the test instead of
+    stalling its xdist worker."""
+    import threading
+
+    outcome: dict = {}
+
+    def run() -> None:
+        try:
+            outcome["response"] = request()
+        except BaseException as exc:  # reported below
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        pytest.fail(f"the request did not complete within {seconds}s (hung)")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["response"]
+
+
 class TestJSONDepthMiddleware:
     """#281: the depth guard skipped bodies sent without a Content-Type,
     which FastAPI still parses as JSON, and counted brackets inside strings,
@@ -1445,9 +1469,86 @@ class TestJSONDepthMiddleware:
     def test_a_missing_content_type_is_still_scanned(self):
         client = self._client()
         deep = "[" * 20 + "]" * 20
-        refused = client.post("/echo", content=deep)
+        refused = _within(lambda: client.post("/echo", content=deep))
         assert refused.status_code == 400
-        assert client.post("/echo", content="[[1]]").status_code == 200
+        assert _within(lambda: client.post("/echo", content="[[1]]")).status_code == 200
+
+    @pytest.mark.parametrize("endpoint", ["sync", "async"])
+    @pytest.mark.parametrize("content_type", [None, "application/json"])
+    def test_a_too_deep_body_is_answered_without_the_app(self, endpoint, content_type):
+        """The guard answers 400 itself and never calls the app. It used to
+        hand the app an http.disconnect and wait for its body read to raise:
+        where it didn't, the request never completed (sf-data-06 on 58137:
+        55 minutes in a futex wait, its xdist worker stalled). Each request
+        runs under a hard timeout, so a hang fails here instead of stalling."""
+        from typing import Any
+
+        from fastapi import Body
+
+        reached: list = []
+        app = FastAPI()
+        app.add_middleware(JSONDepthMiddleware, max_depth=8)
+        if endpoint == "sync":
+
+            @app.post("/echo")
+            def echo(body: Any = Body(...)) -> dict:
+                reached.append(body)
+                return {"ok": True}
+
+        else:
+
+            @app.post("/echo")
+            async def echo(body: Any = Body(...)) -> dict:  # type: ignore[misc]
+                reached.append(body)
+                return {"ok": True}
+
+        client = TestClient(app)
+        headers = {"Content-Type": content_type} if content_type else {}
+        deep = "[" * 20 + "]" * 20
+        refused = _within(lambda: client.post("/echo", content=deep, headers=headers))
+        assert refused.status_code == 400
+        assert "nesting depth" in refused.json()["detail"]
+        assert reached == []
+        shallow = _within(
+            lambda: client.post("/echo", content="[[1]]", headers=headers)
+        )
+        assert shallow.status_code == 200
+        assert reached == [[[1]]]
+
+    def test_a_body_in_several_messages_reaches_the_app_whole(self):
+        import asyncio
+
+        got: list = []
+
+        async def app(scope, receive, send):
+            while True:
+                message = await receive()
+                got.append(message)
+                if not message.get("more_body"):
+                    break
+            await send({"type": "http.response.start", "status": 204, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+
+        parts = [
+            {"type": "http.request", "body": b'{"a": [', "more_body": True},
+            {"type": "http.request", "body": b"1]}", "more_body": False},
+        ]
+        sent: list = []
+
+        async def receive():
+            return parts.pop(0)
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {"type": "http", "method": "POST", "path": "/", "headers": []}
+        asyncio.run(
+            asyncio.wait_for(
+                JSONDepthMiddleware(app, max_depth=8)(scope, receive, send), 10
+            )
+        )
+        assert [m["body"] for m in got] == [b'{"a": [', b"1]}"]
+        assert sent[0]["status"] == 204
 
     @staticmethod
     def _reference_exceeds_depth(body: bytes, max_depth: int) -> bool:
