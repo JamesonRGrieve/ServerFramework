@@ -110,8 +110,11 @@ async def test_a_service_with_no_interval_lets_the_loop_serve_other_work() -> No
     async def other_request() -> None:
         other_ran_after.append(service.calls)
 
+    # The service's task is scheduled first, so the other task gets the
+    # loop only when the service yields it.
+    loop_task = asyncio.create_task(service.run_service_loop())
     other = asyncio.create_task(other_request())
-    await asyncio.wait_for(service.run_service_loop(), 5)
+    await asyncio.wait_for(loop_task, 5)
     await other
     assert other_ran_after and other_ran_after[0] < 200
 
@@ -209,5 +212,6 @@ async def test_the_outbox_drain_calls_its_store_off_the_event_loop() -> None:
 
     drain = make_outbox_drain_service(store, executor=executor)
     await drain.update()
-    assert store.find_by_idempotency_key("off-loop-1").status == "complete"
+    entry = store.find_by_idempotency_key("off-loop-1")
+    assert entry is not None and entry.status == "complete"
     assert store.threads and threading.get_ident() not in store.threads
