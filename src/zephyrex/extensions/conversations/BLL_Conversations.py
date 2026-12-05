@@ -29,10 +29,11 @@ closes.
 import asyncio
 import json
 import threading
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, ClassVar, Dict, List, Optional, Set
+from typing import Any, Callable, ClassVar, Dict, List, Optional, Set
 
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -53,6 +54,7 @@ from zephyrex.logic.AbstractLogicManager import (
     ParentMixinModel,
     StringSearchModel,
     UpdateMixinModel,
+    _cache_sync_run,
 )
 from zephyrex.logic.AbstractLogicManager.ownership import (
     created_records,
@@ -61,7 +63,7 @@ from zephyrex.logic.AbstractLogicManager.ownership import (
     server_side,
 )
 from zephyrex.logic.BLL_Auth import TeamModel, UserModel
-from zephyrex.logic.EventBus import get_event_bus
+from zephyrex.logic.EventBus import follow, get_event_bus
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
 
@@ -80,6 +82,10 @@ FEED_KEEPALIVE_SECONDS = 15.0
 # How many undelivered events one stream may queue before it is closed as too
 # slow to keep up (the client reconnects and reads what it missed over REST).
 FEED_QUEUE_SIZE = 256
+# How long a write waits for the bus to take its event, and how long live
+# updates then pause after the bus failed or timed out.
+FEED_PUBLISH_TIMEOUT = 2.0
+FEED_PUBLISH_BACKOFF = 30.0
 
 
 class ConversationEvent(RouteModel):
@@ -104,13 +110,13 @@ class ConversationFeed:
     through the event bus, which hands each to the conversation's streams."""
 
     _listeners: Dict[str, List[_Listener]] = field(default_factory=dict)
-    _subscribed_bus: Any = None
+    # Subscribed on the first join; ``follow`` keeps it on the active bus,
+    # off any bus swapped out since.
+    _following: Any = None
 
     def _ensure_bus_subscription(self) -> None:
-        bus = get_event_bus()
-        if self._subscribed_bus is not bus:
-            bus.subscribe(ConversationEvent, self.deliver)
-            self._subscribed_bus = bus
+        if self._following is None:
+            self._following = follow(ConversationEvent, self.deliver)
 
     def join(
         self, conversation_id: str, user_id: str
@@ -191,32 +197,44 @@ FEED = ConversationFeed()
 
 
 class _Publisher:
-    """Publishes feed events from the synchronous managers on one loop and one
-    thread, so a conversation's events reach the bus in the order they happened."""
+    """Publishes feed events from the synchronous managers through the
+    framework's sync-to-async bridge (as ``rooms`` does), one at a time, so a
+    caller's events reach the bus in the order it announced them. No thread
+    or loop of its own: nothing to leak, nothing a forked worker inherits
+    half-alive.
 
-    def __init__(self) -> None:
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
+    A missed event costs a live update, never the write. A bus that fails or
+    times out is not tried again for ``FEED_PUBLISH_BACKOFF`` seconds (one
+    warning), so a dead broker delays one write, not every write; a new bus
+    set meanwhile is tried at once."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
         self._lock = threading.Lock()
+        # The bus that failed, and until when it is not tried; a bus swapped
+        # in meanwhile is tried at once.
+        self._paused_bus: Any = None
+        self._paused_until = 0.0
 
     def publish(self, event: ConversationEvent) -> None:
+        bus = get_event_bus()
         with self._lock:
-            if self._loop is None:
-                self._loop = asyncio.new_event_loop()
-                threading.Thread(
-                    target=self._loop.run_forever,
-                    name="conversation-feed",
-                    daemon=True,
-                ).start()
-            loop = self._loop
-        asyncio.run_coroutine_threadsafe(self._send(event), loop)
-
-    @staticmethod
-    async def _send(event: ConversationEvent) -> None:
+            if bus is self._paused_bus and self._clock() < self._paused_until:
+                return
         try:
-            await get_event_bus().publish(event)
+            _cache_sync_run(
+                asyncio.wait_for(bus.publish(event), timeout=FEED_PUBLISH_TIMEOUT),
+                timeout=FEED_PUBLISH_TIMEOUT + 1,
+            )
         except Exception as error:
-            # A missed event costs a live update, never the write.
-            logger.warning(f"conversations: an event was not published: {error}")
+            with self._lock:
+                self._paused_bus = bus
+                self._paused_until = self._clock() + FEED_PUBLISH_BACKOFF
+            logger.warning(
+                "conversations: an event was not published "
+                f"({type(error).__name__}: {error}); live updates pause for "
+                f"{FEED_PUBLISH_BACKOFF:g}s"
+            )
 
 
 _PUBLISHER = _Publisher()

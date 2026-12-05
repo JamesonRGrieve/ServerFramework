@@ -51,7 +51,7 @@ from zephyrex.logic.AbstractLogicManager import (
     StringSearchModel,
     UpdateMixinModel,
 )
-from zephyrex.logic.EventBus import get_event_bus
+from zephyrex.logic.EventBus import follow, get_event_bus
 from zephyrex.pydantic2.fastapi import RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
 
@@ -189,13 +189,13 @@ class LiveHub:
     _streams: dict[tuple[str, str], dict[str, _Subscriber]] = field(
         default_factory=dict
     )
-    _subscribed_bus: Any = None
+    # Subscribed on the first join; ``follow`` keeps it on the active bus,
+    # off any bus swapped out since.
+    _following: Any = None
 
     def _ensure_bus_subscription(self) -> None:
-        bus = get_event_bus()
-        if self._subscribed_bus is not bus:
-            bus.subscribe(LiveMessageEvent, self.deliver)
-            self._subscribed_bus = bus
+        if self._following is None:
+            self._following = follow(LiveMessageEvent, self.deliver)
 
     def connected(self, user_id: str, channel: str) -> set[str]:
         return set(self._streams.get((user_id, channel), {}))
