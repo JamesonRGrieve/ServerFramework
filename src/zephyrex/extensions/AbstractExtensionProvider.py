@@ -37,7 +37,7 @@ except ImportError:
 
 from zephyrex.lib.ClassMembers import decorated_functions
 from zephyrex.lib.Dependencies import Dependencies
-from zephyrex.lib.Environment import env
+from zephyrex.lib.Environment import env, env_is_set
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Paths import (
     extension_roots as _extension_roots,
@@ -1674,12 +1674,10 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
         Used for startup / admin readiness reporting. NOT a liveness check —
         see `health_check` for upstream-validated liveness.
         """
+        # Set by the deployment, not answered by a declared default: since
+        # declared defaults answer env(), every provider would look ready.
         env_dict = cls._env if isinstance(cls._env, dict) else {}
-        for var_name in env_dict.keys():
-            value = env(var_name)
-            if value is None or (isinstance(value, str) and not value.strip()):
-                return False
-        return True
+        return all(env_is_set(var_name) for var_name in env_dict.keys())
 
     @classmethod
     def health_check(cls) -> HealthReport:
