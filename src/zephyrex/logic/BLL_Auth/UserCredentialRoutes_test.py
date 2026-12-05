@@ -21,6 +21,22 @@ from zephyrex.lib.Environment import env
 from zephyrex.testing.factories import TEST_PASSWORD, create_user
 
 ROUTE = "/v1/user_credential"
+# The secret columns no GraphQL type reads (camelCase), from the sweep.
+SECRET_GRAPHQL_NAMES = frozenset(
+    {
+        "passwordHash",
+        "passwordSalt",
+        "codeHash",
+        "codeSalt",
+        "codeFingerprint",
+        "tokenHash",
+        "binding",
+        "bindingHash",
+        "stateHash",
+        "browserKeyHash",
+        "secret",
+    }
+)
 OTHER_PASSWORD = "an-attacker-chose-this-1"
 
 
@@ -129,10 +145,18 @@ def test_graphql_has_no_credential_field_and_no_type_carries_the_hash(server):
         exposed = [
             f"{kind['name']}.{field['name']}"
             for kind in schema["types"]
-            for field in (kind.get("fields") or []) + (kind.get("inputFields") or [])
-            if field["name"] in ("passwordHash", "passwordSalt")
-            or field["name"] in ("password_hash", "password_salt")
+            if not kind["name"].endswith("Input")  # writes, not reads
+            for field in (kind.get("fields") or [])
+            if field["name"] in SECRET_GRAPHQL_NAMES
         ]
+        filters = [
+            f"{kind['name']}.{field['name']}"
+            for kind in schema["types"]
+            if kind["name"].endswith("FilterInput")
+            for field in (kind.get("inputFields") or [])
+            if any(field["name"].startswith(name) for name in SECRET_GRAPHQL_NAMES)
+        ]
+        assert filters == [], (who, filters)
         assert exposed == [], (who, exposed)
 
 

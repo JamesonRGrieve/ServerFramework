@@ -67,9 +67,28 @@ from .dataloader import RequestDataLoader, build_request_dataloaders
 _UNSET: Any = object()
 
 # Columns no GraphQL type reads or filters on, whichever type carries them
-# and however it is reached (a user's credentials by reverse navigation):
-# a password's hash and salt.
-SECRET_FIELD_NAMES: FrozenSet[str] = frozenset({"password_hash", "password_salt"})
+# and however it is reached (a parent lists its children by reverse
+# navigation: user { userCredentials }, whatever the child's manager
+# serves). Secret-bearing columns not already write-only (exclude=True):
+# a password's hash and salt, one-time codes' hashes and fingerprints,
+# token and browser-binding hashes, and an encrypted account secret.
+# Until a per-field secret marker replaces it, a new secret column that is
+# not exclude=True belongs here.
+SECRET_FIELD_NAMES: FrozenSet[str] = frozenset(
+    {
+        "password_hash",
+        "password_salt",
+        "code_hash",
+        "code_salt",
+        "code_fingerprint",
+        "token_hash",
+        "binding",
+        "binding_hash",
+        "state_hash",
+        "browser_key_hash",
+        "secret",
+    }
+)
 
 # Key under which the per-request reverse-navigation DataLoader cache is stored
 # on the shared GraphQL request context. Every parent object resolving the same
