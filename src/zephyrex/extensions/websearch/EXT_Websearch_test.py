@@ -4,6 +4,9 @@ oversize pages), the SSRF guard on fetch_page (the old code fetched any
 address with plain requests), SearXNG's answer, Brave refusing a bogus
 token, real page reads, and a live search with test credentials."""
 
+import asyncio
+import threading
+
 import httpx
 import pytest
 
@@ -11,6 +14,7 @@ from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
 )
+from zephyrex.extensions.websearch import EXT_Websearch as websearch_module
 from zephyrex.extensions.websearch.EXT_Websearch import (
     MAX_LINKS,
     EXT_Websearch,
@@ -98,6 +102,38 @@ class TestFetchPage:
         page = await EXT_Websearch.fetch_page(f"{server.base_url}/start")
         assert page["url"] == f"{server.base_url}/page"
         assert page["title"] == "The Page"
+
+    async def test_the_page_is_read_off_the_event_loop(
+        self, local_http_server, monkeypatch
+    ):
+        """A slow parse does not hold up other tasks on the loop."""
+        server = local_http_server(
+            {"/page": (200, {"Content-Type": "text/html"}, PAGE)}
+        )
+        loop_thread = threading.get_ident()
+        started, release = threading.Event(), threading.Event()
+        read_on, released_in_time = [], []
+        real = websearch_module.read_page
+
+        def slow(*args, **kwargs):
+            read_on.append(threading.get_ident())
+            started.set()
+            # On the loop this blocks the very task that would release it.
+            released_in_time.append(release.wait(5))
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(websearch_module, "read_page", slow)
+        fetch = asyncio.ensure_future(
+            EXT_Websearch.fetch_page(f"{server.base_url}/page")
+        )
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        ticked = await asyncio.wait_for(asyncio.sleep(0, result="ticked"), 1)
+        release.set()
+        assert ticked == "ticked"
+        assert (await fetch)["title"] == "The Page"
+        assert released_in_time == [True]
+        assert read_on and loop_thread not in read_on
 
     @pytest.mark.parametrize(
         "url",

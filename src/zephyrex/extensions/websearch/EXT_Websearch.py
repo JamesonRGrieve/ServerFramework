@@ -29,6 +29,7 @@ from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.ProviderHTTPClient import ClientPolicy, ProviderHTTPClient
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
@@ -227,13 +228,18 @@ class EXT_Websearch(AbstractStaticExtension):
             max_bytes=MAX_PAGE_BYTES,
             headers={"Accept": "text/html,application/xhtml+xml,text/plain;q=0.9"},
         )
-        return read_page(
+        # Parsing up to MAX_PAGE_BYTES of HTML in pure Python takes long
+        # enough to stall every other request on the worker; research reads
+        # several pages at once.
+        page: Dict[str, Any] = await call_off_loop(
+            read_page,
             fetched.url,
             fetched.content_type,
             fetched.body,
             max_chars,
             fetched.truncated,
         )
+        return page
 
     @classmethod
     @ability("research")

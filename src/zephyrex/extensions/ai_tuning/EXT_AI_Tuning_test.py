@@ -570,6 +570,32 @@ class TestTuning(ExtensionServerMixin):
         assert response.status_code == 404, response.text
         assert not upstream.requests
 
+    def test_root_uses_a_live_account(self, server, openai, admin_a):
+        _, account = openai
+        as_root = TuningJobManager(
+            model_registry=server.app.state.model_registry,
+            requester_id=env("ROOT_ID"),
+        )
+        provider, instance = as_root.account(account["id"], spend=True)
+        assert provider is PRV_OpenAI_Tuning and instance.id == account["id"]
+
+    def test_a_deleted_account_is_gone_even_to_root(self, server, openai, admin_a):
+        """ROOT's reads include soft-deleted rows; the account behind a job
+        must not, or a deleted account keeps being spent on."""
+        upstream, account = openai
+        registry = server.app.state.model_registry
+        ProviderInstanceManager(
+            model_registry=registry, requester_id=admin_a.id
+        ).delete(id=account["id"])
+        as_root = TuningJobManager(
+            model_registry=server.app.state.model_registry,
+            requester_id=env("ROOT_ID"),
+        )
+        with pytest.raises(HTTPException) as gone:
+            as_root.account(account["id"], spend=True)
+        assert gone.value.status_code == 404
+        assert not upstream.requests
+
     def test_an_account_of_another_kind_is_refused(
         self, server, local_http_server, account, admin_a
     ):
