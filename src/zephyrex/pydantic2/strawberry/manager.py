@@ -36,6 +36,7 @@ from strawberry.types import Info
 from zephyrex.lib.AbstractPydantic2 import ErrorHandlerMixin
 from zephyrex.lib.Environment import inflection, plural_noun
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.Preconditions import PreconditionError, expect_versions
 from zephyrex.lib.TypeUnions import unwrap_optional
 from zephyrex.pydantic2.fastapi.types import AuthType, RouterMixin, RouteType
@@ -235,6 +236,22 @@ class SchemaModelSource(Protocol):
     def apply(self, type: Type[Any], /) -> Type[Any]: ...
 
     def action_managers(self) -> List[type]: ...
+
+
+def _event_channel_base(manager_class: Any) -> str:
+    """The broadcast channel prefix for one manager's CRUD events. Publishers
+    and subscriptions both use it: they once used three different names (the
+    GraphQL type, the model, the manager), so no event reached a subscriber."""
+    return str(manager_class.__name__.lower())
+
+
+def _event_entity_id(message: Any) -> Optional[str]:
+    """The id a published CRUD event names, or ``None`` for an unreadable one."""
+    try:
+        entity_id = json.loads(message)["id"]
+    except (TypeError, ValueError, KeyError):
+        return None
+    return str(entity_id) if entity_id is not None else None
 
 
 class GraphQLManager(ErrorHandlerMixin):
@@ -767,7 +784,7 @@ class GraphQLManager(ErrorHandlerMixin):
             if readable:
                 for event in ("Created", "Updated", "Deleted"):
                     self._add_subscription_resolver(
-                        f"{model_name_camel}{event}", model_name
+                        f"{model_name_camel}{event}", manager_class, event.lower()
                     )
 
             logger.log("SQL", f"Generated GraphQL components for {model_name}")
@@ -1630,23 +1647,23 @@ class GraphQLManager(ErrorHandlerMixin):
         Shared by the create/update/delete resolvers. The event is published on
         ``f"{channel_base}_{action}"`` with ``action`` the past-tense verb
         (``created``/``updated``/``deleted``) echoed in the message body; ``verb``
-        is the present-tense verb used only in the failure log line. Create/update
-        pass ``result`` — serialized to a ``data`` payload inside the same ``try``
-        as the publish, so a serialization failure is logged exactly as the
-        original per-resolver code did; delete passes ``entity_id`` for an ``id``
-        payload. Broadcast failures are swallowed and logged, never propagated.
+        is the present-tense verb used only in the failure log line. The body
+        names the row by ``id`` only: create/update pass ``result`` (its id is
+        taken), delete passes ``entity_id``. Broadcast failures are swallowed
+        and logged, never propagated.
         """
         try:
-            body: Dict[str, Any] = {"action": action}
+            # The id only: a subscriber re-reads the row as itself
+            # (``_event_as_seen_by``). The whole row once went on the bus
+            # (secrets included), and as model_dump() its datetimes failed
+            # json.dumps, so no created or updated event was ever published.
             if result is not _UNSET:
-                if hasattr(result, "model_dump"):
-                    body["data"] = result.model_dump()
-                elif hasattr(result, "dict"):
-                    body["data"] = result.dict()
-                else:
-                    body["data"] = str(result)
-            else:
-                body["id"] = entity_id
+                entity_id = (
+                    result.get("id")
+                    if isinstance(result, dict)
+                    else getattr(result, "id", None)
+                )
+            body: Dict[str, Any] = {"action": action, "id": entity_id}
             await self.broadcast.publish(
                 channel=f"{channel_base}_{action}",
                 message=json.dumps(body),
@@ -1677,7 +1694,7 @@ class GraphQLManager(ErrorHandlerMixin):
                     result = manager.create(**data)
 
                 await self._publish_mutation_event(
-                    return_type.__name__.lower(),
+                    _event_channel_base(manager_class),
                     "created",
                     "create",
                     result=result,
@@ -1717,7 +1734,7 @@ class GraphQLManager(ErrorHandlerMixin):
                         result = manager.update(requester_id, **data)
 
                     await self._publish_mutation_event(
-                        return_type.__name__.lower(),
+                        _event_channel_base(manager_class),
                         "updated",
                         "update",
                         result=result,
@@ -1748,7 +1765,7 @@ class GraphQLManager(ErrorHandlerMixin):
                         result = manager.update(id, **data)
 
                     await self._publish_mutation_event(
-                        return_type.__name__.lower(),
+                        _event_channel_base(manager_class),
                         "updated",
                         "update",
                         result=result,
@@ -1783,7 +1800,7 @@ class GraphQLManager(ErrorHandlerMixin):
                         manager.delete(id=requester_id)
 
                     await self._publish_mutation_event(
-                        manager_class.__name__.lower(),
+                        _event_channel_base(manager_class),
                         "deleted",
                         "delete",
                         entity_id=requester_id,
@@ -1813,7 +1830,7 @@ class GraphQLManager(ErrorHandlerMixin):
                         manager.delete(id=id)
 
                     await self._publish_mutation_event(
-                        manager_class.__name__.lower(),
+                        _event_channel_base(manager_class),
                         "deleted",
                         "delete",
                         entity_id=id,
@@ -1831,16 +1848,68 @@ class GraphQLManager(ErrorHandlerMixin):
                 resolver, manager_class
             )
 
-    def _add_subscription_resolver(self, field_name: str, model_name: str) -> None:
-        """Add a subscription resolver for model events"""
+    def _add_subscription_resolver(
+        self,
+        field_name: str,
+        manager_class: Type[ManagerContract],
+        action: str,
+    ) -> None:
+        """Add a subscription to one model's ``action`` events (``created``,
+        ``updated`` or ``deleted``).
 
-        async def resolver() -> AsyncGenerator[str, None]:
-            channel = f"{model_name.lower()}_created"  # Simplified for now
+        The subscriber must be authenticated, and receives only what it could
+        read itself: each event is re-read as the subscriber (a created or
+        updated row through the manager's ``get``, with the field ACL; a
+        deleted one through the requester-scoped read that includes deleted
+        rows) and dropped when that read refuses or finds nothing. The
+        resolver once took no requester at all and streamed each published
+        payload as it was; it listened on a channel nothing published to, so
+        nothing reached it until the channels were aligned.
+        """
+
+        async def resolver(info: Info) -> AsyncGenerator[str, None]:
+            # Before subscribing: an unauthenticated request gets an error,
+            # not a stream.
+            manager, _ = self._authenticated_manager(manager_class, info)
+            channel = f"{_event_channel_base(manager_class)}_{action}"
             async with self.broadcast.subscribe(channel=channel) as subscriber:
                 async for event in subscriber:  # type: ignore[union-attr]
-                    yield event.message  # type: ignore[union-attr]
+                    message = event.message  # type: ignore[union-attr]
+                    entity_id = _event_entity_id(message)
+                    if entity_id is None:
+                        continue
+                    seen = await call_off_loop(
+                        self._event_as_seen_by, manager, action, entity_id
+                    )
+                    if seen is not None:
+                        yield json.dumps(seen)
 
         self._subscription_fields[field_name] = strawberry.subscription(resolver)
+
+    def _event_as_seen_by(
+        self, manager: Any, action: str, entity_id: str
+    ) -> Optional[Dict[str, Any]]:
+        """The event as ``manager``'s requester may see it, or ``None``."""
+        try:
+            if action == "deleted":
+                rows = manager.DB.list(
+                    requester_id=manager.requester.id,
+                    model_registry=self.model_registry,
+                    return_type="db",
+                    filters=[manager.DB.id == entity_id],
+                    include_deleted=True,
+                    limit=1,
+                )
+                return {"action": action, "id": entity_id} if rows else None
+            row = self._apply_field_acl(manager, manager.get(id=entity_id))
+        except Exception as error:
+            # Not found, not permitted, or unreadable: not this subscriber's.
+            logger.debug(f"Subscription event {action} {entity_id} withheld: {error}")
+            return None
+        if row is None:
+            return None
+        data = row.model_dump(mode="json") if hasattr(row, "model_dump") else row
+        return {"action": action, "data": data}
 
     def _convert_filter_to_params(self, filter_obj: Optional[Any]) -> Dict[str, Any]:
         """Convert filter object to search parameters"""
