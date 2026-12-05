@@ -551,6 +551,29 @@ class X509IssuedCertificateManager(AbstractBLLManager, RouterMixin):
         return revoked
 
 
+ACCOUNT_DELETED_REASON = "cessation_of_operation"
+
+
+def revoke_certificates_of(user_id: str, model_registry: Any) -> int:
+    """Revoke every certificate still unrevoked that was issued to
+    ``user_id``, for a deleted account (reason ``cessationOfOperation``), so
+    the CRL tells every relying party; how many. Safe to run twice: one
+    already revoked, here or concurrently, is left as it is."""
+    manager = X509IssuedCertificateManager(
+        model_registry=model_registry, requester_id=_root()
+    )
+    revoked = 0
+    for record in manager.list(user_id=user_id, is_revoked=False):
+        try:
+            manager.revoke(str(record.id), ACCOUNT_DELETED_REASON)
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+            continue
+        revoked += 1
+    return revoked
+
+
 def revocation_list_der(model_registry: Any, ca_fingerprint: str) -> bytes:
     """The CRL of the CA with this fingerprint, signed now (DER)."""
     authority = Authorities(model_registry).by_fingerprint(ca_fingerprint)

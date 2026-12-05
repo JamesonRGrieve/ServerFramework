@@ -544,6 +544,69 @@ class TestX509Provider(ExtensionServerMixin):
             is not None
         )
 
+    def test_a_deleted_accounts_certificates_are_revoked_on_the_crl(
+        self, server, model_registry, active, user_b, published
+    ):
+        """A relying party trusting the CA sees a deleted account's
+        certificates only through the CRL: each unrevoked one is revoked
+        (cessationOfOperation), one already revoked keeps its reason,
+        another account's is untouched, and a second run changes nothing."""
+        from zephyrex.extensions.x509_provider.BLL_X509Provider import (
+            revoke_certificates_of,
+        )
+
+        owner = create_user(server, email=generate_test_email("x509-gone"))
+        first = self._issue(server, owner).json()
+        second = self._issue(server, owner).json()
+        compromised = self._issue(server, owner).json()
+        response = server.post(
+            f"{PREFIX}/certificate/{compromised['certificate']['id']}/revoke",
+            json={"reason": "key_compromise"},
+            headers=auth(owner),
+        )
+        assert response.status_code == 200, response.text
+        bystander = self._issue(server, user_b).json()
+        fp = active["fingerprint_sha256"]
+        crl = self._crl(server, fp)
+        for record in (first, second):
+            serial = leaf_of(record).serial_number
+            assert crl.get_revoked_certificate_by_serial_number(serial) is None
+
+        assert revoke_certificates_of(owner.id, model_registry) == 2
+        assert revoke_certificates_of(owner.id, model_registry) == 0
+
+        crl = self._crl(server, fp)
+
+        def reason_of(record: Dict[str, Any]) -> Any:
+            serial = leaf_of(record).serial_number
+            entry = crl.get_revoked_certificate_by_serial_number(serial)
+            if entry is None:
+                return None
+            return entry.extensions.get_extension_for_class(x509.CRLReason).value.reason
+
+        assert reason_of(first) == x509.ReasonFlags.cessation_of_operation
+        assert reason_of(second) == x509.ReasonFlags.cessation_of_operation
+        assert reason_of(compromised) == x509.ReasonFlags.key_compromise
+        assert reason_of(bystander) is None
+        records = X509IssuedCertificateManager(
+            model_registry=model_registry, requester_id=env("ROOT_ID")
+        ).list(user_id=owner.id)
+        assert {r.id: r.revocation_reason for r in records} == {
+            first["certificate"]["id"]: "cessation_of_operation",
+            second["certificate"]["id"]: "cessation_of_operation",
+            compromised["certificate"]["id"]: "key_compromise",
+        }
+
+    def test_revoking_for_an_account_with_no_certificates_is_a_no_op(
+        self, server, model_registry, authority
+    ):
+        from zephyrex.extensions.x509_provider.BLL_X509Provider import (
+            revoke_certificates_of,
+        )
+
+        owner = create_user(server, email=generate_test_email("x509-none"))
+        assert revoke_certificates_of(owner.id, model_registry) == 0
+
     def test_an_unknown_reason_is_refused(self, server, issued, admin_a):
         response = server.post(
             f"{PREFIX}/certificate/{issued['certificate']['id']}/revoke",
