@@ -499,6 +499,10 @@ class DatabaseManager:
         if self._worker_initialized:
             return
 
+        from zephyrex.logic.BackgroundWork import reopen
+
+        reopen(self)  # background work (hooks, mail) may run on it again
+
         if not self.engine_config or not self.async_engine_config:
             raise RuntimeError("Engine configuration not initialized in parent process")
 
@@ -977,6 +981,12 @@ class DatabaseManager:
 
     def dispose_all(self) -> None:
         """Dispose all engines and clean up resources."""
+        from zephyrex.logic.BackgroundWork import drain
+
+        # Background work (non-blocking hooks, mail) finishes or is cancelled
+        # first: run later, it would reopen the disposed engine's pool.
+        drain(self)
+
         # Close all active sessions first
         self._close_all_sessions()
 

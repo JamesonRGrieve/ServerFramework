@@ -898,13 +898,18 @@ def _call_with_hooks(
             try:
                 import asyncio
 
-                from zephyrex.logic.AbstractLogicManager.manager import (
-                    _fire_and_forget,
-                )
+                from zephyrex.logic.BackgroundWork import fire_and_forget
 
                 func = hook_info["func"]
                 if asyncio.iscoroutinefunction(func):
-                    _fire_and_forget(_observed(func(context), hook_info, method_name))
+                    fire_and_forget(
+                        _observed(func(context), hook_info, method_name),
+                        owner=getattr(
+                            getattr(self, "model_registry", None),
+                            "database_manager",
+                            None,
+                        ),
+                    )
                 else:
                     func(context)
 

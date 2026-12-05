@@ -209,15 +209,12 @@ def _cache_sync_run(coro, timeout: float | None = 2):
         loop = None
 
     if loop is not None and loop.is_running():
-        import concurrent.futures
+        from zephyrex.logic.BackgroundWork import run_bounded
 
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        try:
-            return pool.submit(_run_bridged, coro, loop).result(timeout=timeout)
-        finally:
-            # On a timeout the worker may still be running: never wait for it,
-            # or the bounded call becomes an unbounded one on the caller's loop.
-            pool.shutdown(wait=False)
+        # On a timeout the worker keeps running as tracked unowned work
+        # (BackgroundWork), which shutdown waits for or counts: never waited
+        # for here, or the bounded call becomes an unbounded one on this loop.
+        return run_bounded(_bridged(coro, loop), timeout)
     return asyncio.run(coro)
 
 
@@ -262,14 +259,12 @@ def _db_classmethod(db: Any, name: str) -> Callable[..., Any]:
 _bridge_state = threading.local()
 
 
-def _run_bridged(coro, blocked_loop):
-    """Run ``coro`` on a fresh loop in this worker thread, recording which loop
+async def _bridged(coro, blocked_loop):
+    """``coro``'s result, awaited on its worker thread, recording which loop
     sits blocked waiting for it (see :func:`bridged_from_loop`)."""
-    import asyncio
-
     _bridge_state.blocked_loop = blocked_loop
     try:
-        return asyncio.run(coro)
+        return await coro
     finally:
         _bridge_state.blocked_loop = None
 
@@ -279,33 +274,6 @@ def bridged_from_loop():
     waiting on the current thread, or None. A coroutine running here must not
     hand work back to that loop: it cannot run until this thread returns."""
     return getattr(_bridge_state, "blocked_loop", None)
-
-
-def _fire_and_forget(coro) -> None:
-    """Run an async coroutine to completion in a background daemon thread,
-    WITHOUT waiting for the result — the fire-and-forget counterpart to
-    :func:`_cache_sync_run`. Shared so callers (non-blocking hook dispatch and
-    email provider callbacks) don't each re-roll a new-event-loop-in-a-thread
-    helper. The daemon thread is not joined; error handling is the coroutine's
-    own responsibility; what escapes it is logged here, never lost to the
-    thread's stderr.
-    """
-    import asyncio
-    import threading
-
-    name = getattr(coro, "__qualname__", None) or repr(coro)
-
-    def _run() -> None:
-        loop = asyncio.new_event_loop()
-        try:
-            asyncio.set_event_loop(loop)
-            loop.run_until_complete(coro)
-        except Exception:  # noqa: BLE001 - nobody waits for this result
-            logger.exception("Background coroutine %s failed", name)
-        finally:
-            loop.close()
-
-    threading.Thread(target=_run, name=f"fire-and-forget:{name}", daemon=True).start()
 
 
 # How many changes one ``changes`` page holds at most, and by default.

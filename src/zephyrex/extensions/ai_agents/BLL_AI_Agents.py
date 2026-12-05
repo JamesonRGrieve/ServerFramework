@@ -1659,7 +1659,7 @@ def fire_conversation_message_turns(context: HookContext) -> None:
     messages = [m for m in created_records(context.result) if m.user_id]
     if not messages:
         return
-    from zephyrex.logic.AbstractLogicManager.manager import _fire_and_forget
+    from zephyrex.logic.BackgroundWork import fire_and_forget
 
     registry = context.manager.model_registry
 
@@ -1667,7 +1667,7 @@ def fire_conversation_message_turns(context: HookContext) -> None:
         for message in messages:
             await _wake_agents_for(registry, message)
 
-    _fire_and_forget(wake())
+    fire_and_forget(wake(), owner=getattr(registry, "database_manager", None))
 
 
 async def _wake_agents_for(registry: Any, message: Any) -> None:

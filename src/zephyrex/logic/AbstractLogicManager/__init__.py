@@ -47,7 +47,6 @@ from zephyrex.logic.AbstractLogicManager.manager import (
     _BoundModelDescriptor as _BoundModelDescriptor,
     _cache_sync_run as _cache_sync_run,
     bridged_from_loop as bridged_from_loop,
-    _fire_and_forget as _fire_and_forget,
     _escape_like as _escape_like,
     REQUESTER_CACHE_TABLE as REQUESTER_CACHE_TABLE,
     evict_cached_requester as evict_cached_requester,

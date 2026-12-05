@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """#231: the fire-and-forget sync->async bridge is a single shared SSOT
-(_fire_and_forget), no longer re-rolled per call site (hook dispatch, email
+(BackgroundWork.fire_and_forget), no longer re-rolled per call site (hook dispatch, email
 provider callback)."""
 
 import threading
 
-from zephyrex.logic.AbstractLogicManager import _fire_and_forget
+from zephyrex.logic.BackgroundWork import fire_and_forget as _fire_and_forget
 
 
 def test_fire_and_forget_runs_coroutine_to_completion():

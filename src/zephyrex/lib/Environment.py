@@ -193,6 +193,11 @@ class AppSettings(BaseModel):
     # event loop has not answered for this many seconds (0 turns it off).
     LOOP_STALL_WARN_SECONDS: str = "2"
     LOOP_WATCHDOG_INTERVAL_SECONDS: str = "0.5"
+    # zephyrex.logic.BackgroundWork: how long shutdown and dispose wait for
+    # in-flight background work (non-blocking hooks, mail, timed-out cache
+    # calls) before cancelling it. uvicorn's graceful-shutdown timeout must be
+    # longer. A value that is not a number of seconds, 0 or more, means 10.
+    BACKGROUND_DRAIN_SECONDS: str = "10"
 
     @field_validator("DATABASE_NAME", "DATABASE_USER", mode="before")
     @classmethod

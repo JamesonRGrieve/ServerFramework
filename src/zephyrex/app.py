@@ -505,6 +505,9 @@ def build_app(model_registry: ModelRegistry):
             db_mgr = DatabaseManager(db_prefix)
             db_mgr.init_engine_config()
         db_mgr.init_worker()
+        from zephyrex.logic.BackgroundWork import reopen
+
+        reopen(db_mgr)  # a lifespan run again takes background work again
 
         from zephyrex.lib.LoopWatchdog import start_loop_watchdog
 
@@ -590,6 +593,15 @@ def build_app(model_registry: ModelRegistry):
         try:
             yield
         finally:
+            import asyncio
+
+            from zephyrex.logic.BackgroundWork import drain
+
+            # In-flight background work (non-blocking hooks, mail, agent
+            # wake-ups) finishes, within a bound, while the providers and the
+            # database it needs are still up; then nothing new starts.
+            await asyncio.to_thread(drain, db_mgr)
+            await asyncio.to_thread(drain, None, close=False)
             for task in background_tasks:
                 task.cancel()
             if extension_registry is not None:
