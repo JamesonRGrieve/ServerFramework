@@ -15,17 +15,26 @@ never comes back::
     Seat = db_for(SeatModel, model_registry)
     seats = live_rows(SeatModel, model_registry, Seat.user_id == user_id)
 
+Filters can also be built from the database class with ``where=``, as the
+extensions' own helpers took them::
+
+    seats = live_rows(SeatModel, model_registry, where=lambda db: [db.user_id == user_id])
+
 For an audit that must see deleted rows, read as ``root_id()`` yourself.
 """
 
 from __future__ import annotations
 
-from typing import Any, List, Optional, Type, TypeVar
+from typing import Any, Callable, List, Optional, Type, TypeVar
 
 from zephyrex.database.AbstractDatabaseEntity import live_reads
 from zephyrex.lib.Environment import env
 
 ModelT = TypeVar("ModelT")
+
+#: Builds filters from the model's database class:
+#: ``where=lambda db: [db.user_id == user_id]``.
+Where = Callable[[Any], List[Any]]
 
 
 def root_id() -> str:
@@ -39,21 +48,30 @@ def db_for(model: Any, model_registry: Any) -> Any:
     return model.DB(model_registry.DB.manager.Base)
 
 
+def _filters(db: Any, filters: tuple, where: Optional[Where]) -> List[Any]:
+    """``filters`` and what ``where(db)`` builds, together."""
+    combined = list(filters)
+    if where is not None:
+        combined.extend(where(db) or [])
+    return combined
+
+
 def live_rows(
     model: Type[ModelT],
     model_registry: Any,
     *filters: Any,
+    where: Optional[Where] = None,
     order_by: Optional[List[Any]] = None,
     limit: Optional[int] = None,
 ) -> List[ModelT]:
-    """Every live (not soft-deleted) row of ``model`` matching ``filters``,
-    read as ROOT, as ``model`` instances."""
+    """Every live (not soft-deleted) row of ``model`` matching ``filters``
+    and ``where(db)``, read as ROOT, as ``model`` instances."""
     db = db_for(model, model_registry)
     with live_reads():
         found = db.list(
             requester_id=root_id(),
             model_registry=model_registry,
-            filters=list(filters),
+            filters=_filters(db, filters, where),
             order_by=order_by,
             limit=limit,
             return_type="dto",
@@ -63,10 +81,14 @@ def live_rows(
 
 
 def live_row(
-    model: Type[ModelT], model_registry: Any, *filters: Any
+    model: Type[ModelT],
+    model_registry: Any,
+    *filters: Any,
+    where: Optional[Where] = None,
 ) -> Optional[ModelT]:
-    """The first live row of ``model`` matching ``filters``, or None."""
-    found = live_rows(model, model_registry, *filters, limit=1)
+    """The first live row of ``model`` matching ``filters`` and ``where``,
+    or None."""
+    found = live_rows(model, model_registry, *filters, where=where, limit=1)
     return found[0] if found else None
 
 
@@ -102,13 +124,17 @@ def root_update(
     return updated
 
 
-def root_delete(model: Any, model_registry: Any, *filters: Any) -> int:
-    """Soft-delete every live row of ``model`` matching ``filters`` (at least
-    one filter: an empty match never means "all"), as ROOT; how many."""
-    if not filters:
-        raise ValueError("root_delete needs a filter; it never deletes every row")
+def root_delete(
+    model: Any, model_registry: Any, *filters: Any, where: Optional[Where] = None
+) -> int:
+    """Soft-delete every live row of ``model`` matching ``filters`` and
+    ``where`` (at least one filter between them: an empty match never means
+    "all"), as ROOT; how many."""
     db = db_for(model, model_registry)
-    rows = live_rows(model, model_registry, *filters)
+    combined = _filters(db, filters, where)
+    if not combined:
+        raise ValueError("root_delete needs a filter; it never deletes every row")
+    rows = live_rows(model, model_registry, *combined)
     for row in rows:
         db.delete(requester_id=root_id(), model_registry=model_registry, id=row.id)
     return len(rows)
