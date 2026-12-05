@@ -189,11 +189,24 @@ def _gql(server: Any, headers: Dict[str, str], query: str) -> Dict[str, Any]:
     return body
 
 
+def _all_team_ids(server: Any, flag: str) -> set:
+    """Every team ROOT's GraphQL list returns, page by page (the field
+    takes no filter, and the session's teams outnumber one page)."""
+    seen: set = set()
+    for page in range(200):
+        query = f"{{ teams(limit: 100, offset: {page * 100}{flag}) {{ id }} }}"
+        teams = _gql(server, _root(), query)["data"]["teams"]
+        seen.update(t["id"] for t in teams)
+        if len(teams) < 100:
+            break
+    return seen
+
+
 def test_graphql_root_lists_the_deleted_row_only_when_it_asks(server, tomb):
-    plain = _gql(server, _root(), "{ teams(limit: 1000) { id } }")
-    assert tomb["id"] not in {t["id"] for t in plain["data"]["teams"]}
-    asked = _gql(server, _root(), "{ teams(limit: 1000, includeDeleted: true) { id } }")
-    assert tomb["id"] in {t["id"] for t in asked["data"]["teams"]}
+    plain = _all_team_ids(server, "")
+    assert tomb["live"] in plain and tomb["id"] not in plain
+    asked = _all_team_ids(server, ", includeDeleted: true")
+    assert {tomb["id"], tomb["live"]} <= asked
 
 
 @pytest.mark.parametrize(

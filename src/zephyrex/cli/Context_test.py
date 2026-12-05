@@ -117,6 +117,7 @@ class _KeyStore:
 
     def __init__(self, keys):
         self.keys = set(keys)
+        self.counters: dict = {}
         self.closed = False
 
     async def scan_iter(self, match, count=None):
@@ -128,6 +129,10 @@ class _KeyStore:
 
     async def delete(self, *keys):
         self.keys.difference_update(keys)
+
+    async def incr(self, key):
+        self.counters[key] = self.counters.get(key, 0) + 1
+        return self.counters[key]
 
     async def aclose(self):
         self.closed = True
@@ -162,7 +167,11 @@ def test_clear_shared_caches_clears_touched_tables_only(monkeypatch):
     monkeypatch.setattr(redis_asyncio, "from_url", lambda uri, decode_responses: store)
 
     assert clear_shared_caches({"teams": "team"}) == ["teams"]
-    assert store.keys == {"entity:users:1", "resp:v1/user:abc"}
+    # Entities are deleted. Responses are retired by bumping their
+    # resource's generation (eec3c948): the old key stays until its TTL,
+    # but no read computes it again.
+    assert store.keys == {"entity:users:1", "resp:v1/user:abc", "resp:v1/team:abc"}
+    assert store.counters == {"resp:gen:v1/team": 1}
     assert store.closed
 
 

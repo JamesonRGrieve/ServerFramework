@@ -660,9 +660,11 @@ class JSONDepthMiddleware:
         pending = iter(messages)
 
         async def replay() -> Message:
+            message: Message
             for message in pending:
                 return message
-            return await receive()
+            message = await receive()
+            return message
 
         await self.app(scope, replay, send)
 
