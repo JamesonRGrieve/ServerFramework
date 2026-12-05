@@ -2,7 +2,6 @@
 
 Covers:
 - Canonical classes live at the extension import path.
-- Core ``BLL_Auth`` PEP 562 forwards to the extension.
 - Importing ``BLL_Metadata`` registers its implementation of every
   documented hook in ``BLL_Auth._metadata_hooks``.
 - Core surfaces that depended on metadata degrade safely when the extension
@@ -46,13 +45,6 @@ class TestCanonicalClassLocation:
     def test_user_and_team_managers_inherit_metadata_manager(self):
         assert issubclass(UserMetadataManager, MetadataManager)
         assert issubclass(TeamMetadataManager, MetadataManager)
-
-    def test_pep562_forward_in_core(self):
-        # Reaching for the names through core resolves to the extension's
-        # canonical class identity.
-        assert BLL_Auth.MetadataModel is MetadataModel
-        assert BLL_Auth.UserMetadataManager is UserMetadataManager
-        assert BLL_Auth.TeamMetadataManager is TeamMetadataManager
 
 
 class TestExtensionLifecycle:

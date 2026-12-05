@@ -529,14 +529,13 @@ class UserManager(AbstractBLLManager, RouterMixin):
         "session": {
             "child_resource_name": "session",
             "manager_property": "sessions",
-            # Session manager is provided by the ``auth_session`` extension.
-            # The lambda imports lazily through the PEP 562 ``__getattr__``
-            # shim below so the framework never resolves this attribute at
-            # import time — when the extension is not loaded the shim
-            # raises a typed migration error pointing the operator at the
-            # extension to enable.
+            # Session manager is provided by the ``auth_session`` extension,
+            # imported when the route is built, not when this module loads.
             "child_manager_class": lambda: getattr(
-                __import__("zephyrex.logic.BLL_Auth", fromlist=["SessionManager"]),
+                __import__(
+                    "zephyrex.extensions.auth_session.BLL_Session",
+                    fromlist=["SessionManager"],
+                ),
                 "SessionManager",
             ),
             "routes_to_register": ["list", "get"],
@@ -1827,11 +1826,9 @@ class UserManager(AbstractBLLManager, RouterMixin):
             grant_type=grant_type,
             pending_state=pending_state,
         )
-        # Resolve the SessionModel class lazily through the PEP 562 shim so
-        # this static method does not import the extension at module load.
-        from zephyrex.logic import BLL_Auth as _self_mod
+        # Imported here so this module does not import the extension at load.
+        from zephyrex.extensions.auth_session.BLL_Session import SessionModel
 
-        SessionModel = _self_mod.SessionModel
         now = datetime.now(timezone.utc)
         return SessionModel(
             id=None,

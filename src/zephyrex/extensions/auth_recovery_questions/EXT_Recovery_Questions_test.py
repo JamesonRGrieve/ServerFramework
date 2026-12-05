@@ -2,7 +2,6 @@
 
 Covers:
 - Canonical UserRecoveryQuestion classes live at the extension path.
-- Core ``BLL_Auth`` PEP 562 forwards to the extension.
 - The hash-and-verify roundtrip through the manager remains constant-time
   (uses bcrypt + the framework's pinned cost) — this contract was a
   prerequisite for keeping recovery questions a viable secondary factor
@@ -23,17 +22,12 @@ from zephyrex.extensions.auth_recovery_questions.BLL_Recovery_Questions import (
 from zephyrex.extensions.auth_recovery_questions.EXT_Recovery_Questions import (
     AuthRecoveryQuestionsExtension,
 )
-from zephyrex.logic import BLL_Auth
 
 
 class TestCanonicalClassLocation:
     def test_classes_live_in_extension(self):
         assert UserRecoveryQuestionModel.Manager is UserRecoveryQuestionManager
         assert UserRecoveryQuestionManager._model is UserRecoveryQuestionModel
-
-    def test_pep562_forward_in_core(self):
-        assert BLL_Auth.UserRecoveryQuestionModel is UserRecoveryQuestionModel
-        assert BLL_Auth.UserRecoveryQuestionManager is UserRecoveryQuestionManager
 
 
 class TestExtensionLifecycle:
