@@ -42,7 +42,8 @@ from fastapi import HTTPException
 from pydantic import BaseModel as RouteModel
 from pydantic import Field
 
-from zephyrex.database.StaticPermissions import PermissionType, user_has_permission
+from zephyrex.database.StaticPermissions import PermissionType
+from zephyrex.extensions.ai.UsableInstances import holds, usable_instance
 from zephyrex.extensions.ai_tuning.TuningProvider import (
     AbstractTuningProvider,
     checked_dataset,
@@ -71,15 +72,10 @@ from zephyrex.logic.AbstractLogicManager.ownership import (
     OWNERSHIP_FIELDS,
     each_created,
     owned_by,
-    server_side,
     without,
 )
 from zephyrex.logic.BLL_Auth import UserModel
-from zephyrex.logic.BLL_Providers import (
-    ProviderInstanceManager,
-    ProviderInstanceModel,
-    ProviderManager,
-)
+from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 from zephyrex.pydantic2.fastapi import RouterMixin
 from zephyrex.pydantic2.fastapi.types import RouteType
 from zephyrex.pydantic2.registry import BaseModel
@@ -278,32 +274,17 @@ class TuningJobManager(AbstractBLLManager, RouterMixin):
         """An update never moves a job to another owner or team."""
         return super().update(id, **without(kwargs, OWNERSHIP_FIELDS))
 
-    def _holds(self, record_cls: Any, record_id: str, *levels: PermissionType) -> bool:
-        """Whether the requester holds any of ``levels`` on the record."""
-        if server_side(self.requester.id):
-            return True
-        base = self.model_registry.DB.manager.Base
-        session = self.model_registry.DB.session()
-        try:
-            return any(
-                user_has_permission(
-                    self.requester.id,
-                    record_cls.DB(base),
-                    record_id,
-                    session,
-                    level,
-                    declarative_base=base,
-                )
-                for level in levels
-            )
-        finally:
-            session.close()
-
     def editable(self, job_id: str) -> Any:
         """The job ``job_id`` (404 when the requester cannot see it), once
         the requester may edit it (403 otherwise)."""
         record = self.get(id=job_id)
-        if not self._holds(TuningJobModel, job_id, PermissionType.EDIT):
+        if not holds(
+            self.model_registry,
+            self.requester.id,
+            TuningJobModel,
+            job_id,
+            PermissionType.EDIT,
+        ):
             raise HTTPException(
                 status_code=403, detail="Not authorized to change this job"
             )
@@ -316,42 +297,30 @@ class TuningJobManager(AbstractBLLManager, RouterMixin):
         requester can see (404 for one they cannot). With ``spend``, the
         requester must also hold edit or execute (use) access to it (403
         otherwise): seeing an account is not leave to run jobs on it."""
-        ProviderInstanceManager(
-            model_registry=self.model_registry, requester_id=self.requester.id
-        ).get(id=provider_instance_id)
-        if spend and not self._holds(
-            ProviderInstanceModel,
-            provider_instance_id,
-            PermissionType.EDIT,
-            PermissionType.EXECUTE,
-        ):
-            raise HTTPException(
-                status_code=403, detail="Not authorized to use this account"
-            )
-        # Server authority that sees live rows only: a ROOT read outside
-        # live_reads would hand back a deleted account, or a deleted
-        # provider, as if it were live.
-        instance = ProviderInstanceModel.model_validate(
-            ProviderInstanceManager.trusted(self.model_registry).get(
-                id=provider_instance_id
-            ),
-            from_attributes=True,
-        )
-        if instance.enabled is False:
-            raise InvalidInputExternalError("This account is disabled")
-        provider = ProviderManager.trusted(self.model_registry).get(
-            id=instance.provider_id
-        )
         from zephyrex.extensions.ai_tuning.EXT_AI_Tuning import EXT_AI_Tuning
 
-        for candidate in EXT_AI_Tuning.providers:
-            if candidate.name == provider.name and issubclass(
-                candidate, AbstractTuningProvider
-            ):
-                return candidate, instance
-        raise InvalidInputExternalError(
-            f"{provider_instance_id} is not a fine-tuning account"
-        )
+        # The shared rule (visibility, use access, live rows, enabled), with
+        # tuning's own on top: the provider must be a fine-tuning one.
+        tuning = [
+            candidate
+            for candidate in EXT_AI_Tuning.providers
+            if issubclass(candidate, AbstractTuningProvider)
+        ]
+        try:
+            found, instance = usable_instance(
+                self.model_registry,
+                self.requester.id,
+                provider_instance_id,
+                spend=spend,
+                providers=tuning,
+            )
+        except InvalidInputExternalError as refused:
+            if str(refused) == f"{provider_instance_id} is not a usable account":
+                raise InvalidInputExternalError(
+                    f"{provider_instance_id} is not a fine-tuning account"
+                ) from None
+            raise
+        return found, instance
 
     async def submit(
         self,
