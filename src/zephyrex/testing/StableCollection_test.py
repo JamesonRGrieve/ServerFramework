@@ -11,7 +11,7 @@ names a module-level value assigned from one.
 
 import ast
 from pathlib import Path
-from typing import Dict, List, Set
+from typing import Dict, List, Optional, Set
 
 _SRC = Path(__file__).resolve().parents[2]
 
@@ -108,8 +108,9 @@ def _names_an_id(value: ast.AST, unstable: Set[str]) -> bool:
     return False
 
 
-def _parameters(values: ast.AST) -> List[ast.AST]:
-    """Each parameter set's values, past any pytest.param with its own id."""
+def _parameters(values: Optional[ast.AST]) -> List[ast.AST]:
+    """Each parameter set's values, past any pytest.param with its own id;
+    none when the values are not a literal list or tuple (or not given)."""
     if not isinstance(values, (ast.List, ast.Tuple)):
         return []
     found: List[ast.AST] = []
