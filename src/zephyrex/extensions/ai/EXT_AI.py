@@ -69,6 +69,9 @@ DEFAULT_MAX_TOKENS = 4096
 MAX_MESSAGES = 1000
 MAX_EMBEDDING_INPUTS = 2048
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
+# The longest base64 text that can decode to MAX_AUDIO_BYTES: a longer one is
+# refused before it is decoded, so an oversized upload never costs its bytes.
+MAX_AUDIO_BASE64 = 4 * -(-MAX_AUDIO_BYTES // 3)
 MAX_SPEECH_CHARACTERS = 4096
 ROLES = ("system", "user", "assistant", "tool")
 CHAT, EMBEDDINGS, IMAGES = "chat", "embeddings", "image_generation"
@@ -196,6 +199,10 @@ def checked_texts(texts: Any) -> list[str]:
 
 
 def audio_bytes(audio_base64: str) -> bytes:
+    if len(audio_base64) > MAX_AUDIO_BASE64:
+        raise InvalidInputExternalError(
+            f"audio is at most {MAX_AUDIO_BYTES // (1024 * 1024)} MiB"
+        )
     try:
         audio = base64.b64decode(audio_base64, validate=True)
     except (binascii.Error, ValueError) as exc:
