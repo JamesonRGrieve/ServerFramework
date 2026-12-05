@@ -16,7 +16,8 @@ loop is FIFO); jobs for different targets interleave at their HTTP awaits.
 - A failed job is logged with its target and counted. A loop that dies is
   started again by the next submission (counted in ``restarts``).
 - ``stop(timeout)`` lets queued work finish within ``timeout``, cancels the
-  rest, and never waits past it.
+  rest, and never waits past it. A submission after it returns starts the
+  worker again: one app's shutdown leaves it usable by the next.
 """
 
 from __future__ import annotations
@@ -110,10 +111,26 @@ class SCIMWorker:
 
     def stop(self, timeout: float = STOP_TIMEOUT_SECONDS) -> None:
         """Let queued jobs finish within ``timeout``, cancel the rest, and
-        end the thread. Returns within about ``timeout`` in every case."""
+        end the thread. Returns within about ``timeout`` in every case.
+
+        A submission while it stops does not start the loop again; one
+        after it has returned does (the worker is shared by every app in
+        the process, and one app's shutdown must not end the others')."""
         with self._state:
             self._stopping = True
             loop, thread = self._loop, self._thread
+        try:
+            self._stop(loop, thread, timeout)
+        finally:
+            with self._state:
+                self._stopping = False
+
+    def _stop(
+        self,
+        loop: Optional[asyncio.AbstractEventLoop],
+        thread: Optional[threading.Thread],
+        timeout: float,
+    ) -> None:
         if loop is None or thread is None or not thread.is_alive():
             return
         deadline = time.monotonic() + timeout
