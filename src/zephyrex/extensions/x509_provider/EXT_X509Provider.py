@@ -42,6 +42,7 @@ from zephyrex.lib.SecretEncryption import (
     assert_encryption_available,
 )
 from zephyrex.pydantic2.registry import ModelRegistry
+from zephyrex.lib.OffLoop import off_loop
 
 
 def _row(model: Any) -> Dict[str, Any]:
@@ -102,7 +103,8 @@ class EXT_X509Provider(AbstractStaticExtension):
 
     @classmethod
     @ability("x509_provider_issue_cert")
-    async def x509_provider_issue_cert(
+    @off_loop
+    def x509_provider_issue_cert(
         cls, requester_id: str, csr_pem: str, lifetime_days: Optional[int] = None
     ) -> Dict[str, Any]:
         """A client certificate for the user's CSR (PEM), naming the user's
@@ -111,13 +113,15 @@ class EXT_X509Provider(AbstractStaticExtension):
 
     @classmethod
     @ability("x509_provider_list_certs")
-    async def x509_provider_list_certs(cls, requester_id: str) -> List[Dict[str, Any]]:
+    @off_loop
+    def x509_provider_list_certs(cls, requester_id: str) -> List[Dict[str, Any]]:
         """The certificates issued to the user."""
         return [_row(record) for record in cls.certificates(requester_id).list()]
 
     @classmethod
     @ability("x509_provider_revoke_cert")
-    async def x509_provider_revoke_cert(
+    @off_loop
+    def x509_provider_revoke_cert(
         cls, requester_id: str, certificate_id: str, reason: str = "unspecified"
     ) -> Dict[str, Any]:
         """Revoke one of the user's certificates (root and system: any)."""
@@ -129,9 +133,8 @@ class EXT_X509Provider(AbstractStaticExtension):
 
     @classmethod
     @ability("x509_provider_crl")
-    async def x509_provider_crl(
-        cls, ca_fingerprint: Optional[str] = None
-    ) -> Dict[str, str]:
+    @off_loop
+    def x509_provider_crl(cls, ca_fingerprint: Optional[str] = None) -> Dict[str, str]:
         """The CRL (PEM) of the CA with ``ca_fingerprint``, else of the CA
         now issuing."""
         registry = ModelRegistry.attached()

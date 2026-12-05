@@ -222,9 +222,7 @@ class UserNotificationManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("Notifications",),
         summary="Mark a user-notification as read (server stamps the time)",
     )
-    async def mark_read_route(
-        self, id: str, body: _MarkReadRequest
-    ) -> MarkReadResponse:
+    def mark_read_route(self, id: str, body: _MarkReadRequest) -> MarkReadResponse:
         del body
         result = self.mark_as_read(id)
         return MarkReadResponse(id=result.id, read=True, read_at=result.read_at)
@@ -238,9 +236,7 @@ class UserNotificationManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("Notifications",),
         summary="Acknowledge a user-notification (server stamps the time)",
     )
-    async def acknowledge_route(
-        self, id: str, body: _MarkReadRequest
-    ) -> AcknowledgeResponse:
+    def acknowledge_route(self, id: str, body: _MarkReadRequest) -> AcknowledgeResponse:
         del body
         result = self.acknowledge(id)
         return AcknowledgeResponse(

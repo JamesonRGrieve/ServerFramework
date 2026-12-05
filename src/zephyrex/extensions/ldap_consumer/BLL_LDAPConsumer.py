@@ -32,7 +32,6 @@ threshold of the ``auth_lockout`` extension when it is loaded. The
 directory's groups are recorded on the identity at each sign-in.
 """
 
-import asyncio
 import secrets
 from datetime import datetime, timezone
 from typing import Any, ClassVar, Dict, List, Optional
@@ -58,6 +57,7 @@ from zephyrex.lib.InboundSecurity import (
     rate_limit,
     resolve_client_ip,
 )
+from zephyrex.extensions.IdentityLink import sign_in_answer
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.SecretEncryption import decrypt_secret, encrypt_secret
 from zephyrex.logic.AbstractLogicManager import (
@@ -379,11 +379,12 @@ class DirectoryCheckResponse(RouteModel):
     security: str
 
 
-async def _directory_call(call: Any, *args: Any) -> Any:
-    """Run a blocking directory call off the event loop, its failures as
-    HTTP errors an administrator can act on."""
+def _directory_call(call: Any, *args: Any) -> Any:
+    """A blocking directory call (made on a worker thread: the routes that
+    make it are plain defs), its failures as HTTP errors an administrator
+    can act on."""
     try:
-        return await asyncio.to_thread(call, *args)
+        return call(*args)
     except CredentialsRefused:
         raise HTTPException(status_code=404, detail="No such directory account")
     except BaseExternalError as exc:
@@ -445,10 +446,10 @@ class LdapDirectoryManager(AbstractBLLManager, RouterMixin):
         summary="Reach the directory securely and bind as its service account",
         expose_in=(ExposeIn.REST,),
     )
-    async def check_route(self, directory_id: str) -> DirectoryCheckResponse:
+    def check_route(self, directory_id: str) -> DirectoryCheckResponse:
         _require_server_side(self)
         client = client_for(self.model_registry, directory_id)
-        await _directory_call(client.check)
+        _directory_call(client.check)
         return DirectoryCheckResponse(reachable=True, security=client.settings.security)
 
     @custom_route(
@@ -461,12 +462,12 @@ class LdapDirectoryManager(AbstractBLLManager, RouterMixin):
         summary="Find a person in the directory (to link an existing account)",
         expose_in=(ExposeIn.REST,),
     )
-    async def lookup_route(
+    def lookup_route(
         self, directory_id: str, body: DirectoryLookupRequest
     ) -> DirectoryAccountView:
         _require_server_side(self)
         client = client_for(self.model_registry, directory_id)
-        account: DirectoryAccount = await _directory_call(client.find, body.username)
+        account: DirectoryAccount = _directory_call(client.find, body.username)
         return DirectoryAccountView.of(account)
 
 
@@ -665,13 +666,7 @@ class LdapLoginManager(AbstractBLLManager, RouterMixin):
         tracker.clear(actor, LOCKOUT_FLOW)
 
         user = self._local_user(directory, account)
-        challenge = UserManager.mfa_challenge(str(user["id"]), self.model_registry)
-        if challenge is not None:
-            return challenge
-        completed: Dict[str, Any] = UserManager._complete_login(
-            user, self.model_registry, response
-        )
-        return completed
+        return sign_in_answer(user, self.model_registry, response)
 
     def _local_user(
         self, directory: LdapDirectoryModel, account: DirectoryAccount
@@ -816,13 +811,12 @@ class LdapLoginManager(AbstractBLLManager, RouterMixin):
         expose_in=(ExposeIn.REST,),
     )
     @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
-    async def login_route(
+    def login_route(
         self, body: LdapLoginRequest, request: Request, response: Response
     ) -> LdapLoginResponse:
         """The session in the body for API clients and in the session
         cookies for browsers, exactly as POST /v1/user/authorize."""
-        result = await asyncio.to_thread(
-            self.sign_in,
+        result = self.sign_in(
             body.directory_id,
             body.username,
             body.password,
