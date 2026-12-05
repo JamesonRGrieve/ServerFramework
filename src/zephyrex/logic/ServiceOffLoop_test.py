@@ -39,13 +39,21 @@ async def _run_once(service: AbstractService, until: Any) -> None:
         await asyncio.wait_for(task, 5)
 
 
+# Every service here stops itself after a few passes and retries at once:
+# a loop that never yields cannot be stopped from outside it, so no test
+# may rely on that.
+PASSES = 3
+
+
 class _SyncUpdate(AbstractService):
     def __init__(self) -> None:
-        super().__init__("system:test", interval_seconds=0)
+        super().__init__("system:test", interval_seconds=0, retry_delay_seconds=0)
         self.threads: List[int] = []
 
     def update(self) -> None:  # a plain def: synchronous work
         self.threads.append(threading.get_ident())
+        if len(self.threads) >= PASSES:
+            self.stop()
 
 
 @pytest.mark.unit
@@ -60,11 +68,13 @@ async def test_a_plain_def_update_runs_off_the_event_loop() -> None:
 
 class _AsyncUpdate(AbstractService):
     def __init__(self) -> None:
-        super().__init__("system:test", interval_seconds=0)
+        super().__init__("system:test", interval_seconds=0, retry_delay_seconds=0)
         self.threads: List[int] = []
 
     async def update(self) -> None:
         self.threads.append(threading.get_ident())
+        if len(self.threads) >= PASSES:
+            self.stop()
 
 
 @pytest.mark.unit
@@ -74,9 +84,43 @@ async def test_an_async_update_still_runs_on_the_event_loop() -> None:
     assert service.threads and set(service.threads) == {threading.get_ident()}
 
 
+class _Busy(AbstractService):
+    """An update with nothing to await, run back to back."""
+
+    def __init__(self) -> None:
+        super().__init__("system:test", interval_seconds=0, retry_delay_seconds=0)
+        self.calls = 0
+
+    async def update(self) -> None:
+        self.calls += 1
+        if self.calls >= 200:
+            self.stop()
+
+
+@pytest.mark.unit
+async def test_a_service_with_no_interval_lets_the_loop_serve_other_work() -> None:
+    """run_service_loop never yielded between passes: an update with nothing
+    to await under interval_seconds=0 held the event loop (and every request
+    on the worker) until the service stopped. It stops itself here, so the
+    old loop ends too, with the other task starved until then."""
+    service = _Busy()
+    service.start()
+    other_ran_after: List[int] = []
+
+    async def other_request() -> None:
+        other_ran_after.append(service.calls)
+
+    other = asyncio.create_task(other_request())
+    await asyncio.wait_for(service.run_service_loop(), 5)
+    await other
+    assert other_ran_after and other_ran_after[0] < 200
+
+
 class _SyncScheduled(ScheduledService):
     def update(self) -> None:
-        pass
+        self.passes = getattr(self, "passes", 0) + 1
+        if self.passes >= PASSES:
+            self.stop()
 
 
 @pytest.mark.unit
@@ -87,7 +131,12 @@ async def test_a_scheduled_service_saves_its_state_off_the_event_loop() -> None:
         if value is not None:
             saved_on.append(threading.get_ident())
 
-    service = _SyncScheduled("system:test", interval_seconds=0, state_store=state_store)
+    service = _SyncScheduled(
+        "system:test",
+        interval_seconds=0,
+        retry_delay_seconds=0,
+        state_store=state_store,
+    )
     await _run_once(service, lambda: saved_on)
     assert saved_on and threading.get_ident() not in saved_on
 

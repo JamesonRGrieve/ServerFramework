@@ -301,6 +301,13 @@ class AbstractService(ABC):
                 # Reset failure counter after successful execution
                 self._reset_failures()
 
+                # Yield to the event loop every pass: an update that never
+                # suspends (an async def with nothing to await, under
+                # interval_seconds=0) otherwise holds the loop, and every
+                # request on the worker, for good. ScheduledService does
+                # the same.
+                await asyncio.sleep(0)
+
             except Exception as e:
                 retry = self._handle_failure(e)
                 if retry:
