@@ -63,3 +63,19 @@ def test_the_message_names_each_file() -> None:
     assert "left 3 SQLite descriptors open" in text
     assert text.index("1 on /w/a.db") < text.index("2 on /w/b.db")
     assert "threads: " in text
+
+
+def test_a_thread_is_named_with_the_function_it_runs():
+    import threading
+
+    from zephyrex.testing.leaks import _thread_label
+
+    def reopen_the_pool():
+        pass
+
+    thread = threading.Thread(target=reopen_the_pool)
+    assert _thread_label(thread).endswith(
+        "Leaks_test.test_a_thread_is_named_with_the_function_it_runs"
+        ".<locals>.reopen_the_pool)"
+    )
+    assert _thread_label(threading.main_thread()) == "MainThread"

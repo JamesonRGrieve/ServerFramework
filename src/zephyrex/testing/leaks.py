@@ -101,9 +101,21 @@ def holders(leaked: Dict[str, int]) -> List[str]:
             found.append(f"  engine {database} pool: {engine.pool.status()}")
     found.append(
         "  threads: "
-        + ", ".join(sorted(thread.name for thread in threading.enumerate()))
+        + ", ".join(sorted(_thread_label(t) for t in threading.enumerate()))
     )
     return found
+
+
+def _thread_label(thread: threading.Thread) -> str:
+    """A thread's name with the function it runs, where it has one: an
+    unnamed thread is only "Thread-N" otherwise."""
+    target = getattr(thread, "_target", None)
+    if target is None:
+        return thread.name
+    owner = getattr(target, "__self__", None)
+    where = getattr(target, "__module__", None) or type(owner).__module__
+    what = getattr(target, "__qualname__", None) or repr(target)
+    return f"{thread.name} ({where}.{what})"
 
 
 def describe(leaked: Dict[str, int]) -> str:

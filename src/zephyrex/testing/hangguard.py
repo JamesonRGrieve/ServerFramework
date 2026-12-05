@@ -91,6 +91,7 @@ class _Watch:
         self.fired = False
         self._main = threading.main_thread().ident
         self._timer = threading.Timer(seconds, self._expire)
+        self._timer.name = "zephyrex-hangguard"
         self._timer.daemon = True
         self._abandon: Optional[threading.Timer] = None
 
@@ -110,6 +111,7 @@ class _Watch:
             f"{self.nodeid} ({self.phase}) still running after " f"{self.seconds:g} s"
         )
         self._abandon = threading.Timer(GRACE_SECONDS, self._give_up)
+        self._abandon.name = "zephyrex-hangguard-grace"
         self._abandon.daemon = True
         self._abandon.start()
         if _SIGNAL is not None and self._main is not None:
