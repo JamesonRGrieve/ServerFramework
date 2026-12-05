@@ -649,7 +649,7 @@ Registry of (grant_type, validator) pairs for UserManager.login_via_grant.
 
 ### `SessionModel` (class)
 
-- Module: `zephyrex.logic.BLL_Auth`
+- Module: `zephyrex.extensions.auth_session.BLL_Session`
 - Signature: `SessionModel(*, user_id: Optional[str] = None, user: Optional[zephyrex.logic.BLL_Auth.user.UserModel] = None, updated_at: Optional[datetime.datetime] = None, updated_by_user_id: Optional[str] = None, id: Optional[str] = None, created_at: Optional[datetime.datetime] = None, created_by_user_id: Optional[str] = None, session_key: Optional[str] = None, jwt_issued_at: datetime.datetime, refresh_token_hash: Optional[str] = None, device_type: Optional[str] = None, device_name: Optional[str] = None, browser: Optional[str] = None, is_active: bool = True, last_activity: datetime.datetime, expires_at: datetime.datetime, revoked: bool = False, trust_score: int = 50, requires_verification: bool = False, grant_type: Optional[str] = None, pending_state: Optional[Literal['awaiting_approval', 'approved', 'denied']] = None) -> None`
 - Live docstring: Persisted authentication-session row.
 
@@ -816,7 +816,7 @@ Token-bucket primitive used by RateLimit enforcement.
 ### `OutboxDrainService` (class)
 
 - Module: `zephyrex.logic.Outbox`
-- Signature: `OutboxDrainService(store: 'OutboxStore', executor: "'Optional[OutboxOperationExecutor]'" = None, max_retries: 'int' = 5, **service_kwargs) -> 'None'`
+- Signature: `OutboxDrainService(store: 'OutboxStore', executor: 'Optional[OutboxOperationExecutor]' = None, max_retries: 'int' = 5, **service_kwargs) -> 'None'`
 - Live docstring: Background drain for the outbox.
 
 Service that drains the outbox, retrying with backoff and DLQ.
@@ -851,7 +851,7 @@ ABC for cross-process event-bus adapters.
 
 - Module: `zephyrex.logic.EventBus`
 - Signature: `on_event(event_class: type[pydantic.main.BaseModel])`
-- Live docstring: Decorator: subscribe a handler to an event class on the active bus.
+- Live docstring: Decorator: subscribe a handler to an event class on the active bus,
 
 Registers a function as a typed cross-process event handler.
 
