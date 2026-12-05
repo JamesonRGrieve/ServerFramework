@@ -210,6 +210,7 @@ def _benchmark_memories(count: int, dimensions: int):
         vector = [generator.uniform(-1, 1) for _ in range(dimensions)]
         found.append(
             SimpleNamespace(
+                id=f"memory-{index}",
                 content=f"memory {index} about topic {index % 17}",
                 key=None,
                 embedding=json.dumps(vector),
