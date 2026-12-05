@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import random
 import string
-from typing import Any, List, Tuple
+from typing import Any, Callable, List, Tuple
 
 import pytest
 
@@ -134,7 +134,7 @@ def test_the_same_warnings_as_the_full_comparison(monkeypatch):
 
 def test_only_fields_of_a_near_length_are_compared(monkeypatch):
     compared: List[Tuple[str, str]] = []
-    real = Environment._within_edit_distance
+    real: Callable[[str, str, int], bool] = Environment._within_edit_distance
 
     def recording(a: str, b: str, limit: int = 2) -> bool:
         compared.append((a, b))
