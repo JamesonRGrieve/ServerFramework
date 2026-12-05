@@ -264,6 +264,7 @@ class EXT_DatabaseMemory(AbstractStaticExtension):
             set_home_loop(None)
 
         from zephyrex.lib.Environment import env_bool
+        from zephyrex.logic.AbstractLogicManager import REQUESTER_CACHE_TABLE
 
         if env_bool("VALKEY_ENTITY_CACHE", default=True):
             # Only these tables: every write to them goes through the BLL,
@@ -271,10 +272,12 @@ class EXT_DatabaseMemory(AbstractStaticExtension):
             # Team, role and permission were listed here by singular names,
             # which match no table (upkeep goes by __tablename__), so they
             # never cached; they are not listed, so as not to switch on
-            # caching that has never run. The users entry takes SF Logic's
-            # REQUESTER_CACHE_TABLE once that is on main.
+            # caching that has never run. The requester entry is the name auth
+            # and the logic managers read and write it by (REQUESTER_CACHE_TABLE).
             entity_cache = ValkeyEntityCache(client)
-            entity_cache.configure_entity("user", ttl=600, index_fields={"email"})
+            entity_cache.configure_entity(
+                REQUESTER_CACHE_TABLE, ttl=600, index_fields={"email"}
+            )
             # Session validity markers: auth reads and writes "session" by
             # that literal name (enforce_not_revoked's cache), and revocation
             # invalidates it. 15 s bounds how long a revoked session can stay

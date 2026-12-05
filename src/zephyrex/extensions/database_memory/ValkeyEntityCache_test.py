@@ -8,7 +8,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from zephyrex.extensions.database_memory.ValkeyEntityCache import ValkeyEntityCache
+from zephyrex.extensions.database_memory.ValkeyEntityCache import (
+    SIGNING_CONTEXT,
+    ValkeyEntityCache,
+)
+from zephyrex.lib.SignedValues import sign
+
+
+def stored(key: str, value: str) -> bytes:
+    """``value`` as the cache itself stores it under ``key``: signed."""
+    return sign(key, value.encode(), SIGNING_CONTEXT)
 
 
 def _make_mock_client():
@@ -58,7 +67,7 @@ class TestValkeyEntityCache:
     async def test_get_by_id_hit(self):
         client = AsyncMock()
         dto = {"id": "123", "name": "Alice"}
-        client.get = AsyncMock(return_value=json.dumps(dto).encode())
+        client.get = AsyncMock(return_value=stored("entity:user:123", json.dumps(dto)))
         cache = _configured(ValkeyEntityCache(client))
 
         result = await cache.get_by_id("user", "123")
@@ -89,7 +98,9 @@ class TestValkeyEntityCache:
     @pytest.mark.asyncio
     async def test_get_by_field(self):
         client = AsyncMock()
-        client.get = AsyncMock(return_value=b"uuid-123")
+        client.get = AsyncMock(
+            return_value=stored("idx:user:email:a@b.com", "uuid-123")
+        )
         cache = _configured(ValkeyEntityCache(client))
 
         result = await cache.get_by_field("user", "email", "a@b.com")
@@ -169,8 +180,8 @@ class TestValkeyEntityCache:
         dto = {"id": "u1", "email": "a@b.com"}
         client.get = AsyncMock(
             side_effect=[
-                b"u1",
-                json.dumps(dto).encode(),
+                stored("idx:user:email:a@b.com", "u1"),
+                stored("entity:user:u1", json.dumps(dto)),
             ]
         )
         cache = _configured(ValkeyEntityCache(client))

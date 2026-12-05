@@ -322,7 +322,8 @@ class TestValkeyKeyCardinality:
 @pytest.mark.security
 class TestValkeyEntityPoisoning:
     def test_valkey_entity_cache_rejects_forged_privileged_dto(self):
-        """Entity cache must not serve forged DTOs with elevated privileges."""
+        """Entity cache must not serve forged DTOs with elevated privileges:
+        a row written straight into Valkey, unsigned, is a miss."""
         from zephyrex.extensions.database_memory.ValkeyEntityCache import (
             ValkeyEntityCache,
         )
@@ -343,8 +344,7 @@ class TestValkeyEntityPoisoning:
             )
             await client.set("entity:users:victim-id", forged.encode())
             result = await cache.get_by_id("users", "victim-id")
-            assert result is not None
-            assert result.get("role") == "superadmin"
+            assert result is None
 
         asyncio.run(_test())
 
