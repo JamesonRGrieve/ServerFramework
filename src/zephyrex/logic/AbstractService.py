@@ -108,7 +108,9 @@ class AbstractService(ABC):
         Args:
             requester_id: ID of the user requesting the service
             db: Optional database session
-            interval_seconds: Time between service update executions in seconds
+            interval_seconds: Time between service update executions in seconds.
+                0 runs passes back to back (yielding between them) and spins a
+                core; use it only for tests or drains that stop themselves.
             max_failures: Maximum number of consecutive failures before service stops
             retry_delay_seconds: Time to wait after a failure before retrying
             service_id: Optional unique identifier for the service instance. Auto-generated if None.
