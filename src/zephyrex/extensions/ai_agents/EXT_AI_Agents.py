@@ -219,7 +219,8 @@ class EXT_AI_Agents(AbstractStaticExtension):
 
     @classmethod
     @ability("grant_ability", authority=SERVER_AUTHORITY)
-    async def grant_ability(
+    @off_loop
+    def grant_ability(
         cls, requester_id: str, agent_id: str, ability_id: str, enabled: bool = True
     ) -> Dict[str, Any]:
         """Let an agent use an ability, or (``enabled`` false) stop it."""

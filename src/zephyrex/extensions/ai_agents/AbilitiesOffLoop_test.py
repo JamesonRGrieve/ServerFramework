@@ -18,6 +18,12 @@ from typing import Dict, Iterator, Tuple
 
 import pytest
 
+from zephyrex.extensions.AbstractExtensionProvider import (
+    SERVER_AUTHORITY,
+    USER_AUTHORITY,
+    ability_authority,
+    is_stream,
+)
 from zephyrex.extensions.ai_agents.AbilityInvoker import (
     ability_to_tool_schema,
     acts_for_user,
@@ -45,11 +51,7 @@ SECTION = (
 )
 
 # async def abilities that await nothing, each with why it stays.
-EXEMPT: Dict[str, str] = {
-    # SF Providers' authority marker (improve/providers 738f06e5) rewrites
-    # its decorator; converted once that is on main.
-    "ai_agents/EXT_AI_Agents.py grant_ability": "pending the authority marker",
-}
+EXEMPT: Dict[str, str] = {}
 
 CONVERTED = {
     EXT_AI_Agents: (
@@ -57,6 +59,7 @@ CONVERTED = {
         "schedule_task",
         "list_tasks",
         "cancel_task",
+        "grant_ability",
         "turn_activity",
         "link_conversation",
         "unlink_conversation",
@@ -68,6 +71,9 @@ CONVERTED = {
     EXT_Local_AI: ("loaded_models",),
     AbstractLocalAIExtension: ("list_local_models",),
 }
+
+# Converted abilities marked authority="server" though they take a requester.
+MARKED_SERVER = {"grant_ability": SERVER_AUTHORITY}
 
 
 def _is_ability(function: ast.AsyncFunctionDef) -> bool:
@@ -123,8 +129,14 @@ def test_a_converted_ability_keeps_its_face(extension, name):
     assert method.__doc__ == inspect.unwrap(method).__doc__
     assert method.__name__ == name
     assert ability_to_tool_schema(name, method)["function"]["name"] == name
-    if "requester_id" in inspect.signature(method).parameters:
-        assert acts_for_user(method)
+    # Its authority survives the wrapper: a marked one stays the server's.
+    takes_requester = "requester_id" in inspect.signature(method).parameters
+    expected = MARKED_SERVER.get(
+        name, USER_AUTHORITY if takes_requester else SERVER_AUTHORITY
+    )
+    assert ability_authority(method) == expected
+    assert acts_for_user(method) == (expected == USER_AUTHORITY)
+    assert not is_stream(method)
 
 
 async def test_a_converted_ability_does_not_stall_the_loop(monkeypatch):
