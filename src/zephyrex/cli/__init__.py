@@ -124,17 +124,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 
 def _cmd_bootstrap(_args: argparse.Namespace) -> int:
-    try:
-        from zephyrex.bootstrap import run_venv_bootstrap
-    except Exception:
-        import subprocess
-        from pathlib import Path
+    from zephyrex.bootstrap import run_venv_bootstrap
 
-        bootstrap_path = (
-            Path(__file__).resolve().parent.parent / "zephyrex.bootstrap.py"
-        )
-        completed = subprocess.run([sys.executable, str(bootstrap_path)])
-        return completed.returncode
     return 0 if run_venv_bootstrap() else 1
 
 

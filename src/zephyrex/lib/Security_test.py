@@ -31,10 +31,38 @@ class TestJWTSecretAutoGeneration:
         assert s.JWT_SECRET.strip() != ""
         assert len(s.JWT_SECRET) >= 32
 
-    def test_auto_generated_secrets_are_unique(self):
+    def test_auto_generated_secrets_are_stable_within_a_process(self):
+        """A settings refresh keeps the generated key: tokens signed before
+        it still verify after it (each refresh used to make a new one)."""
         s1 = AppSettings.model_validate({"JWT_SECRET": ""})
         s2 = AppSettings.model_validate({"JWT_SECRET": ""})
-        assert s1.JWT_SECRET != s2.JWT_SECRET
+        assert s1.JWT_SECRET == s2.JWT_SECRET
+
+    def test_auto_generated_secrets_differ_between_processes(self):
+        import subprocess
+        import sys
+
+        script = (
+            "from zephyrex.lib.Environment import AppSettings;"
+            "print(AppSettings.model_validate({'JWT_SECRET': ''}).JWT_SECRET)"
+        )
+        child_env = {
+            k: v for k, v in os.environ.items() if k not in ("ENVIRONMENT", "APP_ENV")
+        }
+        keys = {
+            subprocess.run(
+                [sys.executable, "-c", script],
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=True,
+                env=child_env,
+            )
+            .stdout.strip()
+            .splitlines()[-1]
+            for _ in range(2)
+        }
+        assert len(keys) == 2
 
     def test_explicit_jwt_secret_preserved(self):
         secret = "my-explicit-secret-value-for-testing"

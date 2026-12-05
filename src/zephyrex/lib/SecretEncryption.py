@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from typing import Optional, overload
 
-from zephyrex.lib.Environment import env
+from zephyrex.lib.Environment import env, resolve_environment
 from zephyrex.lib.Logging import logger
 
 FERNET_PREFIX = "fernet:"
@@ -55,8 +55,7 @@ def _fernet():
 def _plaintext_fallback_permitted() -> bool:
     """Plaintext secrets are only acceptable in dev-style environments and
     only when the operator opts in explicitly."""
-    environment = (env("ENVIRONMENT") or "local").lower()
-    if environment not in ("local", "ci", "development"):
+    if resolve_environment() not in ("local", "ci", "development"):
         return False
     return (env("ALLOW_PLAINTEXT_SECRETS") or "").lower() == "true"
 

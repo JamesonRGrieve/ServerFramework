@@ -191,6 +191,9 @@ def _env_suffix_for(app_env: Optional[str]) -> str:
     ``ENVIRONMENT`` or ``APP_ENV`` is honoured immediately, without
     forcing a re-validate of the cached ``AppSettings`` singleton.
     Either name is accepted (C-2: the legacy alias is still respected).
+
+    Deliberately ``production`` alone, not ``is_production_like()``:
+    staging runs against the test payment keys.
     """
     if app_env is None:
         from zephyrex.lib.Environment import resolve_environment
