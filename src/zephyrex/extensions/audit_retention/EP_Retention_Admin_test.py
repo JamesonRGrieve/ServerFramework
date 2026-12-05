@@ -76,6 +76,25 @@ def test_post_release_returns_200_with_event_id_on_success():
     assert captured[0]["reason"] == "case closed"
 
 
+def test_post_release_answers_503_and_releases_nothing_when_unaudited():
+    def boom(_payload):
+        raise RuntimeError("audit pipe broke")
+
+    svc = RetentionService(registrations=[], audit_emit=boom)
+    client = _make_app(svc, admin_principal=_FakePrincipal("admin-42"))
+
+    resp = client.post(
+        "/admin/retention/legal-hold/release",
+        json={"registration_name": "audit_login", "reason": "case closed"},
+    )
+
+    assert resp.status_code == 503, resp.text
+    assert "stays in force" in resp.json()["detail"]
+    assert not svc.is_released("audit_login")
+    listed = client.get("/admin/retention/legal-hold/release").json()
+    assert listed == {"released": [], "total": 0}
+
+
 def test_get_release_lists_released_registrations():
     svc = RetentionService(registrations=[])
     svc.release_legal_hold("a", reason="x", requester_id="op")

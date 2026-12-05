@@ -184,14 +184,74 @@ def test_clear_release_on_unreleased_is_silent():
     assert not svc.is_released("never-released")
 
 
-def test_audit_emit_failure_does_not_propagate():
+def test_a_release_that_cannot_be_audited_releases_nothing():
+    """Fail closed: lifting a hold on held data is never done unrecorded.
+    The audit failure refuses the release, the hold stays in force, and the
+    next pass still keeps the held rows."""
+    from zephyrex.extensions.audit_retention import BLL_RetentionService as service
+
+    now = datetime(2026, 4, 30, tzinfo=timezone.utc)
+    bucket = _Bucket([_row(i, 90, now) for i in range(2)])
+
     def boom(_payload):
         raise RuntimeError("audit pipe broke")
 
-    svc = RetentionService(registrations=[], audit_emit=boom)
-    # Should not raise.
+    svc = RetentionService(
+        registrations=[
+            RetentionRegistration(
+                name="a",
+                policy=RetentionPolicy(
+                    window="30d", archive_to="s3://audit/", legal_hold="case"
+                ),
+                expired_query=bucket.expired_query,
+                delete=bucket.delete,
+                archive=bucket.archive,
+            )
+        ],
+        audit_emit=boom,
+        clock=lambda: now,
+    )
+    with pytest.raises(service.LegalHoldReleaseUnaudited) as refused:
+        svc.release_legal_hold("a", reason="x", requester_id="op")
+    assert isinstance(refused.value.__cause__, RuntimeError)
+    assert not svc.is_released("a")
+    assert svc.list_released() == []
+    [report] = svc.run_pass()
+    assert report.skipped_due_to_legal_hold == 2 and report.purged_count == 0
+    assert len(bucket.remaining) == 2
+
+
+def test_an_audit_failure_leaves_an_earlier_release_alone():
+    """A failed re-release neither adds nor drops a release made before."""
+    from zephyrex.extensions.audit_retention import BLL_RetentionService as service
+
+    calls: List[Dict[str, Any]] = []
+
+    def flaky(payload):
+        calls.append(payload)
+        if len(calls) > 1:
+            raise RuntimeError("audit pipe broke")
+
+    svc = RetentionService(registrations=[], audit_emit=flaky)
+    svc.release_legal_hold("a", reason="first", requester_id="op")
+    with pytest.raises(service.LegalHoldReleaseUnaudited):
+        svc.release_legal_hold("b", reason="second", requester_id="op")
+    assert svc.list_released() == ["a"]
+
+
+def test_a_release_is_audited_before_it_takes_effect():
+    """Characterization of the success path: the event is recorded, then
+    the registration is released."""
+    seen: List[bool] = []
+    svc: RetentionService
+
+    def emit(payload):
+        seen.append(svc.is_released(payload["registration_name"]))
+
+    svc = RetentionService(registrations=[], audit_emit=emit)
     event_id = svc.release_legal_hold("a", reason="x", requester_id="op")
-    assert isinstance(event_id, str)
+    assert isinstance(event_id, str) and event_id
+    assert seen == [False]
     assert svc.is_released("a")
 
 
