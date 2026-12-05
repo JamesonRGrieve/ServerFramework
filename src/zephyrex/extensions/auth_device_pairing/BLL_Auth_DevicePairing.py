@@ -251,7 +251,10 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
         rows = DB.list(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
-            filters=[DB.id == pairing_id],
+            # Read as ROOT, which sees soft-deleted rows: a deleted pairing
+            # (its approver's account erased) is unknown, and never
+            # delivers its session.
+            filters=[DB.id == pairing_id, DB.deleted_at.is_(None)],
             return_type="dto",
             override_dto=DevicePairingRequestModel,
         )
@@ -466,7 +469,10 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
         session_rows = SessionDB.list(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
-            filters=[SessionDB.id == row.pending_session_id],
+            filters=[
+                SessionDB.id == row.pending_session_id,
+                SessionDB.deleted_at.is_(None),
+            ],
             return_type="dto",
             override_dto=SessionDB_cls,
         )

@@ -199,6 +199,10 @@ class OneTimeTokenMixin(BaseModel):
             db_class.code_fingerprint == fingerprint,
             *extra_filters,
         ]
+        # The callers read as ROOT, which sees soft-deleted rows: a deleted
+        # token, used or not, never authenticates.
+        if hasattr(db_class, "deleted_at"):
+            filters.append(db_class.deleted_at.is_(None))
         candidates = list_candidates(filters) or []
         now = datetime.now(timezone.utc)
         for candidate in candidates:
