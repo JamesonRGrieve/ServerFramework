@@ -48,7 +48,6 @@ import ipaddress
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import Any, ClassVar, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
@@ -56,9 +55,9 @@ from fastapi import HTTPException, Request, Response
 from pydantic import Field, field_validator
 from starlette.datastructures import Headers
 
+from zephyrex.extensions.IdentityLink import live_teams, live_user
 from zephyrex.lib.ContentNegotiation import skip_negotiation
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_READ_RATE_LIMIT,
@@ -75,7 +74,7 @@ from zephyrex.logic.AbstractLogicManager import (
     UpdateMixinModel,
 )
 from zephyrex.logic.AbstractLogicManager.ownership import server_side
-from zephyrex.logic.BLL_Auth import TeamModel, UserModel, UserTeamModel
+from zephyrex.logic.BLL_Auth import TeamModel, UserModel
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.fastapi.resource import create_manager_factory
 from zephyrex.pydantic2.fastapi.types import RouteType
@@ -433,53 +432,6 @@ def decide(
     if rule.required_team_id in team_ids:
         return AccessDecision(True, "A member of the required team", rule_id)
     return AccessDecision(False, "Not a member of the required team", rule_id)
-
-
-def live_teams(model_registry: Any, user_id: str) -> Dict[str, str]:
-    """The teams (id to name) the user is a member of through an enabled,
-    unrevoked, unexpired membership of a team that is not deleted."""
-    base = model_registry.DB.manager.Base
-    UserTeamDB = UserTeamModel.DB(base)
-    now = datetime.now(timezone.utc)
-    memberships: List[UserTeamModel] = UserTeamDB.list(
-        requester_id=env("ROOT_ID"),
-        model_registry=model_registry,
-        user_id=user_id,
-        enabled=True,
-        filters=[UserTeamDB.deleted_at.is_(None)],
-        return_type="dto",
-        override_dto=UserTeamModel,
-    )
-    team_ids = [
-        str(m.team_id)
-        for m in memberships
-        if m.expires_at is None or ensure_utc(m.expires_at) > now
-    ]
-    if not team_ids:
-        return {}
-    TeamDB = TeamModel.DB(base)
-    teams: List[TeamModel] = TeamDB.list(
-        requester_id=env("ROOT_ID"),
-        model_registry=model_registry,
-        filters=[TeamDB.id.in_(team_ids), TeamDB.deleted_at.is_(None)],
-        return_type="dto",
-        override_dto=TeamModel,
-    )
-    return {str(team.id): team.name or "" for team in teams}
-
-
-def live_user(model_registry: Any, user_id: str) -> Optional[UserModel]:
-    """The user, unless deleted (a ROOT read includes deleted rows)."""
-    UserDB = UserModel.DB(model_registry.DB.manager.Base)
-    users: List[UserModel] = UserDB.list(
-        requester_id=env("ROOT_ID"),
-        model_registry=model_registry,
-        id=user_id,
-        filters=[UserDB.deleted_at.is_(None)],
-        return_type="dto",
-        override_dto=UserModel,
-    )
-    return users[0] if users else None
 
 
 # ---------------------------------------------------------------------------
