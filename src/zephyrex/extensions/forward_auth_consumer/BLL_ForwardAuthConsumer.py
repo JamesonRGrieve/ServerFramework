@@ -35,7 +35,11 @@ from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
     PermanentExternalError,
 )
-from zephyrex.extensions.IdentityLink import sign_in_answer, sign_in_user
+from zephyrex.extensions.IdentityLink import (
+    register_identity_link,
+    sign_in_answer,
+    sign_in_user,
+)
 from zephyrex.extensions.forward_auth_consumer.PRV_ForwardAuthVerifier import (
     OriginalRequest,
     PRV_ForwardAuthVerifier,
@@ -464,3 +468,12 @@ class ForwardAuthIdentityManager(AbstractBLLManager, RouterMixin):
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         user = self.resolve_user(instance_id, verifier, verified)
         return user, sign_in_answer(user, self.model_registry, response)
+
+
+# A deleted account's forward-auth identities are deleted with it; a merge moves them to the
+# surviving account (one it already holds is dropped).
+register_identity_link(
+    "forward_auth_consumer",
+    ForwardAuthIdentityModel,
+    key=("provider_instance_id", "identity"),
+)

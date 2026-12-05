@@ -59,6 +59,7 @@ from pydantic import BaseModel as RouteModel
 from pydantic import Field
 from sqlalchemy import delete, update
 
+from zephyrex.extensions.IdentityLink import register_identity_link
 from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
     InvalidInputExternalError,
@@ -70,7 +71,6 @@ from zephyrex.extensions.oauth_consumer.IdentityProvider import (
     Identity,
     TokenSet,
 )
-from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.lib import Environment
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.DateTimeUtils import ensure_utc
@@ -1186,85 +1186,15 @@ PasswordlessGrantRegistry.register(GRANT_TYPE, oauth_consumer_grant_validator)
 
 
 # ---------------------------------------------------------------------------
-# Merge participation
+# Deletion and merge (IdentityLink)
 # ---------------------------------------------------------------------------
 
-
-def _merge_handler(ctx: Any) -> None:
-    """Move the merged-away user's identities to the surviving user. An
-    identity both hold (the same provider account) stays the survivor's;
-    the other copy is removed."""
-    root_id = env("ROOT_ID")
-    IdentityDB = OAuthIdentityModel.DB(ctx.model_registry.DB.manager.Base)
-
-    def identities_of(user_id: str) -> List[OAuthIdentityModel]:
-        rows: List[OAuthIdentityModel] = IdentityDB.list(
-            requester_id=root_id,
-            model_registry=ctx.model_registry,
-            filters=[IdentityDB.user_id == user_id, IdentityDB.deleted_at.is_(None)],
-            return_type="dto",
-            override_dto=OAuthIdentityModel,
-        )
-        return rows or []
-
-    kept = {
-        (row.provider_instance_id, row.subject)
-        for row in identities_of(ctx.initiating_user_id)
-    }
-    for row in identities_of(ctx.target_user_id):
-        if (row.provider_instance_id, row.subject) in kept:
-            IdentityDB.delete(
-                requester_id=root_id, model_registry=ctx.model_registry, id=row.id
-            )
-        else:
-            IdentityDB.update(
-                requester_id=root_id,
-                model_registry=ctx.model_registry,
-                id=row.id,
-                new_properties={"user_id": ctx.initiating_user_id},
-            )
-
-
-def erase_oauth_identities(user_id: str, model_registry: Any) -> None:
-    """A deleted account's provider accounts are unlinked: each identity's
-    tokens are wiped, then the identity is deleted, so no copy that could
-    reach the provider is kept even in the deleted row. Registered with the
-    privacy extension's erasers; safe to run twice."""
-    root_id = env("ROOT_ID")
-    IdentityDB = OAuthIdentityModel.DB(model_registry.DB.manager.Base)
-    rows: List[OAuthIdentityModel] = (
-        IdentityDB.list(
-            requester_id=root_id,
-            model_registry=model_registry,
-            filters=[IdentityDB.user_id == user_id, IdentityDB.deleted_at.is_(None)],
-            return_type="dto",
-            override_dto=OAuthIdentityModel,
-        )
-        or []
-    )
-    for row in rows:
-        IdentityDB.update(
-            requester_id=root_id,
-            model_registry=model_registry,
-            id=row.id,
-            new_properties={
-                "access_token": None,
-                "refresh_token": None,
-                "token_expires_at": None,
-            },
-        )
-        IdentityDB.delete(
-            requester_id=root_id, model_registry=model_registry, id=row.id
-        )
-
-
-register_eraser("oauth_consumer", erase_oauth_identities)
-
-
-def register_merge_participation() -> None:
-    """Join account merges when the auth_merge extension is installed."""
-    try:
-        from zephyrex.extensions.auth_merge.BLL_Auth_Merge import make_merge_registrar
-    except ImportError:
-        return
-    make_merge_registrar("oauth_consumer", _merge_handler)()
+# A deleted account's identities are deleted with its tokens wiped, so no
+# copy that could reach the provider is kept even in the deleted rows; a
+# merge moves them to the survivor (one the survivor holds is dropped).
+OAUTH_IDENTITY_LINKS = register_identity_link(
+    "oauth_consumer",
+    OAuthIdentityModel,
+    key=("provider_instance_id", "subject"),
+    secrets=("access_token", "refresh_token", "token_expires_at"),
+)

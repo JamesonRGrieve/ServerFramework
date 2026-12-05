@@ -64,7 +64,7 @@ from zephyrex.lib.InboundSecurity import (
     _parse_trusted_proxies,
     rate_limit,
 )
-from zephyrex.extensions.IdentityLink import sign_in_answer
+from zephyrex.extensions.IdentityLink import register_identity_link, sign_in_answer
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -462,3 +462,8 @@ class UserProxyAuthLinkManager(AbstractBLLManager, RouterMixin):
         return ProxyLoginResponse(
             identity=asserted.identity, user_id=str(user["id"]), **answer
         )
+
+
+# A deleted account's proxy-asserted identities are deleted with it; a merge moves them to the
+# surviving account (one it already holds is dropped).
+register_identity_link("proxy_auth_consumer", UserProxyAuthLinkModel, key=("identity",))

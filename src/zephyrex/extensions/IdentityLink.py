@@ -18,10 +18,15 @@ used to carry its own copy of these reads; they live here:
 - :func:`live_teams` / :func:`live_team_ids`: the teams a user is a live
   member of (an enabled, undeleted, unexpired membership of an undeleted
   team), for protocols that gate or shape access by team.
+- :func:`register_identity_link`: what becomes of an extension's links
+  when their account goes: on its deletion the links are deleted (their
+  secrets wiped first); on a merge they move to the surviving account,
+  except one the survivor already holds (the same external identity),
+  which is dropped.
 """
 
 from datetime import datetime, timezone
-from typing import Any, Dict, FrozenSet, List, Optional
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple, Type
 
 from fastapi import HTTPException, Response
 
@@ -32,6 +37,7 @@ from zephyrex.logic.BLL_Auth import (
     UserManager,
     UserModel,
     UserTeamModel,
+    on_account_deleted,
     refuse_internal_account,
 )
 
@@ -126,3 +132,139 @@ def live_teams(model_registry: Any, user_id: Any) -> Dict[str, str]:
 def live_team_ids(model_registry: Any, user_id: Any) -> FrozenSet[str]:
     """The ids of :func:`live_teams`."""
     return frozenset(live_teams(model_registry, user_id))
+
+
+# ----- identity links: deletion and merge ------------------------------------
+
+
+class IdentityLinkKind:
+    """One extension's links: ``model`` (a ``UserModel.Reference``) whose
+    ``key`` columns name the external identity, and the ``secrets`` columns
+    wiped before a link is deleted."""
+
+    def __init__(
+        self,
+        extension: str,
+        model: Type[Any],
+        key: Sequence[str],
+        secrets: Sequence[str] = (),
+    ) -> None:
+        self.extension = extension
+        self.model = model
+        self.key = tuple(key)
+        self.secrets = tuple(secrets)
+
+    def _db(self, model_registry: Any) -> Any:
+        return self.model.DB(model_registry.DB.manager.Base)
+
+    def loaded(self, model_registry: Any) -> bool:
+        return self.extension in model_registry.loaded_extension_names()
+
+    def links_of(self, model_registry: Any, user_id: str) -> List[Any]:
+        """The live links of ``user_id`` (ROOT reads include deleted rows)."""
+        DB = self._db(model_registry)
+        rows: Optional[List[Any]] = DB.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            filters=[DB.user_id == str(user_id), DB.deleted_at.is_(None)],
+            return_type="dto",
+            override_dto=self.model,
+        )
+        return rows or []
+
+    def identity_of(self, link: Any) -> Tuple[Any, ...]:
+        return tuple(getattr(link, column) for column in self.key)
+
+    def erase(self, user_id: str, model_registry: Any) -> None:
+        """A deleted account's links are deleted, their secrets wiped first,
+        so no copy that could reach the identity is kept even in the deleted
+        row. Safe to run twice."""
+        if not self.loaded(model_registry):
+            return
+        DB = self._db(model_registry)
+        for link in self.links_of(model_registry, user_id):
+            if self.secrets:
+                DB.update(
+                    requester_id=env("ROOT_ID"),
+                    model_registry=model_registry,
+                    id=link.id,
+                    new_properties={column: None for column in self.secrets},
+                )
+            DB.delete(
+                requester_id=env("ROOT_ID"), model_registry=model_registry, id=link.id
+            )
+
+    def join_merges(self) -> None:
+        """Register this kind's merge handler with ``auth_merge`` when it is
+        installed (idempotent: one handler per extension)."""
+        try:
+            from zephyrex.extensions.auth_merge.BLL_Auth_Merge import (
+                make_merge_registrar,
+            )
+        except ImportError:
+            return
+        make_merge_registrar(self.extension, _merge_links_of(self.extension))()
+
+    def merge(self, ctx: Any) -> None:
+        """The absorbed account's links move to the surviving account; one
+        whose external identity the survivor already holds is dropped."""
+        registry = ctx.model_registry
+        DB = self._db(registry)
+        held = {
+            self.identity_of(link)
+            for link in self.links_of(registry, ctx.initiating_user_id)
+        }
+        for link in self.links_of(registry, ctx.target_user_id):
+            if self.identity_of(link) in held:
+                DB.delete(
+                    requester_id=env("ROOT_ID"), model_registry=registry, id=link.id
+                )
+            else:
+                DB.update(
+                    requester_id=env("ROOT_ID"),
+                    model_registry=registry,
+                    id=link.id,
+                    new_properties={"user_id": str(ctx.initiating_user_id)},
+                )
+
+
+IDENTITY_LINKS: Dict[str, IdentityLinkKind] = {}
+
+
+def register_identity_link(
+    extension: str,
+    model: Type[Any],
+    key: Sequence[str],
+    secrets: Sequence[str] = (),
+) -> IdentityLinkKind:
+    """Declare ``extension``'s identity links (see :class:`IdentityLinkKind`):
+    they are deleted with their account (the account-deletion event) and
+    re-homed by a merge (with ``auth_merge``). Registering again replaces
+    the declaration. Call it at import, beside the model."""
+    kind = IdentityLinkKind(extension, model, key, secrets)
+    IDENTITY_LINKS[extension] = kind
+    kind.join_merges()
+    return kind
+
+
+def _merge_links_of(extension: str) -> Any:
+    def merge(ctx: Any) -> None:
+        IDENTITY_LINKS[extension].merge(ctx)
+
+    merge.__qualname__ = f"merge_identity_links[{extension}]"
+    return merge
+
+
+@on_account_deleted
+def erase_identity_links(user_id: str, model_registry: Any) -> None:
+    """Every registered extension's links of a deleted account, deleted.
+    One extension's failure does not stop the others'."""
+    from zephyrex.lib.Logging import logger
+
+    for kind in list(IDENTITY_LINKS.values()):
+        try:
+            kind.erase(str(user_id), model_registry)
+        except Exception:  # noqa: BLE001 - the other extensions' links still go
+            logger.exception(
+                "Erasing %s's identity links of %s failed", kind.extension, user_id
+            )

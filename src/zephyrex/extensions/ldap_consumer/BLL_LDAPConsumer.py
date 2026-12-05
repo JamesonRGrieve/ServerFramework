@@ -57,7 +57,7 @@ from zephyrex.lib.InboundSecurity import (
     rate_limit,
     resolve_client_ip,
 )
-from zephyrex.extensions.IdentityLink import sign_in_answer
+from zephyrex.extensions.IdentityLink import register_identity_link, sign_in_answer
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.SecretEncryption import decrypt_secret, encrypt_secret
 from zephyrex.logic.AbstractLogicManager import (
@@ -829,3 +829,10 @@ class LdapLoginManager(AbstractBLLManager, RouterMixin):
 def _unusable_password() -> str:
     """Random, and meeting the password policy (a letter and a digit)."""
     return f"ldap-{secrets.token_hex(UNUSABLE_PASSWORD_BYTES)}-0"
+
+
+# A deleted account's directory identities are deleted with it; a merge moves them to the
+# surviving account (one it already holds is dropped).
+register_identity_link(
+    "ldap_consumer", LdapIdentityModel, key=("ldap_directory_id", "external_id")
+)

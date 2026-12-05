@@ -602,19 +602,17 @@ class TestUnsignedAndSymmetricTokens:
 
 class TestAccounts(OAuthCase):
     def test_a_deleted_account_takes_its_identities_and_tokens(self, flow, idp):
-        """Erasing an account (privacy's eraser, run as the account deletes
-        itself) unlinks its provider accounts and keeps no token that could
+        """Deleting an account (the account-deletion event, however it was
+        deleted) unlinks its provider accounts and keeps no token that could
         reach the provider, not even in the deleted rows. Safe to run twice."""
-        from zephyrex.extensions.oauth_consumer.BLL_OAuthConsumer import (
-            erase_oauth_identities,
-        )
+        from zephyrex.extensions.IdentityLink import erase_identity_links
 
         name = flow.oidc(idp)
         user_id = flow.sign_in(idp, name).json()["user_id"]
         assert any(row.access_token for row in flow.identities(user_id))
 
-        erase_oauth_identities(user_id, flow.registry)
-        erase_oauth_identities(user_id, flow.registry)
+        erase_identity_links(user_id, flow.registry)
+        erase_identity_links(user_id, flow.registry)
 
         assert flow.identities(user_id) == []
         IdentityDB = OAuthIdentityModel.DB(flow.registry.DB.manager.Base)
