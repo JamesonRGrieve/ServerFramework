@@ -130,7 +130,9 @@ def occasions_for_all(model_registry: Any, today: date) -> Dict[str, List[Occasi
     # come from it.
     everyone = live_rows(PersonModel, model_registry)
     found: Dict[str, List[Occasion]] = {}
-    names: Dict[str, str] = {person.id: person.name or "Someone" for person in everyone}
+    names: Dict[str, str] = {
+        str(person.id): person.name or "Someone" for person in everyone
+    }
     for person in everyone:
         if person.birth_date is None:
             continue
@@ -139,7 +141,7 @@ def occasions_for_all(model_registry: Any, today: date) -> Dict[str, List[Occasi
         if owner is None or born is None or person.linked_user_id == owner:
             continue
         found.setdefault(owner, []).append(
-            occasion("birthday", person.id, names[person.id], born, today)
+            occasion("birthday", str(person.id), names[str(person.id)], born, today)
         )
     selves = {
         person.id
@@ -162,6 +164,8 @@ def occasions_for_all(model_registry: Any, today: date) -> Dict[str, List[Occasi
         if owner is None or began is None or tie.person_id not in selves:
             continue
         partner = tie.target_person_id
+        if partner is None:  # A partnership always names someone; never guess.
+            continue
         found.setdefault(owner, []).append(
             occasion(
                 "anniversary", partner, names.get(partner, "your partner"), began, today

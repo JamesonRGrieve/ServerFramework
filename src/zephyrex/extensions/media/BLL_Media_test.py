@@ -357,12 +357,11 @@ class TestLiveOnlyWrites(ExtensionServerMixin):
         from zephyrex.logic.RootAccess import db_for, root_id
 
         db = db_for(model, registry)
+        # ROOT's own read: the row as stored, deleted or not.
         (row,) = db.list(
             requester_id=root_id(),
             model_registry=registry,
             filters=[db.id == row_id],
-            return_type="dto",
-            override_dto=model,
         )
         return row
 
@@ -382,7 +381,7 @@ class TestLiveOnlyWrites(ExtensionServerMixin):
         assert removed.status_code == 200, removed.text
         registry = server.app.state.model_registry
         before = self._tombstone(registry, WatchListTitleModel, made["title_id"])
-        assert before.deleted_at is not None
+        assert before["deleted_at"] is not None
 
         with pytest.raises(HTTPException) as refused:
             root_update(
@@ -398,8 +397,8 @@ class TestLiveOnlyWrites(ExtensionServerMixin):
             == 0
         )
         after = self._tombstone(registry, WatchListTitleModel, made["title_id"])
-        assert after.deleted_at == before.deleted_at
-        assert after.watched_on is None
+        assert after["deleted_at"] == before["deleted_at"]
+        assert after["watched_on"] is None
         marked = server.post(
             f"/v1/watch-lists/titles/{made['title_id']}/watched",
             json={"watched": True},
