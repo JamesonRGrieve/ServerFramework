@@ -117,11 +117,11 @@ class TestWhoseEnvironment(ExtensionServerMixin):
     extension_class = EXT_Payment
 
     @pytest.fixture(scope="module")
-    def server(self) -> Iterator[TestClient]:
+    def server(self, request) -> Iterator[TestClient]:
         """One app holding a provider-bearing extension of each kind."""
         from conftest import CORE_COMPANION_EXTENSIONS
 
-        from zephyrex.app import instance
+        from zephyrex.testing.apps import build_for
         from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
         prepare_test_registry()
@@ -129,7 +129,8 @@ class TestWhoseEnvironment(ExtensionServerMixin):
         names = list(EXTENSIONS) + [
             c for c in CORE_COMPANION_EXTENSIONS if c not in EXTENSIONS
         ]
-        app = instance(
+        app = build_for(
+            request,
             db_prefix=f"test.provider_env_scope.{worker_id}",
             extensions=",".join(names),
         )

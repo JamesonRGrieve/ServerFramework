@@ -66,14 +66,15 @@ BROWSER_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.
 
 
 @pytest.fixture(scope="module")
-def app() -> FastAPI:
-    from zephyrex.app import instance
+def app(request) -> FastAPI:
+    from zephyrex.testing.apps import build_for
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
     prepare_test_registry()
     worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
     extensions = ["forward_auth_provider", "auth_session"]
-    built: FastAPI = instance(
+    built: FastAPI = build_for(
+        request,
         db_prefix=f"test.forward_auth_provider.{worker}",
         extensions=",".join(
             extensions + [c for c in CORE_COMPANION_EXTENSIONS if c not in extensions]

@@ -58,14 +58,14 @@ class TestInvocationMonitorService(ExtensionServerMixin):
     extension_class = EXT_AI_Agents
 
     @pytest.fixture(scope="module")
-    def server(self):
+    def server(self, request):
         """A database of its own: the monitor fires every due trigger in
         it, and the other modules' (thousands, in the EP suite) are not
         this module's to fire."""
         from fastapi.testclient import TestClient
 
         from conftest import CORE_COMPANION_EXTENSIONS
-        from zephyrex.app import instance
+        from zephyrex.testing.apps import build_for
         from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
         prepare_test_registry()
@@ -73,7 +73,9 @@ class TestInvocationMonitorService(ExtensionServerMixin):
         names = wanted + [c for c in CORE_COMPANION_EXTENSIONS if c not in wanted]
         worker = os.environ.get("PYTEST_XDIST_WORKER", "")
         prefix = f"test.ai_agents_monitor{'.' + worker if worker else ''}"
-        yield TestClient(instance(db_prefix=prefix, extensions=",".join(names)))
+        yield TestClient(
+            build_for(request, db_prefix=prefix, extensions=",".join(names))
+        )
 
     def _monitor(self, model_registry):
         return InvocationMonitorService(

@@ -22,8 +22,8 @@ ALLOWED = "app.example.com"
 
 
 @pytest.fixture(scope="module")
-def mcp_app(tmp_path_factory) -> Iterator[Any]:
-    from zephyrex.app import instance
+def mcp_app(request, tmp_path_factory) -> Iterator[Any]:
+    from zephyrex.testing.apps import build_for
     from zephyrex.lib.Environment import refresh_settings
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
@@ -38,7 +38,9 @@ def mcp_app(tmp_path_factory) -> Iterator[Any]:
         patch.setenv("APP_CORS_ALLOWED_ORIGINS", f"https://{ALLOWED}")
         refresh_settings()
         prepare_test_registry()
-        app = instance(extensions="", db_prefix=f"mcp.http.{worker}.{os.getpid()}")
+        app = build_for(
+            request, extensions="", db_prefix=f"mcp.http.{worker}.{os.getpid()}"
+        )
     refresh_settings()
     yield app
 

@@ -19,15 +19,15 @@ CASES = [
 
 @pytest.mark.parametrize("listed, dependency, model_name", CASES)
 def test_a_required_dependency_is_loaded_whole(
-    listed, dependency, model_name, tmp_path
+    request, listed, dependency, model_name, tmp_path
 ):
-    from zephyrex.app import instance
+    from zephyrex.testing.apps import build_for
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
     with pytest.MonkeyPatch.context() as env_patch:
         env_patch.setenv("DATABASE_PATH", str(tmp_path))
         prepare_test_registry()
-        app = instance(db_prefix=f"test.depboot.{listed}", extensions=listed)
+        app = build_for(request, db_prefix=f"test.depboot.{listed}", extensions=listed)
 
     registry = app.state.model_registry
     assert dependency in registry.loaded_extension_names()
@@ -45,18 +45,20 @@ def test_a_required_dependency_is_loaded_whole(
     assert owned <= in_database, f"missing tables: {sorted(owned - in_database)}"
 
 
-def test_an_optional_dependency_is_not_loaded(tmp_path):
+def test_an_optional_dependency_is_not_loaded(request, tmp_path):
     """ai_prompts optionally extends conversations' messages. Alone, it binds
     nothing of conversations: it once bound MessageModel from its own module
     namespace, whose foreign key to conversations then stopped the app from
     starting."""
-    from zephyrex.app import instance
+    from zephyrex.testing.apps import build_for
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
     with pytest.MonkeyPatch.context() as env_patch:
         env_patch.setenv("DATABASE_PATH", str(tmp_path))
         prepare_test_registry()
-        app = instance(db_prefix="test.depboot.prompts_alone", extensions="ai_prompts")
+        app = build_for(
+            request, db_prefix="test.depboot.prompts_alone", extensions="ai_prompts"
+        )
 
     registry = app.state.model_registry
     assert "conversations" not in registry.loaded_extension_names()

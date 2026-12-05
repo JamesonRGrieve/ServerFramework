@@ -236,7 +236,9 @@ def test_plaintext_secrets_still_allowed_locally_on_opt_in(monkeypatch):
 
 
 @pytest.fixture
-def production_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator:
+def production_app(
+    request, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator:
     """Build a real app (no extensions) under the given aliases and the
     production secrets; the settings singleton is restored afterwards."""
     from zephyrex.lib.Paths import set_extensions_root
@@ -248,7 +250,7 @@ def production_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator:
     monkeypatch.delenv("EXPOSE_DOCS", raising=False)
 
     def _build(aliases: dict, cors: str = ""):
-        from zephyrex.app import instance
+        from zephyrex.testing.apps import build_for
 
         _apply(monkeypatch, aliases)
         if cors:
@@ -257,7 +259,9 @@ def production_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator:
             monkeypatch.delenv("APP_CORS_ALLOWED_ORIGINS", raising=False)
         refresh_settings()
         prepare_test_registry()
-        return instance(db_prefix=f"test.envgate.{uuid.uuid4().hex[:8]}", extensions="")
+        return build_for(
+            request, db_prefix=f"test.envgate.{uuid.uuid4().hex[:8]}", extensions=""
+        )
 
     try:
         yield _build

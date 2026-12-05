@@ -52,17 +52,19 @@ def test_what_a_reminder_says():
 
 
 @pytest.fixture(scope="module")
-def server():
+def server(request):
     from conftest import CORE_COMPANION_EXTENSIONS
 
-    from zephyrex.app import instance
+    from zephyrex.testing.apps import build_for
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
     prepare_test_registry()
     worker = os.environ.get("PYTEST_XDIST_WORKER", "")
     names = ["genealogy", "auth_notifications", *CORE_COMPANION_EXTENSIONS]
-    app = instance(
-        db_prefix=f"test.genealogy_reminders.{worker}", extensions=",".join(names)
+    app = build_for(
+        request,
+        db_prefix=f"test.genealogy_reminders.{worker}",
+        extensions=",".join(names),
     )
     yield TestClient(app)
 
