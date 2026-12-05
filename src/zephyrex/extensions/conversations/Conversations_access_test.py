@@ -32,6 +32,7 @@ from zephyrex.pydantic2.registry import ModelRegistry
 from zephyrex.testing.factories import (
     add_user_to_team,
     create_team,
+    create_user,
     current_if_match,
     if_match_of,
 )
@@ -494,27 +495,42 @@ class TestReadCosts(AcquaintedServer):
             result = call()
         return counter.count, result
 
+    @pytest.fixture
+    def membership_reads(self, monkeypatch):
+        """Every read of conversation memberships, as its keyword arguments."""
+        calls = []
+        original = ConversationUserManager.list
+
+        def counted(manager, *args, **kwargs):
+            calls.append(kwargs)
+            return original(manager, *args, **kwargs)
+
+        monkeypatch.setattr(ConversationUserManager, "list", counted)
+        return calls
+
     def test_the_direct_message_is_found_however_many_conversations(
-        self, server, admin_a, admin_b, user_b
+        self, server, admin_b, user_b, membership_reads
     ):
-        conversations, _, registry = self._managers(server, admin_a)
-        opened = conversations.create_direct_message(admin_b.id)["conversation"]
-        before, again = self._counted(
-            registry, lambda: conversations.create_direct_message(admin_b.id)
-        )
-        assert again["conversation"].id == opened.id
-        # More one-to-one candidates: empty ones, and one with a third member,
-        # which is not the direct message between the two.
+        # A requester with no conversations yet, who can see both others.
+        newcomer = create_user(server)
+        team = create_team(server, newcomer.id, name=f"DM {uuid.uuid4().hex[:8]}")
+        for user in (admin_b, user_b):
+            add_user_to_team(server, user.id, team.id, env("USER_ROLE_ID"))
+        conversations, _, _ = self._managers(server, newcomer)
+        # One-to-one candidates listed before the direct message: empty ones,
+        # and one with a third member, which is not the direct message.
         for _ in range(4):
             conversations.create(name="Direct Message", is_group_chat=False)
         crowded = conversations.create(name="Direct Message", is_group_chat=False)
         conversations.add_participant(conversation_id=crowded.id, user_id=admin_b.id)
         conversations.add_participant(conversation_id=crowded.id, user_id=user_b.id)
-        after, still = self._counted(
-            registry, lambda: conversations.create_direct_message(admin_b.id)
-        )
-        assert still["conversation"].id == opened.id
-        assert after == before
+        opened = conversations.create_direct_message(admin_b.id)["conversation"]
+        assert opened.id != crowded.id
+        membership_reads.clear()
+        again = conversations.create_direct_message(admin_b.id)["conversation"]
+        assert again.id == opened.id
+        # One read for all six candidates (it was one per candidate).
+        assert len(membership_reads) == 1
 
     def test_a_direct_message_with_someone_new_is_opened_once(
         self, server, admin_b, user_b
