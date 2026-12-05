@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, ClassVar, Dict, List, Optional, Tuple, Type
@@ -6,7 +7,7 @@ from typing import Any, ClassVar, Dict, List, Optional, Tuple, Type
 import bcrypt
 from fastapi import HTTPException, Header, Request, Response, status
 
-from pydantic import Field, ValidationError, model_validator
+from pydantic import Field, ValidationError, field_validator, model_validator
 
 from sqlalchemy import func, or_
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
@@ -121,6 +122,40 @@ def refuse_email_like_username(username: Optional[str]) -> None:
     would reach the other account. ValueError (a 422) when it does."""
     if username and USERNAME_MAY_NOT_CONTAIN in username:
         raise ValueError("A username may not contain '@'")
+
+
+# A language tag, BCP 47's common subset: language (2-3 letters), then an
+# optional script (4 letters), region (2 letters or 3 digits) and variants
+# (5-8 letters or digits, or a digit and 3 more). Extensions and private use
+# are not taken.
+LANGUAGE_TAG_MAX = 35
+_LANGUAGE_TAG = re.compile(
+    r"(?P<language>[A-Za-z]{2,3})"
+    r"(?:-(?P<script>[A-Za-z]{4}))?"
+    r"(?:-(?P<region>[A-Za-z]{2}|[0-9]{3}))?"
+    r"(?P<variants>(?:-(?:[A-Za-z0-9]{5,8}|[0-9][A-Za-z0-9]{3}))*)"
+)
+
+
+def normalize_language_tag(tag: Optional[str]) -> Optional[str]:
+    """``tag`` in canonical case (``en``, ``zh-Hant-TW``, ``EN-ca`` →
+    ``en-CA``), or None, which clears the language. ValueError (a 422) when
+    it is not a well-formed tag of the common subset, or is over 35
+    characters. A stored value is never re-checked: only what is written."""
+    if tag is None:
+        return None
+    if len(tag) > LANGUAGE_TAG_MAX:
+        raise ValueError(f"A language tag is at most {LANGUAGE_TAG_MAX} characters")
+    match = _LANGUAGE_TAG.fullmatch(tag)
+    if match is None:
+        raise ValueError(f"Not a language tag (BCP 47, such as en or en-CA): {tag!r}")
+    parts = [match["language"].lower()]
+    if match["script"]:
+        parts.append(match["script"].title())
+    if match["region"]:
+        parts.append(match["region"].upper())
+    parts.extend(v.lower() for v in match["variants"].split("-") if v)
+    return "-".join(parts)
 
 
 class UserModel(
@@ -308,6 +343,12 @@ class UserModel(
         password: Optional[str] = Field(None, description="User's password")
         timezone: Optional[str] = Field(None, description="User's timezone")
         language: Optional[str] = Field(None, description="User's language")
+
+        @field_validator("language")
+        @classmethod
+        def validate_language(cls, value: Optional[str]) -> Optional[str]:
+            return normalize_language_tag(value)
+
         invitation_code: Optional[str] = Field(None, description="invitation code")
 
         @model_validator(mode="after")
@@ -345,6 +386,11 @@ class UserModel(
         active: Optional[bool] = Field(None, description="Whether the user is active")
         timezone: Optional[str] = Field(None, description="User's timezone")
         language: Optional[str] = Field(None, description="User's language")
+
+        @field_validator("language")
+        @classmethod
+        def validate_language(cls, value: Optional[str]) -> Optional[str]:
+            return normalize_language_tag(value)
 
         @model_validator(mode="after")
         def validate_email(self):
