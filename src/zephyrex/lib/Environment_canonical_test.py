@@ -312,5 +312,5 @@ def test_a_failing_cleanup_does_not_hide_the_boot_error(monkeypatch):
         def cleanup_thread(self):
             raise RuntimeError("cleanup broke")
 
-    app_module._dispose_failed_boot(Broken())  # type: ignore[arg-type]
+    app_module._dispose_failed_boot(Broken())
     assert any("cleanup broke" in line for line in logged)
