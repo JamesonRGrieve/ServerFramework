@@ -180,8 +180,8 @@ class ModelRegistry:
         self.model_relationships: List[Tuple] = []
         self.declarative_base = None  # Will be set during commit()
 
-        # Router and schema storage
-        self.ep_routers = []
+        # Router and schema storage: manager name -> its APIRouter.
+        self.ep_routers: Dict[str, Any] = {}
         self.gql = None
 
         logger.debug("Initialized new ModelRegistry")
@@ -1658,8 +1658,9 @@ class ModelRegistry:
         """
         self.bind_app(app)
 
-        # Include any generated routers
-        for router in self.ep_routers:
+        # Include any generated routers (a dict: iterating it gave the
+        # manager names, and include_router failed on the first one).
+        for router in self.ep_routers.values():
             app.include_router(router)
 
         # Add GraphQL if available
