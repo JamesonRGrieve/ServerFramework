@@ -5,6 +5,7 @@ import asyncio
 import contextvars
 import functools
 import inspect
+import os
 import random
 import time
 import uuid
@@ -2986,12 +2987,25 @@ def _rotation_has_links(model_registry: Any, rotation_name: str) -> bool:
         session.close()
 
 
+def _set_by_operator(name: str) -> bool:
+    """Whether the operator set ``name``: a settings field with a value, or
+    a non-empty process environment variable. A default a provider declares
+    in ``_env`` answers :func:`env` too, so ``env(name)`` cannot tell a
+    configured provider from one that only declares defaults (a port, a
+    currency): every provider with one counted as configured."""
+    from zephyrex.lib import Environment
+
+    if hasattr(Environment.settings, name):
+        return bool((env(name) or "").strip())
+    return bool((os.environ.get(name) or "").strip())
+
+
 def root_rotation_seed_links(
     ext_name: str, providers: List[Any]
 ) -> List[Dict[str, Any]]:
     """The links a fresh ``ext_name`` root rotation is seeded with: each
-    configured provider's root instance (any of its variables set, or
-    usable on its defaults), chained (each link's parent the one before)
+    configured provider's root instance (any of its variables set by the
+    operator, or usable on its defaults), chained (each link's parent the one before)
     in :func:`_root_link_order`, each with the id :func:`_root_link_id`
     gives it. Reads no database."""
     configured = []
@@ -2999,7 +3013,7 @@ def root_rotation_seed_links(
         try:
             required_env_vars = getattr(prv_class, "_env", {}) or {}
             has_required_vars = any(
-                (env(name) or "").strip() for name in required_env_vars
+                _set_by_operator(name) for name in required_env_vars
             )
             if has_required_vars or getattr(prv_class, "usable_with_defaults", False):
                 configured.append(prv_class)
