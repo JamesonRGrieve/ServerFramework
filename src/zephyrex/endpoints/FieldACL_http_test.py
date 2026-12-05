@@ -51,7 +51,9 @@ def restricted(server) -> Iterator[None]:
     ):
         for model in _classes_named(registry, raw):
             info = model.model_fields.get(field)
-            if info is None:
+            # Model classes can share one FieldInfo: tag (and save) it once,
+            # or the second save records the tag and the restore keeps it.
+            if info is None or any(info is done for done, _ in saved):
                 continue
             saved.append((info, info.json_schema_extra))
             info.json_schema_extra = {
@@ -62,7 +64,7 @@ def restricted(server) -> Iterator[None]:
     try:
         yield
     finally:
-        for info, extra in saved:
+        for info, extra in reversed(saved):
             info.json_schema_extra = extra
         collect_restricted_fields.cache_clear()
         set_field_permission_resolver(None)
