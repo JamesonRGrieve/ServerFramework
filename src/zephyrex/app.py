@@ -319,17 +319,36 @@ def instance(
     )
 
     with environment_overrides(prepare_overrides(db_prefix, extensions)):
-        instance_model_registry = create_registry_with_db_manager(
-            DatabaseManager(db_prefix), extensions
-        )
+        db_manager = DatabaseManager(db_prefix)
         try:
-            instance_model_registry.commit()
-        except Exception as e:
-            logger.error(f"Error booting {env('APP_NAME')} instance: {e}")
-            from zephyrex import StartupError
+            instance_model_registry = create_registry_with_db_manager(
+                db_manager, extensions
+            )
+            try:
+                instance_model_registry.commit()
+            except Exception as e:
+                logger.error(f"Error booting {env('APP_NAME')} instance: {e}")
+                from zephyrex import StartupError
 
-            raise StartupError(f"Error booting {env('APP_NAME')} instance: {e}") from e
-        return build_app(instance_model_registry)
+                raise StartupError(
+                    f"Error booting {env('APP_NAME')} instance: {e}"
+                ) from e
+            return build_app(instance_model_registry)
+        except BaseException:
+            # A refused boot (StartupError, the CORS gate, anything build_app
+            # raises) would otherwise keep its engines, pooled connections and
+            # SQLite files open for the life of the process.
+            _dispose_failed_boot(db_manager)
+            raise
+
+
+def _dispose_failed_boot(db_manager: DatabaseManager) -> None:
+    """Release what a boot that raised opened; never mask its exception."""
+    try:
+        db_manager.cleanup_thread()
+        db_manager.dispose_all()
+    except Exception as cleanup_error:  # the boot's own exception wins
+        logger.error(f"Disposing a failed boot's database failed: {cleanup_error}")
 
 
 # Sentinel exit code used by the SIGHUP handler so the supervisor can tell
