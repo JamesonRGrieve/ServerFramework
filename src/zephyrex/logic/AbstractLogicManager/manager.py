@@ -221,6 +221,33 @@ def _cache_sync_run(coro, timeout: float | None = 2):
     return asyncio.run(coro)
 
 
+#: The entity-cache table the requester row is kept under (manager
+#: construction and ``UserManager.verify_token`` read it). It is the name
+#: ``EXT_DatabaseMemory`` configures, not the users table's own name, so a
+#: manager's own cache writes never touch it: :func:`evict_cached_requester`
+#: does, whenever a user row is written.
+REQUESTER_CACHE_TABLE = "user"
+
+
+def evict_cached_requester(user_id: str) -> None:
+    """Drop ``user_id``'s requester entry from the entity cache, so the next
+    manager or token check reads the row afresh (a deactivated user was
+    accepted until the entry's TTL ran out)."""
+    cache = _entity_cache
+    if cache is None:
+        return
+    try:
+        cached = _cache_sync_run(cache.get_by_id(REQUESTER_CACHE_TABLE, user_id))
+        email = cached.get("email") if isinstance(cached, dict) else None
+        _cache_sync_run(
+            cache.invalidate(
+                REQUESTER_CACHE_TABLE, user_id, {"email": email} if email else None
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 - the cache is best effort
+        logger.warning("Could not evict cached requester %s: %s", user_id, exc)
+
+
 _bridge_state = threading.local()
 
 
@@ -463,13 +490,24 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             return
 
         from zephyrex.logic.BLL_Auth import UserModel
+        from zephyrex.logic.RequestAuth import remember_requester, remembered_requester
+
+        # Read once per request for every manager it builds (RequestAuth).
+        remembered = remembered_requester(requester_id)
+        if remembered is not None:
+            self.requester = remembered
+            self._register_search_transformers()
+            return
 
         cache = _entity_cache
         if cache is not None:
             try:
-                cached_user = _cache_sync_run(cache.get_by_id("user", requester_id))
+                cached_user = _cache_sync_run(
+                    cache.get_by_id(REQUESTER_CACHE_TABLE, requester_id)
+                )
                 if cached_user is not None:
                     self.requester = CachedRequester.model_validate(cached_user)
+                    remember_requester(requester_id, self.requester)
                     self._register_search_transformers()
                     return
             except Exception:
@@ -495,6 +533,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                 detail=f"Requesting user with id {requester_id} not found.",
             )
         self.requester = requester_row
+        remember_requester(requester_id, requester_row)
 
         if cache is not None:
             try:
@@ -505,7 +544,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                 )
                 _cache_sync_run(
                     cache.put(
-                        "user",
+                        REQUESTER_CACHE_TABLE,
                         requester_id,
                         dto_dict,
                         {f: dto_dict.get(f) for f in ("email",) if dto_dict.get(f)},
@@ -2266,6 +2305,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             new_properties=update_args,
             id=id,
         )
+        self._forget_remembered_requester(id)
 
         cache = _entity_cache
         if cache is not None and self._caches_entities:
@@ -2363,6 +2403,27 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             model_registry=self.model_registry,
             id=id,
         )
+        self._forget_remembered_requester(id)
+
+    def _forget_remembered_requester(self, id: str) -> None:
+        """A user just written or deleted is read afresh: by this request's
+        next manager (RequestAuth), and by every later manager and token
+        check (the entity cache's requester entry). Other tables' ids are
+        never requester ids, so forgetting them is a no-op."""
+        from zephyrex.logic.RequestAuth import forget_requester
+
+        forget_requester(id)
+        if self._writes_users():
+            evict_cached_requester(id)
+
+    def _writes_users(self) -> bool:
+        from zephyrex.logic.BLL_Auth import UserModel
+
+        try:
+            users = UserModel.DB(self.model_registry.DB.manager.Base)
+        except Exception:  # noqa: BLE001 - a minimal registry has no users table
+            return False
+        return getattr(self.DB, "__tablename__", None) == users.__tablename__
 
     def batch_delete(self, ids: List[str]) -> None:
         """Delete multiple entities in a batch.

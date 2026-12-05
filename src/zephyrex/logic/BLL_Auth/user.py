@@ -954,6 +954,13 @@ class UserManager(AbstractBLLManager, RouterMixin):
         if enforce_hook is None:
             return
 
+        from zephyrex.logic.RequestAuth import remember_session, session_verified
+
+        # Checked once per request: the JWT middleware and the route's auth
+        # dependency both ask (RequestAuth; outside a request, always checked).
+        if session_verified(session_key):
+            return
+
         from zephyrex.logic.AbstractLogicManager import (
             _cache_sync_run,
             get_entity_cache,
@@ -966,11 +973,13 @@ class UserManager(AbstractBLLManager, RouterMixin):
                     cache.get_by_field("session", "session_key", session_key)
                 )
                 if cached is not None:
+                    remember_session(session_key)
                     return
             except Exception:
                 pass
 
         enforce_hook(payload, model_registry, db)
+        remember_session(session_key)
 
         if cache is not None:
             try:
@@ -1023,6 +1032,7 @@ class UserManager(AbstractBLLManager, RouterMixin):
             UserManager._enforce_session_not_revoked(payload, model_registry)
 
             from zephyrex.logic.AbstractLogicManager import (
+                REQUESTER_CACHE_TABLE,
                 _cache_sync_run,
                 get_entity_cache,
             )
@@ -1031,7 +1041,7 @@ class UserManager(AbstractBLLManager, RouterMixin):
             if cache is not None:
                 try:
                     cached_user = _cache_sync_run(
-                        cache.get_by_id("user", payload["sub"])
+                        cache.get_by_id(REQUESTER_CACHE_TABLE, payload["sub"])
                     )
                     if cached_user is not None:
                         user = UserModel.model_validate(cached_user)
@@ -1068,7 +1078,7 @@ class UserManager(AbstractBLLManager, RouterMixin):
                     )
                     _cache_sync_run(
                         cache.put(
-                            "user",
+                            REQUESTER_CACHE_TABLE,
                             payload["sub"],
                             dto_dict,
                             (
@@ -1555,6 +1565,9 @@ class UserManager(AbstractBLLManager, RouterMixin):
         revoke = _session_hooks["revoke_session_key"]
         if revoke is not None:
             revoke(session_key=session_key, model_registry=model_registry)
+            from zephyrex.logic.RequestAuth import forget_session
+
+            forget_session(session_key)
         clear_session_cookies(response)
 
     @staticmethod
