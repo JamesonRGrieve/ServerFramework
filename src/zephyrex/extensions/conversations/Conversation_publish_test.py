@@ -9,6 +9,7 @@ import multiprocessing
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, List
 
 import pytest
@@ -25,7 +26,7 @@ from zephyrex.extensions.conversations.Conversations_access_test import (
     auth,
 )
 from zephyrex.lib.Logging import logger
-from zephyrex.logic.EventBus import AbstractEventBus
+from zephyrex.logic.EventBus import AbstractEventBus, InMemoryEventBus, set_event_bus
 
 # How long a test waits for an event it expects before failing.
 ARRIVAL_SECONDS = 2.0
@@ -54,6 +55,9 @@ class RecordingBus(AbstractEventBus):
 
     def subscribe(self, event_class: type[BaseModel], handler: Any) -> None:
         pass
+
+    def unsubscribe(self, event_class: type[BaseModel], handler: Any) -> bool:
+        return False
 
     async def close(self) -> None:
         pass
@@ -250,3 +254,39 @@ class TestAWriteWithADeadBus(AcquaintedServer):
         assert posted.status_code == 201, posted.text
         assert failing.calls >= 1
         assert any("not published" in line for line in warnings)
+
+
+@dataclass
+class _Recorded(BLL_Conversations.ConversationFeed):
+    """A feed that records what the bus hands it."""
+
+    def __post_init__(self) -> None:
+        self.delivered: List[str] = []
+
+    def deliver(self, message: BaseModel) -> None:
+        self.delivered.append(str(getattr(message, "id", "")))
+
+
+class TestABusSwap:
+    def test_the_feed_leaves_a_swapped_out_bus(self) -> None:
+        """The feed subscribed on one bus; another is set in its place. Events
+        on the old bus reach it no more; events on the new one do, once."""
+        old, new = InMemoryEventBus(), InMemoryEventBus()
+        previous = set_event_bus(old)
+        feed = _Recorded()
+        try:
+            feed._ensure_bus_subscription()
+            set_event_bus(new)
+            event = ConversationEvent(
+                conversation_id="c-1", type=MESSAGE_CREATED, id="1"
+            )
+            asyncio.run(old.publish(event))
+            assert feed.delivered == []
+            asyncio.run(new.publish(event))
+            assert feed.delivered == ["1"]
+        finally:
+            following = getattr(feed, "_following", None)
+            if following is not None:
+                following.stop()
+            if previous is not None:
+                set_event_bus(previous)

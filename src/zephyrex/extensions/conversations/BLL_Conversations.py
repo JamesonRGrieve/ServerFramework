@@ -63,7 +63,7 @@ from zephyrex.logic.AbstractLogicManager.ownership import (
     server_side,
 )
 from zephyrex.logic.BLL_Auth import TeamModel, UserModel
-from zephyrex.logic.EventBus import get_event_bus
+from zephyrex.logic.EventBus import follow, get_event_bus
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
 
@@ -110,13 +110,13 @@ class ConversationFeed:
     through the event bus, which hands each to the conversation's streams."""
 
     _listeners: Dict[str, List[_Listener]] = field(default_factory=dict)
-    _subscribed_bus: Any = None
+    # Subscribed on the first join; ``follow`` keeps it on the active bus,
+    # off any bus swapped out since.
+    _following: Any = None
 
     def _ensure_bus_subscription(self) -> None:
-        bus = get_event_bus()
-        if self._subscribed_bus is not bus:
-            bus.subscribe(ConversationEvent, self.deliver)
-            self._subscribed_bus = bus
+        if self._following is None:
+            self._following = follow(ConversationEvent, self.deliver)
 
     def join(
         self, conversation_id: str, user_id: str
