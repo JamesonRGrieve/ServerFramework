@@ -233,3 +233,16 @@ plugins = ["zephyrex.mypy_plugin", "pydantic.mypy"]
 [tool.isort]
 profile = "black"
 line_length = 88
+
+[tool.uv]
+# The version stays 0.0.1 between commits, and uv caches a path dependency's
+# built wheel by pyproject.toml alone by default, so a consumer syncing a new
+# checkout got the OLD cached framework with no error (rpg-ai build100 ran
+# 6cadde8 code older than its pin, 2026-12-05). Key the cache on the commit
+# and every source file too, so a new checkout always rebuilds.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { git = { commit = true } },
+    { file = "src/**/*.py" },
+    { file = "src/**/*.toml" },
+]

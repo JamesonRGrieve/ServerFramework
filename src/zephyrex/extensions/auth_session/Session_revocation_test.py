@@ -30,7 +30,8 @@ class _Cache:
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
-        return answer
+        result: Optional[bool] = answer
+        return result
 
 
 @pytest.fixture
