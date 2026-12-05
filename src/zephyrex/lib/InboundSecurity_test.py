@@ -1510,15 +1510,26 @@ class TestJSONDepthMiddleware:
         assert self._reference_exceeds_depth(body, 8) is expected
 
     def test_a_large_flat_body_is_scanned_quickly(self):
-        """A 4 MB body of strings with a few hundred brackets is judged
-        without a Python-level pass over every byte."""
+        """A 4 MB body of strings with a few thousand brackets is judged
+        without a Python-level pass over every byte: at least five times
+        faster than the byte-at-a-time scanner it replaced, timed on the
+        same body under the same load (a fixed bound fails on a loaded
+        runner)."""
         guard = JSONDepthMiddleware(app=None, max_depth=32)
         record = b'{"name": "' + b"x" * 4000 + b'", "tags": ["a", "b"]}'
         body = b"[" + b",".join([record] * 1000) + b"]"
-        start = time.perf_counter()
-        for _ in range(5):
-            assert not guard._exceeds_depth(body)
-        assert (time.perf_counter() - start) / 5 < 0.05
+
+        def best_of_three(scan) -> float:
+            timings = []
+            for _ in range(3):
+                start = time.perf_counter()
+                assert not scan()
+                timings.append(time.perf_counter() - start)
+            return min(timings)
+
+        fast = best_of_three(lambda: guard._exceeds_depth(body))
+        reference = best_of_three(lambda: self._reference_exceeds_depth(body, 32))
+        assert fast * 5 < reference, (fast, reference)
 
 
 class TestRateLimitAsyncCounter:

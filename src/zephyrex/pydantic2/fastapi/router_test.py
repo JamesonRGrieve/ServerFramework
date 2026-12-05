@@ -15,13 +15,20 @@ from zephyrex.pydantic2.fastapi.router import generate_routers_from_model_regist
 from zephyrex.pydantic2.fastapi.types import RouterMixin
 
 
-def _manager(name: str, module: str, prefix: str) -> type:
+def _manager(name: str, module: str, prefix: str, **attributes: Any) -> type:
     def router(cls: type, model_registry: Any) -> APIRouter:
         return APIRouter(prefix=prefix)
 
     return type(
-        name, (RouterMixin,), {"__module__": module, "Router": classmethod(router)}
+        name,
+        (RouterMixin,),
+        {"__module__": module, "Router": classmethod(router), **attributes},
     )
+
+
+def _action_manager(name: str, module: str, prefix: str) -> type:
+    """A manager with no model serves custom routes only."""
+    return _manager(name, module, prefix, routes_to_register=[])
 
 
 def _model(manager: type) -> type:
@@ -48,7 +55,7 @@ def test_two_same_named_model_managers_fail_the_build():
 
 def test_a_model_manager_and_an_action_manager_of_one_name_fail_the_build():
     model_manager = _manager("StatusManager", "ext.a", "/v1/a")
-    action_manager = _manager("StatusManager", "ext.b", "/v1/b")
+    action_manager = _action_manager("StatusManager", "ext.b", "/v1/b")
     with pytest.raises(TypeError, match="Two managers are named StatusManager"):
         generate_routers_from_model_registry(
             _registry([_model(model_manager)], actions=[action_manager])
