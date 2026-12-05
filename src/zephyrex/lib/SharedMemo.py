@@ -4,7 +4,7 @@
 A round of requests lands on different uvicorn workers, so a value cached in
 one worker's memory is rebuilt by every other (rpg-ai rebuilt each turn's
 context once per worker). ``SharedMemo`` keeps the value in Valkey when
-``VALKEY_URI`` is set, pickled, under a short TTL, and in the process when it
+``VALKEY_URI`` is set, signed, under a short TTL, and in the process when it
 is not (one worker, a test, a CLI)::
 
     turn_context = SharedMemo("turn-context", ttl=30)
@@ -22,13 +22,24 @@ is not (one worker, a test, a CLI)::
   invalidation reaches them within that; this worker's own is immediate.
 - Valkey failing is not an error: the memo builds the value and carries on.
 
-Values are pickled: only cache what this app built, never data a client
-sent. The memo trusts its Valkey as the rest of the framework does.
+Every stored value is signed, and the signature is checked before the value
+is decoded. Anyone who could write to the Valkey (a shared instance, another
+app on the host) used to get code execution in every worker, because values
+were unpickled as read. The signature is an HMAC-SHA256, under a key derived
+from ``JWT_SECRET``, over the value's storage key and its bytes. A value
+that survives a JSON round trip is stored as JSON; anything else is
+pickled, and only a value whose signature checks is ever unpickled. A
+missing or wrong signature is a miss (logged once per memo), so rotating
+``JWT_SECRET`` only empties the memo.
 """
 
 from __future__ import annotations
 
-import pickle
+import hashlib
+import hmac
+import json
+import os
+import pickle  # nosec B403 - only signed values are unpickled (_decode)
 import threading
 import time
 from typing import Any, Callable, Dict, Optional, Tuple, TypeVar
@@ -38,6 +49,76 @@ from zephyrex.lib.Logging import logger
 T = TypeVar("T")
 
 _MISSING = object()
+
+#: The fixed context the memo's signing key is derived under, so the key is
+#: never JWT_SECRET itself and never another use's key.
+_KEY_CONTEXT = b"zephyrex-shared-memo"
+_TAG_BYTES = 32
+_JSON = b"j"
+_PICKLE = b"p"
+
+_keys: Dict[str, bytes] = {}
+_process_key = os.urandom(32)
+
+
+def _signing_key() -> bytes:
+    """HMAC-SHA256(JWT_SECRET, context). Without a JWT_SECRET, a key of this
+    process only: other workers' values are then misses, never trusted."""
+    from zephyrex.lib.Environment import env
+
+    secret = str(env("JWT_SECRET") or "")
+    if not secret:
+        return _process_key
+    key = _keys.get(secret)
+    if key is None:
+        key = hmac.new(secret.encode(), _KEY_CONTEXT, hashlib.sha256).digest()
+        _keys.clear()
+        _keys[secret] = key
+    return key
+
+
+def _tag(storage_key: str, kind: bytes, payload: bytes) -> bytes:
+    message = storage_key.encode() + b"\0" + kind + payload
+    return hmac.new(_signing_key(), message, hashlib.sha256).digest()
+
+
+def _encode(storage_key: str, value: Any) -> bytes:
+    """The signed bytes stored for ``value`` under ``storage_key``."""
+    kind, payload = _PICKLE, b""
+    try:
+        text = json.dumps(value, separators=(",", ":"), allow_nan=False)
+        # Only a value JSON gives back as it was (a tuple comes back a list,
+        # an int key a str one: those stay pickled).
+        back = json.loads(text)
+        if back == value and type(back) is type(value):
+            kind, payload = _JSON, text.encode()
+    except (TypeError, ValueError):
+        pass
+    if kind is _PICKLE:
+        payload = pickle.dumps(value)
+    return _tag(storage_key, kind, payload) + kind + payload
+
+
+def _decode(storage_key: str, raw: Any) -> Any:
+    """The value in ``raw``, or ``_MISSING`` when its signature does not
+    check (nothing is decoded then)."""
+    if not isinstance(raw, (bytes, bytearray)) or len(raw) <= _TAG_BYTES:
+        return _MISSING
+    raw = bytes(raw)
+    tag, kind, payload = (
+        raw[:_TAG_BYTES],
+        raw[_TAG_BYTES : _TAG_BYTES + 1],
+        raw[_TAG_BYTES + 1 :],
+    )
+    if kind not in (_JSON, _PICKLE) or not hmac.compare_digest(
+        tag, _tag(storage_key, kind, payload)
+    ):
+        return _MISSING
+    if kind == _JSON:
+        return json.loads(payload)
+    return pickle.loads(payload)  # nosec B301 - signed by this app (checked above)
+
+
 _client_lock = threading.Lock()
 _client: Any = None
 _client_uri: Optional[str] = None
@@ -130,6 +211,7 @@ class SharedMemo:
         self._client = client
         self._generation: Optional[int] = None
         self._generation_read = 0.0
+        self._warned_unsigned = False
 
     # --- storage ---------------------------------------------------------
 
@@ -171,24 +253,36 @@ class SharedMemo:
 
     def get(self, key: Any, default: Any = None) -> Any:
         """The value stored under ``key``, or ``default``."""
-        raw = self._call("get", self._key(key))
+        storage_key = self._key(key)
+        raw = self._call("get", storage_key)
         if raw is None:
             return default
         try:
-            return pickle.loads(raw)
-        except Exception as exc:  # noqa: BLE001
+            value = _decode(storage_key, raw)
+        except Exception as exc:  # noqa: BLE001 - signed but unreadable: a miss
             logger.debug(
                 f"SharedMemo {self.namespace}: unreadable value for {key}: {exc}"
             )
             return default
+        if value is _MISSING:
+            if not self._warned_unsigned:
+                self._warned_unsigned = True
+                logger.warning(
+                    "SharedMemo %s: ignored a value without a valid signature "
+                    "(written by another writer, or before a JWT_SECRET change)",
+                    self.namespace,
+                )
+            return default
+        return value
 
     def set(self, key: Any, value: Any, ttl: Optional[float] = None) -> None:
         """Store ``value`` under ``key`` for ``ttl`` seconds (the memo's TTL)."""
         seconds = self.ttl if ttl is None else ttl
+        storage_key = self._key(key)
         self._call(
             "set",
-            self._key(key),
-            pickle.dumps(value),
+            storage_key,
+            _encode(storage_key, value),
             px=max(1, int(seconds * 1000)),
         )
 
