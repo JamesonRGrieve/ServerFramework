@@ -13,7 +13,7 @@ import pytest
 from pydantic import ValidationError
 
 from zephyrex.lib.Preconditions import entity_etag
-from zephyrex.logic.BLL_Auth.user import UserModel, normalize_language_tag
+from zephyrex.logic.BLL_Auth.user import UserModel
 from zephyrex.testing.factories import create_user
 
 VALID = {
@@ -51,6 +51,8 @@ INVALID = [
 
 @pytest.mark.parametrize("given,canonical", sorted(VALID.items()))
 def test_a_valid_tag_is_kept_in_canonical_case(given: str, canonical: str) -> None:
+    from zephyrex.logic.BLL_Auth.user import normalize_language_tag
+
     assert normalize_language_tag(given) == canonical
     assert UserModel.Update(language=given).language == canonical
     assert (
@@ -61,6 +63,8 @@ def test_a_valid_tag_is_kept_in_canonical_case(given: str, canonical: str) -> No
 
 @pytest.mark.parametrize("given", INVALID)
 def test_an_invalid_tag_is_refused(given: str) -> None:
+    from zephyrex.logic.BLL_Auth.user import normalize_language_tag
+
     with pytest.raises(ValueError):
         normalize_language_tag(given)
     with pytest.raises(ValidationError):
@@ -70,6 +74,8 @@ def test_an_invalid_tag_is_refused(given: str) -> None:
 
 
 def test_none_clears_the_language() -> None:
+    from zephyrex.logic.BLL_Auth.user import normalize_language_tag
+
     assert normalize_language_tag(None) is None
     assert UserModel.Update(language=None).language is None
     assert "language" not in UserModel.Update().model_dump(exclude_unset=True)
