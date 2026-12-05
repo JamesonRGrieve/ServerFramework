@@ -255,6 +255,37 @@ def test_a_release_is_audited_before_it_takes_effect():
     assert svc.is_released("a")
 
 
+def test_an_unaudited_release_warns_naming_the_hold_and_requester():
+    """No audit_emit configured: the release stands (refusing would break
+    deployments without an auditor), but it is never silent."""
+    from zephyrex.lib.Logging import logger
+
+    warnings: List[str] = []
+    sink = logger.add(warnings.append, level="WARNING", format="{message}")
+    try:
+        svc = RetentionService(registrations=[])
+        svc.release_legal_hold("audit_login", reason="x", requester_id="op-9")
+    finally:
+        logger.remove(sink)
+    assert svc.is_released("audit_login")
+    unaudited = [line for line in warnings if "unaudited" in line]
+    assert len(unaudited) == 1
+    assert "audit_login" in unaudited[0] and "op-9" in unaudited[0]
+
+
+def test_an_audited_release_does_not_warn():
+    from zephyrex.lib.Logging import logger
+
+    warnings: List[str] = []
+    sink = logger.add(warnings.append, level="WARNING", format="{message}")
+    try:
+        svc = RetentionService(registrations=[], audit_emit=lambda _payload: None)
+        svc.release_legal_hold("audit_login", reason="x", requester_id="op-9")
+    finally:
+        logger.remove(sink)
+    assert not [line for line in warnings if "unaudited" in line]
+
+
 def test_make_retention_scheduled_service_exposes_inner():
     from zephyrex.extensions.audit_retention.BLL_RetentionService import (
         make_retention_scheduled_service,

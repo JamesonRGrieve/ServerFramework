@@ -153,7 +153,8 @@ class RetentionService:
         The event is emitted first, and the hold is released only once it is
         recorded: if ``audit_emit`` raises, nothing is released, the failure
         is logged with the event, and :class:`LegalHoldReleaseUnaudited` is
-        raised.
+        raised. With no ``audit_emit`` configured the release stands, and a
+        warning names the hold and who released it.
         """
         event_id = uuid.uuid4().hex
         if self._audit_emit is not None:
@@ -183,6 +184,17 @@ class RetentionService:
                     f"the release of {registration_name!r} could not be audited; "
                     "the legal hold stays in force"
                 ) from exc
+        else:
+            from zephyrex.lib.Logging import logger
+
+            # The deployment chose no auditor: the release stands, but is
+            # never silent.
+            logger.warning(
+                "legal hold on %s released by %s with no audit_emit configured; "
+                "the release is unaudited",
+                registration_name,
+                requester_id,
+            )
         self._released.add(registration_name)
         return event_id
 
