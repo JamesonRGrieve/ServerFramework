@@ -91,8 +91,9 @@ def test_false_reads_as_before(server, tomb):
 # --- REST get ----------------------------------------------------------------
 
 
-def test_a_deleted_row_is_gone_to_root_and_not_found_to_a_stranger(server, tomb):
-    assert server.get(f"/v1/team/{tomb['id']}", headers=_root()).status_code == 410
+def test_a_deleted_row_is_not_found_without_the_flag(server, tomb):
+    """Plain 404 to everyone, ROOT included (SF Data reverted get's 410)."""
+    assert server.get(f"/v1/team/{tomb['id']}", headers=_root()).status_code == 404
     stranger = server.get(f"/v1/team/{tomb['id']}", headers=_bearer(tomb["stranger"]))
     assert stranger.status_code == 404
 
@@ -207,11 +208,9 @@ def test_graphql_anyone_else_asking_is_refused(server, tomb, field):
     assert error["extensions"]["code"] == "FORBIDDEN"
 
 
-def test_graphql_a_deleted_row_is_gone_to_root_and_not_found_to_a_stranger(
-    server, tomb
-):
+def test_graphql_a_deleted_row_is_not_found_without_the_flag(server, tomb):
     query = f'{{ team(id: "{tomb["id"]}") {{ id }} }}'
-    assert _gql(server, _root(), query)["errors"][0]["message"].startswith("410")
+    assert _gql(server, _root(), query)["errors"][0]["message"].startswith("404")
     stranger = _gql(server, _bearer(tomb["stranger"]), query)
     assert stranger["errors"][0]["message"].startswith("404")
     asked = _gql(

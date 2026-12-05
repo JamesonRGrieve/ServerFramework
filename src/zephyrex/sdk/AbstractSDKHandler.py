@@ -120,7 +120,7 @@ class ResourceManager:
 
     def get(self, resource_id: str, include_deleted: bool = False) -> Dict[str, Any]:
         """Get a resource by ID. ``include_deleted`` (ROOT only) answers a
-        soft-deleted one with its tombstone instead of 410."""
+        soft-deleted one with its tombstone instead of 404."""
         endpoint = f"{self.config.endpoint}/{resource_id}"
         return self.handler._request(
             "GET",
