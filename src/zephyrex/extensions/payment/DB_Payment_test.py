@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 from typing import Any, Dict, Optional
 
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 
 from zephyrex.database.DB_Auth_test import TestUser as CoreUserTests
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
@@ -10,7 +10,7 @@ from zephyrex.lib.Environment import env
 
 # Import BLL models and use their .DB property for SQLAlchemy models
 
-faker = Faker()
+faker = lazy_faker()
 
 
 class TestPayment_User(CoreUserTests, ExtensionServerMixin):

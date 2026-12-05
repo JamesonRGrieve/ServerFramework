@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The OpenAI API's wire format, which many model servers share: Chat
-Completions (with function tools), embeddings, image generation, audio
+Completions (with function tools), text Completions, embeddings, image generation, audio
 transcription and speech. A provider names its address, its auth header,
 the abilities it offers, and the error texts that mean a refused key on
 the servers that refuse one with a 400."""
@@ -14,10 +14,18 @@ from zephyrex.extensions.ai.EXT_AI import (
     AbstractAIProvider,
     arguments_text,
     chat_answer,
+    completion_answer,
+    model_ids,
     sse_data,
+)
+from zephyrex.extensions.ai.Tokenize import (
+    TOKENIZE_TIMEOUT_MS,
+    token_count_from,
+    tokenize_requests,
 )
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
+    BaseExternalError,
     InvalidInputExternalError,
     PermanentExternalError,
     TransientExternalError,
@@ -114,6 +122,8 @@ class OpenAICompatibleProvider(AbstractAIProvider):
     """A server speaking the OpenAI API at ``base(instance)``."""
 
     max_tokens_field: ClassVar[str] = "max_tokens"
+    # The text Completions API names it max_tokens everywhere, OpenAI's too.
+    text_max_tokens_field: ClassVar[str] = "max_tokens"
     # Texts in a 400's body that mean the key was refused.
     refused_key_markers: ClassVar[tuple[str, ...]] = ()
     embedding_model: ClassVar[str] = ""
@@ -213,6 +223,25 @@ class OpenAICompatibleProvider(AbstractAIProvider):
             raise
 
     @classmethod
+    async def stream_chunks(
+        cls, instance: ProviderInstanceModel, path: str, body: dict[str, Any]
+    ) -> AsyncIterator[dict[str, Any]]:
+        """:meth:`stream_call` with ``stream: true`` (and the usage asked for
+        in the last chunk), each chunk parsed, until ``[DONE]``; a chunk
+        that is not JSON is skipped."""
+        body["stream"] = True
+        body.setdefault("stream_options", {"include_usage": True})
+        async for data in cls.stream_call(instance, path, body):
+            if data == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data)
+            except ValueError:
+                continue
+            if isinstance(chunk, dict):
+                yield chunk
+
+    @classmethod
     async def complete_stream(
         cls,
         instance: ProviderInstanceModel,
@@ -231,19 +260,11 @@ class OpenAICompatibleProvider(AbstractAIProvider):
         body = cls.chat_body(
             instance, model, messages, tools, max_tokens, temperature, params
         )
-        body["stream"] = True
-        body.setdefault("stream_options", {"include_usage": True})
         finish_reason: str | None = None
         usage: dict[str, Any] = {}
         answered_model = model
         calls: dict[int, dict[str, str]] = {}
-        async for data in cls.stream_call(instance, "/chat/completions", body):
-            if data == "[DONE]":
-                break
-            try:
-                chunk = json.loads(data)
-            except ValueError:
-                continue
+        async for chunk in cls.stream_chunks(instance, "/chat/completions", body):
             answered_model = str(chunk.get("model") or answered_model)
             if chunk.get("usage"):
                 usage = chunk["usage"]
@@ -300,6 +321,128 @@ class OpenAICompatibleProvider(AbstractAIProvider):
         return body
 
     @classmethod
+    async def list_models(cls, instance: ProviderInstanceModel) -> list[str]:
+        """GET ``/models``: the ids of its model list."""
+        answer = await cls.http().get(
+            f"{cls.base(instance)}/models", headers=cls.auth_headers(instance)
+        )
+        ids = model_ids(answer)
+        if ids is None:
+            raise PermanentExternalError(
+                f"{cls.friendly_name} answered no model list", provider=cls.name
+            )
+        return ids
+
+    @classmethod
+    async def count_tokens(
+        cls, instance: ProviderInstanceModel, text: str
+    ) -> int | None:
+        """The server's own count (:mod:`zephyrex.extensions.ai.Tokenize`):
+        llama.cpp's, vLLM's or KoboldCpp's tokenize route at the server's
+        root, the first that answers a count; None when none does."""
+        headers = cls.auth_headers(instance)
+        for request in tokenize_requests(cls.base(instance), cls.model(instance), text):
+            try:
+                answer = await cls.http().post(
+                    request["url"],
+                    json=request["body"],
+                    headers=headers,
+                    deadline_ms=TOKENIZE_TIMEOUT_MS,
+                )
+            except BaseExternalError:
+                continue
+            count = token_count_from(answer)
+            if count is not None:
+                return count
+        return None
+
+    @classmethod
+    def text_body(
+        cls,
+        instance: ProviderInstanceModel,
+        model: str,
+        prompt: str,
+        max_tokens: int | None,
+        temperature: float | None,
+        params: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """A text Completions request body, as :meth:`chat_body` builds a
+        chat one."""
+        body: dict[str, Any] = {"model": model, "prompt": prompt}
+        if max_tokens is not None:
+            body[cls.text_max_tokens_field] = max_tokens
+        if temperature is not None:
+            body["temperature"] = temperature
+        body.update(cls.request_params(instance, params))
+        return body
+
+    @classmethod
+    async def continue_text(
+        cls,
+        instance: ProviderInstanceModel,
+        prompt: str,
+        max_tokens: int | None,
+        temperature: float | None,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """POST ``/completions``: the first choice's text."""
+        model = cls.required_model(instance)
+        answer = await cls.call(
+            instance,
+            "/completions",
+            json=cls.text_body(
+                instance, model, prompt, max_tokens, temperature, params
+            ),
+        )
+        choices = answer.get("choices") or []
+        if not choices:
+            raise TransientExternalError(
+                f"{cls.friendly_name} answered with no choices", provider=cls.name
+            )
+        usage = answer.get("usage") or {}
+        return completion_answer(
+            choices[0].get("text"),
+            choices[0].get("finish_reason"),
+            str(answer.get("model") or model),
+            usage.get("prompt_tokens"),
+            usage.get("completion_tokens"),
+        )
+
+    @classmethod
+    async def continue_text_stream(
+        cls,
+        instance: ProviderInstanceModel,
+        prompt: str,
+        max_tokens: int | None,
+        temperature: float | None,
+        params: dict[str, Any] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """``/completions`` streamed: each chunk's text as a delta, then the
+        finish reason and the usage the last chunk carries."""
+        model = cls.required_model(instance)
+        body = cls.text_body(instance, model, prompt, max_tokens, temperature, params)
+        finish_reason: str | None = None
+        usage: dict[str, Any] = {}
+        answered_model = model
+        async for chunk in cls.stream_chunks(instance, "/completions", body):
+            answered_model = str(chunk.get("model") or answered_model)
+            if chunk.get("usage"):
+                usage = chunk["usage"]
+            for choice in chunk.get("choices") or []:
+                if choice.get("text"):
+                    yield {"content": str(choice["text"])}
+                if choice.get("finish_reason"):
+                    finish_reason = choice["finish_reason"]
+        yield {
+            "finish_reason": finish_reason,
+            "usage": {
+                "input_tokens": usage.get("prompt_tokens"),
+                "output_tokens": usage.get("completion_tokens"),
+            },
+            "model": answered_model,
+        }
+
+    @classmethod
     async def embed(
         cls, instance: ProviderInstanceModel, texts: list[str]
     ) -> dict[str, Any]:
@@ -317,10 +460,15 @@ class OpenAICompatibleProvider(AbstractAIProvider):
                 f"for {len(texts)} texts",
                 provider=cls.name,
             )
+        tokens = (answer.get("usage") or {}).get("prompt_tokens")
         return {
             "embeddings": embeddings,
             "model": str(answer.get("model") or model),
             "dimensions": len(embeddings[0]) if embeddings else 0,
+            "usage": {
+                "input_tokens": tokens if isinstance(tokens, int) else None,
+                "output_tokens": 0,
+            },
         }
 
     @classmethod

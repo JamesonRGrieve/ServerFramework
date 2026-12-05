@@ -100,7 +100,7 @@ class GEDCOMFile:
 def _parse_lines(text: str) -> List[_Node]:
     roots: List[_Node] = []
     stack: List[_Node] = []
-    for number, raw in enumerate(text.lstrip("﻿").splitlines(), start=1):
+    for number, raw in enumerate(text.lstrip("\ufeff").splitlines(), start=1):
         if not raw.strip():
             continue
         match = _LINE.match(raw)

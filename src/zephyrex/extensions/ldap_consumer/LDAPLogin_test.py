@@ -60,14 +60,15 @@ LDAPS_NAME = "Corp LDAPS"
 
 
 @pytest.fixture(scope="module")
-def app() -> FastAPI:
-    from zephyrex.app import instance
+def app(request) -> FastAPI:
+    from zephyrex.testing.apps import build_for
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
     prepare_test_registry()
     worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
     extensions = ["ldap_consumer", "auth_session", "auth_lockout", "auth_mfa"]
-    built: FastAPI = instance(
+    built: FastAPI = build_for(
+        request,
         db_prefix=f"test.ldap_consumer.{worker}",
         extensions=",".join(
             extensions + [c for c in CORE_COMPANION_EXTENSIONS if c not in extensions]

@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 import pytest
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 from fastapi import HTTPException, Response
 from loguru import logger
 
@@ -55,7 +55,7 @@ from zephyrex.testing.factories import (
 )
 
 # Initialize faker for generating test data once
-faker = Faker()
+faker = lazy_faker()
 
 
 def create_test_user(model_registry, **kwargs):

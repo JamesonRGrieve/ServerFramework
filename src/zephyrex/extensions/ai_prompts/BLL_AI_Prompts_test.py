@@ -9,7 +9,7 @@ could see a prompt (a shared or system one included) could add arguments
 to it, changing what it builds for everyone."""
 
 import pytest
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 from fastapi import HTTPException
 
 from zephyrex.AbstractTest import CategoryOfTest, ClassOfTestsConfig, ParentEntity
@@ -29,7 +29,7 @@ AbstractBLLTest.test_config = ClassOfTestsConfig(
     categories=[CategoryOfTest.LOGIC, CategoryOfTest.EXTENSION]
 )
 
-faker = Faker()
+faker = lazy_faker()
 
 
 class TestVariables:

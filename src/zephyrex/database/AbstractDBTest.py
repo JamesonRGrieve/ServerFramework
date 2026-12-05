@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, Dict, List, Optional
@@ -11,11 +12,9 @@ from zephyrex.database.StaticPermissions import check_permission
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.pydantic2.registry import obj_to_dict
-from zephyrex.lib.Scalability import (
-    ScalabilityProfile,
-    ScalingMetric,
-    assert_scaling_within_bounds,
-)
+from zephyrex.lib.Scalability import ScalabilityProfile, ScalingMetric
+from zephyrex.testing.factories import create_team, create_user, generate_test_email
+from zephyrex.testing.scalability import assert_list_scaling
 
 # Database lock retries are now handled automatically by pytest hooks in conftest.py
 
@@ -1230,41 +1229,43 @@ class AbstractDBTest(AbstractTest):
             key=lambda m: m.value,  # type: ignore[attr-defined]
         ),
     )
-    def test_scalability_list_n_factor(
-        self, server, admin_a, team_a, metric: ScalingMetric
-    ):
+    def test_scalability_list_n_factor(self, server, metric: ScalingMetric):
         """Big-O assertion: sqlalchemy_model.list() must stay within the
         configured exponent for time, query count, and peak memory as the
         underlying row count grows. Catches accidental N+1, O(n^2) joins,
-        and per-row materialization regressions."""
-        if metric not in self.scalability_profile.metrics:
-            pytest.skip(f"metric {metric.value} not enabled in scalability_profile")
+        and per-row materialization regressions.
 
+        Rows are seeded by a user of the probe's own, admin of a team of its
+        own, and the fit is against the rows list() returns."""
         self.db = server.app.state.model_registry.database_manager.get_session()
         self._server = server
         self.model_registry = server.app.state.model_registry
         self.ensure_model(server)
+        prober = create_user(server, email=generate_test_email("scalability"))
+        team = create_team(server, prober.id, name=f"Scalability {uuid.uuid4().hex}")
 
-        seeded = {"count": 0}
-
-        def setup(target_n: int) -> None:
-            while seeded["count"] < target_n:
-                self._CRUD_create(
-                    return_type="dict",
-                    user_id=admin_a.id,
-                    team_id=team_a.id,
-                    key=f"scalability_seed_{seeded['count']}",
-                )
-                seeded["count"] += 1
-
-        requester = env("SYSTEM_ID") if self.is_system_entity else admin_a.id
-
-        def operation(_n: int) -> None:
-            self.sqlalchemy_model.list(
-                requester, self.model_registry, return_type="dict"
+        def seed(index: int) -> None:
+            self._CRUD_create(
+                return_type="dict",
+                user_id=prober.id,
+                team_id=team.id,
+                key=f"scalability_seed_{index}",
             )
 
-        engine = self.model_registry.database_manager.engine
-        assert_scaling_within_bounds(
-            operation, self.scalability_profile, metric, engine=engine, setup=setup
+        requester = env("SYSTEM_ID") if self.is_system_entity else prober.id
+
+        def list_rows() -> List[Any]:
+            return list(
+                self.sqlalchemy_model.list(
+                    requester, self.model_registry, return_type="dict"
+                )
+            )
+
+        assert_list_scaling(
+            metric,
+            self.scalability_profile,
+            seed=seed,
+            listed=lambda: len(list_rows()),
+            list_rows=list_rows,
+            engine=self.model_registry.database_manager.engine,
         )

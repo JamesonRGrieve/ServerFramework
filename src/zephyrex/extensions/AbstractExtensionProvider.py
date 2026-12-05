@@ -8,8 +8,10 @@ from enum import Enum
 from pathlib import Path
 from time import monotonic
 from types import ModuleType
+import collections.abc
 import functools
 import inspect
+import typing
 import weakref
 from typing import (
     Any,
@@ -35,7 +37,7 @@ except ImportError:
 
 from zephyrex.lib.ClassMembers import decorated_functions
 from zephyrex.lib.Dependencies import Dependencies
-from zephyrex.lib.Environment import AbstractRegistry, env
+from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Paths import (
     extension_roots as _extension_roots,
@@ -101,7 +103,18 @@ class ExtensionType(Enum):
     EXTERNAL = "external"  # Has PRV files or external models
 
 
-def ability(name: Optional[str] = None, enabled: bool = True) -> Callable:
+# Whose authority an ability acts with: a user's (the caller's, named by its
+# ``requester_id``), or the server's own (a turn, a grant, maintenance).
+USER_AUTHORITY, SERVER_AUTHORITY = "user", "server"
+AUTHORITIES = (USER_AUTHORITY, SERVER_AUTHORITY)
+REQUESTER_PARAMETER = "requester_id"
+
+
+def ability(
+    name: Optional[str] = None,
+    enabled: bool = True,
+    authority: str = USER_AUTHORITY,
+) -> Callable:
     """
     Decorator to mark a static method as an extension ability.
 
@@ -109,7 +122,14 @@ def ability(name: Optional[str] = None, enabled: bool = True) -> Callable:
     - If applied to a method in the extension class itself, it's a meta ability
     - If applied to a method in the AbstractProvider inner class, it's an abstract ability
     - If applied to a method in a provider implementation, it's a concrete ability
+
+    ``authority="server"`` marks an ability that acts as the server (a turn,
+    a grant) even though it takes a ``requester_id``. An ability that takes
+    none acts as the server anyway (:func:`ability_authority`): the marker
+    only tightens, never loosens, what the signature says.
     """
+    if authority not in AUTHORITIES:
+        raise ValueError(f"authority is one of {AUTHORITIES}, not {authority!r}")
 
     def decorator(method: Callable) -> Callable:
         ability_name = name or method.__name__
@@ -118,6 +138,7 @@ def ability(name: Optional[str] = None, enabled: bool = True) -> Callable:
         method._ability_info = {  # type: ignore[attr-defined]
             "name": ability_name,
             "enabled": enabled,
+            "authority": authority,
         }
         logger.debug(
             f"Decorated static method {method.__name__} as ability '{ability_name}'"
@@ -125,6 +146,55 @@ def ability(name: Optional[str] = None, enabled: bool = True) -> Callable:
         return method
 
     return decorator
+
+
+def takes_requester(method: Callable[..., Any]) -> bool:
+    """Whether ``method`` is told whose call it is (``requester_id``)."""
+    try:
+        return REQUESTER_PARAMETER in inspect.signature(method).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def ability_authority(method: Callable[..., Any]) -> str:
+    """Whose authority ``method`` (an ability, or a dispatcher over one)
+    acts with. The server's when it is marked so, or when it takes no
+    ``requester_id`` (it cannot act for a user it is never told of); a
+    user's only when it takes one and is not marked otherwise. The marker
+    only ever tightens what the signature says."""
+    info = getattr(method, "_ability_info", None) or {}
+    if info.get("authority") == SERVER_AUTHORITY or not takes_requester(method):
+        return SERVER_AUTHORITY
+    return USER_AUTHORITY
+
+
+_STREAM_TYPES = (
+    collections.abc.AsyncIterator,
+    collections.abc.AsyncIterable,
+    collections.abc.AsyncGenerator,
+)
+
+
+def is_stream(method: Callable[..., Any]) -> bool:
+    """Whether ``method`` (an ability, or a dispatcher over one) yields a
+    stream rather than one result: an async generator, or a callable whose
+    return annotation is an async iterator, iterable or generator (a
+    coroutine that opens the stream and returns it, as ``chat_stream``). A
+    tool call cannot consume one, whatever the ability is named."""
+    if inspect.isasyncgenfunction(inspect.unwrap(method)):
+        return True
+    try:
+        returned = inspect.signature(method, eval_str=True).return_annotation
+    except (NameError, TypeError, ValueError):
+        returned = inspect.signature(method).return_annotation
+    if isinstance(returned, str):  # An annotation that did not resolve.
+        return returned.split("[", 1)[0].rsplit(".", 1)[-1] in {
+            "AsyncIterator",
+            "AsyncIterable",
+            "AsyncGenerator",
+        }
+    origin = typing.get_origin(returned) or returned
+    return isinstance(origin, type) and issubclass(origin, _STREAM_TYPES)
 
 
 def implements(extension_name: str, ability_name: str, backend: str) -> Callable:
@@ -240,6 +310,14 @@ def loaded_ability(
         selectors = _marked(extension, "_backend_selector")
         if not backends or not selectors:
             return own
+        if takes_requester(own):
+            # A backend serves the same user: it must be told who that is.
+            blind = sorted(n for n, b in backends.items() if not takes_requester(b))
+            if blind:
+                raise TypeError(
+                    f"{extension_name}.{ability_name} acts for a user, but its "
+                    f"backends {blind} take no requester_id"
+                )
         select: Callable[..., Any] = getattr(extension, selectors[0][0])
         return _dispatcher(ability_name, own, backends, select)
     return None
@@ -287,13 +365,14 @@ def _dispatcher(
         # agent's tool schema and the invoker's argument binding read them.
         @functools.wraps(own)
         async def dispatch(*args: Any, **kwargs: Any) -> Any:
-            chosen, _ = target_for(args, kwargs)
+            from zephyrex.lib.OffLoop import call_off_loop
+
+            # A synchronous selector or backend (one reading its database)
+            # runs on a worker thread, not on the loop every request shares.
+            chosen, _ = await call_off_loop(target_for, args, kwargs)
             if inspect.isawaitable(chosen):
                 chosen = await chosen
-            result = resolve(chosen)(*args, **kwargs)
-            if inspect.isawaitable(result):
-                result = await result
-            return result
+            return await call_off_loop(resolve(chosen), *args, **kwargs)
 
         setattr(dispatch, "_ability_backends", sorted(backends))
         return dispatch
@@ -314,7 +393,7 @@ def _dispatcher(
     return dispatch_sync
 
 
-class ExtensionRegistry(AbstractRegistry):
+class ExtensionRegistry:
     """Registry for managing static extension classes and their models."""
 
     def __init__(
@@ -1423,10 +1502,6 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
 
     # Item 26 — typed bonded-instance attribute.
     _instance: ClassVar[Optional[AbstractProviderInstance]] = None
-
-    # Item 50 — paired-name discriminator source. Providers may override
-    # (e.g., `STRIPE_ENV`) when they need per-provider environment selection.
-    environment_source: ClassVar[str] = "APP_ENV"
 
     # Item 10 — default auth strategy name. Providers may override
     # (e.g. "oauth2", "jwt_bearer", "aws_sigv4"). Per-provider-instance

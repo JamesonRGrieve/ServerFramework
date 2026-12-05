@@ -35,7 +35,7 @@ def _table_names(conn: sqlite3.Connection):
 
 
 @pytest.fixture
-def booted_app(tmp_path, monkeypatch):
+def booted_app(request, tmp_path, monkeypatch):
     """
     Boot a fresh app.instance() with a tmp_path SQLite DB.
 
@@ -65,11 +65,11 @@ def booted_app(tmp_path, monkeypatch):
 
         prepare_test_registry()
 
-        from zephyrex.app import instance
+        from zephyrex.testing.apps import build_for
 
         ext_tag = (extensions or "core").replace(",", "_")
         db_prefix = f"test.mig.{worker_id}.{ext_tag}"
-        app = instance(db_prefix=db_prefix, extensions=extensions)
+        app = build_for(request, db_prefix=db_prefix, extensions=extensions)
 
         db_file = tmp_path / f"{db_prefix}.database.db"
         return app, db_file
@@ -751,7 +751,7 @@ def test_item62_no_override_falls_back_to_bundled():
         Paths._EXTENSIONS_ROOT_OVERRIDE = saved
 
 
-def test_run_migrations_env_false_skips_migrations(tmp_path, monkeypatch):
+def test_run_migrations_env_false_skips_migrations(request, tmp_path, monkeypatch):
     """RUN_MIGRATIONS=false skips automatic migrations during commit()."""
     monkeypatch.setenv("RUN_MIGRATIONS", "false")
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path))
@@ -767,10 +767,10 @@ def test_run_migrations_env_false_skips_migrations(tmp_path, monkeypatch):
 
     prepare_test_registry()
 
-    from zephyrex.app import instance
+    from zephyrex.testing.apps import build_for
 
     worker_id = os.environ.get("PYTEST_XDIST_WORKER", "main")
-    app = instance(db_prefix=f"test.nomig.{worker_id}", extensions="")
+    app = build_for(request, db_prefix=f"test.nomig.{worker_id}", extensions="")
     db_file = tmp_path / f"test.nomig.{worker_id}.database.db"
     conn = sqlite3.connect(str(db_file))
     tables = {

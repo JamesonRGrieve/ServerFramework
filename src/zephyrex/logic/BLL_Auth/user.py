@@ -1914,11 +1914,19 @@ class UserManager(AbstractBLLManager, RouterMixin):
         return super().list(*args, **kwargs)
 
     def get_current_user(self, fields: Optional[List[str]] | None = None):
-        """Get the current user's profile."""
+        """Get the current user's profile, with ``is_root``: whether the
+        requester is the ROOT_ID account. It is a UI hint (a client hides
+        root-only pages); every root-only route still refuses others itself."""
+        from zephyrex.database.StaticPermissions import is_root_id
+
+        wants_root = fields is None or "is_root" in fields
+        if fields is not None:
+            fields = [name for name in fields if name != "is_root"] or None
         user = self.get(id=self.requester.id, fields=fields)
-        if hasattr(user, "model_dump"):
-            return user.model_dump()
-        return user
+        profile = user.model_dump() if hasattr(user, "model_dump") else user
+        if wants_root and isinstance(profile, dict):
+            profile["is_root"] = is_root_id(str(self.requester.id))
+        return profile
 
     def update_current_user(self, body: Dict[str, Any]):
         """Update the current user's profile. The path names no record, so

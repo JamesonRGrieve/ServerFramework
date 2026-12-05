@@ -1,7 +1,7 @@
 import uuid
 
 import pytest
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 from fastapi import HTTPException
 
 from zephyrex.AbstractTest import ParentEntity
@@ -20,7 +20,7 @@ from zephyrex.logic.BLL_Providers import (
 )
 
 # Initialize faker for generating test data once
-faker = Faker()
+faker = lazy_faker()
 
 
 class TestProviderManager(AbstractBLLTest):
