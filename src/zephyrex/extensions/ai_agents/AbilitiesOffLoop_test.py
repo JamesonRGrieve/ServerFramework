@@ -14,6 +14,7 @@ import asyncio
 import inspect
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, FrozenSet, Iterator, Tuple
 
 import pytest
@@ -270,11 +271,20 @@ def _bare(cls: Any) -> Any:
 
 
 async def test_keeping_a_memory_writes_it_off_the_loop(monkeypatch):
-    async def no_embedding(text: str) -> Tuple[None, None]:
+    async def no_embedding(text: str, requester_id: Any = None) -> Tuple[None, None]:
         return None, None
 
+    class Memories(memories_module.MemoryManager):
+        @property
+        def requester(self) -> Any:
+            return SimpleNamespace(id="user-1")
+
+        @requester.setter
+        def requester(self, value: Any) -> None:
+            pass
+
     monkeypatch.setattr(memories_module, "embedding_of", no_embedding)
-    manager = _bare(memories_module.MemoryManager)
+    manager = _bare(Memories)
     kept = await _runs_off_the_loop(
         monkeypatch,
         manager,

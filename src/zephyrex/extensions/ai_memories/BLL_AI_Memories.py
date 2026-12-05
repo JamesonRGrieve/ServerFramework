@@ -48,9 +48,12 @@ MIN_SIMILARITY = 0.2
 MAX_FILTER_TERMS = 32
 
 
-async def embedding_of(text: str) -> Tuple[Optional[List[float]], Optional[str]]:
+async def embedding_of(
+    text: str, requester_id: Optional[str]
+) -> Tuple[Optional[List[float]], Optional[str]]:
     """``text``'s embedding and the model that made it, from the ai
-    extension; ``(None, None)`` when no embedding model is configured or the
+    extension, its usage recorded against ``requester_id`` (the memory's
+    owner); ``(None, None)`` when no embedding model is configured or the
     call fails (the memory is still kept, and recalled by its words)."""
     from fastapi import HTTPException
 
@@ -58,7 +61,7 @@ async def embedding_of(text: str) -> Tuple[Optional[List[float]], Optional[str]]
     from zephyrex.extensions.ExternalErrors import BaseExternalError
 
     try:
-        found = await EXT_AI.embed([text])
+        found = await EXT_AI.embed([text], requester_id=requester_id)
     except (HTTPException, BaseExternalError) as exc:
         logger.warning("Memory kept without an embedding: %s", exc)
         return None, None
@@ -237,7 +240,7 @@ class MemoryManager(AbstractBLLManager, RouterMixin):
         source: str = "agent",
     ) -> Any:
         """Embed ``content`` (when a model is configured) and keep it."""
-        vector, model = await embedding_of(content)
+        vector, model = await embedding_of(content, self.requester.id)
         return await call_off_loop(
             self.create,
             agent_id=agent_id,
@@ -308,7 +311,7 @@ class MemoryManager(AbstractBLLManager, RouterMixin):
         empty query). The read and the ranking run off the event loop."""
         if not query.strip():
             return await asyncio.to_thread(self.recent, agent_id, limit)
-        vector, model = await embedding_of(query)
+        vector, model = await embedding_of(query, self.requester.id)
         return await asyncio.to_thread(
             self._ranked, agent_id, query, vector, model, limit
         )
