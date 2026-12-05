@@ -162,6 +162,36 @@ class TestMeasureTime:
             inside = get_elapsed()
         assert inside == 0.0
 
+    def test_holds_off_collection_without_collecting(self, monkeypatch):
+        import gc
+
+        collections = []
+        monkeypatch.setattr(gc, "collect", lambda *args: collections.append(args))
+        assert gc.isenabled()
+        with measure_time():
+            assert not gc.isenabled()
+        assert gc.isenabled()
+        assert collections == []
+
+    def test_restores_collection_after_an_error(self):
+        import gc
+
+        with pytest.raises(RuntimeError):
+            with measure_time():
+                raise RuntimeError("operation failed")
+        assert gc.isenabled()
+
+    def test_leaves_collection_off_if_it_was_off(self):
+        import gc
+
+        gc.disable()
+        try:
+            with measure_time():
+                pass
+            assert not gc.isenabled()
+        finally:
+            gc.enable()
+
 
 class TestMeasureMemory:
     def test_captures_peak_allocation(self):

@@ -168,13 +168,23 @@ def evaluate_scaling(
 
 @contextmanager
 def measure_time() -> Iterator[Callable[[], float]]:
-    gc.collect()
+    """Wall-clock seconds of the block, with garbage collection held off.
+
+    A collection triggered inside the block would be timed as the
+    operation's own. Holding it off keeps it out without paying for a full
+    collection before every sample, which on a test worker's heap (every app
+    built so far) costs far more than the operations measured.
+    """
+    was_enabled = gc.isenabled()
+    gc.disable()
     elapsed = [0.0]
     start = time.perf_counter()
     try:
         yield lambda: elapsed[0]
     finally:
         elapsed[0] = time.perf_counter() - start
+        if was_enabled:
+            gc.enable()
 
 
 @contextmanager
