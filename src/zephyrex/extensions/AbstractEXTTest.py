@@ -71,8 +71,9 @@ class ExtensionServerMixin:
     extension_class: Type[AbstractStaticExtension] | None = None
 
     @pytest.fixture(scope="module")
-    def server(self):
-        """Create an isolated test server for the extension."""
+    def server(self, request):
+        """Create an isolated test server for the extension, disposed when the
+        module's tests are done."""
         if not self.extension_class:
             pytest.skip("extension_class not defined, test cannot run")
 
@@ -116,10 +117,10 @@ class ExtensionServerMixin:
         extension_list = ",".join(names)
         # No try/except: a server that fails to build is a failing suite, not
         # a skipped one (this used to hide whole extensions' test modules).
-        from zephyrex.app import instance
+        from zephyrex.testing.apps import build_for
 
-        app = instance(db_prefix=test_db_prefix, extensions=extension_list)
-        yield TestClient(app)
+        app = build_for(request, db_prefix=test_db_prefix, extensions=extension_list)
+        return TestClient(app)
 
     @pytest.fixture(scope="module")
     def admin_a(self, server):

@@ -25,7 +25,7 @@ from typing import (
 
 import pytest
 import stringcase
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 
 from zephyrex.AbstractTest import (
     AbstractTest,
@@ -161,7 +161,7 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
     )
 
     # Initialize faker for generating test data
-    faker = Faker()
+    faker = lazy_faker()
 
     # Search configuration
     supports_search: bool = True
@@ -6335,9 +6335,11 @@ class FormatTestMixin:
         # with (an `AbstractEPTest` subclass, per the docstring above).
         # Declared here only so mypy can check this file in isolation;
         # these declarations have no runtime effect.
+        from faker import Faker
+
         entity_name: str
         string_field_to_update: str
-        faker: Faker
+        faker: "Faker"
         tracked_entities: Dict[str, Any]
 
         def _create(
