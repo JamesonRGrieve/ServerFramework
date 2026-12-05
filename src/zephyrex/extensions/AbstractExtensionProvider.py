@@ -101,7 +101,18 @@ class ExtensionType(Enum):
     EXTERNAL = "external"  # Has PRV files or external models
 
 
-def ability(name: Optional[str] = None, enabled: bool = True) -> Callable:
+# Whose authority an ability acts with: a user's (the caller's, named by its
+# ``requester_id``), or the server's own (a turn, a grant, maintenance).
+USER_AUTHORITY, SERVER_AUTHORITY = "user", "server"
+AUTHORITIES = (USER_AUTHORITY, SERVER_AUTHORITY)
+REQUESTER_PARAMETER = "requester_id"
+
+
+def ability(
+    name: Optional[str] = None,
+    enabled: bool = True,
+    authority: str = USER_AUTHORITY,
+) -> Callable:
     """
     Decorator to mark a static method as an extension ability.
 
@@ -109,7 +120,14 @@ def ability(name: Optional[str] = None, enabled: bool = True) -> Callable:
     - If applied to a method in the extension class itself, it's a meta ability
     - If applied to a method in the AbstractProvider inner class, it's an abstract ability
     - If applied to a method in a provider implementation, it's a concrete ability
+
+    ``authority="server"`` marks an ability that acts as the server (a turn,
+    a grant) even though it takes a ``requester_id``. An ability that takes
+    none acts as the server anyway (:func:`ability_authority`): the marker
+    only tightens, never loosens, what the signature says.
     """
+    if authority not in AUTHORITIES:
+        raise ValueError(f"authority is one of {AUTHORITIES}, not {authority!r}")
 
     def decorator(method: Callable) -> Callable:
         ability_name = name or method.__name__
@@ -118,6 +136,7 @@ def ability(name: Optional[str] = None, enabled: bool = True) -> Callable:
         method._ability_info = {  # type: ignore[attr-defined]
             "name": ability_name,
             "enabled": enabled,
+            "authority": authority,
         }
         logger.debug(
             f"Decorated static method {method.__name__} as ability '{ability_name}'"
@@ -125,6 +144,26 @@ def ability(name: Optional[str] = None, enabled: bool = True) -> Callable:
         return method
 
     return decorator
+
+
+def takes_requester(method: Callable[..., Any]) -> bool:
+    """Whether ``method`` is told whose call it is (``requester_id``)."""
+    try:
+        return REQUESTER_PARAMETER in inspect.signature(method).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def ability_authority(method: Callable[..., Any]) -> str:
+    """Whose authority ``method`` (an ability, or a dispatcher over one)
+    acts with. The server's when it is marked so, or when it takes no
+    ``requester_id`` (it cannot act for a user it is never told of); a
+    user's only when it takes one and is not marked otherwise. The marker
+    only ever tightens what the signature says."""
+    info = getattr(method, "_ability_info", None) or {}
+    if info.get("authority") == SERVER_AUTHORITY or not takes_requester(method):
+        return SERVER_AUTHORITY
+    return USER_AUTHORITY
 
 
 def implements(extension_name: str, ability_name: str, backend: str) -> Callable:
@@ -240,6 +279,14 @@ def loaded_ability(
         selectors = _marked(extension, "_backend_selector")
         if not backends or not selectors:
             return own
+        if takes_requester(own):
+            # A backend serves the same user: it must be told who that is.
+            blind = sorted(n for n, b in backends.items() if not takes_requester(b))
+            if blind:
+                raise TypeError(
+                    f"{extension_name}.{ability_name} acts for a user, but its "
+                    f"backends {blind} take no requester_id"
+                )
         select: Callable[..., Any] = getattr(extension, selectors[0][0])
         return _dispatcher(ability_name, own, backends, select)
     return None
