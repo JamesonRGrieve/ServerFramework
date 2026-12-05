@@ -258,3 +258,111 @@ def test_events_over_valkey_stay_id_only(valkey_url):
             await worker.close()
 
     assert asyncio.run(main()) == {"action": "created", "id": "seen"}
+
+
+# --- Valkey dropping at run time ---------------------------------------------
+
+
+class _Valkey:
+    """A test valkey-server that can be stopped and started on one port."""
+
+    def __init__(self) -> None:
+        self.port = _free_port()
+        self.url = f"redis://127.0.0.1:{self.port}/0"
+        self.process: Any = None
+
+    def start(self) -> None:
+        import socket
+        import subprocess
+        import time
+
+        self.process = subprocess.Popen(
+            [VALKEY_SERVER, "--port", str(self.port), "--bind", "127.0.0.1"]
+            + ["--save", "", "--appendonly", "no"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", self.port), timeout=0.5).close()
+                return
+            except OSError:
+                if time.monotonic() > deadline or self.process.poll() is not None:
+                    raise RuntimeError("valkey-server did not start")
+                time.sleep(0.1)
+
+    def stop(self) -> None:
+        if self.process is not None and self.process.poll() is None:
+            self.process.terminate()
+            self.process.wait(timeout=10)
+
+
+@pytest.fixture
+def restartable_valkey():
+    server = _Valkey()
+    server.start()
+    try:
+        yield server
+    finally:
+        server.stop()
+        PRV_Valkey._connections.pop(server.url, None)
+
+
+@needs_valkey
+def test_valkey_dropping_costs_events_not_writes(restartable_valkey, monkeypatch):
+    """A write path's publish neither fails nor waits while Valkey is gone,
+    the warnings are throttled, and the open subscription hears events
+    again once it is back."""
+    from zephyrex.pydantic2.strawberry.Pydantic2Strawberry_subscription_test import (
+        ROWS,
+        _graphql,
+    )
+
+    for name in URL_NAMES:
+        monkeypatch.setenv(name, "")
+    monkeypatch.setenv("VALKEY_URL", restartable_valkey.url)
+    recorder = _Recorder()
+    monkeypatch.setattr(bus_module, "logger", recorder)
+    warnings: List[str] = []
+    recorder.warning = lambda message, *a, **k: warnings.append(message)  # type: ignore[method-assign]
+    graphql = _graphql()
+
+    async def write() -> float:
+        started = asyncio.get_running_loop().time()
+        await graphql._publish_mutation_event(
+            "x", "created", "create", result=ROWS["seen"]
+        )
+        return asyncio.get_running_loop().time() - started
+
+    async def main():
+        bus = await start_subscription_bus()
+        assert bus.shared
+        try:
+            async with bus.subscribe("x_created") as messages:
+                await write()
+                assert json.loads(await _next(messages))["id"] == "seen"
+
+                restartable_valkey.stop()
+                spent = [await write() for _ in range(5)]
+                # Each publish gives up within its timeout (plus slack for a
+                # loaded runner); none raised.
+                assert max(spent) < bus_module.PUBLISH_TIMEOUT_SECONDS + 1.0, spent
+                published = [w for w in warnings if "could not be published" in w]
+                assert len(published) == 1, warnings  # throttled
+
+                restartable_valkey.start()
+                heard = None
+                for _ in range(60):  # the listener backs off to 10 s at most
+                    await write()
+                    try:
+                        heard = await _next(messages, timeout=0.5)
+                        break
+                    except asyncio.TimeoutError:
+                        continue
+                assert heard is not None, "the subscription did not recover"
+                assert json.loads(heard) == {"action": "created", "id": "seen"}
+        finally:
+            await stop_subscription_bus()
+
+    asyncio.run(main())

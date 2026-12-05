@@ -8,7 +8,9 @@ hears an event published by another. Without one they stay in the process,
 reaching that worker's subscribers only.
 
 A worker listens on one Valkey pub/sub topic and fans events out to its own
-subscribers by channel, so it holds one connection, not one per model.
+subscribers by channel, so it holds one connection, not one per model. A
+Valkey that drops at run time costs events, never requests (see
+``SubscriptionBus``).
 Events name a row by id only; each subscriber re-reads it as itself.
 
 The bus is started in the app's lifespan and stopped on shutdown. A Valkey
@@ -20,8 +22,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Dict, Optional, Set
+from typing import Any, AsyncIterator, Callable, Dict, Optional, Set
 from urllib.parse import urlsplit
 
 from zephyrex.lib.Environment import env
@@ -29,6 +32,11 @@ from zephyrex.lib.Logging import logger
 
 TOPIC = "graphql.events"
 PING_TIMEOUT_SECONDS = 5.0
+# A write path's publish never waits longer than this for Valkey.
+PUBLISH_TIMEOUT_SECONDS = 1.0
+# Lost-connection warnings: at most one per interval, with a count.
+WARN_INTERVAL_SECONDS = 60.0
+RECONNECT_MAX_SECONDS = 10.0
 # Events a slow subscriber may fall behind by before it loses the newest.
 QUEUE_LIMIT = 1000
 
@@ -50,19 +58,49 @@ def redacted(url: str) -> str:
     return f"{parts.scheme}://{host}{port}{parts.path}"
 
 
+class _Throttled:
+    """A warning logged at most once per ``WARN_INTERVAL_SECONDS``, naming
+    how many were held back."""
+
+    def __init__(self) -> None:
+        self._last = float("-inf")
+        self._held = 0
+
+    def warn(self, message: str) -> None:
+        now = time.monotonic()
+        if now - self._last < WARN_INTERVAL_SECONDS:
+            self._held += 1
+            return
+        held, self._held, self._last = self._held, 0, now
+        suffix = f" ({held} more since the last warning)" if held else ""
+        logger.warning(message + suffix)
+
+
 class SubscriptionBus:
     """Publish ``(channel, message)`` and subscribe to a channel's messages.
 
-    ``transport`` is a ``BrokerTransport`` (``broadcast`` /
-    ``subscribe_broadcast`` / ``close``) reaching every worker, or ``None``
-    for the in-process bus.
+    ``transport`` is a ``BrokerTransport`` (``broadcast`` / ``close``)
+    reaching every worker, and ``client`` returns the Valkey client this
+    worker listens with; both ``None`` for the in-process bus.
+
+    Valkey going away at run time costs events, never requests: a publish
+    gives up after ``PUBLISH_TIMEOUT_SECONDS`` and is logged (throttled),
+    not raised; the listener logs the lost connection (throttled), backs
+    off and resubscribes, and the open subscriptions carry on once it is
+    back. Pub/sub keeps nothing, so what was published meanwhile is lost.
     """
 
-    def __init__(self, transport: Any = None) -> None:
+    def __init__(
+        self, transport: Any = None, client: Optional[Callable[[], Any]] = None
+    ) -> None:
         self.transport = transport
+        self._client = client
         self._subscribers: Dict[str, Set["asyncio.Queue[Optional[str]]"]] = {}
         self._closed = False
         self._connected = False
+        self._listener: Optional["asyncio.Task[None]"] = None
+        self._publish_failures = _Throttled()
+        self._listen_failures = _Throttled()
 
     @property
     def shared(self) -> bool:
@@ -74,13 +112,22 @@ class SubscriptionBus:
         Idempotent: listening twice would deliver every event twice."""
         if self._connected:
             return
-        if self.transport is not None:
-            await self.transport.subscribe_broadcast(TOPIC, self._receive)
+        if self.transport is not None and self._client is not None:
+            # Subscribed before returning, so a publish right after is heard.
+            pubsub = await self._subscribe_pubsub()
+            self._listener = asyncio.create_task(self._listen(pubsub))
         self._connected = True
 
     async def close(self) -> None:
         """Stop listening, release the transport and end every subscription."""
         self._closed = True
+        listener, self._listener = self._listener, None
+        if listener is not None:
+            listener.cancel()
+            try:
+                await listener
+            except (asyncio.CancelledError, Exception):
+                pass
         transport, self.transport = self.transport, None
         if transport is not None:
             await transport.close()
@@ -94,7 +141,16 @@ class SubscriptionBus:
         if self.transport is not None:
             # Every worker hears it on the shared topic, this one included.
             envelope = json.dumps({"channel": channel, "message": message})
-            await self.transport.broadcast(TOPIC, envelope.encode())
+            try:
+                await asyncio.wait_for(
+                    self.transport.broadcast(TOPIC, envelope.encode()),
+                    timeout=PUBLISH_TIMEOUT_SECONDS,
+                )
+            except Exception as error:
+                self._publish_failures.warn(
+                    "GraphQL subscriptions: an event could not be published to "
+                    f"Valkey ({type(error).__name__}: {error}); it is lost"
+                )
         else:
             self._deliver(channel, message)
 
@@ -103,7 +159,7 @@ class SubscriptionBus:
         queue: "asyncio.Queue[Optional[str]]" = asyncio.Queue(maxsize=QUEUE_LIMIT)
         self._subscribers.setdefault(channel, set()).add(queue)
         try:
-            yield _drain(queue)
+            yield _Messages(queue)
         finally:
             queues = self._subscribers.get(channel)
             if queues is not None:
@@ -113,6 +169,44 @@ class SubscriptionBus:
 
     def subscribed(self, channel: str) -> bool:
         return bool(self._subscribers.get(channel))
+
+    async def _subscribe_pubsub(self) -> Any:
+        assert self._client is not None
+        pubsub = self._client().pubsub()
+        try:
+            await pubsub.subscribe(_wire_channel())
+        except BaseException:
+            await _close_quietly(pubsub)
+            raise
+        return pubsub
+
+    async def _listen(self, pubsub: Any) -> None:
+        """Hear the shared topic until closed, reconnecting when Valkey drops."""
+        backoff = 0.5
+        while not self._closed:
+            try:
+                if pubsub is None:
+                    pubsub = await self._subscribe_pubsub()
+                    logger.info("GraphQL subscriptions: listening on Valkey again")
+                message = await pubsub.get_message(
+                    ignore_subscribe_messages=True, timeout=1.0
+                )
+                backoff = 0.5
+                if message is not None and message.get("type") == "message":
+                    await self._receive(message["data"])
+            except asyncio.CancelledError:
+                await _close_quietly(pubsub)
+                raise
+            except Exception as error:
+                self._listen_failures.warn(
+                    "GraphQL subscriptions: lost the Valkey listener "
+                    f"({type(error).__name__}: {error}); reconnecting"
+                )
+                await _close_quietly(pubsub)
+                pubsub = None
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, RECONNECT_MAX_SECONDS)
+        await _close_quietly(pubsub)
 
     async def _receive(self, payload: bytes) -> None:
         try:
@@ -128,6 +222,22 @@ class SubscriptionBus:
             _offer(queue, message)
 
 
+def _wire_channel() -> str:
+    """The pub/sub channel the transport's ``broadcast(TOPIC, ...)`` uses."""
+    from zephyrex.extensions.database_memory.PRV_Valkey import BROADCAST_PREFIX
+
+    return f"{BROADCAST_PREFIX}{TOPIC}"
+
+
+async def _close_quietly(pubsub: Any) -> None:
+    if pubsub is None:
+        return
+    try:
+        await pubsub.aclose()
+    except Exception:
+        pass
+
+
 def _offer(queue: "asyncio.Queue[Optional[str]]", item: Optional[str]) -> None:
     try:
         queue.put_nowait(item)
@@ -140,12 +250,26 @@ def _offer(queue: "asyncio.Queue[Optional[str]]", item: Optional[str]) -> None:
             logger.debug("A subscriber fell behind; an event was dropped")
 
 
-async def _drain(queue: "asyncio.Queue[Optional[str]]") -> AsyncIterator[str]:
-    while True:
-        item = await queue.get()
+class _Messages:
+    """One subscription's messages, until the bus closes. An iterator, not
+    an async generator: a wait that times out or is cancelled cancels only
+    that wait, where a generator would be finalized with it."""
+
+    def __init__(self, queue: "asyncio.Queue[Optional[str]]") -> None:
+        self._queue = queue
+        self._ended = False
+
+    def __aiter__(self) -> "_Messages":
+        return self
+
+    async def __anext__(self) -> str:
+        if self._ended:
+            raise StopAsyncIteration
+        item = await self._queue.get()
         if item is None:
-            return
-        yield item
+            self._ended = True
+            raise StopAsyncIteration
+        return item
 
 
 # The worker's bus. In-process until ``start_subscription_bus`` finds a
@@ -199,8 +323,8 @@ async def _valkey_bus(url: str) -> Optional[SubscriptionBus]:
         transport = PRV_Valkey.build_streams_transport(stub)
         client = PRV_Valkey.connect(stub)
         await asyncio.wait_for(client.ping(), timeout=PING_TIMEOUT_SECONDS)
-        bus = SubscriptionBus(transport)
-        await bus.connect()
+        bus = SubscriptionBus(transport, client=lambda: PRV_Valkey.connect(stub))
+        await asyncio.wait_for(bus.connect(), timeout=PING_TIMEOUT_SECONDS)
     except Exception as error:
         logger.error(
             f"GraphQL subscriptions: Valkey at {redacted(url)} is configured "
