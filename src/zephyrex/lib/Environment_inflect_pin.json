@@ -1,0 +1,1164 @@
+{
+ "APIKeyManager": {
+  "a": "an api key",
+  "plural": "api_keys",
+  "plural_noun": "api_keys",
+  "resource": "api_key",
+  "singular_of_plural": "api_key"
+ },
+ "APTPackageManager": {
+  "a": "an apt package",
+  "plural": "apt_packages",
+  "plural_noun": "apt_packages",
+  "resource": "apt_package",
+  "singular_of_plural": "apt_package"
+ },
+ "AbilityManager": {
+  "a": "an ability",
+  "plural": "abilities",
+  "plural_noun": "abilities",
+  "resource": "ability",
+  "singular_of_plural": "ability"
+ },
+ "AbstractBLLManager": {
+  "a": "an abstract bll",
+  "plural": "abstract_blls",
+  "plural_noun": "abstract_blls",
+  "resource": "abstract_bll",
+  "singular_of_plural": "abstract_bll"
+ },
+ "AbstractExternalManager": {
+  "a": "an abstract external",
+  "plural": "abstract_externals",
+  "plural_noun": "abstract_externals",
+  "resource": "abstract_external",
+  "singular_of_plural": "abstract_external"
+ },
+ "ActivityManager": {
+  "a": "an activity",
+  "plural": "activities",
+  "plural_noun": "activities",
+  "resource": "activity",
+  "singular_of_plural": "activity"
+ },
+ "AgentAbilityManager": {
+  "a": "an agent ability",
+  "plural": "agent_abilities",
+  "plural_noun": "agent_abilities",
+  "resource": "agent_ability",
+  "singular_of_plural": "agent_ability"
+ },
+ "AgentContextPromptManager": {
+  "a": "an agent context prompt",
+  "plural": "agent_context_prompts",
+  "plural_noun": "agent_context_prompts",
+  "resource": "agent_context_prompt",
+  "singular_of_plural": "agent_context_prompt"
+ },
+ "AgentManager": {
+  "a": "an agent",
+  "plural": "agents",
+  "plural_noun": "agents",
+  "resource": "agent",
+  "singular_of_plural": "agent"
+ },
+ "AgentMemoryManager": {
+  "a": "an agent memory",
+  "plural": "agent_memories",
+  "plural_noun": "agent_memories",
+  "resource": "agent_memory",
+  "singular_of_plural": "agent_memory"
+ },
+ "AgreementManager": {
+  "a": "an agreement",
+  "plural": "agreements",
+  "plural_noun": "agreements",
+  "resource": "agreement",
+  "singular_of_plural": "agreement"
+ },
+ "AgreementPartyManager": {
+  "a": "an agreement party",
+  "plural": "agreement_parties",
+  "plural_noun": "agreement_parties",
+  "resource": "agreement_party",
+  "singular_of_plural": "agreement_party"
+ },
+ "AgreementTermManager": {
+  "a": "an agreement term",
+  "plural": "agreement_terms",
+  "plural_noun": "agreement_terms",
+  "resource": "agreement_term",
+  "singular_of_plural": "agreement_term"
+ },
+ "ArtifactManager": {
+  "a": "an artifact",
+  "plural": "artifacts",
+  "plural_noun": "artifacts",
+  "resource": "artifact",
+  "singular_of_plural": "artifact"
+ },
+ "AssetManager": {
+  "a": "an asset",
+  "plural": "assets",
+  "plural_noun": "assets",
+  "resource": "asset",
+  "singular_of_plural": "asset"
+ },
+ "AttachmentManager": {
+  "a": "an attachment",
+  "plural": "attachments",
+  "plural_noun": "attachments",
+  "resource": "attachment",
+  "singular_of_plural": "attachment"
+ },
+ "AuditLogManager": {
+  "a": "an audit log",
+  "plural": "audit_logs",
+  "plural_noun": "audit_logs",
+  "resource": "audit_log",
+  "singular_of_plural": "audit_log"
+ },
+ "BookChapterManager": {
+  "a": "a book chapter",
+  "plural": "book_chapters",
+  "plural_noun": "book_chapters",
+  "resource": "book_chapter",
+  "singular_of_plural": "book_chapter"
+ },
+ "BookManager": {
+  "a": "a book",
+  "plural": "books",
+  "plural_noun": "books",
+  "resource": "book",
+  "singular_of_plural": "book"
+ },
+ "BrewPackageManager": {
+  "a": "a brew package",
+  "plural": "brew_packages",
+  "plural_noun": "brew_packages",
+  "resource": "brew_package",
+  "singular_of_plural": "brew_package"
+ },
+ "CalendarManager": {
+  "a": "a calendar",
+  "plural": "calendars",
+  "plural_noun": "calendars",
+  "resource": "calendar",
+  "singular_of_plural": "calendar"
+ },
+ "ChainManager": {
+  "a": "a chain",
+  "plural": "chains",
+  "plural_noun": "chains",
+  "resource": "chain",
+  "singular_of_plural": "chain"
+ },
+ "ChainRunManager": {
+  "a": "a chain run",
+  "plural": "chain_runs",
+  "plural_noun": "chain_runs",
+  "resource": "chain_run",
+  "singular_of_plural": "chain_run"
+ },
+ "ChainStepManager": {
+  "a": "a chain step",
+  "plural": "chain_steps",
+  "plural_noun": "chain_steps",
+  "resource": "chain_step",
+  "singular_of_plural": "chain_step"
+ },
+ "ChainStepResultManager": {
+  "a": "a chain step result",
+  "plural": "chain_step_results",
+  "plural_noun": "chain_step_results",
+  "resource": "chain_step_result",
+  "singular_of_plural": "chain_step_result"
+ },
+ "ChocolateyPackageManager": {
+  "a": "a chocolatey package",
+  "plural": "chocolatey_packages",
+  "plural_noun": "chocolatey_packages",
+  "resource": "chocolatey_package",
+  "singular_of_plural": "chocolatey_package"
+ },
+ "CloudManager": {
+  "a": "a cloud",
+  "plural": "clouds",
+  "plural_noun": "clouds",
+  "resource": "cloud",
+  "singular_of_plural": "cloud"
+ },
+ "ConversationAgentManager": {
+  "a": "a conversation agent",
+  "plural": "conversation_agents",
+  "plural_noun": "conversation_agents",
+  "resource": "conversation_agent",
+  "singular_of_plural": "conversation_agent"
+ },
+ "ConversationManager": {
+  "a": "a conversation",
+  "plural": "conversations",
+  "plural_noun": "conversations",
+  "resource": "conversation",
+  "singular_of_plural": "conversation"
+ },
+ "ConversationUserManager": {
+  "a": "a conversation user",
+  "plural": "conversation_users",
+  "plural_noun": "conversation_users",
+  "resource": "conversation_user",
+  "singular_of_plural": "conversation_user"
+ },
+ "DataRegionManager": {
+  "a": "a data region",
+  "plural": "data_regions",
+  "plural_noun": "data_regions",
+  "resource": "data_region",
+  "singular_of_plural": "data_region"
+ },
+ "DataResidencyPreferenceManager": {
+  "a": "a data residency preference",
+  "plural": "data_residency_preferences",
+  "plural_noun": "data_residency_preferences",
+  "resource": "data_residency_preference",
+  "singular_of_plural": "data_residency_preference"
+ },
+ "DevicePairingManager": {
+  "a": "a device pairing",
+  "plural": "device_pairings",
+  "plural_noun": "device_pairings",
+  "resource": "device_pairing",
+  "singular_of_plural": "device_pairing"
+ },
+ "ERPManager": {
+  "a": "an erp",
+  "plural": "erps",
+  "plural_noun": "erps",
+  "resource": "erp",
+  "singular_of_plural": "erp"
+ },
+ "ERPWebhookManager": {
+  "a": "an erp webhook",
+  "plural": "erp_webhooks",
+  "plural_noun": "erp_webhooks",
+  "resource": "erp_webhook",
+  "singular_of_plural": "erp_webhook"
+ },
+ "EmailInboundMailboxManager": {
+  "a": "an email inbound mailbox",
+  "plural": "email_inbound_mailboxes",
+  "plural_noun": "email_inbound_mailboxes",
+  "resource": "email_inbound_mailbox",
+  "singular_of_plural": "email_inbound_mailbox"
+ },
+ "EntitlementPurchaseManager": {
+  "a": "an entitlement purchase",
+  "plural": "entitlement_purchases",
+  "plural_noun": "entitlement_purchases",
+  "resource": "entitlement_purchase",
+  "singular_of_plural": "entitlement_purchase"
+ },
+ "EntitlementSeatManager": {
+  "a": "an entitlement seat",
+  "plural": "entitlement_seats",
+  "plural_noun": "entitlement_seats",
+  "resource": "entitlement_seat",
+  "singular_of_plural": "entitlement_seat"
+ },
+ "ExtensionManager": {
+  "a": "an extension",
+  "plural": "extensions",
+  "plural_noun": "extensions",
+  "resource": "extension",
+  "singular_of_plural": "extension"
+ },
+ "FailedLoginAttemptManager": {
+  "a": "a failed login attempt",
+  "plural": "failed_login_attempts",
+  "plural_noun": "failed_login_attempts",
+  "resource": "failed_login_attempt",
+  "singular_of_plural": "failed_login_attempt"
+ },
+ "FederatedManager": {
+  "a": "a federated",
+  "plural": "federateds",
+  "plural_noun": "federateds",
+  "resource": "federated",
+  "singular_of_plural": "federated"
+ },
+ "FeedbackManager": {
+  "a": "a feedback",
+  "plural": "feedbacks",
+  "plural_noun": "feedbacks",
+  "resource": "feedback",
+  "singular_of_plural": "feedback"
+ },
+ "ForwardAuthIdentityManager": {
+  "a": "a forward auth identity",
+  "plural": "forward_auth_identities",
+  "plural_noun": "forward_auth_identities",
+  "resource": "forward_auth_identity",
+  "singular_of_plural": "forward_auth_identity"
+ },
+ "ForwardAuthManager": {
+  "a": "a forward auth",
+  "plural": "forward_auths",
+  "plural_noun": "forward_auths",
+  "resource": "forward_auth",
+  "singular_of_plural": "forward_auth"
+ },
+ "ForwardAuthRuleManager": {
+  "a": "a forward auth rule",
+  "plural": "forward_auth_rules",
+  "plural_noun": "forward_auth_rules",
+  "resource": "forward_auth_rule",
+  "singular_of_plural": "forward_auth_rule"
+ },
+ "GiftLinkManager": {
+  "a": "a gift link",
+  "plural": "gift_links",
+  "plural_noun": "gift_links",
+  "resource": "gift_link",
+  "singular_of_plural": "gift_link"
+ },
+ "GiftManager": {
+  "a": "a gift",
+  "plural": "gifts",
+  "plural_noun": "gifts",
+  "resource": "gift",
+  "singular_of_plural": "gift"
+ },
+ "GraphQLManager": {
+  "a": "a graph ql",
+  "plural": "graph_qls",
+  "plural_noun": "graph_qls",
+  "resource": "graph_ql",
+  "singular_of_plural": "graph_ql"
+ },
+ "HealthActivityManager": {
+  "a": "a health activity",
+  "plural": "health_activities",
+  "plural_noun": "health_activities",
+  "resource": "health_activity",
+  "singular_of_plural": "health_activity"
+ },
+ "HealthCheckInManager": {
+  "a": "a health check in",
+  "plural": "health_check_ins",
+  "plural_noun": "health_check_ins",
+  "resource": "health_check_in",
+  "singular_of_plural": "health_check_in"
+ },
+ "HealthMealManager": {
+  "a": "a health meal",
+  "plural": "health_meals",
+  "plural_noun": "health_meals",
+  "resource": "health_meal",
+  "singular_of_plural": "health_meal"
+ },
+ "HealthSleepManager": {
+  "a": "a health sleep",
+  "plural": "health_sleeps",
+  "plural_noun": "health_sleeps",
+  "resource": "health_sleep",
+  "singular_of_plural": "health_sleep"
+ },
+ "HealthWeightManager": {
+  "a": "a health weight",
+  "plural": "health_weights",
+  "plural_noun": "health_weights",
+  "resource": "health_weight",
+  "singular_of_plural": "health_weight"
+ },
+ "InboundEmailManager": {
+  "a": "an inbound email",
+  "plural": "inbound_emails",
+  "plural_noun": "inbound_emails",
+  "resource": "inbound_email",
+  "singular_of_plural": "inbound_email"
+ },
+ "InvitationManager": {
+  "a": "an invitation",
+  "plural": "invitations",
+  "plural_noun": "invitations",
+  "resource": "invitation",
+  "singular_of_plural": "invitation"
+ },
+ "InviteeManager": {
+  "a": "an invitee",
+  "plural": "invitees",
+  "plural_noun": "invitees",
+  "resource": "invitee",
+  "singular_of_plural": "invitee"
+ },
+ "InvocationInstanceManager": {
+  "a": "an invocation instance",
+  "plural": "invocation_instances",
+  "plural_noun": "invocation_instances",
+  "resource": "invocation_instance",
+  "singular_of_plural": "invocation_instance"
+ },
+ "InvocationTriggerManager": {
+  "a": "an invocation trigger",
+  "plural": "invocation_triggers",
+  "plural_noun": "invocation_triggers",
+  "resource": "invocation_trigger",
+  "singular_of_plural": "invocation_trigger"
+ },
+ "KerberosPrincipalManager": {
+  "a": "a kerberos principal",
+  "plural": "kerberos_principals",
+  "plural_noun": "kerberos_principals",
+  "resource": "kerberos_principal",
+  "singular_of_plural": "kerberos_principal"
+ },
+ "LabelLinkManager": {
+  "a": "a label link",
+  "plural": "label_links",
+  "plural_noun": "label_links",
+  "resource": "label_link",
+  "singular_of_plural": "label_link"
+ },
+ "LabelManager": {
+  "a": "a label",
+  "plural": "labels",
+  "plural_noun": "labels",
+  "resource": "label",
+  "singular_of_plural": "label"
+ },
+ "LdapDirectoryManager": {
+  "a": "a ldap directory",
+  "plural": "ldap_directories",
+  "plural_noun": "ldap_directories",
+  "resource": "ldap_directory",
+  "singular_of_plural": "ldap_directory"
+ },
+ "LdapIdentityManager": {
+  "a": "a ldap identity",
+  "plural": "ldap_identities",
+  "plural_noun": "ldap_identities",
+  "resource": "ldap_identity",
+  "singular_of_plural": "ldap_identity"
+ },
+ "LdapLoginManager": {
+  "a": "a ldap login",
+  "plural": "ldap_logins",
+  "plural_noun": "ldap_logins",
+  "resource": "ldap_login",
+  "singular_of_plural": "ldap_login"
+ },
+ "LdapServiceAccountManager": {
+  "a": "a ldap service account",
+  "plural": "ldap_service_accounts",
+  "plural_noun": "ldap_service_accounts",
+  "resource": "ldap_service_account",
+  "singular_of_plural": "ldap_service_account"
+ },
+ "LiveSyncManager": {
+  "a": "a live sync",
+  "plural": "live_syncs",
+  "plural_noun": "live_syncs",
+  "resource": "live_sync",
+  "singular_of_plural": "live_sync"
+ },
+ "MagicLinkManager": {
+  "a": "a magic link",
+  "plural": "magic_links",
+  "plural_noun": "magic_links",
+  "resource": "magic_link",
+  "singular_of_plural": "magic_link"
+ },
+ "MapsManager": {
+  "a": "a maps",
+  "plural": "map",
+  "plural_noun": "map",
+  "resource": "maps",
+  "singular_of_plural": false
+ },
+ "MemoryManager": {
+  "a": "a memory",
+  "plural": "memories",
+  "plural_noun": "memories",
+  "resource": "memory",
+  "singular_of_plural": "memory"
+ },
+ "MessageManager": {
+  "a": "a message",
+  "plural": "messages",
+  "plural_noun": "messages",
+  "resource": "message",
+  "singular_of_plural": "message"
+ },
+ "MetadataManager": {
+  "a": "a metadata",
+  "plural": "metadata",
+  "plural_noun": "metadata",
+  "resource": "metadata",
+  "singular_of_plural": "metadata"
+ },
+ "MirrorManager": {
+  "a": "a mirror",
+  "plural": "mirrors",
+  "plural_noun": "mirrors",
+  "resource": "mirror",
+  "singular_of_plural": "mirror"
+ },
+ "MultifactorMethodManager": {
+  "a": "a multifactor method",
+  "plural": "multifactor_methods",
+  "plural_noun": "multifactor_methods",
+  "resource": "multifactor_method",
+  "singular_of_plural": "multifactor_method"
+ },
+ "MultifactorRecoveryCodeManager": {
+  "a": "a multifactor recovery code",
+  "plural": "multifactor_recovery_codes",
+  "plural_noun": "multifactor_recovery_codes",
+  "resource": "multifactor_recovery_code",
+  "singular_of_plural": "multifactor_recovery_code"
+ },
+ "NotificationManager": {
+  "a": "a notification",
+  "plural": "notifications",
+  "plural_noun": "notifications",
+  "resource": "notification",
+  "singular_of_plural": "notification"
+ },
+ "OAuthConsumerManager": {
+  "a": "an o auth consumer",
+  "plural": "o_auth_consumers",
+  "plural_noun": "o_auth_consumers",
+  "resource": "o_auth_consumer",
+  "singular_of_plural": "o_auth_consumer"
+ },
+ "OAuthIdentityManager": {
+  "a": "an o auth identity",
+  "plural": "o_auth_identities",
+  "plural_noun": "o_auth_identities",
+  "resource": "o_auth_identity",
+  "singular_of_plural": "o_auth_identity"
+ },
+ "OauthClientManager": {
+  "a": "an oauth client",
+  "plural": "oauth_clients",
+  "plural_noun": "oauth_clients",
+  "resource": "oauth_client",
+  "singular_of_plural": "oauth_client"
+ },
+ "OauthDiscoveryManager": {
+  "a": "an oauth discovery",
+  "plural": "oauth_discoveries",
+  "plural_noun": "oauth_discoveries",
+  "resource": "oauth_discovery",
+  "singular_of_plural": "oauth_discovery"
+ },
+ "OauthGrantManager": {
+  "a": "an oauth grant",
+  "plural": "oauth_grants",
+  "plural_noun": "oauth_grants",
+  "resource": "oauth_grant",
+  "singular_of_plural": "oauth_grant"
+ },
+ "OauthProtocolManager": {
+  "a": "an oauth protocol",
+  "plural": "oauth_protocols",
+  "plural_noun": "oauth_protocols",
+  "resource": "oauth_protocol",
+  "singular_of_plural": "oauth_protocol"
+ },
+ "ObservabilityManager": {
+  "a": "an observability",
+  "plural": "observabilities",
+  "plural_noun": "observabilities",
+  "resource": "observability",
+  "singular_of_plural": "observability"
+ },
+ "PackageManager": {
+  "a": "a package",
+  "plural": "packages",
+  "plural_noun": "packages",
+  "resource": "package",
+  "singular_of_plural": "package"
+ },
+ "PaymentManager": {
+  "a": "a payment",
+  "plural": "payments",
+  "plural_noun": "payments",
+  "resource": "payment",
+  "singular_of_plural": "payment"
+ },
+ "PaymentSubscriptionManager": {
+  "a": "a payment subscription",
+  "plural": "payment_subscriptions",
+  "plural_noun": "payment_subscriptions",
+  "resource": "payment_subscription",
+  "singular_of_plural": "payment_subscription"
+ },
+ "PermissionManager": {
+  "a": "a permission",
+  "plural": "permissions",
+  "plural_noun": "permissions",
+  "resource": "permission",
+  "singular_of_plural": "permission"
+ },
+ "PersonAttributeManager": {
+  "a": "a person attribute",
+  "plural": "person_attributes",
+  "plural_noun": "person_attributes",
+  "resource": "person_attribute",
+  "singular_of_plural": "person_attribute"
+ },
+ "PersonManager": {
+  "a": "a person",
+  "plural": "persons",
+  "plural_noun": "persons",
+  "resource": "person",
+  "singular_of_plural": "person"
+ },
+ "ProjectContextPromptManager": {
+  "a": "a project context prompt",
+  "plural": "project_context_prompts",
+  "plural_noun": "project_context_prompts",
+  "resource": "project_context_prompt",
+  "singular_of_plural": "project_context_prompt"
+ },
+ "ProjectContextProviderManager": {
+  "a": "a project context provider",
+  "plural": "project_context_providers",
+  "plural_noun": "project_context_providers",
+  "resource": "project_context_provider",
+  "singular_of_plural": "project_context_provider"
+ },
+ "ProjectConversationManager": {
+  "a": "a project conversation",
+  "plural": "project_conversations",
+  "plural_noun": "project_conversations",
+  "resource": "project_conversation",
+  "singular_of_plural": "project_conversation"
+ },
+ "ProjectManager": {
+  "a": "a project",
+  "plural": "projects",
+  "plural_noun": "projects",
+  "resource": "project",
+  "singular_of_plural": "project"
+ },
+ "PromptArgumentManager": {
+  "a": "a prompt argument",
+  "plural": "prompt_arguments",
+  "plural_noun": "prompt_arguments",
+  "resource": "prompt_argument",
+  "singular_of_plural": "prompt_argument"
+ },
+ "PromptManager": {
+  "a": "a prompt",
+  "plural": "prompts",
+  "plural_noun": "prompts",
+  "resource": "prompt",
+  "singular_of_plural": "prompt"
+ },
+ "ProviderExtensionAbilityManager": {
+  "a": "a provider extension ability",
+  "plural": "provider_extension_abilities",
+  "plural_noun": "provider_extension_abilities",
+  "resource": "provider_extension_ability",
+  "singular_of_plural": "provider_extension_ability"
+ },
+ "ProviderExtensionManager": {
+  "a": "a provider extension",
+  "plural": "provider_extensions",
+  "plural_noun": "provider_extensions",
+  "resource": "provider_extension",
+  "singular_of_plural": "provider_extension"
+ },
+ "ProviderInstanceAgentAbilityManager": {
+  "a": "a provider instance agent ability",
+  "plural": "provider_instance_agent_abilities",
+  "plural_noun": "provider_instance_agent_abilities",
+  "resource": "provider_instance_agent_ability",
+  "singular_of_plural": "provider_instance_agent_ability"
+ },
+ "ProviderInstanceAgentManager": {
+  "a": "a provider instance agent",
+  "plural": "provider_instance_agents",
+  "plural_noun": "provider_instance_agents",
+  "resource": "provider_instance_agent",
+  "singular_of_plural": "provider_instance_agent"
+ },
+ "ProviderInstanceChildManager": {
+  "a": "a provider instance child",
+  "plural": "provider_instance_childs",
+  "plural_noun": "provider_instance_childs",
+  "resource": "provider_instance_child",
+  "singular_of_plural": "provider_instance_child"
+ },
+ "ProviderInstanceExtensionAbilityManager": {
+  "a": "a provider instance extension ability",
+  "plural": "provider_instance_extension_abilities",
+  "plural_noun": "provider_instance_extension_abilities",
+  "resource": "provider_instance_extension_ability",
+  "singular_of_plural": "provider_instance_extension_ability"
+ },
+ "ProviderInstanceManager": {
+  "a": "a provider instance",
+  "plural": "provider_instances",
+  "plural_noun": "provider_instances",
+  "resource": "provider_instance",
+  "singular_of_plural": "provider_instance"
+ },
+ "ProviderInstanceSettingManager": {
+  "a": "a provider instance setting",
+  "plural": "provider_instance_settings",
+  "plural_noun": "provider_instance_settings",
+  "resource": "provider_instance_setting",
+  "singular_of_plural": "provider_instance_setting"
+ },
+ "ProviderInstanceUsageManager": {
+  "a": "a provider instance usage",
+  "plural": "provider_instance_usages",
+  "plural_noun": "provider_instance_usages",
+  "resource": "provider_instance_usage",
+  "singular_of_plural": "provider_instance_usage"
+ },
+ "ProviderManager": {
+  "a": "a provider",
+  "plural": "providers",
+  "plural_noun": "providers",
+  "resource": "provider",
+  "singular_of_plural": "provider"
+ },
+ "ProxyAuthManager": {
+  "a": "a proxy auth",
+  "plural": "proxy_auths",
+  "plural_noun": "proxy_auths",
+  "resource": "proxy_auth",
+  "singular_of_plural": "proxy_auth"
+ },
+ "RadiusClientManager": {
+  "a": "a radius client",
+  "plural": "radius_clients",
+  "plural_noun": "radius_clients",
+  "resource": "radius_client",
+  "singular_of_plural": "radius_client"
+ },
+ "RadiusIdentityManager": {
+  "a": "a radius identity",
+  "plural": "radius_identities",
+  "plural_noun": "radius_identities",
+  "resource": "radius_identity",
+  "singular_of_plural": "radius_identity"
+ },
+ "RadiusLoginManager": {
+  "a": "a radius login",
+  "plural": "radius_logins",
+  "plural_noun": "radius_logins",
+  "resource": "radius_login",
+  "singular_of_plural": "radius_login"
+ },
+ "RadiusServerManager": {
+  "a": "a radius server",
+  "plural": "radius_servers",
+  "plural_noun": "radius_servers",
+  "resource": "radius_server",
+  "singular_of_plural": "radius_server"
+ },
+ "RadiusTeamPolicyManager": {
+  "a": "a radius team policy",
+  "plural": "radius_team_policies",
+  "plural_noun": "radius_team_policies",
+  "resource": "radius_team_policy",
+  "singular_of_plural": "radius_team_policy"
+ },
+ "RateLimitPolicyManager": {
+  "a": "a rate limit policy",
+  "plural": "rate_limit_policies",
+  "plural_noun": "rate_limit_policies",
+  "resource": "rate_limit_policy",
+  "singular_of_plural": "rate_limit_policy"
+ },
+ "RecordMetadataManager": {
+  "a": "a record metadata",
+  "plural": "record_metadatas",
+  "plural_noun": "record_metadatas",
+  "resource": "record_metadata",
+  "singular_of_plural": "record_metadata"
+ },
+ "RelationshipManager": {
+  "a": "a relationship",
+  "plural": "relationships",
+  "plural_noun": "relationships",
+  "resource": "relationship",
+  "singular_of_plural": "relationship"
+ },
+ "RoleManager": {
+  "a": "a role",
+  "plural": "roles",
+  "plural_noun": "roles",
+  "resource": "role",
+  "singular_of_plural": "role"
+ },
+ "RoomManager": {
+  "a": "a room",
+  "plural": "rooms",
+  "plural_noun": "rooms",
+  "resource": "room",
+  "singular_of_plural": "room"
+ },
+ "RootManagedManager": {
+  "a": "a root managed",
+  "plural": "root_manageds",
+  "plural_noun": "root_manageds",
+  "resource": "root_managed",
+  "singular_of_plural": "root_managed"
+ },
+ "RotaManager": {
+  "a": "a rota",
+  "plural": "rotas",
+  "plural_noun": "rotas",
+  "resource": "rota",
+  "singular_of_plural": "rota"
+ },
+ "RotaNightManager": {
+  "a": "a rota night",
+  "plural": "rota_nights",
+  "plural_noun": "rota_nights",
+  "resource": "rota_night",
+  "singular_of_plural": "rota_night"
+ },
+ "RotaSwapManager": {
+  "a": "a rota swap",
+  "plural": "rota_swaps",
+  "plural_noun": "rota_swaps",
+  "resource": "rota_swap",
+  "singular_of_plural": "rota_swap"
+ },
+ "RotationManager": {
+  "a": "a rotation",
+  "plural": "rotations",
+  "plural_noun": "rotations",
+  "resource": "rotation",
+  "singular_of_plural": "rotation"
+ },
+ "RotationProviderInstanceManager": {
+  "a": "a rotation provider instance",
+  "plural": "rotation_provider_instances",
+  "plural_noun": "rotation_provider_instances",
+  "resource": "rotation_provider_instance",
+  "singular_of_plural": "rotation_provider_instance"
+ },
+ "SDKManager": {
+  "a": "a sdk",
+  "plural": "sdks",
+  "plural_noun": "sdks",
+  "resource": "sdk",
+  "singular_of_plural": "sdk"
+ },
+ "SamlAuthnRequestManager": {
+  "a": "a saml authn request",
+  "plural": "saml_authn_requests",
+  "plural_noun": "saml_authn_requests",
+  "resource": "saml_authn_request",
+  "singular_of_plural": "saml_authn_request"
+ },
+ "SamlIdentityManager": {
+  "a": "a saml identity",
+  "plural": "saml_identities",
+  "plural_noun": "saml_identities",
+  "resource": "saml_identity",
+  "singular_of_plural": "saml_identity"
+ },
+ "SamlIdentityProviderManager": {
+  "a": "a saml identity provider",
+  "plural": "saml_identity_providers",
+  "plural_noun": "saml_identity_providers",
+  "resource": "saml_identity_provider",
+  "singular_of_plural": "saml_identity_provider"
+ },
+ "SamlPendingRequestManager": {
+  "a": "a saml pending request",
+  "plural": "saml_pending_requests",
+  "plural_noun": "saml_pending_requests",
+  "resource": "saml_pending_request",
+  "singular_of_plural": "saml_pending_request"
+ },
+ "SamlServiceProviderManager": {
+  "a": "a saml service provider",
+  "plural": "saml_service_providers",
+  "plural_noun": "saml_service_providers",
+  "resource": "saml_service_provider",
+  "singular_of_plural": "saml_service_provider"
+ },
+ "SamlSpentMessageManager": {
+  "a": "a saml spent message",
+  "plural": "saml_spent_messages",
+  "plural_noun": "saml_spent_messages",
+  "resource": "saml_spent_message",
+  "singular_of_plural": "saml_spent_message"
+ },
+ "SamlSubjectManager": {
+  "a": "a saml subject",
+  "plural": "saml_subjects",
+  "plural_noun": "saml_subjects",
+  "resource": "saml_subject",
+  "singular_of_plural": "saml_subject"
+ },
+ "ScimConnectionManager": {
+  "a": "a scim connection",
+  "plural": "scim_connections",
+  "plural_noun": "scim_connections",
+  "resource": "scim_connection",
+  "singular_of_plural": "scim_connection"
+ },
+ "ScimLinkManager": {
+  "a": "a scim link",
+  "plural": "scim_links",
+  "plural_noun": "scim_links",
+  "resource": "scim_link",
+  "singular_of_plural": "scim_link"
+ },
+ "ScimProvisioningLogManager": {
+  "a": "a scim provisioning log",
+  "plural": "scim_provisioning_logs",
+  "plural_noun": "scim_provisioning_logs",
+  "resource": "scim_provisioning_log",
+  "singular_of_plural": "scim_provisioning_log"
+ },
+ "ScimResourceManager": {
+  "a": "a scim resource",
+  "plural": "scim_resources",
+  "plural_noun": "scim_resources",
+  "resource": "scim_resource",
+  "singular_of_plural": "scim_resource"
+ },
+ "ScimSyncLogManager": {
+  "a": "a scim sync log",
+  "plural": "scim_sync_logs",
+  "plural_noun": "scim_sync_logs",
+  "resource": "scim_sync_log",
+  "singular_of_plural": "scim_sync_log"
+ },
+ "SessionManager": {
+  "a": "a session",
+  "plural": "sessions",
+  "plural_noun": "sessions",
+  "resource": "session",
+  "singular_of_plural": "session"
+ },
+ "SnapPackageManager": {
+  "a": "a snap package",
+  "plural": "snap_packages",
+  "plural_noun": "snap_packages",
+  "resource": "snap_package",
+  "singular_of_plural": "snap_package"
+ },
+ "SocialPublicationManager": {
+  "a": "a social publication",
+  "plural": "social_publications",
+  "plural_noun": "social_publications",
+  "resource": "social_publication",
+  "singular_of_plural": "social_publication"
+ },
+ "StoreOrderManager": {
+  "a": "a store order",
+  "plural": "store_orders",
+  "plural_noun": "store_orders",
+  "resource": "store_order",
+  "singular_of_plural": "store_order"
+ },
+ "StoreProductManager": {
+  "a": "a store product",
+  "plural": "store_products",
+  "plural_noun": "store_products",
+  "resource": "store_product",
+  "singular_of_plural": "store_product"
+ },
+ "StoreReturnManager": {
+  "a": "a store return",
+  "plural": "store_returns",
+  "plural_noun": "store_returns",
+  "resource": "store_return",
+  "singular_of_plural": "store_return"
+ },
+ "SystemLogManager": {
+  "a": "a system log",
+  "plural": "system_logs",
+  "plural_noun": "system_logs",
+  "resource": "system_log",
+  "singular_of_plural": "system_log"
+ },
+ "TeamManager": {
+  "a": "a team",
+  "plural": "teams",
+  "plural_noun": "teams",
+  "resource": "team",
+  "singular_of_plural": "team"
+ },
+ "TeamMetadataManager": {
+  "a": "a team metadata",
+  "plural": "team_metadata",
+  "plural_noun": "team_metadata",
+  "resource": "team_metadata",
+  "singular_of_plural": "team_metadata"
+ },
+ "TeamPaymentPortalManager": {
+  "a": "a team payment portal",
+  "plural": "team_payment_portals",
+  "plural_noun": "team_payment_portals",
+  "resource": "team_payment_portal",
+  "singular_of_plural": "team_payment_portal"
+ },
+ "TuningJobManager": {
+  "a": "a tuning job",
+  "plural": "tuning_jobs",
+  "plural_noun": "tuning_jobs",
+  "resource": "tuning_job",
+  "singular_of_plural": "tuning_job"
+ },
+ "UserCredentialManager": {
+  "a": "a user credential",
+  "plural": "user_credentials",
+  "plural_noun": "user_credentials",
+  "resource": "user_credential",
+  "singular_of_plural": "user_credential"
+ },
+ "UserManager": {
+  "a": "a user",
+  "plural": "users",
+  "plural_noun": "users",
+  "resource": "user",
+  "singular_of_plural": "user"
+ },
+ "UserMergeManager": {
+  "a": "a user merge",
+  "plural": "user_merges",
+  "plural_noun": "user_merges",
+  "resource": "user_merge",
+  "singular_of_plural": "user_merge"
+ },
+ "UserMetadataManager": {
+  "a": "a user metadata",
+  "plural": "user_metadata",
+  "plural_noun": "user_metadata",
+  "resource": "user_metadata",
+  "singular_of_plural": "user_metadata"
+ },
+ "UserNotificationManager": {
+  "a": "a user notification",
+  "plural": "user_notifications",
+  "plural_noun": "user_notifications",
+  "resource": "user_notification",
+  "singular_of_plural": "user_notification"
+ },
+ "UserPaymentPortalManager": {
+  "a": "a user payment portal",
+  "plural": "user_payment_portals",
+  "plural_noun": "user_payment_portals",
+  "resource": "user_payment_portal",
+  "singular_of_plural": "user_payment_portal"
+ },
+ "UserProxyAuthLinkManager": {
+  "a": "a user proxy auth link",
+  "plural": "user_proxy_auth_links",
+  "plural_noun": "user_proxy_auth_links",
+  "resource": "user_proxy_auth_link",
+  "singular_of_plural": "user_proxy_auth_link"
+ },
+ "UserRecoveryQuestionManager": {
+  "a": "a user recovery question",
+  "plural": "user_recovery_questions",
+  "plural_noun": "user_recovery_questions",
+  "resource": "user_recovery_question",
+  "singular_of_plural": "user_recovery_question"
+ },
+ "UserTeamManager": {
+  "a": "a user team",
+  "plural": "user_teams",
+  "plural_noun": "user_teams",
+  "resource": "user_team",
+  "singular_of_plural": "user_team"
+ },
+ "UserX509LinkManager": {
+  "a": "a user x509 link",
+  "plural": "user_x509_links",
+  "plural_noun": "user_x509_links",
+  "resource": "user_x509_link",
+  "singular_of_plural": "user_x509_link"
+ },
+ "VTTEventsManager": {
+  "a": "a vtt events",
+  "plural": "vtt_event",
+  "plural_noun": "vtt_event",
+  "resource": "vtt_events",
+  "singular_of_plural": false
+ },
+ "VTTStreamManager": {
+  "a": "a vtt stream",
+  "plural": "vtt_streams",
+  "plural_noun": "vtt_streams",
+  "resource": "vtt_stream",
+  "singular_of_plural": "vtt_stream"
+ },
+ "WatchListManager": {
+  "a": "a watch list",
+  "plural": "watch_lists",
+  "plural_noun": "watch_lists",
+  "resource": "watch_list",
+  "singular_of_plural": "watch_list"
+ },
+ "WebAuthnCeremonyManager": {
+  "a": "a web authn ceremony",
+  "plural": "web_authn_ceremonies",
+  "plural_noun": "web_authn_ceremonies",
+  "resource": "web_authn_ceremony",
+  "singular_of_plural": "web_authn_ceremony"
+ },
+ "WebAuthnCredentialManager": {
+  "a": "a web authn credential",
+  "plural": "web_authn_credentials",
+  "plural_noun": "web_authn_credentials",
+  "resource": "web_authn_credential",
+  "singular_of_plural": "web_authn_credential"
+ },
+ "WebhookDeliveryManager": {
+  "a": "a webhook delivery",
+  "plural": "webhook_deliveries",
+  "plural_noun": "webhook_deliveries",
+  "resource": "webhook_delivery",
+  "singular_of_plural": "webhook_delivery"
+ },
+ "WebhookSubscriptionManager": {
+  "a": "a webhook subscription",
+  "plural": "webhook_subscriptions",
+  "plural_noun": "webhook_subscriptions",
+  "resource": "webhook_subscription",
+  "singular_of_plural": "webhook_subscription"
+ },
+ "WinGetPackageManager": {
+  "a": "a win get package",
+  "plural": "win_get_packages",
+  "plural_noun": "win_get_packages",
+  "resource": "win_get_package",
+  "singular_of_plural": "win_get_package"
+ },
+ "X509AuthorityManager": {
+  "a": "a x509 authority",
+  "plural": "x509_authorities",
+  "plural_noun": "x509_authorities",
+  "resource": "x509_authority",
+  "singular_of_plural": "x509_authority"
+ },
+ "X509IssuedCertificateManager": {
+  "a": "a x509 issued certificate",
+  "plural": "x509_issued_certificates",
+  "plural_noun": "x509_issued_certificates",
+  "resource": "x509_issued_certificate",
+  "singular_of_plural": "x509_issued_certificate"
+ },
+ "X509TrustAnchorManager": {
+  "a": "a x509 trust anchor",
+  "plural": "x509_trust_anchors",
+  "plural_noun": "x509_trust_anchors",
+  "resource": "x509_trust_anchor",
+  "singular_of_plural": "x509_trust_anchor"
+ }
+}

@@ -2,7 +2,6 @@
 
 Covers:
 - Canonical PermissionModel/PermissionManager live at the extension path.
-- Core ``BLL_Auth`` PEP 562 forwards to the extension.
 - Importing ``BLL_ACL`` registers its hooks in ``BLL_Auth._acl_hooks``.
 - ``StaticPermissions`` continues to import PermissionModel from the
   extension path (Scope #5 dependency wiring).
@@ -29,10 +28,6 @@ class TestCanonicalClassLocation:
     def test_permission_classes_live_in_extension(self):
         assert PermissionModel.Manager is PermissionManager
         assert PermissionManager._model is PermissionModel
-
-    def test_pep562_forward_in_core(self):
-        assert BLL_Auth.PermissionModel is PermissionModel
-        assert BLL_Auth.PermissionManager is PermissionManager
 
     def test_static_permissions_resolves_through_acl_hook(self):
         """``StaticPermissions`` must NOT import the extension directly —

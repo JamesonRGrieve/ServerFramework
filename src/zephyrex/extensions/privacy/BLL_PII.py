@@ -183,6 +183,9 @@ class ErasureReport:
     erased_extensions: List[str] = dc_field(default_factory=list)
     failed_extensions: Dict[str, str] = dc_field(default_factory=dict)
     audit_event_id: Optional[str] = None
+    # Erasers kept back (retention or a legal hold): eraser -> when its data
+    # goes, an aware UTC time or "forever".
+    retained: Dict[str, Any] = dc_field(default_factory=dict)
 
     @property
     def succeeded(self) -> bool:
@@ -195,6 +198,10 @@ class ErasureReport:
             "failed_extensions": dict(self.failed_extensions),
             "audit_event_id": self.audit_event_id,
             "succeeded": self.succeeded,
+            "retained": {
+                name: due.isoformat() if hasattr(due, "isoformat") else str(due)
+                for name, due in self.retained.items()
+            },
         }
 
 

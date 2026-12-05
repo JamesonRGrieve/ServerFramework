@@ -251,6 +251,32 @@ def get_database_info(db_prefix: str = ""):
         return {"type": db_type, "name": db_name, "url": db_url, "file_path": db_file}
 
 
+def _dispose_async_engine(async_engine: AsyncEngine) -> None:
+    """Dispose ``async_engine``'s pool from synchronous code.
+
+    ``AsyncEngine`` has no synchronous dispose: ``dispose_all`` called a
+    ``sync_dispose`` that does not exist, the ``AttributeError`` was
+    swallowed, and every async pool (with its open connections, files and,
+    on aiosqlite, a thread per connection) outlived the app it belonged to.
+    With no event loop running, the pool's connections are closed on a
+    loop of its own; inside a running loop, which this cannot block, the
+    pool is dropped and its connections close as they are collected."""
+    import asyncio
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        try:
+            asyncio.run(async_engine.dispose())
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("async engine dispose failed: %s", exc)
+        return
+    try:
+        async_engine.sync_engine.dispose(close=False)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("async engine dispose failed: %s", exc)
+
+
 def _sync_to_async_url(sync_url: str) -> str:
     """Convert a synchronous SQLAlchemy database URL to its async equivalent.
 
@@ -498,6 +524,10 @@ class DatabaseManager:
         """Initialize database connections for this worker."""
         if self._worker_initialized:
             return
+
+        from zephyrex.logic.BackgroundWork import reopen
+
+        reopen(self)  # background work (hooks, mail) may run on it again
 
         if not self.engine_config or not self.async_engine_config:
             raise RuntimeError("Engine configuration not initialized in parent process")
@@ -977,6 +1007,12 @@ class DatabaseManager:
 
     def dispose_all(self) -> None:
         """Dispose all engines and clean up resources."""
+        from zephyrex.logic.BackgroundWork import drain
+
+        # Background work (non-blocking hooks, mail) finishes or is cancelled
+        # first: run later, it would reopen the disposed engine's pool.
+        drain(self)
+
         # Close all active sessions first
         self._close_all_sessions()
 
@@ -995,11 +1031,18 @@ class DatabaseManager:
                 pass
 
         if self.async_engine:
+            _dispose_async_engine(self.async_engine)
+
+        # Replica engines hold pools of their own, as close_worker knows;
+        # left alone they kept their connections (and, on SQLite, open
+        # files) until the process exited.
+        for engine in self._replica_engines.values():
             try:
-                # Note: async_engine.dispose() is synchronous
-                self.async_engine.sync_dispose()  # type: ignore[attr-defined]
+                engine.dispose()
             except Exception:
                 pass
+        for async_engine in self._replica_async_engines.values():
+            _dispose_async_engine(async_engine)
 
     def get_active_session_count(self) -> int:
         """Get the number of currently active sessions (for debugging)."""

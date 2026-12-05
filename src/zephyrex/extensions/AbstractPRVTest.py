@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Set, Type, TypeVar
 
 import pytest
 import stringcase
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 
 from pydantic import ConfigDict, Field
 
@@ -95,7 +95,7 @@ class GraphQLTestMixin:
     """Simplified mixin for GraphQL testing of external API models."""
 
     graphql_config: GraphQLTestConfig = GraphQLTestConfig()
-    faker = Faker()
+    faker = lazy_faker()
 
     def _get_graphql_entity_name(self, plural: bool = False) -> str:
         """Get the GraphQL field name for the external entity."""
@@ -107,7 +107,10 @@ class GraphQLTestMixin:
             entity_name = stringcase.camelcase(entity_name)
 
         if plural:
-            return inflection.plural(entity_name)
+            # inflect's plural is untyped where its stubs are missing:
+            # a typed local keeps this a str on every venv.
+            plural_name: str = inflection.plural(entity_name)
+            return plural_name
         return entity_name
 
     def _get_mutation_name(self, operation: str) -> str:

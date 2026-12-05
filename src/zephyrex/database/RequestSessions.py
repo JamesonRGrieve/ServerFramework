@@ -166,6 +166,58 @@ def _in_transaction(session: Any) -> bool:
         return False
 
 
+class SessionScope:
+    """A session scope: every session ``get_session()`` makes in its
+    context is registered in it, and on exit the scope settles them. The
+    sessions of tasks still running past it go to those tasks (closed when
+    each finishes); its own that still hold a transaction are closed, or,
+    with ``close=False``, left in ``left_open`` for the caller to close
+    (the request middleware closes them off the loop). Entering it installs
+    the owning-task factory on a running loop, so worker threads of tasks
+    started inside it know their task.
+
+    Use :func:`session_scope` for a job outside any request (a background
+    worker): run it under a fresh ``contextvars.Context`` so it never joins
+    a request's scope."""
+
+    def __init__(self, close: bool = True) -> None:
+        self.close = close
+        self.registered: List[_Registered] = []
+        self.left_open: List[Any] = []
+        self._token: Optional["contextvars.Token[Optional[List[_Registered]]]"] = None
+
+    def __enter__(self) -> "SessionScope":
+        try:
+            _install_owning_task_factory(asyncio.get_running_loop())
+        except RuntimeError:  # no loop: a plain thread
+            pass
+        self._token = _request_sessions.set(self.registered)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        if self._token is not None:
+            _request_sessions.reset(self._token)
+            self._token = None
+        sessions, outliving = split_outliving(self.registered, _current_task())
+        for session, task in outliving:
+            _close_when_done(task, session)
+        # A session with no transaction holds no connection (most were
+        # closed by the manager that opened them): only the rest are closed.
+        self.left_open = [s for s in sessions if _in_transaction(s)]
+        if self.close and self.left_open:
+            close_sessions(self.left_open)
+            logger.debug(
+                f"Closed {len(self.left_open)} database session(s) a job left "
+                "in a transaction"
+            )
+
+
+def session_scope() -> SessionScope:
+    """A scope that closes, on exit, the sessions its context left in a
+    transaction: for a job outside any request (see :class:`SessionScope`)."""
+    return SessionScope(close=True)
+
+
 class RequestSessionScope:
     """ASGI middleware: see the module doc."""
 
@@ -176,25 +228,18 @@ class RequestSessionScope:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
-        _install_owning_task_factory(asyncio.get_running_loop())
-        registered: List[_Registered] = []
-        token = _request_sessions.set(registered)
+        # The request's sessions are closed off the loop (a rollback is a
+        # round trip), so the scope leaves them to this middleware.
+        request_scope = SessionScope(close=False)
         try:
-            await self.app(scope, receive, send)
+            with request_scope:
+                await self.app(scope, receive, send)
         finally:
-            _request_sessions.reset(token)
-            sessions, outliving = split_outliving(registered, _current_task())
-            for session, task in outliving:
-                _close_when_done(task, session)
-            # A session with no transaction holds no connection (most were
-            # closed by the manager that opened them): only the rest are
-            # closed, off the loop, since a rollback is a round trip.
-            left_open = [session for session in sessions if _in_transaction(session)]
-            if left_open:
+            if request_scope.left_open:
                 from starlette.concurrency import run_in_threadpool
 
-                await run_in_threadpool(close_sessions, left_open)
+                await run_in_threadpool(close_sessions, request_scope.left_open)
                 logger.debug(
-                    f"Closed {len(left_open)} database session(s) {scope.get('path')} "
-                    "left in a transaction"
+                    f"Closed {len(request_scope.left_open)} database session(s) "
+                    f"{scope.get('path')} left in a transaction"
                 )

@@ -13,6 +13,7 @@ own conftest.
 
 import os
 import uuid
+from typing import Dict, List
 
 # bcrypt's lowest cost, for the hashes a test suite makes. Read once, when
 # BLL_Auth is imported, so it is set before the imports below; a consumer
@@ -32,7 +33,7 @@ def default_test_environment() -> None:
 default_test_environment()
 
 import pytest  # noqa: E402
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 from fastapi.testclient import TestClient
 
 from zephyrex.bootstrap import setup_python_path
@@ -71,7 +72,7 @@ _CORE_TEST_EXTENSIONS = ",".join(CORE_COMPANION_EXTENSIONS)
 # CENTRALIZED TEST DATA GENERATORS (from PR #104)
 # =============================================================================
 
-faker = Faker()
+faker = lazy_faker()
 
 
 class FieldGenerators:
@@ -153,14 +154,36 @@ def _restore_settings_after_test():
     Force-reset the env vars before refreshing settings to ensure the
     values are correct regardless of monkeypatch/patch.dict restoration
     order.
+
+    Every other variable gets back the value it had when the test started.
+    A test that sets one directly (or runs code that does: ``run()``, the
+    CLI, a migration adding an extension) and does not undo it would
+    otherwise reach every later test on the worker: an ``APP_EXTENSIONS``
+    naming an extension no root holds fails each boot after it.
     """
+    before = dict(os.environ)
     yield
+    restore_environment(before)
     os.environ["JWT_SECRET"] = "test-jwt-secret-32-bytes-or-more-aaaaaa"
     os.environ["JWT_AUDIENCE"] = "test-aud"
     os.environ["JWT_ISSUER"] = "test-iss"
     from zephyrex.lib.Environment import refresh_settings
 
     refresh_settings()
+
+
+def restore_environment(before: Dict[str, str]) -> List[str]:
+    """Put ``os.environ`` back to ``before``: drop the variables added since,
+    reset the ones changed or removed. Returns the names it put back."""
+    changed = []
+    for key in [key for key in os.environ if key not in before]:
+        del os.environ[key]
+        changed.append(key)
+    for key, value in before.items():
+        if os.environ.get(key) != value:
+            os.environ[key] = value
+            changed.append(key)
+    return sorted(changed)
 
 
 def dispose_test_app(app) -> None:
@@ -173,6 +196,33 @@ def dispose_test_app(app) -> None:
     db_manager = app.state.model_registry.database_manager
     db_manager.cleanup_thread()
     db_manager.dispose_all()
+
+
+def remove_test_database(app) -> None:
+    """Delete a disposed test app's SQLite file and its journal files."""
+    path = app.state.model_registry.database_manager._database_file_path
+    if not path:
+        return
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        try:
+            os.remove(f"{path}{suffix}")
+        except FileNotFoundError:
+            pass
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _module_leaves_no_database_open():
+    """Fail the module that leaves SQLite files open: an app or engine it
+    built and never disposed (see zephyrex.testing.leaks). Autouse and
+    module-scoped, so it is set up before the module's own fixtures and
+    checks after they are all torn down."""
+    from zephyrex.testing import leaks
+
+    before = leaks.open_sqlite_files()
+    yield
+    leaked = leaks.module_leaks(before)
+    if leaked:
+        pytest.fail(leaks.describe(leaked), pytrace=False)
 
 
 def _build_test_server(db_prefix: str, extensions: str = _CORE_TEST_EXTENSIONS):
@@ -298,8 +348,9 @@ def isolated_extension_server():
             server = isolated_extension_server("payment")
             # Test with only payment extension loaded
 
-    Note: Uses test.{extension_name}.{worker_id}.database.db naming convention
-    to avoid conflicts across xdist workers.
+    Each call gets its own database, test.{extension}.{worker}.{8 hex}, deleted
+    after the test with the app disposed: nothing one test leaves in it reaches
+    the next.
     """
     # Get worker ID for database isolation
     worker_id = os.environ.get("PYTEST_XDIST_WORKER", "main")
@@ -311,10 +362,12 @@ def isolated_extension_server():
 
         from zephyrex.app import instance
 
-        # Use extension name and worker ID for database prefix
-        # This creates test.{extension_name}.{worker_id}.database.db instead of random files
+        # A fresh database per call: test.{extension}.{worker}.{8 hex}. One
+        # file per extension and worker carried rows, settings and provider
+        # instances from earlier tests into the next "isolated" one (a root
+        # rotation link reached SMTP2go where SendGrid was configured).
         first_extension = extensions.split(",")[0].strip() if extensions else "isolated"
-        db_prefix = f"test.{first_extension}.{worker_id}"
+        db_prefix = f"test.{first_extension}.{worker_id}.{uuid.uuid4().hex[:8]}"
 
         app = instance(db_prefix=db_prefix, extensions=extensions)
         built.append(app)
@@ -323,6 +376,7 @@ def isolated_extension_server():
     yield _create_server
     for app in built:
         dispose_test_app(app)
+        remove_test_database(app)
 
 
 @pytest.fixture(scope="session")

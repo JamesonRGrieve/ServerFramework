@@ -15,6 +15,7 @@ from typing import Callable, ClassVar, Dict, List, Optional
 from fastapi import Response
 from pydantic import BaseModel, Field
 
+from zephyrex.extensions.IdentityLink import register_authenticator
 from zephyrex.lib.CustomRoute import custom_route
 from zephyrex.lib import Environment
 from zephyrex.lib.Environment import env
@@ -433,3 +434,10 @@ class MagicLinkManager(AbstractBLLManager, RouterMixin):
 magic_link_grant_validator = make_user_id_grant_validator("Magic-link")
 
 PasswordlessGrantRegistry.register("magic_link", magic_link_grant_validator)
+
+
+# A deleted account's pending sign-in links go with it; a merge drops the
+# absorbed account's.
+register_authenticator(
+    "auth_magic_link", AuthMagicLinkTokenModel, secrets=("code_fingerprint",)
+)

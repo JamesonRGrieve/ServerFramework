@@ -199,17 +199,23 @@ class TestTheSetting:
     """``PRIVACY_PURGE_DELETED_AFTER_DAYS`` turns the daily purge on; unset, a
     deletion stays soft for ever, as without the extension."""
 
+    @staticmethod
+    def _purges(services: Any) -> list:
+        return [s for s in services if isinstance(s, Purge.PurgeService)]
+
     def test_unset_runs_no_purge(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(Purge.PURGE_SETTING, raising=False)
         assert (
-            EXT_Privacy.register_services(model_registry=None, requester_id="root")
+            self._purges(
+                EXT_Privacy.register_services(model_registry=None, requester_id="root")
+            )
             == []
         )
 
     def test_set_runs_a_daily_purge(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(Purge.PURGE_SETTING, "30")
-        services = EXT_Privacy.register_services(
-            model_registry=object(), requester_id="root"
+        services = self._purges(
+            EXT_Privacy.register_services(model_registry=object(), requester_id="root")
         )
         assert len(services) == 1
         assert services[0].retention == timedelta(days=30)

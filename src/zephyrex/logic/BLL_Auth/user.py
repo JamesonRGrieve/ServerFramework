@@ -187,20 +187,7 @@ class UserModel(
     def user_has_admin_access(
         cls, user_id, id, db, db_manager=None, model_registry=None
     ):
-        """
-        Check if user has admin access to a specific record.
-        Admin access requires EDIT permission.
-
-        Args:
-            user_id: The ID of the user requesting access
-            id: The ID of the record to check
-            db: Database session
-            db_manager: Database manager instance (deprecated)
-            model_registry: Model registry instance (preferred)
-
-        Returns:
-            bool: True if admin access is granted, False otherwise
-        """
+        """Whether ``user_id`` may administer record ``id``: EDIT permission."""
         # Get Base from either model_registry or db_manager
         if model_registry:
             Base = model_registry.DB.manager.Base
@@ -248,20 +235,7 @@ class UserModel(
 
     @classmethod
     def user_has_all_access(cls, user_id, id, db, db_manager=None, model_registry=None):
-        """
-        Override user_has_all_access for User model to enforce specific rules for
-        DELETE and SHARE permissions.
-
-        Args:
-            user_id: ID of the requesting user
-            id: ID of the User record
-            db: Database session
-            db_manager: Database manager instance (deprecated)
-            model_registry: Model registry instance (preferred)
-
-        Returns:
-            bool: True if user has all access, False otherwise
-        """
+        """The User model's own rule for DELETE and SHARE on record ``id``."""
         from zephyrex.database.StaticPermissions import (
             PermissionResult,
             PermissionType,
@@ -555,14 +529,13 @@ class UserManager(AbstractBLLManager, RouterMixin):
         "session": {
             "child_resource_name": "session",
             "manager_property": "sessions",
-            # Session manager is provided by the ``auth_session`` extension.
-            # The lambda imports lazily through the PEP 562 ``__getattr__``
-            # shim below so the framework never resolves this attribute at
-            # import time — when the extension is not loaded the shim
-            # raises a typed migration error pointing the operator at the
-            # extension to enable.
+            # Session manager is provided by the ``auth_session`` extension,
+            # imported when the route is built, not when this module loads.
             "child_manager_class": lambda: getattr(
-                __import__("zephyrex.logic.BLL_Auth", fromlist=["SessionManager"]),
+                __import__(
+                    "zephyrex.extensions.auth_session.BLL_Session",
+                    fromlist=["SessionManager"],
+                ),
                 "SessionManager",
             ),
             "routes_to_register": ["list", "get"],
@@ -1078,15 +1051,12 @@ class UserManager(AbstractBLLManager, RouterMixin):
                 except Exception as error:  # the database answers instead
                     logger.debug("Token user cache read failed: %s", error)
 
-            # ROOT's reads include deleted rows; a deleted user's token is
-            # void. (A soft delete through the manager evicts the cache.)
-            UserDB = UserModel.DB(model_registry.DB.manager.Base)
-            live: List[UserModel] = UserDB.list(
-                requester_id=env("ROOT_ID"),
-                model_registry=model_registry,
-                filters=[UserDB.id == payload["sub"], UserDB.deleted_at.is_(None)],
-                return_type="dto",
-                override_dto=UserModel,
+            # A deleted user's token is void. (A soft delete through the
+            # manager evicts the cache.)
+            from zephyrex.logic.RootAccess import live_rows
+
+            live = live_rows(
+                UserModel, model_registry, where=lambda db: [db.id == payload["sub"]]
             )
             if len(live) != 1:
                 raise HTTPException(status_code=401, detail="Invalid token")
@@ -1856,11 +1826,9 @@ class UserManager(AbstractBLLManager, RouterMixin):
             grant_type=grant_type,
             pending_state=pending_state,
         )
-        # Resolve the SessionModel class lazily through the PEP 562 shim so
-        # this static method does not import the extension at module load.
-        from zephyrex.logic import BLL_Auth as _self_mod
+        # Imported here so this module does not import the extension at load.
+        from zephyrex.extensions.auth_session.BLL_Session import SessionModel
 
-        SessionModel = _self_mod.SessionModel
         now = datetime.now(timezone.utc)
         return SessionModel(
             id=None,
@@ -2405,6 +2373,12 @@ class UserCredentialModel(
 
 class UserCredentialManager(AbstractBLLManager, RouterMixin):
     _model = UserCredentialModel
+    # No REST or GraphQL CRUD (GraphQL follows this list): a credential row
+    # holds the password hash and salt. Unset, it served all of
+    # /v1/user_credential and its GraphQL fields, so a signed-in user could
+    # read password_hash. A password is set and changed through the user
+    # routes, and in-process (CLI, SCIM, LDAP, erasure) through this manager.
+    routes_to_register: ClassVar[Optional[List[RouteType]]] = []
 
     def create(self, **kwargs):
         """Create new user credentials (password)"""

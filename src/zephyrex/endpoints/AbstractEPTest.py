@@ -25,7 +25,7 @@ from typing import (
 
 import pytest
 import stringcase
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 
 from zephyrex.AbstractTest import (
     AbstractTest,
@@ -49,12 +49,11 @@ from zephyrex.lib.Logging import logger
 from zephyrex.lib.Preconditions import IF_MATCH_HEADER, entity_etag
 from zephyrex.lib.TypeUnions import is_union, non_none_args
 from zephyrex.pydantic2.registry import PydanticUtility
-from zephyrex.lib.Scalability import (
-    ScalabilityProfile,
-    ScalingMetric,
-    assert_scaling_within_bounds,
-)
+from zephyrex.lib.Scalability import ScalabilityProfile, ScalingMetric
 from zephyrex.logic.AbstractBLLTest import AbstractBLLTest
+from zephyrex.pydantic2.fastapi.limits import MAX_PAGE_SIZE
+from zephyrex.testing.factories import create_team, create_user, generate_test_email
+from zephyrex.testing.scalability import assert_list_scaling
 
 # Using shared inflection instance from Environment
 
@@ -162,7 +161,7 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
     )
 
     # Initialize faker for generating test data
-    faker = Faker()
+    faker = lazy_faker()
 
     # Search configuration
     supports_search: bool = True
@@ -5184,9 +5183,9 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
         "unicode_payload",
         [
             "＜script＞",  # fullwidth < and >
-            "admin​",  # zero-width space
+            "admin\u200b",  # zero-width space
             "\x00",  # escaped null
-            "‮" + "txet",  # RTL override
+            "\u202e" + "txet",  # RTL override
             "tësẗ",  # combining diaeresis
         ],
     )
@@ -6248,45 +6247,49 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
             key=lambda m: cast(ScalingMetric, m).value,
         ),
     )
-    def test_scalability_GET_list_n_factor(
-        self, server: Any, admin_a: Any, team_a: Any, metric: ScalingMetric
-    ):
+    def test_scalability_GET_list_n_factor(self, server: Any, metric: ScalingMetric):
         """Big-O assertion: GET /<base_endpoint> must stay within the
         configured exponent across the request/response stack as row count
         grows. Time covers handler + serialization, query count covers DB
-        access pattern (N+1 detector), memory covers payload growth."""
-        if metric not in self.scalability_profile.metrics:
-            pytest.skip(f"metric {metric.value} not enabled in scalability_profile")
+        access pattern (N+1 detector), memory covers payload growth.
 
-        seeded = {"count": 0}
+        The rows are seeded by a user of the probe's own, admin of a team of
+        its own, and the fit is against the rows the list returns (up to the
+        largest page), so other tests' rows don't flatten the curve."""
+        prober = create_user(server, email=generate_test_email("scalability"))
+        team = create_team(server, prober.id, name=f"Scalability {uuid.uuid4().hex}")
 
-        def setup(target_n: int) -> None:
-            while seeded["count"] < target_n:
-                # Seeding is not the subject; creates through a rate-limited
-                # route (e.g. user registration) must not trip its limit.
-                reset_rate_limit_counts()
-                self._create(
-                    server,
-                    admin_a.jwt,
-                    admin_a.id,
-                    team_id=team_a.id,
-                    key=f"scalability_seed_{seeded['count']}",
-                )
-                seeded["count"] += 1
+        def seed(index: int) -> None:
+            # Seeding is not the subject; creates through a rate-limited
+            # route (e.g. user registration) must not trip its limit.
+            reset_rate_limit_counts()
+            self._create(
+                server,
+                prober.jwt,
+                prober.id,
+                team_id=team.id,
+                key=f"scalability_seed_{index}",
+            )
 
         endpoint = self.get_list_endpoint()
-        headers = self._get_appropriate_headers(admin_a.jwt, None)
+        headers = self._get_appropriate_headers(prober.jwt, None)
+        page = {"limit": MAX_PAGE_SIZE}
 
-        def operation(_n: int) -> None:
-            response = server.get(endpoint, headers=headers)
+        def list_response() -> Any:
+            response = server.get(endpoint, headers=headers, params=page)
             assert response.status_code == 200, (
                 f"GET {endpoint} returned {response.status_code} during "
                 f"scalability probe; cannot measure scaling"
             )
+            return response
 
-        engine = server.app.state.model_registry.database_manager.engine
-        assert_scaling_within_bounds(
-            operation, self.scalability_profile, metric, engine=engine, setup=setup
+        assert_list_scaling(
+            metric,
+            self.scalability_profile,
+            seed=seed,
+            listed=lambda: len(self._assert_entities_in_response(list_response())),
+            list_rows=list_response,
+            engine=server.app.state.model_registry.database_manager.engine,
         )
 
 
@@ -6332,9 +6335,11 @@ class FormatTestMixin:
         # with (an `AbstractEPTest` subclass, per the docstring above).
         # Declared here only so mypy can check this file in isolation;
         # these declarations have no runtime effect.
+        from faker import Faker
+
         entity_name: str
         string_field_to_update: str
-        faker: Faker
+        faker: "Faker"
         tracked_entities: Dict[str, Any]
 
         def _create(

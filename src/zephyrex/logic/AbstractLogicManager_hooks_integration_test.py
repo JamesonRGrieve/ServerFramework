@@ -2,13 +2,14 @@
 
 Exercises the full hook lifecycle through real ``AbstractBLLManager``
 subclasses — not mocks. Each test builds a minimal manager, registers
-hooks via the public API (``hook_bll`` / ``non_critical_hook``), calls
+hooks via the public API (``hook_bll``), calls
 a hooked method, and asserts the observable outcome (propagated error,
 swallowed error with metric, argument mutation, result override, etc.).
 """
 
 from __future__ import annotations
 
+import inspect
 from typing import Any, Dict, List, Optional, Union
 from unittest.mock import MagicMock
 
@@ -235,12 +236,12 @@ def test_after_hook_defaults_to_non_blocking():
 
 
 # ---------------------------------------------------------------------------
-# 6. non_critical_hook alias wires blocking=False
+# 6. blocking=False: a failing hook never fails the operation
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.unit
-def test_non_critical_hook_is_non_blocking():
+def test_a_non_blocking_hook_never_fails_the_operation():
     def crashy(ctx: HookContext) -> None:
         raise RuntimeError("should be swallowed")
 
@@ -889,3 +890,33 @@ def test_get_hooks_does_not_recompute_sort_on_cache_hit(monkeypatch):
     assert (
         call_count["n"] == first_count
     ), "topological sort must not be recomputed on a memoized cache hit"
+
+
+# ---------------------------------------------------------------------------
+# Override detection sees through the hook wrapper
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_an_inherited_hooked_method_still_unwraps_to_the_base_one():
+    """Every manager subclass gets its own hook wrapper, even around a method
+    it only inherits, so ``cls.update is not AbstractBLLManager.update`` is
+    always true. ``inspect.unwrap`` on both sides is the override check."""
+
+    class InheritsUpdate(AbstractBLLManager):
+        _model = None
+
+    class InheritsAgain(InheritsUpdate):
+        pass
+
+    class OverridesUpdate(AbstractBLLManager):
+        _model = None
+
+        def update(self, id: str, **kwargs: Any) -> Any:
+            return None
+
+    base_update = inspect.unwrap(AbstractBLLManager.update)
+    for inherits in (InheritsUpdate, InheritsAgain):
+        assert inherits.update is not AbstractBLLManager.update  # the wrapper
+        assert inspect.unwrap(inherits.update) is base_update, inherits.__name__
+    assert inspect.unwrap(OverridesUpdate.update) is not base_update

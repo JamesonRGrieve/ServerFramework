@@ -1202,7 +1202,7 @@ class EXT_EMail(AbstractStaticExtension):
         """Send in the background, so the caller never waits on (or fails
         with) the mail provider; failover happens inside the task, attempt by
         attempt, and a send that fails outright is logged."""
-        from zephyrex.logic.AbstractLogicManager import _fire_and_forget
+        from zephyrex.logic.BackgroundWork import fire_and_forget
 
         async def _deliver() -> None:
             try:
@@ -1210,7 +1210,7 @@ class EXT_EMail(AbstractStaticExtension):
             except Exception as exc:
                 logger.error(f"Email {subject!r} to {recipient} was not sent: {exc}")
 
-        _fire_and_forget(_deliver())
+        fire_and_forget(_deliver())
 
     @classmethod
     async def get_emails(

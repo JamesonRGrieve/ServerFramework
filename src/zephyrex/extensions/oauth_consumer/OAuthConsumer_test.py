@@ -602,19 +602,17 @@ class TestUnsignedAndSymmetricTokens:
 
 class TestAccounts(OAuthCase):
     def test_a_deleted_account_takes_its_identities_and_tokens(self, flow, idp):
-        """Erasing an account (privacy's eraser, run as the account deletes
-        itself) unlinks its provider accounts and keeps no token that could
+        """Deleting an account (the account-deletion event, however it was
+        deleted) unlinks its provider accounts and keeps no token that could
         reach the provider, not even in the deleted rows. Safe to run twice."""
-        from zephyrex.extensions.oauth_consumer.BLL_OAuthConsumer import (
-            erase_oauth_identities,
-        )
+        from zephyrex.extensions.IdentityLink import erase_identity_links
 
         name = flow.oidc(idp)
         user_id = flow.sign_in(idp, name).json()["user_id"]
         assert any(row.access_token for row in flow.identities(user_id))
 
-        erase_oauth_identities(user_id, flow.registry)
-        erase_oauth_identities(user_id, flow.registry)
+        erase_identity_links(user_id, flow.registry)
+        erase_identity_links(user_id, flow.registry)
 
         assert flow.identities(user_id) == []
         IdentityDB = OAuthIdentityModel.DB(flow.registry.DB.manager.Base)
@@ -927,6 +925,83 @@ class TestAbilities(OAuthCase):
                     requester_id=user_b.id, identity_id=identity.id
                 )
             )
+
+
+class TestOffTheLoop(OAuthCase):
+    """Sign-in and linking await the provider, so they are coroutines; the
+    provider resolution, state and identity reads must still run off the
+    loop. Each case slows one read to 1 s and checks that a concurrent
+    coroutine still gets its turn, and that the refusal still arrives."""
+
+    SLOW = 1.0
+
+    def _concurrently(self, coroutine: Any) -> Tuple[float, int]:
+        async def run() -> Tuple[float, int]:
+            pending = asyncio.ensure_future(coroutine)
+            started = time.monotonic()
+            await asyncio.sleep(0.05)  # another request's turn on the loop
+            waited = time.monotonic() - started
+            with pytest.raises(HTTPException) as refused:
+                await pending
+            return waited, refused.value.status_code
+
+        return asyncio.run(run())
+
+    def _slow_provider(self, monkeypatch) -> None:
+        from zephyrex.extensions.oauth_consumer import BLL_OAuthConsumer
+
+        def slow(model_registry: Any, key: str) -> Any:
+            time.sleep(self.SLOW)  # a provider-instance read that takes its time
+            raise HTTPException(status_code=404, detail="No such provider")
+
+        monkeypatch.setattr(BLL_OAuthConsumer, "resolve_provider", slow)
+
+    def _manager(self, server) -> Any:
+        from zephyrex.extensions.oauth_consumer.BLL_OAuthConsumer import (
+            OAuthConsumerManager,
+        )
+
+        return OAuthConsumerManager(
+            model_registry=server.app.state.model_registry,
+            requester_id=env("ROOT_ID"),
+        )
+
+    def test_beginning_resolves_the_provider_off_the_loop(self, server, monkeypatch):
+        self._slow_provider(monkeypatch)
+        waited, code = self._concurrently(
+            self._manager(server).begin("nowhere", None, None)
+        )
+        assert waited < self.SLOW / 2, waited
+        assert code == 404
+
+    def test_finishing_spends_the_state_off_the_loop(self, server, monkeypatch):
+        from zephyrex.extensions.oauth_consumer.BLL_OAuthConsumer import (
+            OAuthCallbackRequest,
+        )
+
+        self._slow_provider(monkeypatch)
+        body = OAuthCallbackRequest(provider="nowhere", code="c", state="s")
+        waited, code = self._concurrently(
+            self._manager(server).finish(body, "binding", None)
+        )
+        assert waited < self.SLOW / 2, waited
+        assert code == 404
+
+    def test_the_access_token_reads_the_identity_off_the_loop(
+        self, server, monkeypatch, user_b
+    ):
+        def slow_get(manager: Any, **kwargs: Any) -> Any:
+            time.sleep(self.SLOW)  # an identity read that takes its time
+            raise HTTPException(status_code=404, detail="Not found")
+
+        monkeypatch.setattr(OAuthIdentityManager, "get", slow_get)
+        waited, code = self._concurrently(
+            EXT_OAuthConsumer.oauth_access_token(
+                requester_id=user_b.id, identity_id="missing"
+            )
+        )
+        assert waited < self.SLOW / 2, waited
+        assert code == 404
 
 
 class TestNamedProviders(OAuthCase):

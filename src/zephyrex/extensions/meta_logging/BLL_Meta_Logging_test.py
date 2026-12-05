@@ -153,16 +153,17 @@ class TestAccessLog:
 
 
 @pytest.fixture(scope="module")
-def model_registry(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Any]:
+def model_registry(request, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Any]:
     """The committed model registry of a real app that loaded meta_logging."""
-    from zephyrex.app import instance
+    from zephyrex.testing.apps import build_for
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
     database_dir: Path = tmp_path_factory.mktemp("meta_logging_db")
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setenv("DATABASE_PATH", str(database_dir))
         prepare_test_registry()
-        app = instance(
+        app = build_for(
+            request,
             db_prefix=f"test.meta_logging.{uuid.uuid4().hex[:8]}",
             extensions="meta_logging",
         )

@@ -20,10 +20,10 @@ from zephyrex.extensions.saml_provider.EXT_SAMLProvider import EXT_SAMLProvider
 
 
 @pytest.fixture(scope="module")
-def paths() -> Set[str]:
+def paths(request) -> Set[str]:
     from conftest import CORE_COMPANION_EXTENSIONS
 
-    from zephyrex.app import instance
+    from zephyrex.testing.apps import build_for
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
     prepare_test_registry()
@@ -34,7 +34,9 @@ def paths() -> Set[str]:
                 names.append(name)
     names += [c for c in CORE_COMPANION_EXTENSIONS if c not in names]
     worker = os.environ.get("PYTEST_XDIST_WORKER", "")
-    app = instance(db_prefix=f"test.saml_both.{worker}", extensions=",".join(names))
+    app = build_for(
+        request, db_prefix=f"test.saml_both.{worker}", extensions=",".join(names)
+    )
     # Routers sit in nested mounts: walk them, not the top level alone.
     return {
         getattr(context.route, "path", "")

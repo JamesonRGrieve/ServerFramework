@@ -131,10 +131,10 @@ class EXT_OAuthConsumer(AbstractStaticExtension):
             logger.error("oauth_consumer refusing to initialize: %s", exc)
             return False
         from zephyrex.extensions.oauth_consumer.BLL_OAuthConsumer import (
-            register_merge_participation,
+            OAUTH_IDENTITY_LINKS,
         )
 
-        register_merge_participation()
+        OAUTH_IDENTITY_LINKS.join_merges()
         return True
 
     @classmethod

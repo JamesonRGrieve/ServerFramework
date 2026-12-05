@@ -23,15 +23,16 @@ def _count(registry, model) -> int:
     return int(session.execute(select(func.count()).select_from(db_cls)).scalar())
 
 
-def test_the_first_boot_seeds_every_row(tmp_path, monkeypatch):
-    from zephyrex.app import instance
+def test_the_first_boot_seeds_every_row(request, tmp_path, monkeypatch):
+    from zephyrex.testing.apps import build_for
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path))
     refresh_settings()
     try:
         prepare_test_registry()
-        app = instance(
+        app = build_for(
+            request,
             db_prefix=f"test.first_boot.{uuid.uuid4().hex[:8]}",
             extensions="email",
         )

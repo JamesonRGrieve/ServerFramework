@@ -39,11 +39,17 @@ class PRV_StreamableHTTP_MCPClient(AbstractMCPServerProvider):
     dependencies: ClassVar[Dependencies] = Dependencies(
         [
             PIP_Dependency(
+                name="httpcore2",
+                friendly_name="HTTPCore2",
+                semver=">=2.13",
+                reason="The connection pool, connecting only to guard-checked addresses",
+            ),
+            PIP_Dependency(
                 name="httpx2",
                 friendly_name="HTTPX2",
                 semver=">=2.13",
                 reason="The HTTP client the MCP SDK's transport takes",
-            )
+            ),
         ]
     )
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (

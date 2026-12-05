@@ -84,22 +84,8 @@ class UserTeamModel(
         db_manager=None,
         model_registry=None,
     ):
-        """
-        Custom read access logic for user team records:
-        Users can see user team record if they belong to the team.
-
-        Args:
-            user_id: The ID of the user requesting access
-            team_id: The ID of the team that the user should belong to
-            db: Database session
-            minimum_role: Minimum role required (if applicable)
-            referred: Whether this check is part of a referred access check
-            db_manager: Database manager instance (deprecated)
-            model_registry: Model registry instance (preferred)
-
-        Returns:
-            bool: True if access is granted, False otherwise
-        """
+        """Whether ``user_id`` may read a membership of ``team_id``: they belong
+        to the team."""
         # Get Base from either model_registry or db_manager
         if model_registry:
             Base = model_registry.DB.manager.Base
@@ -240,22 +226,14 @@ class UserTeamManager(AbstractBLLManager, RouterMixin):
     def _membership(self, id: str) -> "UserTeamModel":
         """The membership row, read as root: whether the requester may act on
         it is TeamAuthority's decision, not the row filter's."""
-        membership = UserTeamModel.DB(self.model_registry.DB.manager.Base).get(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            id=id,
-            filters=[
-                UserTeamModel.DB(self.model_registry.DB.manager.Base).deleted_at.is_(
-                    None
-                )
-            ],
-            allow_nonexistent=True,
-            return_type="dto",
-            override_dto=UserTeamModel,
+        from zephyrex.logic.RootAccess import live_row
+
+        membership = live_row(
+            UserTeamModel, self.model_registry, where=lambda db: [db.id == id]
         )
         if membership is None:
             raise HTTPException(status_code=404, detail="Membership not found")
-        return membership  # type: ignore[no-any-return]
+        return membership
 
     def create(self, **kwargs: Any) -> Any:
         """Adding a member grants them ``role_id``: only someone who may grant
@@ -383,15 +361,12 @@ class UserTeamManager(AbstractBLLManager, RouterMixin):
     def remove_member(self, team_id: str, user_id: str) -> None:
         """Take ``user_id`` off the team (or leave it, for the member
         themselves); see ``delete`` for who may."""
-        UserTeamDB = UserTeamModel.DB(self.model_registry.DB.manager.Base)
-        memberships = UserTeamDB.list(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            team_id=team_id,
-            user_id=user_id,
-            filters=[UserTeamDB.deleted_at.is_(None)],
-            return_type="dto",
-            override_dto=UserTeamModel,
+        from zephyrex.logic.RootAccess import live_rows
+
+        memberships = live_rows(
+            UserTeamModel,
+            self.model_registry,
+            where=lambda db: [db.team_id == team_id, db.user_id == user_id],
         )
         if not memberships:
             raise HTTPException(status_code=404, detail="Membership not found")

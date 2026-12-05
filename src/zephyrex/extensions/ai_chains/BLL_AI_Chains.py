@@ -30,10 +30,12 @@ Every record a step references (its prompt, its ability) is read as the
 requester when the step is saved, and as the chain's owner when it runs.
 """
 
+import asyncio
 import json
 import re
+import threading
 from datetime import datetime
-from typing import Any, ClassVar, Dict, List, Literal, Optional
+from typing import Any, ClassVar, Dict, List, Literal, Optional, Tuple
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
@@ -48,6 +50,7 @@ from zephyrex.extensions.ai_agents.AbilityInvoker import (
 from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptManager, PromptModel
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.SafeExpression import ExpressionError, check
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -103,6 +106,54 @@ CANCELLED: RunStatus = "cancelled"
 # Abilities no chain step may call: running chains (a chain running itself
 # never ends), and everything no agent may use.
 NEVER_CHAIN_INVOCABLE: frozenset[str] = NEVER_AGENT_INVOCABLE | {"run_chain"}
+
+
+class CancelSignals:
+    """The runs executing in this process, each with the event a cancel
+    asked for in this process sets, so the engine stops at once without
+    polling. A cancel asked for in another worker reaches the engine
+    through its slower read of the run (ChainEngine's fallback poll).
+    The cancel path may run on a worker thread; the event is set on its
+    own loop."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._waiting: Dict[
+            str, List[Tuple[asyncio.AbstractEventLoop, asyncio.Event]]
+        ] = {}
+
+    def register(self, run_id: str) -> asyncio.Event:
+        """An event for ``run_id``'s cancel, on the running loop."""
+        event = asyncio.Event()
+        with self._lock:
+            self._waiting.setdefault(str(run_id), []).append(
+                (asyncio.get_running_loop(), event)
+            )
+        return event
+
+    def unregister(self, run_id: str, event: asyncio.Event) -> None:
+        with self._lock:
+            waiting = self._waiting.get(str(run_id), [])
+            waiting[:] = [entry for entry in waiting if entry[1] is not event]
+            if not waiting:
+                self._waiting.pop(str(run_id), None)
+
+    def signal(self, run_id: str) -> None:
+        """Wake every watcher of ``run_id`` in this process."""
+        with self._lock:
+            waiting = list(self._waiting.get(str(run_id), []))
+        for loop, event in waiting:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:  # its loop has closed: nothing waits
+                pass
+
+    def watched(self) -> int:
+        with self._lock:
+            return sum(len(w) for w in self._waiting.values())
+
+
+CANCEL_SIGNALS = CancelSignals()
 
 # A run's lifecycle, which only the engine (ROOT) writes.
 RUN_LIFECYCLE = (
@@ -404,11 +455,13 @@ class ChainManager(AbstractBLLManager, RouterMixin):
         from zephyrex.extensions.ai_chains.ChainEngine import ChainEngine
 
         runs = _as(ChainRunManager, self)
-        run = runs.create(chain_id=chain_id, inputs=check_inputs(inputs))
+        run = await call_off_loop(
+            runs.create, chain_id=chain_id, inputs=check_inputs(inputs)
+        )
         await ChainEngine(
             model_registry=self.model_registry, requester_id=self.requester.id
         ).run(run.id)
-        return runs.get(id=run.id)
+        return await call_off_loop(runs.get, id=run.id)
 
     @custom_route(
         method="POST",
@@ -629,7 +682,10 @@ class ChainRunManager(AbstractBLLManager, RouterMixin):
             without(kwargs, RUN_LIFECYCLE)
             if kwargs.get("cancel_requested") is not True:
                 kwargs.pop("cancel_requested", None)
-        return super().update(id, **kwargs)
+        updated = super().update(id, **kwargs)
+        if kwargs.get("cancel_requested") is True:
+            CANCEL_SIGNALS.signal(id)
+        return updated
 
     def cancel(self, run_id: str, reason: Optional[str] = None) -> Any:
         """Ask the run to stop: a pending run is cancelled at once, a running

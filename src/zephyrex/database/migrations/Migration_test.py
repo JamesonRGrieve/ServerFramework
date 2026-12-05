@@ -35,7 +35,7 @@ def _table_names(conn: sqlite3.Connection):
 
 
 @pytest.fixture
-def booted_app(tmp_path, monkeypatch):
+def booted_app(request, tmp_path, monkeypatch):
     """
     Boot a fresh app.instance() with a tmp_path SQLite DB.
 
@@ -65,11 +65,11 @@ def booted_app(tmp_path, monkeypatch):
 
         prepare_test_registry()
 
-        from zephyrex.app import instance
+        from zephyrex.testing.apps import build_for
 
         ext_tag = (extensions or "core").replace(",", "_")
         db_prefix = f"test.mig.{worker_id}.{ext_tag}"
-        app = instance(db_prefix=db_prefix, extensions=extensions)
+        app = build_for(request, db_prefix=db_prefix, extensions=extensions)
 
         db_file = tmp_path / f"{db_prefix}.database.db"
         return app, db_file
@@ -376,13 +376,12 @@ def test_test_versions_root_routes_extension_revisions_outside_src(
     pre_in_tree = set(in_tree.glob("*.py")) if in_tree.exists() else set()
 
     versions_root = tmp_path / "rev_root"
-    mgr = MigrationManager(
+    with MigrationManager(
         test_mode=True,
         custom_db_info=migration_db_info,
         test_versions_root=versions_root,
-    )
-
-    ok = mgr.create_extension_migration("auth_mfa", "phase5 routing", auto=True)
+    ) as mgr:
+        ok = mgr.create_extension_migration("auth_mfa", "phase5 routing", auto=True)
     assert ok, "create_extension_migration returned False"
 
     routed_dir = versions_root / "auth_mfa" / "versions"
@@ -527,8 +526,8 @@ def test_compute_migration_order_respects_fk_edges(booted_app):
     from zephyrex.database.migrations.Migration import MigrationManager
 
     app, _ = booted_app(extensions="auth_mfa")
-    mgr = MigrationManager(model_registry=app.state.model_registry)
-    order = mgr._compute_migration_order(["auth_mfa"])
+    with MigrationManager(model_registry=app.state.model_registry) as mgr:
+        order = mgr._compute_migration_order(["auth_mfa"])
     assert order == ["auth_mfa"]
 
 
@@ -751,7 +750,7 @@ def test_item62_no_override_falls_back_to_bundled():
         Paths._EXTENSIONS_ROOT_OVERRIDE = saved
 
 
-def test_run_migrations_env_false_skips_migrations(tmp_path, monkeypatch):
+def test_run_migrations_env_false_skips_migrations(request, tmp_path, monkeypatch):
     """RUN_MIGRATIONS=false skips automatic migrations during commit()."""
     monkeypatch.setenv("RUN_MIGRATIONS", "false")
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path))
@@ -767,10 +766,10 @@ def test_run_migrations_env_false_skips_migrations(tmp_path, monkeypatch):
 
     prepare_test_registry()
 
-    from zephyrex.app import instance
+    from zephyrex.testing.apps import build_for
 
     worker_id = os.environ.get("PYTEST_XDIST_WORKER", "main")
-    app = instance(db_prefix=f"test.nomig.{worker_id}", extensions="")
+    app = build_for(request, db_prefix=f"test.nomig.{worker_id}", extensions="")
     db_file = tmp_path / f"test.nomig.{worker_id}.database.db"
     conn = sqlite3.connect(str(db_file))
     tables = {
@@ -829,3 +828,41 @@ def test_other_databases_keep_alembics_version_table():
     MigrationManager.widen_version_table(connection, "alembic_version")
     assert connection.statements == []
     assert not connection.committed
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="reads /proc")
+def test_a_closed_migration_manager_leaves_no_database_open(tmp_path, monkeypatch):
+    """MigrationManager disposes the DatabaseManagers it makes: the db_manager
+    property's on close(), a standalone registry's on close(), and the
+    ownership audit's as soon as the audit returns. Each had kept its engines
+    and SQLite files open for the life of the process."""
+    from zephyrex.database.migrations.Migration import MigrationManager
+    from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
+    from zephyrex.testing import leaks
+
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path))
+    prepare_test_registry()
+    info = {
+        "type": "sqlite",
+        "name": "test.audit_ownership.closing",
+        "url": f"sqlite:///{tmp_path}/test.audit_ownership.closing.database.db",
+        "file_path": str(tmp_path / "test.audit_ownership.closing.database.db"),
+    }
+    before = leaks.open_sqlite_files()
+
+    with MigrationManager(test_mode=True, custom_db_info=info) as mgr:
+        assert mgr.table_ownership_rows(["metadata"])
+        # The audit's registry is released when the audit returns.
+        assert mgr._owned_db_managers == []
+        mgr._commit_standalone_registry(["metadata"])
+        assert mgr.db_manager is not None
+        assert len(mgr._owned_db_managers) == 2
+
+    assert mgr._owned_db_managers == []
+    assert mgr._db_manager is None
+    held = {
+        path: count
+        for path, count in leaks.module_leaks(before).items()
+        if str(tmp_path) in path or "test.migration" in os.path.basename(path)
+    }
+    assert held == {}
