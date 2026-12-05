@@ -157,18 +157,26 @@ class ValkeyEntityCache:
         table: str,
         entity_id: str,
         old_index_values: dict[str, str] | None = None,
-    ) -> None:
-        """Delete the entity key and any old index keys."""
+    ) -> bool:
+        """Delete the entity key and any old index keys. Whether the delete
+        went through: a caller that must not leave a stale entry (a revoked
+        session) acts on False; one that ignores the result is unaffected."""
         try:
             keys_to_del = [self._entity_key(table, entity_id)]
             if old_index_values:
                 for field, value in old_index_values.items():
                     if value is not None:
                         keys_to_del.append(self._index_key(table, field, str(value)))
-            if keys_to_del:
-                await self._client.delete(*keys_to_del)
+            await self._client.delete(*keys_to_del)
+            return True
         except Exception as exc:
-            _logger.warning("ValkeyEntityCache.invalidate error: %s", exc)
+            _logger.warning(
+                "ValkeyEntityCache.invalidate of %s:%s failed: %s",
+                table,
+                entity_id,
+                exc,
+            )
+            return False
 
     @on_home_loop
     async def invalidate_table(self, table: str) -> None:

@@ -189,3 +189,59 @@ class TestValkeyEntityCache:
         result = await cache.get_by_field_full("user", "email", "nonexistent")
 
         assert result is None
+
+
+class Store:
+    """An in-memory stand-in for the Valkey commands the cache uses."""
+
+    def __init__(self, failing_delete: bool = False) -> None:
+        self.values: dict = {}
+        self.failing_delete = failing_delete
+
+    def pipeline(self, transaction: bool = False) -> "Store._Pipe":
+        return Store._Pipe(self)
+
+    async def get(self, key: str):
+        return self.values.get(key)
+
+    async def delete(self, *keys: str) -> int:
+        if self.failing_delete:
+            raise ConnectionError("Valkey write refused")
+        return sum(self.values.pop(k, None) is not None for k in keys)
+
+    class _Pipe:
+        def __init__(self, store: "Store") -> None:
+            self.store, self.sets = store, []
+
+        def set(self, key: str, value, ex=None) -> None:
+            self.sets.append((key, value))
+
+        async def execute(self) -> list:
+            for key, value in self.sets:
+                self.store.values[key] = (
+                    value.encode() if isinstance(value, str) else value
+                )
+            return [True] * len(self.sets)
+
+
+async def test_an_invalidation_that_went_through_says_so():
+    store = Store()
+    cache = ValkeyEntityCache(store)
+    cache.configure_entity("session", ttl=15, index_fields={"session_key"})
+    await cache.put("session", "k1", {"valid": True}, {"session_key": "k1"})
+    assert await cache.invalidate("session", "k1", {"session_key": "k1"}) is True
+    assert await cache.get_by_field("session", "session_key", "k1") is None
+
+
+async def test_a_failed_invalidation_says_so_and_logs(caplog):
+    """A revoked session's marker that could not be deleted is reported, so
+    the caller can write a tombstone instead of trusting the delete."""
+    import logging
+
+    store = Store(failing_delete=True)
+    cache = ValkeyEntityCache(store)
+    cache.configure_entity("session", ttl=15, index_fields={"session_key"})
+    await cache.put("session", "k1", {"valid": True}, {"session_key": "k1"})
+    with caplog.at_level(logging.WARNING):
+        assert await cache.invalidate("session", "k1", {"session_key": "k1"}) is False
+    assert "invalidate of session:k1 failed" in caplog.text
