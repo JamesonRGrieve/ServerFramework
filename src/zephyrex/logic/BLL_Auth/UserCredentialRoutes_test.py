@@ -21,7 +21,8 @@ from zephyrex.lib.Environment import env
 from zephyrex.testing.factories import TEST_PASSWORD, create_user
 
 ROUTE = "/v1/user_credential"
-# The secret columns no GraphQL type reads (camelCase), from the sweep.
+# The secret columns no GraphQL type reads (camelCase), from the sweep: each
+# is write-only on its model (Secret_fields_test), so no type carries it.
 SECRET_GRAPHQL_NAMES = frozenset(
     {
         "passwordHash",
@@ -37,6 +38,9 @@ SECRET_GRAPHQL_NAMES = frozenset(
         "secret",
     }
 )
+# Fields that share a secret column's name but carry no secret: whether a
+# provider setting is secret (a bool, never its value).
+NOT_SECRETS = frozenset({("RootProviderSettingType", "secret")})
 OTHER_PASSWORD = "an-attacker-chose-this-1"
 
 
@@ -148,6 +152,7 @@ def test_graphql_has_no_credential_field_and_no_type_carries_the_hash(server):
             if not kind["name"].endswith("Input")  # writes, not reads
             for field in (kind.get("fields") or [])
             if field["name"] in SECRET_GRAPHQL_NAMES
+            and (kind["name"], field["name"]) not in NOT_SECRETS
         ]
         filters = [
             f"{kind['name']}.{field['name']}"

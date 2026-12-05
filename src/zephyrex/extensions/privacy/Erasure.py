@@ -18,12 +18,26 @@ deletion runs every eraser, whoever deletes it:
 """
 
 from contextvars import ContextVar
-from typing import Any, Callable, Dict, FrozenSet, Set
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, FrozenSet, List, Set
 
 from fastapi import HTTPException
 
 from zephyrex.extensions.privacy.BLL_PII import ErasureOrchestrator, ErasureReport
+from zephyrex.extensions.privacy.Retention import (
+    FOREVER,
+    IMMEDIATE,
+    OFF,
+    Due,
+    configuration_problems,
+    due_from,
+    erasure_mode,
+    retention_for,
+)
 from zephyrex.lib.Logging import logger
+
+# The core's own sign-in eraser: the account's credentials.
+CREDENTIALS = "credentials"
 
 # name -> eraser(user_id, model_registry), in registration order.
 _ERASERS: Dict[str, Callable[[str, Any], None]] = {}
@@ -58,6 +72,11 @@ def register_eraser(
         _SIGNING_OUT.discard(name)
 
 
+def registered_erasers() -> Dict[str, Callable[[str, Any], None]]:
+    """Every registered eraser, by name (process-wide)."""
+    return dict(_ERASERS)
+
+
 def erase_credentials(user_id: str, model_registry: Any) -> None:
     """The account's own credentials (its password hash), which the core
     keeps and no extension owns: deleted with the account. Safe to run twice."""
@@ -85,27 +104,78 @@ def erase_credentials(user_id: str, model_registry: Any) -> None:
         )
 
 
+def sign_in_erasers() -> List[str]:
+    """The erasers that sign an account out: never kept back."""
+    return [CREDENTIALS, *sorted(_SIGNING_OUT)]
+
+
+def check_configuration() -> None:
+    """Refuse to boot on erasure settings that do not fit the erasers
+    registered (a typo must never erase what a law says to keep)."""
+    from zephyrex import ExtensionLoadError
+
+    problems = configuration_problems([CREDENTIALS, *_ERASERS], sign_in_erasers())
+    if problems:
+        raise ExtensionLoadError("privacy: " + "; ".join(problems))
+
+
 def erase_user(user_id: str, model_registry: Any) -> ErasureReport:
     """Run, for ``user_id``, the erasers of the extensions loaded into
     ``model_registry``'s app (a registration is process-wide; another app in
     the process may not have loaded the extension). When they all succeed,
     the account's sign-in records go last: the erasers that sign it out,
-    then its credentials."""
+    then its credentials.
+
+    A data eraser that retention keeps back (``retention_for``), or every
+    one while the user is under a legal hold, is skipped and recorded as
+    pending (the report's ``retained``); with ``PRIVACY_ERASURE=off`` none
+    runs and none is recorded. Sign-in records always go."""
     loaded = model_registry.loaded_extension_names()
+    # The settings and records are privacy's: only in an app that loaded it.
+    mode = erasure_mode() if "privacy" in loaded else IMMEDIATE
+    records = mode != OFF and "privacy" in loaded
+    if records:
+        from zephyrex.extensions.privacy.BLL_Retention import (
+            active_hold,
+            record_pending,
+        )
+    held = records and active_hold(model_registry, user_id) is not None
+    now = datetime.now(timezone.utc)
     data, sign_in = ErasureOrchestrator(), ErasureOrchestrator()
     sign_in.register_extension_eraser(
-        "credentials", _bound(erase_credentials, model_registry)
+        CREDENTIALS, _bound(erase_credentials, model_registry)
     )
+    retained: Dict[str, Due] = {}
     for name, fn in _ERASERS.items():
-        if name in loaded:
-            run = sign_in if name in _SIGNING_OUT else data
-            run.register_extension_eraser(name, _bound(fn, model_registry))
+        if name not in loaded:
+            continue
+        if name in _SIGNING_OUT:
+            sign_in.register_extension_eraser(name, _bound(fn, model_registry))
+            continue
+        if mode == OFF:
+            retained[name] = FOREVER
+            continue
+        keep = retention_for(name, user_id) if records else None
+        if keep is None and not held:
+            data.register_extension_eraser(name, _bound(fn, model_registry))
+        else:
+            retained[name] = due_from(keep, now)
     report = data.erase_user(user_id)
+    report.retained = retained
     if not report.succeeded:
         return report
     last = sign_in.erase_user(user_id)
     report.erased_extensions.extend(last.erased_extensions)
     report.failed_extensions.update(last.failed_extensions)
+    if report.succeeded and retained:
+        if records:
+            record_pending(model_registry, user_id, retained)
+        logger.info(
+            "Erasure of %s kept back%s: %s",
+            user_id,
+            " (legal hold)" if held else "",
+            {name: str(due) for name, due in retained.items()},
+        )
     return report
 
 

@@ -11,7 +11,7 @@ payment stands, a partial refund withdrawing its share."""
 
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Dict
+from typing import Any, Dict, cast
 
 import pytest
 from fastapi import HTTPException
@@ -344,7 +344,8 @@ class TestEntitlements(ExtensionServerMixin):
 
         def slow_plan(user_id: str, model_registry: Any) -> Plan:
             time.sleep(slow_seconds)  # a plan read that takes its time
-            return held
+            # held is read in an unannotated test, so it is Any to mypy.
+            return cast(Plan, held)
 
         monkeypatch.setattr(BLL_Entitlements, "own_plan", slow_plan)
         buyer = self._new_user(server)

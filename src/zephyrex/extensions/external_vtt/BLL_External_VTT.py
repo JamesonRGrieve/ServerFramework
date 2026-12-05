@@ -56,7 +56,7 @@ from zephyrex.lib.SessionCookies import accept_cross_site_writes
 from zephyrex.lib.SignedRequests import SignedRequests, lower_case_headers, unsigned
 from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 from zephyrex.logic.BLL_Providers import OPERATOR_SCOPES, ProviderInstanceModel
-from zephyrex.logic.EventBus import get_event_bus
+from zephyrex.logic.EventBus import Following, follow, get_event_bus
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
 
 EVENTS_PREFIX = "/v1/external_vtt"
@@ -141,13 +141,13 @@ class WorldHub:
     one); a stream that can't keep up is closed rather than grown."""
 
     _streams: Dict[str, Dict[str, _Stream]] = field(default_factory=dict)
-    _subscribed_bus: Any = None
+    _following: Optional[Following] = None
 
     def _ensure_bus_subscription(self) -> None:
-        bus = get_event_bus()
-        if self._subscribed_bus is not bus:
-            bus.subscribe(VTTEvent, self.deliver)
-            self._subscribed_bus = bus
+        # Follows the active bus, so a swap (to Valkey at startup) leaves
+        # nothing subscribed on the bus it replaced.
+        if self._following is None:
+            self._following = follow(VTTEvent, self.deliver)
 
     def join(self, world_id: str) -> tuple[str, asyncio.Queue[Optional[str]]]:
         self._ensure_bus_subscription()
