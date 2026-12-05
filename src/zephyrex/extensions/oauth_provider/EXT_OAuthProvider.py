@@ -36,6 +36,7 @@ from zephyrex.lib.SecretEncryption import (
     assert_encryption_available,
 )
 from zephyrex.logic.AbstractLogicManager.ownership import server_side
+from zephyrex.lib.OffLoop import off_loop
 
 
 class EXT_OAuthProvider(AbstractStaticExtension):
@@ -83,7 +84,8 @@ class EXT_OAuthProvider(AbstractStaticExtension):
 
     @classmethod
     @ability("oauth_provider_register_client")
-    async def register_client(
+    @off_loop
+    def register_client(
         cls,
         requester_id: str,
         name: str,
@@ -110,14 +112,16 @@ class EXT_OAuthProvider(AbstractStaticExtension):
 
     @classmethod
     @ability("oauth_provider_list_grants")
-    async def list_grants(cls, requester_id: str) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_grants(cls, requester_id: str) -> List[Dict[str, Any]]:
         """The clients the user consented to, and to which scopes."""
         manager: OauthGrantManager = cls.as_requester(OauthGrantManager, requester_id)
         return [grant.model_dump(mode="json") for grant in manager.list()]
 
     @classmethod
     @ability("oauth_provider_revoke_grant")
-    async def revoke_grant(cls, requester_id: str, grant_id: str) -> Dict[str, Any]:
+    @off_loop
+    def revoke_grant(cls, requester_id: str, grant_id: str) -> Dict[str, Any]:
         """Withdraw a consent; the client's tokens for the user stop working."""
         manager: OauthGrantManager = cls.as_requester(OauthGrantManager, requester_id)
         manager.delete(grant_id)
@@ -125,7 +129,8 @@ class EXT_OAuthProvider(AbstractStaticExtension):
 
     @classmethod
     @ability("oauth_provider_rotate_signing_keys")
-    async def rotate_signing_keys(cls, requester_id: str) -> Dict[str, Any]:
+    @off_loop
+    def rotate_signing_keys(cls, requester_id: str) -> Dict[str, Any]:
         """New ID-token signing keys (operator only); the old ones stay
         published until tokens they signed have expired."""
         manager: OauthClientManager = cls.as_requester(OauthClientManager, requester_id)

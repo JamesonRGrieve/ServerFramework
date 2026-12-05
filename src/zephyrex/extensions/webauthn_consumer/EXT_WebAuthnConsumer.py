@@ -22,6 +22,7 @@ from zephyrex.extensions.webauthn_consumer.RelyingParty import (
     config_issues,
 )
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency, PIP_Dependency
+from zephyrex.lib.OffLoop import off_loop
 
 
 def _row(model: Any) -> Dict[str, Any]:
@@ -66,15 +67,15 @@ class EXT_WebAuthnConsumer(AbstractStaticExtension):
 
     @classmethod
     @ability("webauthn_consumer_list_credentials")
-    async def list_credentials(cls, requester_id: str) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_credentials(cls, requester_id: str) -> List[Dict[str, Any]]:
         """The user's registered passkeys and security keys."""
         return [_row(c) for c in cls.credentials(requester_id).list()]
 
     @classmethod
     @ability("webauthn_consumer_remove_credential")
-    async def remove_credential(
-        cls, requester_id: str, record_id: str
-    ) -> Dict[str, Any]:
+    @off_loop
+    def remove_credential(cls, requester_id: str, record_id: str) -> Dict[str, Any]:
         """Remove one of the user's credentials (by its record id); it no
         longer signs in."""
         cls.credentials(requester_id).delete(id=record_id)

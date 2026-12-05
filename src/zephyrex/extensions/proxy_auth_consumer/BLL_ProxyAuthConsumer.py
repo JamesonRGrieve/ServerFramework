@@ -452,7 +452,7 @@ class UserProxyAuthLinkManager(AbstractBLLManager, RouterMixin):
         summary="Sign in as the user the trusted proxy asserts",
     )
     @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
-    async def login_route(
+    def login_route(
         self, body: ProxyLoginRequest, request: Request, response: Response
     ) -> ProxyLoginResponse:
         asserted = asserted_identity(request)

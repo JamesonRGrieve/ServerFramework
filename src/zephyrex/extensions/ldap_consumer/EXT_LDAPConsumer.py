@@ -24,6 +24,7 @@ from zephyrex.extensions.ldap_consumer.BLL_LDAPConsumer import (
 from zephyrex.extensions.ldap_consumer.LDAPClient import ALLOW_PLAINTEXT_LOOPBACK
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency, PIP_Dependency
 from zephyrex.lib.Environment import env
+from zephyrex.lib.OffLoop import off_loop
 
 
 class EXT_LDAPConsumer(AbstractStaticExtension):
@@ -68,7 +69,8 @@ class EXT_LDAPConsumer(AbstractStaticExtension):
 
     @classmethod
     @ability("list_ldap_directories")
-    async def list_ldap_directories(cls) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_ldap_directories(cls) -> List[Dict[str, Any]]:
         """The enabled directories: id, name, host and how each is secured."""
         manager = cls.as_requester(LdapLoginManager, env("ROOT_ID"))
         return [
