@@ -26,7 +26,7 @@ from sqlalchemy.orm import configure_mappers
 
 from zephyrex.database.migrations.Migration import MigrationManager
 from zephyrex.lib.AbstractPydantic2 import CacheManager
-from zephyrex.lib.Environment import AbstractRegistry, env, env_bool
+from zephyrex.lib.Environment import env, env_bool
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.TypeUnions import is_union, non_none_args
 from zephyrex.pydantic2.util import wire_resource_name
@@ -104,7 +104,7 @@ class _DatabaseProxy:
         return getattr(self._db_manager, name)
 
 
-class ModelRegistry(AbstractRegistry):
+class ModelRegistry:
     """
     Registry for managing Pydantic models and their database/API bindings.
 
