@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any, ClassVar, Dict, List, Optional, Set
 
 from zephyrex.extensions.AbstractExtensionProvider import (
+    SERVER_AUTHORITY,
     AbstractStaticExtension,
     ability,
 )
@@ -26,6 +27,7 @@ from zephyrex.extensions.ai_agents.BLL_AI_Agents import (
 )
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency, PIP_Dependency
+from zephyrex.lib.OffLoop import off_loop
 
 # The executor performs these itself (see AgentTurnExecutor); they are
 # abilities so an agent can be granted them and a turn's activities typed.
@@ -143,12 +145,13 @@ class EXT_AI_Agents(AbstractStaticExtension):
 
     @classmethod
     @ability("list_agents")
-    async def list_agents(cls, requester_id: str) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_agents(cls, requester_id: str) -> List[Dict[str, Any]]:
         """The agents the user can see."""
         return [_row(agent) for agent in cls.agents(requester_id).list()]
 
     @classmethod
-    @ability("take_turn")
+    @ability("take_turn", authority=SERVER_AUTHORITY)
     async def take_turn(
         cls, requester_id: str, agent_id: str, payload: Optional[str] = None
     ) -> Dict[str, Any]:
@@ -158,7 +161,8 @@ class EXT_AI_Agents(AbstractStaticExtension):
 
     @classmethod
     @ability("schedule_task")
-    async def schedule_task(
+    @off_loop
+    def schedule_task(
         cls,
         requester_id: str,
         agent_id: str,
@@ -191,7 +195,8 @@ class EXT_AI_Agents(AbstractStaticExtension):
 
     @classmethod
     @ability("list_tasks")
-    async def list_tasks(cls, requester_id: str, agent_id: str) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_tasks(cls, requester_id: str, agent_id: str) -> List[Dict[str, Any]]:
         """An agent's tasks still to fire, most urgent and soonest first."""
         tasks = [
             trigger
@@ -207,12 +212,13 @@ class EXT_AI_Agents(AbstractStaticExtension):
 
     @classmethod
     @ability("cancel_task")
-    async def cancel_task(cls, requester_id: str, task_id: str) -> Dict[str, Any]:
+    @off_loop
+    def cancel_task(cls, requester_id: str, task_id: str) -> Dict[str, Any]:
         """Stop a task (or any trigger) from firing again."""
         return _row(cls.triggers(requester_id).update(id=task_id, enabled=False))
 
     @classmethod
-    @ability("grant_ability")
+    @ability("grant_ability", authority=SERVER_AUTHORITY)
     async def grant_ability(
         cls, requester_id: str, agent_id: str, ability_id: str, enabled: bool = True
     ) -> Dict[str, Any]:
@@ -229,7 +235,8 @@ class EXT_AI_Agents(AbstractStaticExtension):
 
     @classmethod
     @ability("turn_activity")
-    async def turn_activity(
+    @off_loop
+    def turn_activity(
         cls, requester_id: str, invocation_instance_id: str
     ) -> Dict[str, Any]:
         """What an agent did in a turn: its activities as trees."""
@@ -245,7 +252,8 @@ class EXT_AI_Agents(AbstractStaticExtension):
 
     @classmethod
     @ability("link_conversation")
-    async def link_conversation(
+    @off_loop
+    def link_conversation(
         cls, requester_id: str, project_id: str, conversation_id: str
     ) -> Dict[str, Any]:
         """File a conversation the user sees in a project they may edit."""
@@ -255,7 +263,8 @@ class EXT_AI_Agents(AbstractStaticExtension):
 
     @classmethod
     @ability("unlink_conversation")
-    async def unlink_conversation(
+    @off_loop
+    def unlink_conversation(
         cls, requester_id: str, project_id: str, conversation_id: str
     ) -> Dict[str, Any]:
         """Take a conversation out of a project the user may edit."""

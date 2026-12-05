@@ -12,6 +12,7 @@ import uuid
 import pytest
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
+from zephyrex.lib.Environment import env
 from zephyrex.extensions.ai_agents.AgentTurnExecutor import (
     ABILITIES_ABILITY,
     SEARCHED_ABILITIES_KEY,
@@ -76,8 +77,10 @@ class TestAgentTurnExecutor(ExtensionServerMixin):
             requester_id=user.id, model_registry=model_registry
         ).create(agent_id=agent_id, payload=payload)
 
-    def _grant(self, agent_id, ability_name, user, model_registry):
-        AgentAbilityManager(requester_id=user.id, model_registry=model_registry).create(
+    def _grant(self, agent_id, ability_name, user, model_registry, granter=None):
+        AgentAbilityManager(
+            requester_id=granter or user.id, model_registry=model_registry
+        ).create(
             agent_id=agent_id, ability_id=ensure_ability(model_registry, ability_name)
         )
 
@@ -89,6 +92,10 @@ class TestAgentTurnExecutor(ExtensionServerMixin):
     async def _turn(self, agent, user, model_registry, script, **grants):
         for name in grants.get("granted", ()):
             self._grant(agent.id, name, user, model_registry)
+        # Abilities with the server's authority (take_turn): only ROOT or
+        # SYSTEM may grant them, and the never-list refuses them even then.
+        for name in grants.get("root_granted", ()):
+            self._grant(agent.id, name, user, model_registry, granter=env("ROOT_ID"))
         instance = self._instance(agent.id, user, model_registry)
         chat = ScriptedChat(script)
         summary = await AgentTurnExecutor(
@@ -193,13 +200,13 @@ class TestAgentTurnExecutor(ExtensionServerMixin):
         self, tool, admin_a, model_registry
     ):
         agent = self._agent(admin_a, model_registry)
-        granted = ["take_turn"] if tool == "take_turn" else []
+        root_granted = ["take_turn"] if tool == "take_turn" else []
         instance, summary, chat = await self._turn(
             agent,
             admin_a,
             model_registry,
             [_tool(tool, "{}"), _text("ok")],
-            granted=granted,
+            root_granted=root_granted,
         )
         assert summary["status"] == "succeeded"
         [child] = self._children(instance, admin_a, model_registry)
@@ -350,7 +357,8 @@ class TestAgentTurnExecutor(ExtensionServerMixin):
             admin_a,
             model_registry,
             [_tool(ABILITIES_ABILITY, "{}"), _text("ok")],
-            granted=[ABILITIES_ABILITY, "list_agents", "take_turn"],
+            granted=[ABILITIES_ABILITY, "list_agents"],
+            root_granted=["take_turn"],
         )
         disco, names = self._discovered(instance, admin_a, model_registry)
         assert disco.state == ActivityState.SUCCESS

@@ -120,6 +120,23 @@ class TestJobs(_HordeStandIn):
         )
         assert server.requests[0].headers["apikey"] == "0000000000"
 
+    async def test_a_text_completion_sends_the_prompt_as_it_stands(
+        self, horde, provider_instance
+    ):
+        server, _ = horde
+        answer = await PRV_Horde_AI.complete_text(
+            self.instance(provider_instance, server), "Once upon a time", 30
+        )
+        assert answer == {
+            "text": "Hello.",
+            "finish_reason": "stop",
+            "model": "koboldcpp/x",
+            "usage": {"input_tokens": None, "output_tokens": None},
+        }
+        submitted = json.loads(server.requests[0].body)
+        assert submitted["prompt"] == "Once upon a time"
+        assert submitted["params"]["max_length"] == 30
+
     async def test_a_faulted_job_moves_the_rotation_on(self, horde, provider_instance):
         server, _ = horde
         with pytest.raises(TransientExternalError):

@@ -385,18 +385,29 @@ class AbstractEmailProvider(AbstractStaticProvider):
         cls, instance: Optional[ProviderInstanceModel], address: str
     ) -> str:
         """``address`` (a URL, or a mail server's ``host[:port]``) once
-        ``instance`` may reach it. The operator's (root- or system-scoped)
+        ``instance`` may reach it (a guarded instance connects only to
+        checked addresses: :mod:`PinnedMail`). The operator's (root- or system-scoped)
         instances reach anywhere (a self-hosted mail server is often on the
         private network); a user's or team's may not reach the server's own
         network, the SSRF guard's refusal (``SSRFGuardError``, a ValueError)
         says so. An empty address is returned as is: it reaches nothing."""
-        if address and instance is not None and instance.scope not in OPERATOR_SCOPES:
-            from zephyrex.lib.ProviderHTTPClient import validate_outbound_url
+        if address and cls.guarded(instance):
+            from zephyrex.lib.ProviderHTTPClient import refuse_statically
 
             # The guard reads a URL; a bare mail-server address is given a
-            # scheme only so its host and port parse.
-            validate_outbound_url(address if "://" in address else f"http://{address}")
+            # scheme only so its host and port parse. Only what needs no
+            # lookup is checked here: the address a name resolves to is
+            # checked where it is connected to (the HTTP client's pinned
+            # connect, PinnedMail's sockets), so a name cannot answer this
+            # check one address and the connection another.
+            refuse_statically(address if "://" in address else f"http://{address}")
         return address
+
+    @staticmethod
+    def guarded(instance: Optional[ProviderInstanceModel]) -> bool:
+        """Whether ``instance``'s connections are held to the SSRF guard: a
+        user's or team's, not the operator's (root- or system-scoped)."""
+        return instance is not None and instance.scope not in OPERATOR_SCOPES
 
     @classmethod
     def mail_server(

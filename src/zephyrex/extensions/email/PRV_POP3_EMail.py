@@ -28,6 +28,7 @@ from zephyrex.extensions.email.PRV_IMAP_EMail import (
     _decode_header_value,
     mailbox_settings,
 )
+from zephyrex.extensions.email.PinnedMail import GUARDED, pop3_class
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
@@ -98,10 +99,8 @@ class POP3Provider(IMAPProvider):
         cfg = bonded.sdk
         conn: poplib.POP3
         try:
-            if cfg["use_ssl"]:
-                conn = poplib.POP3_SSL(cfg["imap_host"], cfg["imap_port"])
-            else:
-                conn = poplib.POP3(cfg["imap_host"], cfg["imap_port"])
+            pop3 = pop3_class(bool(cfg.get(GUARDED)), cfg["use_ssl"])
+            conn = pop3(cfg["imap_host"], cfg["imap_port"])
             conn.user(cfg["username"])
             conn.pass_(cfg["password"])
         except Exception as e:  # noqa: BLE001

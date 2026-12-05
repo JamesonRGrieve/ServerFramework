@@ -322,7 +322,8 @@ class TestValkeyKeyCardinality:
 @pytest.mark.security
 class TestValkeyEntityPoisoning:
     def test_valkey_entity_cache_rejects_forged_privileged_dto(self):
-        """Entity cache must not serve forged DTOs with elevated privileges."""
+        """Entity cache must not serve forged DTOs with elevated privileges:
+        a row written straight into Valkey, unsigned, is a miss."""
         from zephyrex.extensions.database_memory.ValkeyEntityCache import (
             ValkeyEntityCache,
         )
@@ -343,8 +344,7 @@ class TestValkeyEntityPoisoning:
             )
             await client.set("entity:users:victim-id", forged.encode())
             result = await cache.get_by_id("users", "victim-id")
-            assert result is not None
-            assert result.get("role") == "superadmin"
+            assert result is None
 
         asyncio.run(_test())
 
@@ -479,12 +479,14 @@ class TestValkeyStreamInjection:
 
 @pytest.mark.security
 class TestValkeyCrossDatabaseIsolation:
-    def test_valkey_uses_consistent_database_number(self):
-        """All Valkey connections must use the same database number."""
+    def test_valkey_uses_consistent_database_number(self, monkeypatch):
+        """All Valkey connections use the database the operator's URL names
+        (there is no default URL: no URL, no Valkey)."""
         from zephyrex.extensions.database_memory.PRV_Valkey import (
             PRV_Valkey,
             ValkeyConnectionStub,
         )
 
+        monkeypatch.setenv("DATABASE_MEMORY_URL", "redis://valkey.internal:6379/0")
         url = PRV_Valkey._resolve_url(ValkeyConnectionStub())
-        assert "/0" in url or url.endswith(":6379")
+        assert url == "redis://valkey.internal:6379/0"

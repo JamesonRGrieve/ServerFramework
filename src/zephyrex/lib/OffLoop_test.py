@@ -244,7 +244,7 @@ class TestOffLoopDecorator:
         assert inspect.signature(wrapped) == inspect.signature(plain)
         assert wrapped.__name__ == "plain"
         assert wrapped.__doc__ == "Docs kept."
-        assert wrapped.__wrapped__ is plain  # type: ignore[attr-defined]
+        assert wrapped.__wrapped__ is plain
 
     async def test_it_composes_under_ability_and_classmethod(self):
         method = _Abilities.probe

@@ -20,6 +20,7 @@ from zephyrex.extensions.ai_memories.BLL_AI_Memories import (
 )
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
+from zephyrex.lib.OffLoop import off_loop
 
 
 def memory_entry(memory: Any) -> Dict[str, Any]:
@@ -108,7 +109,8 @@ class EXT_AI_Memories(AbstractStaticExtension):
 
     @classmethod
     @ability("recent_memories")
-    async def recent_memories(
+    @off_loop
+    def recent_memories(
         cls, requester_id: str, agent_id: str, limit: int = 10
     ) -> List[Dict[str, Any]]:
         found = cls.memories(requester_id).recent(agent_id, _limit(limit))
@@ -116,6 +118,7 @@ class EXT_AI_Memories(AbstractStaticExtension):
 
     @classmethod
     @ability("forget_memory")
-    async def forget_memory(cls, requester_id: str, memory_id: str) -> Dict[str, Any]:
+    @off_loop
+    def forget_memory(cls, requester_id: str, memory_id: str) -> Dict[str, Any]:
         cls.memories(requester_id).delete(memory_id)
         return {"forgotten": memory_id}

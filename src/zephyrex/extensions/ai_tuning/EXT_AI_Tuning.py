@@ -32,6 +32,7 @@ from zephyrex.extensions.ai_tuning.TuningProvider import (
     dataset_lines,
 )
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
+from zephyrex.lib.OffLoop import off_loop
 
 
 def _row(model: Any) -> Dict[str, Any]:
@@ -77,7 +78,8 @@ class EXT_AI_Tuning(AbstractStaticExtension):
 
     @classmethod
     @ability("validate_tuning_dataset")
-    async def validate_tuning_dataset(cls, training_data: str) -> Dict[str, Any]:
+    @off_loop
+    def validate_tuning_dataset(cls, training_data: str) -> Dict[str, Any]:
         """Check a chat-format JSONL dataset without uploading it:
         ``{examples, bytes}``, or an error naming the first bad line."""
         content = checked_dataset(training_data)
@@ -115,13 +117,15 @@ class EXT_AI_Tuning(AbstractStaticExtension):
 
     @classmethod
     @ability("list_tuning_jobs")
-    async def list_tuning_jobs(cls, requester_id: str) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_tuning_jobs(cls, requester_id: str) -> List[Dict[str, Any]]:
         """The user's jobs as last recorded."""
         return [_row(job) for job in cls.jobs(requester_id).list()]
 
     @classmethod
     @ability("get_tuning_job")
-    async def get_tuning_job(cls, requester_id: str, job_id: str) -> Dict[str, Any]:
+    @off_loop
+    def get_tuning_job(cls, requester_id: str, job_id: str) -> Dict[str, Any]:
         """One of the user's jobs as last recorded."""
         return _row(cls.jobs(requester_id).get(id=job_id))
 

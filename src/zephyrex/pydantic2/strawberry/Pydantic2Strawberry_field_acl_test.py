@@ -90,11 +90,14 @@ def test_apply_field_acl_strips_disallowed_fields():
     user = _Sensitive(id=1, name="Alice", ssn="123-45-6789", salary=100_000.0)
 
     result = gm._apply_field_acl(manager, user)
-    assert isinstance(result, dict)
-    assert "ssn" not in result
-    assert "salary" not in result
-    assert result["id"] == 1
-    assert result["name"] == "Alice"
+    # Still the model, read by attribute: Strawberry resolved a dict's
+    # every field to an AttributeError, so the whole row came back null.
+    assert isinstance(result, _Sensitive)
+    assert result.ssn is None
+    assert result.salary is None
+    assert result.id == 1
+    assert result.name == "Alice"
+    assert user.ssn == "123-45-6789"  # the manager's row is not changed
 
 
 def test_apply_field_acl_includes_field_when_permission_granted():
@@ -103,7 +106,7 @@ def test_apply_field_acl_includes_field_when_permission_granted():
     user = _Sensitive(id=1, name="Bob", ssn="111-22-3333", salary=80_000.0)
 
     result = gm._apply_field_acl(manager, user)
-    assert result["ssn"] == "111-22-3333"
+    assert result.ssn == "111-22-3333"
 
 
 def test_apply_field_acl_and_semantics_for_multi_permission_field():
@@ -114,11 +117,11 @@ def test_apply_field_acl_and_semantics_for_multi_permission_field():
     user = _Sensitive(id=1, name="Alice", ssn="x", salary=100_000.0)
 
     result = gm._apply_field_acl(manager, user)
-    assert "salary" not in result
+    assert result.salary is None
 
     manager2 = _make_manager({"hr.read_salary", "hr.read_employee"})
     result2 = gm._apply_field_acl(manager2, user)
-    assert result2["salary"] == 100_000.0
+    assert result2.salary == 100_000.0
 
 
 # ---------------------------------------------------------------------------
@@ -140,9 +143,10 @@ def test_apply_field_acl_to_list_strips_per_row():
     assert isinstance(result, list)
     assert len(result) == 2
     for row in result:
-        assert "ssn" not in row
-        assert "salary" not in row
-        assert row["name"] in {"Alice", "Bob"}
+        assert isinstance(row, _Sensitive)
+        assert row.ssn is None
+        assert row.salary is None
+        assert row.name in {"Alice", "Bob"}
 
 
 # ---------------------------------------------------------------------------
@@ -213,21 +217,21 @@ def test_apply_field_acl_respects_mask_sentinel(monkeypatch):
     user = _Sensitive(id=1, name="Alice", ssn="x", salary=0.0)
 
     result = gm._apply_field_acl(manager, user)
-    assert result["ssn"] == MASK_PLACEHOLDER
-    assert result["salary"] == MASK_PLACEHOLDER
+    assert result.ssn == MASK_PLACEHOLDER
+    assert result.salary == MASK_PLACEHOLDER
 
 
 def test_apply_field_acl_default_omit_when_env_unset(monkeypatch):
     """Without ``FIELD_ACL_SENTINEL`` set, the default ``omit`` mode
-    drops the field rather than masking."""
+    answers the field as null rather than masking it."""
     monkeypatch.delenv("FIELD_ACL_SENTINEL", raising=False)
     gm = _make_graphql_manager()
     manager = _make_manager(set())
     user = _Sensitive(id=1, name="Alice", ssn="x", salary=0.0)
 
     result = gm._apply_field_acl(manager, user)
-    assert "ssn" not in result
-    assert "salary" not in result
+    assert result.ssn is None
+    assert result.salary is None
 
 
 # ---------------------------------------------------------------------------

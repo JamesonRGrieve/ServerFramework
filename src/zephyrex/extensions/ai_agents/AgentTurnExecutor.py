@@ -500,7 +500,7 @@ class AgentTurnExecutor:
             return ability_to_tool_schema(tool, SELF_ABILITY_SIGNATURES[performed])
         grant = turn.allowed[tool]
         method = turn.invoker.resolve(grant)
-        if method is None or not turn.invoker.grant_permits(grant, method):
+        if method is None or not turn.invoker.offers(grant, method):
             return None
         return ability_to_tool_schema(tool, method)
 

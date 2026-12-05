@@ -1,0 +1,268 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Model event subscriptions: authenticated, and only what the subscriber
+could read itself.
+
+The app's ``/graphql`` websocket never connected (its context getter could
+not be resolved for a websocket), so these subscriptions were never reached.
+Behind it they took no requester and streamed every published payload as it
+was, on a channel no publisher used. Now a subscription needs a requester
+before it subscribes, and each event is re-read as the subscriber: a row it
+cannot read is not delivered, and its restricted fields stay hidden.
+
+The end-to-end cases go through the app's websocket; the delivery cases
+run the resolver against a connected in-process bus (the app does not
+connect one yet, so its subscriptions deliver nothing).
+"""
+
+import asyncio
+import json
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from typing import Any, Dict, List
+from unittest.mock import MagicMock
+
+import pytest
+from fastapi import HTTPException
+from pydantic import BaseModel, Field
+
+from zephyrex.lib.FieldACL import requires
+from zephyrex.pydantic2.strawberry.manager import GraphQLManager
+
+CURRENT = "graphql-transport-ws"
+
+
+# --- through the app's websocket ---------------------------------------------
+
+
+def _a_subscription(server) -> str:
+    fields = server.app.state.model_registry.gql._schema.subscription_type.fields
+    names = sorted(name for name in fields if name != "noop")
+    assert names, "the test app should expose model subscriptions"
+    return names[0]
+
+
+def _first_answer(server, headers=None) -> Dict[str, Any]:
+    with server.websocket_connect(
+        "/graphql", subprotocols=[CURRENT], headers=headers or {}
+    ) as socket:
+        socket.send_json({"type": "connection_init"})
+        assert socket.receive_json()["type"] == "connection_ack"
+        socket.send_json(
+            {
+                "id": "1",
+                "type": "subscribe",
+                "payload": {"query": "subscription { %s }" % _a_subscription(server)},
+            }
+        )
+        return socket.receive_json()
+
+
+def _assert_refused(answer: Dict[str, Any]) -> None:
+    assert answer["type"] in ("next", "error"), answer
+    payload = answer["payload"]
+    errors = payload if answer["type"] == "error" else payload.get("errors")
+    assert errors, answer
+    assert answer["type"] == "error" or payload.get("data") is None, answer
+    assert any("authenticate" in error["message"] for error in errors), answer
+
+
+def test_a_subscription_without_credentials_is_refused(server):
+    _assert_refused(_first_answer(server))
+
+
+def test_a_subscription_with_an_invalid_token_is_refused(server):
+    _assert_refused(_first_answer(server, {"Authorization": "Bearer not-a-token"}))
+
+
+def test_a_subscription_with_a_revoked_token_is_refused(server):
+    from zephyrex.testing.factories import create_user
+
+    user = create_user(server)
+    bearer = {"Authorization": f"Bearer {user.jwt}"}
+    logout = server.post("/v1/user/logout", headers=bearer)
+    assert logout.status_code in (200, 204), logout.text
+    assert server.get("/v1/user", headers=bearer).status_code == 401
+
+    _assert_refused(_first_answer(server, bearer))
+
+
+# --- delivery, against a connected bus ---------------------------------------
+
+
+class _Row(BaseModel):
+    id: str
+    name: str
+    secret: str = Field(..., json_schema_extra=requires("vault.read_secret"))
+    at: datetime = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+ROWS = {
+    "seen": _Row(id="seen", name="mine", secret="s1"),
+    "hidden": _Row(id="hidden", name="theirs", secret="s2"),
+}
+
+
+class _Requester:
+    def __init__(self, requester_id: str) -> None:
+        self.id = requester_id
+
+    def has_permission(self, name: str) -> bool:
+        return False
+
+
+class _Column:
+    def __eq__(self, other: object) -> Any:  # type: ignore[override]
+        return ("id", other)
+
+
+class _DB:
+    id = _Column()
+    calls: List[Dict[str, Any]] = []
+    readable_deleted = {"seen"}
+
+    @classmethod
+    def list(cls, **kwargs: Any) -> List[str]:
+        cls.calls.append(kwargs)
+        _, wanted = kwargs["filters"][0]
+        return [wanted] if wanted in cls.readable_deleted else []
+
+
+class _RowManager:
+    """Reads like a BLL manager: ``get`` refuses what the requester cannot
+    read (404, as the row-level permission filter answers)."""
+
+    Model = _Row
+    DB = _DB
+
+    def __init__(self, model_registry: Any = None, requester_id: Any = None) -> None:
+        self.requester = _Requester(requester_id)
+
+    def get(self, id: str, **kwargs: Any) -> _Row:
+        if id != "seen":
+            raise HTTPException(status_code=404, detail="not found")
+        return ROWS[id]
+
+
+def _graphql() -> GraphQLManager:
+    registry = MagicMock()
+    registry.model_relationships = []
+    return GraphQLManager(model_registry=registry)
+
+
+def _resolver(graphql: GraphQLManager, action: str):
+    graphql._add_subscription_resolver(f"row{action.title()}", _RowManager, action)
+    field = graphql._subscription_fields[f"row{action.title()}"]
+    return field.base_resolver.wrapped_func
+
+
+def _info(context: Dict[str, Any]) -> Any:
+    return SimpleNamespace(context=context)
+
+
+async def _first_event(graphql, action, publish) -> Dict[str, Any]:
+    stream = _resolver(graphql, action)(info=_info({"requester_id": "u1"}))
+    pending = asyncio.ensure_future(stream.__anext__())
+    channel = f"_rowmanager_{action}"
+    for _ in range(100):
+        if graphql.broadcast._subscribers.get(channel):
+            break
+        await asyncio.sleep(0.01)
+    await publish()
+    try:
+        return json.loads(await asyncio.wait_for(pending, timeout=10))
+    finally:
+        await stream.aclose()
+
+
+def _run(body):
+    async def main():
+        graphql = _graphql()
+        await graphql.broadcast.connect()
+        try:
+            return await body(graphql)
+        finally:
+            await graphql.broadcast.disconnect()
+
+    return asyncio.run(main())
+
+
+def test_without_a_requester_nothing_is_subscribed():
+    async def body(graphql):
+        stream = _resolver(graphql, "created")(info=_info({}))
+        with pytest.raises(Exception, match="authenticate"):
+            await stream.__anext__()
+        assert not graphql.broadcast._subscribers
+
+    _run(body)
+
+
+def test_a_created_row_the_subscriber_cannot_read_is_not_delivered():
+    async def body(graphql):
+        async def publish():
+            for row in (ROWS["hidden"], ROWS["seen"]):
+                await graphql._publish_mutation_event(
+                    "_rowmanager", "created", "create", result=row
+                )
+
+        return await _first_event(graphql, "created", publish)
+
+    event = _run(body)
+    # "hidden" was published first and skipped; "seen" arrives with its
+    # restricted field hidden, as a query would answer it.
+    assert event["action"] == "created"
+    assert event["data"]["id"] == "seen"
+    assert event["data"]["name"] == "mine"
+    assert event["data"]["secret"] is None
+
+
+def test_a_deletion_is_delivered_only_when_the_subscriber_could_read_the_row():
+    _DB.calls = []
+
+    async def body(graphql):
+        async def publish():
+            for entity_id in ("hidden", "seen"):
+                await graphql._publish_mutation_event(
+                    "_rowmanager", "deleted", "delete", entity_id=entity_id
+                )
+
+        return await _first_event(graphql, "deleted", publish)
+
+    assert _run(body) == {"action": "deleted", "id": "seen"}
+    assert [call["requester_id"] for call in _DB.calls] == ["u1", "u1"]
+    assert all(call["include_deleted"] for call in _DB.calls)
+
+
+def test_an_unreadable_event_is_skipped():
+    async def body(graphql):
+        async def publish():
+            await graphql.broadcast.publish(
+                channel="_rowmanager_created", message="not json"
+            )
+            await graphql._publish_mutation_event(
+                "_rowmanager", "created", "create", result=ROWS["seen"]
+            )
+
+        return await _first_event(graphql, "created", publish)
+
+    assert _run(body)["data"]["id"] == "seen"
+
+
+def test_an_event_carries_the_id_only():
+    # The whole row once went on the bus, restricted fields and secrets
+    # included; as model_dump() its datetime also failed json.dumps, and the
+    # swallowed error meant no created or updated event was ever published.
+    async def body(graphql):
+        async with graphql.broadcast.subscribe(channel="x_created") as subscriber:
+            await graphql._publish_mutation_event(
+                "x", "created", "create", result=ROWS["seen"]
+            )
+            event = await asyncio.wait_for(subscriber.get(), timeout=10)
+            return json.loads(event.message)
+
+    assert _run(body) == {"action": "created", "id": "seen"}
+
+
+def test_publishers_and_subscriptions_share_the_channel():
+    from zephyrex.pydantic2.strawberry.manager import _event_channel_base
+
+    assert _event_channel_base(_RowManager) == "_rowmanager"
