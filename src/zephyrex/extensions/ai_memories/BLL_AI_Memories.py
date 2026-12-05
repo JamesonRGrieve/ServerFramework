@@ -134,24 +134,16 @@ EMBEDDINGS = EmbeddingCache()
 
 
 async def embedding_of(
-    text: str, requester_id: Optional[str]
+    text: str, requester_id: str
 ) -> Tuple[Optional[List[float]], Optional[str]]:
     """``text``'s embedding and the model that made it, from the ai
     extension, its usage recorded against ``requester_id`` (the memory's
     owner); ``(None, None)`` when no embedding model is configured or the
     call fails (the memory is still kept, and recalled by its words)."""
-    from fastapi import HTTPException
-
     from zephyrex.extensions.ai.EXT_AI import EXT_AI
-    from zephyrex.extensions.ExternalErrors import BaseExternalError
 
-    try:
-        found = await EXT_AI.embed([text], requester_id=requester_id)
-    except (HTTPException, BaseExternalError) as exc:
-        logger.warning("Memory kept without an embedding: %s", exc)
-        return None, None
-    embeddings = found.get("embeddings") or []
-    return (embeddings[0] if embeddings else None), found.get("model")
+    embeddings, model = await EXT_AI.embed_or_none([text], requester_id)
+    return (embeddings[0] if embeddings else None), model
 
 
 def cosine(a: Sequence[float], b: Sequence[float]) -> float:
