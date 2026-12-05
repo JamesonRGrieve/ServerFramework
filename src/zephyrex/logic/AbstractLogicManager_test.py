@@ -1073,16 +1073,6 @@ class TestAbstractLogicManager:
         other.register_search_transformer("only_other", lambda value: [])
         assert "only_other" not in self.base_manager.search_transformers
 
-    @pytest.mark.parametrize(
-        "operator, value",
-        [
-            ("contains", "50%_o"),
-            ("contains", "%"),
-            ("contains", "_"),
-            ("startswith", "esc-50%_"),
-            ("endswith", "%_off"),
-        ],
-    )
     def _tagged_rows(self, count: int = 5):
         """``count`` rows sharing a fresh description tag, and the filter
         selecting them."""
@@ -1132,6 +1122,16 @@ class TestAbstractLogicManager:
         assert [row.id for row in listed] == [row.id for row in searched]
         assert type(listed[0]) is type(searched[0])
 
+    @pytest.mark.parametrize(
+        "operator, value",
+        [
+            ("contains", "50%_o"),
+            ("contains", "%"),
+            ("contains", "_"),
+            ("startswith", "esc-50%_"),
+            ("endswith", "%_off"),
+        ],
+    )
     def test_comparison_patterns_take_percent_and_underscore_literally(
         self, operator, value
     ):

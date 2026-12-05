@@ -248,6 +248,17 @@ def evict_cached_requester(user_id: str) -> None:
         logger.warning("Could not evict cached requester %s: %s", user_id, exc)
 
 
+def _db_classmethod(db: Any, name: str) -> Callable[..., Any]:
+    """The database class's own classmethod ``name``, bound to ``db``, even
+    when a model column of the same name shadows it (a model with a
+    ``count`` field made ``db.count`` that column)."""
+    for klass in type.mro(db):
+        attr = klass.__dict__.get(name)
+        if isinstance(attr, classmethod):
+            return cast(Callable[..., Any], attr.__get__(None, db))
+    return cast(Callable[..., Any], getattr(db, name))
+
+
 _bridge_state = threading.local()
 
 
@@ -1962,7 +1973,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             limit = page_size
             if page < 0:
                 # The last page of this query: counted with the same filters.
-                total = self.DB.count(
+                total = _db_classmethod(self.DB, "count")(
                     requester_id=self.requester.id,
                     model_registry=self.model_registry,
                     filters=list(combined_filters or []),

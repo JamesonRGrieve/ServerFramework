@@ -98,4 +98,4 @@ def test_a_failing_cache_never_fails_the_operation(
         "still written"
     )
     assert teams.get(id=team.id).name == "cache-down"
-    assert cache.rows == {}
+    assert _cached(cache, teams, team.id) is None

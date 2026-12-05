@@ -7,6 +7,8 @@ acceptable here per the test mark contract.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from zephyrex.logic.AbstractLogicManager import (
@@ -270,7 +272,7 @@ class _Registryless:
 
 
 class _RegistrylessClass(_Registryless):
-    _hook_registry = None  # the dispatcher checks the class has one
+    _hook_registry: Any = None  # the dispatcher checks the class has one
 
 
 @pytest.mark.unit
@@ -359,8 +361,8 @@ def test_resolving_a_hook_target_skips_values_without_a_truth_value(monkeypatch)
             return 1
 
     probe = types.ModuleType("zx_scan_probe_test")
-    probe.AAA_no_truth = _NoTruthValue()  # type: ignore[attr-defined]
-    probe.ZZ_Manager = ScanProbeManager  # type: ignore[attr-defined]
+    probe.AAA_no_truth = _NoTruthValue()
+    probe.ZZ_Manager = ScanProbeManager
     monkeypatch.setitem(sys.modules, "zx_scan_probe_test", probe)
 
     def resolve():
