@@ -1486,7 +1486,9 @@ class _ExtServerContext:
             # Dispose the app as zephyrex.testing.fixtures.dispose_test_app
             # does: left alone, its engines keep their pooled connections and
             # SQLite files open for the rest of the process.
-            db_manager = self.app.state.model_registry.database_manager
+            registry = self.app.state.model_registry
+            registry.unbind_app()
+            db_manager = registry.database_manager
             db_manager.cleanup_thread()
             db_manager.dispose_all()
             self.app = None

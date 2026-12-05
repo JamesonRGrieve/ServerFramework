@@ -193,7 +193,12 @@ def dispose_test_app(app) -> None:
     otherwise its engines, pooled connections and open SQLite files stay
     with the worker until it exits.
     """
-    db_manager = app.state.model_registry.database_manager
+    registry = app.state.model_registry
+    # First: a disposed app left attached is what request-less APIs
+    # (ModelRegistry.attached()) resolve to in every later test on the
+    # worker, reopening its database and keeping it alive.
+    registry.unbind_app()
+    db_manager = registry.database_manager
     db_manager.cleanup_thread()
     db_manager.dispose_all()
 

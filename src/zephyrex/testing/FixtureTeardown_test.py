@@ -117,3 +117,45 @@ def test_isolated_extension_server_databases_are_deleted() -> None:
     for path in _isolated_files:
         for suffix in ("", "-wal", "-shm", "-journal"):
             assert not os.path.exists(f"{path}{suffix}"), f"{path}{suffix} kept"
+
+
+def _bound_registry(disposed: List[str], name: str) -> Any:
+    """A registry bound to an app, as instance() leaves one, over a database
+    manager that records its disposal."""
+    from types import SimpleNamespace
+
+    from zephyrex.pydantic2.registry import ModelRegistry
+
+    registry = ModelRegistry.__new__(ModelRegistry)
+    registry.database_manager = SimpleNamespace(
+        cleanup_thread=lambda: None,
+        dispose_all=lambda: disposed.append(name),
+    )
+    registry.bind_app(SimpleNamespace(state=SimpleNamespace()))
+    return registry
+
+
+def test_a_disposed_app_is_no_longer_the_attached_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The last app built on a worker stayed ModelRegistry.attached() after
+    dispose_test_app: request-less APIs (AbstractStaticExtension.root and
+    the like) in every later module resolved to it, reopened its database
+    (the stray test.email_providers connection during
+    AbstractExtensionProvider_test, sf-providers-13a/14a and sf-tests-19)
+    and kept the disposed app alive."""
+    from zephyrex.pydantic2.registry import ModelRegistry
+    from zephyrex.testing.fixtures import dispose_test_app
+
+    monkeypatch.setattr(ModelRegistry, "_attached", None)
+    disposed: List[str] = []
+    older = _bound_registry(disposed, "older")
+    newer = _bound_registry(disposed, "newer")
+    assert ModelRegistry.attached() is newer
+
+    dispose_test_app(older.app)  # not the attached one: newer stays
+    assert ModelRegistry.attached() is newer
+
+    dispose_test_app(newer.app)
+    assert ModelRegistry.attached() is None
+    assert disposed == ["older", "newer"]
