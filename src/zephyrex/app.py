@@ -1290,12 +1290,17 @@ def build_app(model_registry: ModelRegistry):
     # Set up GraphQL using the model registry
     if env("GQL").strip().lower() == "true":
         if model_registry.gql:
-            from starlette.requests import Request as StarletteRequest
+            from starlette.requests import HTTPConnection
             from strawberry.fastapi import GraphQLRouter
             from strawberry.subscriptions import GRAPHQL_TRANSPORT_WS_PROTOCOL
 
-            def get_context(request: StarletteRequest):
-                """Context getter for GraphQL that provides authentication context"""
+            def get_context(request: HTTPConnection):
+                """Context getter for GraphQL that provides authentication context.
+
+                ``HTTPConnection``, not ``Request``: FastAPI injects it for the
+                websocket (subscriptions) as well as HTTP. Typed ``Request``,
+                every websocket connection failed resolving the getter.
+                """
                 from zephyrex.lib.Logging import logger
 
                 context: Dict[str, str] = {}
