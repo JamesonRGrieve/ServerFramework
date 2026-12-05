@@ -130,9 +130,9 @@ class TestRouteGenerationPerformance:
 class TestRequestLatency:
     @pytest.fixture(scope="class")
     @classmethod
-    def client(cls, tmp_path_factory):
+    def client(cls, request, tmp_path_factory):
         from starlette.testclient import TestClient
-        from zephyrex.app import instance
+        from zephyrex.testing.apps import build_for
         from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
         tmp = tmp_path_factory.mktemp("bench_latency")
@@ -141,7 +141,7 @@ class TestRequestLatency:
             env_patch.setenv("DATABASE_PATH", str(tmp))
             env_patch.setenv("SEED_DATA", "true")
             prepare_test_registry()
-            app = instance(extensions="", db_prefix=_worker_db_prefix("lat"))
+            app = build_for(request, extensions="", db_prefix=_worker_db_prefix("lat"))
         yield TestClient(app)
 
     def test_openapi_generation(self, client):

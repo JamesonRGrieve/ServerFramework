@@ -44,10 +44,10 @@ def _write_extension(root: Path, name: str, class_body: str) -> None:
 
 
 @pytest.fixture
-def build_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def build_app(request, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Build real apps on a private SQLite directory, optionally with a
     consumer extensions root; restores the global extensions root after."""
-    from zephyrex.app import instance
+    from zephyrex.testing.apps import build_for
     from zephyrex.lib.Paths import set_extensions_root
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
@@ -55,7 +55,8 @@ def build_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     def _build(extensions: str, extensions_path: Path | None = None) -> FastAPI:
         prepare_test_registry()
-        app: FastAPI = instance(
+        app: FastAPI = build_for(
+            request,
             db_prefix=f"test.lifecycle.{uuid.uuid4().hex[:8]}",
             extensions=extensions,
             extensions_path=str(extensions_path) if extensions_path else None,
