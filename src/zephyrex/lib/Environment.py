@@ -520,17 +520,22 @@ def graphql_router_options() -> dict:
 
 
 def env(var: str, default: Optional[str] = "") -> str:
-    """
-    Get environment variable with fallback to a provided default value.
+    """The value of ``var``.
 
-    Backwards-compatible: callers that only provide the variable name will get
-    the old behavior (empty string when not present). Callers may provide a
-    second argument to specify a default to return when the variable is not set.
+    A settings field answers from the settings. Any other name answers, in
+    order: the process environment (an empty value counts as set), the
+    caller's ``default`` when one is given, the default an extension or
+    provider declared for it in ``_env``, then ``""``.
     """
     if hasattr(settings, var):
         value = getattr(settings, var)
         return str(value) if value is not None else (default or "")
-    return os.getenv(var, default or "")
+    value = os.environ.get(var)
+    if value is not None:
+        return value
+    if default:
+        return default
+    return _EXTENSION_ENV_DEFAULTS.get(var, "")
 
 
 def env_bool(var: str, default: bool = False) -> bool:
