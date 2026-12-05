@@ -46,6 +46,10 @@ REVIEWED: FrozenSet[str] = frozenset(
     {
         "proxy_auth_provider ProxyAuthManager.get_route",
         "proxy_auth_provider ProxyAuthManager.delete_route",
+        "forward_auth_consumer ForwardAuthIdentityManager.login_route",
+        "kerberos_consumer KerberosPrincipalManager.negotiate_route",
+        "x509_consumer UserX509LinkManager.login_route",
+        "x509_provider X509AuthorityManager.generate_route",
     }
 )
 
@@ -53,15 +57,7 @@ REVIEWED: FrozenSet[str] = frozenset(
 # else their synchronous calls through ``call_off_loop``.
 PENDING: FrozenSet[str] = frozenset(
     {
-        "auth_api_keys APIKeyManager.issue_route",
-        "auth_api_keys APIKeyManager.validate_route",
-        "auth_api_keys APIKeyManager.rotate_route",
         "entitlements EntitlementSeatManager.purchase_route",
-        "forward_auth_consumer ForwardAuthIdentityManager.login_route",
-        "kerberos_consumer KerberosPrincipalManager.negotiate_route",
-        "ldap_consumer LdapDirectoryManager.check_route",
-        "ldap_consumer LdapDirectoryManager.lookup_route",
-        "ldap_consumer LdapLoginManager.login_route",
         "oauth_consumer OAuthConsumerManager.authorize_route",
         "oauth_consumer OAuthConsumerManager.callback_route",
         "oauth_consumer OAuthConsumerManager.link_authorize_route",
@@ -76,8 +72,6 @@ PENDING: FrozenSet[str] = frozenset(
         "saml_provider SamlIdPEndpointsManager.sso_post_route",
         "saml_provider SamlIdPEndpointsManager.continue_route",
         "scim_provider ScimLinkManager.reconcile_route",
-        "x509_consumer UserX509LinkManager.login_route",
-        "x509_provider X509AuthorityManager.generate_route",
     }
 )
 
@@ -89,8 +83,6 @@ REVIEWED_ABILITIES: FrozenSet[str] = frozenset()
 # Ability coroutines still to fix.
 PENDING_ABILITIES: FrozenSet[str] = frozenset(
     {
-        "ldap_consumer EXT_LDAPConsumer.check_ldap_directory",
-        "ldap_consumer EXT_LDAPConsumer.find_ldap_account",
         "oauth_consumer EXT_OAuthConsumer.oauth_access_token",
         "saml_provider EXT_SAMLProvider.saml_idp_metadata",
         "scim_provider EXT_SCIMProvider.push_scim_target",

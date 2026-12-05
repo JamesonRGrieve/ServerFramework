@@ -35,6 +35,7 @@ from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
     PermanentExternalError,
 )
+from zephyrex.extensions.IdentityLink import sign_in_answer
 from zephyrex.extensions.forward_auth_consumer.PRV_ForwardAuthVerifier import (
     OriginalRequest,
     PRV_ForwardAuthVerifier,
@@ -46,6 +47,7 @@ from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -429,8 +431,8 @@ class ForwardAuthIdentityManager(AbstractBLLManager, RouterMixin):
     async def login_route(
         self, request: Request, response: Response
     ) -> ForwardAuthLoginResponse:
-        instance_id, verifier = self.trusted_verifier(
-            request.query_params.get(INSTANCE_QUERY_PARAMETER)
+        instance_id, verifier = await call_off_loop(
+            self.trusted_verifier, request.query_params.get(INSTANCE_QUERY_PARAMETER)
         )
         original = OriginalRequest(
             cookie_header=request.headers.get("cookie"),
@@ -440,20 +442,22 @@ class ForwardAuthIdentityManager(AbstractBLLManager, RouterMixin):
             method=request.method,
         )
         verified = await self.verified(verifier, original)
-        user = self.resolve_user(instance_id, verifier, verified)
-        user_id = str(user["id"])
-        challenge = UserManager.mfa_challenge(user_id, self.model_registry)
-        if challenge is not None:
-            return ForwardAuthLoginResponse(
-                identity=verified.identity,
-                provider_instance_id=instance_id,
-                user_id=user_id,
-                **challenge,
-            )
-        login = UserManager._complete_login(user, self.model_registry, response)
+        user, answer = await call_off_loop(
+            self._sign_in, instance_id, verifier, verified, response
+        )
         return ForwardAuthLoginResponse(
             identity=verified.identity,
             provider_instance_id=instance_id,
-            user_id=user_id,
-            **login,
+            user_id=str(user["id"]),
+            **answer,
         )
+
+    def _sign_in(
+        self,
+        instance_id: str,
+        verifier: Verifier,
+        verified: VerifiedIdentity,
+        response: Response,
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        user = self.resolve_user(instance_id, verifier, verified)
+        return user, sign_in_answer(user, self.model_registry, response)

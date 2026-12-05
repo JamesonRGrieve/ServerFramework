@@ -49,6 +49,7 @@ from cryptography.x509.verification import (
 
 from zephyrex.extensions.ExternalErrors import BaseExternalError
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.ProviderHTTPClient import ProviderHTTPClient
 
 HTTP_SOURCE = "x509_consumer"
@@ -670,11 +671,16 @@ class RevocationChecker:
             except BaseExternalError as exc:
                 logger.warning("x509_consumer: CRL %s unavailable: %s", url, exc)
                 continue
-            crl = None if fetched.truncated else _load_crl(fetched.body)
+            # A CRL runs to MAX_CRL_BYTES: parse and search it off the loop.
+            crl = (
+                None
+                if fetched.truncated
+                else await call_off_loop(_load_crl, fetched.body)
+            )
             if crl is None:
                 logger.warning("x509_consumer: %s is not a CRL", url)
                 continue
-            status = crl_status(crl, certificate, issuer, now)
+            status = await call_off_loop(crl_status, crl, certificate, issuer, now)
             if status is not RevocationStatus.UNKNOWN:
                 return status
             logger.warning("x509_consumer: CRL %s is not usable", url)

@@ -281,7 +281,7 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
         summary="Issue a new API key (raw value returned exactly once)",
     )
     @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
-    async def issue_route(self, body: APIKeyIssueRequest) -> APIKeyIssueResponse:
+    def issue_route(self, body: APIKeyIssueRequest) -> APIKeyIssueResponse:
         return self.issue_key(
             name=body.name,
             user_id=body.user_id,
@@ -300,9 +300,7 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
         summary="Validate an API key",
     )
     @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
-    async def validate_route(
-        self, body: APIKeyValidateRequest
-    ) -> APIKeyValidateResponse:
+    def validate_route(self, body: APIKeyValidateRequest) -> APIKeyValidateResponse:
         record = self.validate_key(body.api_key)
         if record is None:
             return APIKeyValidateResponse(valid=False)
@@ -323,7 +321,7 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
         summary="Rotate an existing API key (issues a replacement, revokes the old)",
     )
     @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
-    async def rotate_route(self, body: APIKeyRotateRequest) -> APIKeyIssueResponse:
+    def rotate_route(self, body: APIKeyRotateRequest) -> APIKeyIssueResponse:
         return self.rotate_key(body.key_id)
 
     def validate_key(self, raw: str) -> Optional[APIKeyModel]:

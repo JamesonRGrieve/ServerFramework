@@ -229,7 +229,6 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
     ):
         """A live key on a live team answers valid with its ids; once its
         owner is deleted the answer is ``valid=false`` and names nobody."""
-        import asyncio
         import uuid
 
         from zephyrex.extensions.auth_api_keys.BLL_Auth_APIKeys import (
@@ -251,13 +250,13 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
         manager = self._manager(model_registry, env("ROOT_ID"))
         body = APIKeyValidateRequest(api_key=issued.key)
 
-        live = asyncio.run(manager.validate_route(body))
+        live = manager.validate_route(body)
         assert live.valid is True
         assert (live.user_id, live.team_id) == (owner.id, team.id)
 
         past = datetime.now(timezone.utc) - timedelta(minutes=1)
         self._stamp(model_registry, UserModel, owner.id, deleted_at=past)
-        dead = asyncio.run(manager.validate_route(body))
+        dead = manager.validate_route(body)
         assert dead.valid is False
         assert (dead.user_id, dead.team_id, dead.role_id) == (None, None, None)
 

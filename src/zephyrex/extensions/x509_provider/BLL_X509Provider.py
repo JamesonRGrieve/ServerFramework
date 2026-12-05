@@ -67,6 +67,7 @@ from zephyrex.extensions.x509_provider.PRV_X509CertificateAuthority import (
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -692,7 +693,9 @@ class X509AuthorityManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=503, detail="CA key generation timed out"
             ) from None
-        return Authorities(self.model_registry).store(body.name, authority)
+        return await call_off_loop(
+            Authorities(self.model_registry).store, body.name, authority
+        )
 
     @custom_route(
         method="POST",
