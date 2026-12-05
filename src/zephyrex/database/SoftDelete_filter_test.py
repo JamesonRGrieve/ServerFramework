@@ -10,7 +10,7 @@ legacy ``Query`` objects, so a 2.0 ``select()`` and every relationship load
 returned the deleted rows too."""
 
 from datetime import datetime
-from typing import Iterator, List
+from typing import Any, Iterable, Iterator, List
 
 import pytest
 from sqlalchemy import (
@@ -70,8 +70,8 @@ def db() -> Iterator[Session]:
         engine.dispose()
 
 
-def _ids(rows: List[Note]) -> List[str]:
-    return sorted(row.id for row in rows)
+def _ids(rows: Iterable[Any]) -> List[str]:
+    return sorted(str(row.id) for row in rows)
 
 
 def test_a_plain_read_leaves_tombstones_out(db: Session) -> None:
@@ -79,7 +79,7 @@ def test_a_plain_read_leaves_tombstones_out(db: Session) -> None:
 
 
 def test_another_tables_deleted_at_in_a_subquery_still_filters(db: Session) -> None:
-    live_folders = select(Folder.id).where(Folder.deleted_at.is_(None))
+    live_folders: Any = select(Folder.id).where(Folder.deleted_at.is_(None))
     rows = db.query(Note).filter(Note.folder_id.in_(live_folders)).all()
     assert _ids(rows) == ["live"]
 

@@ -35,10 +35,12 @@ def _live(Team: Any, registry: Any, ids: List[str]) -> List[str]:
 
 def _delete(t: Dict[str, Any], registry: Any, requester: str) -> int:
     Team = t["Team"]
-    return Team.delete_where(
-        requester_id=requester,
-        model_registry=registry,
-        filters=[Team.name.like(f"{t['tag']}%")],
+    return int(
+        Team.delete_where(
+            requester_id=requester,
+            model_registry=registry,
+            filters=[Team.name.like(f"{t['tag']}%")],
+        )
     )
 
 

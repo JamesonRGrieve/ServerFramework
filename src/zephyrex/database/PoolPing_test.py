@@ -97,6 +97,7 @@ def test_a_dead_idle_connection_is_replaced_before_use(
 ) -> None:
     with engine.connect() as connection:
         first = connection.connection.dbapi_connection
+        assert first is not None
     clock.now += IDLE
     # The server dropped it while it sat in the pool.
     first.close()
@@ -116,6 +117,7 @@ def test_a_dead_connection_reused_unpinged_is_reported(
     )
     with engine.connect() as connection:
         first = connection.connection.dbapi_connection
+        assert first is not None
     first.close()  # dropped within the idle window
     with pytest.raises(DBAPIError):
         _select_one(engine)

@@ -8,7 +8,7 @@ read: grants, memberships and expiry are evaluated by the database each time
 the statement runs (Permission_revocation_test.py holds that end to end)."""
 
 import uuid
-from typing import Any, Iterator
+from typing import Any, Iterator, cast
 
 import pytest
 
@@ -35,7 +35,7 @@ def _filter(
     user_id: str, base: Any, level: PermissionType = PermissionType.VIEW, **kwargs: Any
 ) -> Any:
     return generate_permission_filter(
-        user_id, TeamModel.DB(base), None, base, level, **kwargs
+        user_id, TeamModel.DB(base), cast(Any, None), base, level, **kwargs
     )
 
 
@@ -131,7 +131,7 @@ def test_a_dropped_base_takes_its_filters_with_it() -> None:
         # As ROOT, so only this cache (not the auth models a member's
         # filter maps on the base) is under test; its key holds Note.
         built = generate_permission_filter(
-            env("ROOT_ID"), Note, None, dropped, PermissionType.VIEW
+            env("ROOT_ID"), Note, cast(Any, None), dropped, PermissionType.VIEW
         )
         assert len(_kept(dropped)) == 1
         other = declarative_base()

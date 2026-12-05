@@ -282,14 +282,6 @@ def _sync_to_async_url(sync_url: str) -> str:
     return sync_url
 
 
-# Every engine leaves a statement's bound values out of its error messages
-# and logs: a failed write's exception text carried them as a bare tuple
-# (``[parameters: ('...', ...)]``), which no key-based log scrubbing can
-# recognize, so an IntegrityError on a credential, session or API-key write
-# logged its hash or token in the clear.
-_ENGINE_HARDENING = {"hide_parameters": True}
-
-
 class DatabaseManager:
     """
     Thread-safe database manager with parent/worker process separation.
@@ -507,8 +499,14 @@ class DatabaseManager:
 
     def _new_engine(self, config: dict) -> Engine:
         """A sync engine from ``config``, with SQLite's REGEXP and
-        concurrency settings and the idle-connection ping."""
-        engine = create_engine(**config, **_ENGINE_HARDENING)
+        concurrency settings and the idle-connection ping.
+
+        Every engine leaves a statement's bound values out of its error
+        messages and logs (``hide_parameters``): a failed write's exception
+        text carried them as a bare tuple, which no key-based log scrubbing
+        recognizes, so an IntegrityError on a credential, session or API-key
+        write logged its hash or token in the clear."""
+        engine = create_engine(**config, hide_parameters=True)
         if self._database_type == "sqlite":
             setup_sqlite_for_regex(engine)
             setup_sqlite_for_concurrency(engine)
@@ -517,7 +515,7 @@ class DatabaseManager:
 
     def _new_async_engine(self, config: dict) -> AsyncEngine:
         """An async engine from ``config``, with the idle-connection ping."""
-        engine = create_async_engine(**config, **_ENGINE_HARDENING)
+        engine = create_async_engine(**config, hide_parameters=True)
         ping_idle_connections(engine, self._ping_idle_seconds)
         return engine
 
