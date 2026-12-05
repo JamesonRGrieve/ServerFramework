@@ -652,6 +652,10 @@ def _process_reference_fields(
                         all_optional_fields.add(field_name)
 
     reference_configs: List[Dict[str, Any]] = []
+    # The model being built is a target too: ``users.created_by_user_id``
+    # references ``users``, even before (or without) the registry binding
+    # ``UserModel``, as when ``UserModel.DB(base)`` runs on a bare base.
+    targets = {**bound_models, pydantic_model.__name__: pydantic_model}
 
     logger.debug(
         "Collected reference fields for {}: {}",
@@ -668,7 +672,7 @@ def _process_reference_fields(
         entity_class_name_with_model = reference_target_model_name(name)
         is_optional = name in all_optional_fields
 
-        entity_class = _bound_reference_target(entity_name, bound_models)
+        entity_class = _bound_reference_target(entity_name, targets)
 
         if name in existing_columns:
             logger.debug(
@@ -677,15 +681,17 @@ def _process_reference_fields(
                 entity_class_name_with_model,
             )
 
+        ref_table_name: Optional[str]
         if entity_class is not None:
             ref_table_name = default_name_processor.generate_resource_name(
                 entity_class.__name__, use_plural=True
             )
             entity_comment_name = entity_class.__name__
         else:
-            ref_table_name = default_name_processor.generate_resource_name(
-                entity_class_name, use_plural=True
-            )
+            # No known model: no foreign key. A table named after the field
+            # (``created_by_user_id`` -> ``created_by_users``) does not exist,
+            # and a foreign key to it fails every create_all on the base.
+            ref_table_name = None
             entity_comment_name = entity_class_name
 
         if entity_name == "parent":

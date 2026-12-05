@@ -155,3 +155,40 @@ def test_resolvable_hints_are_returned_as_they_were() -> None:
 
     holder = ShelfFkProbeModel.Reference.ID
     assert _reference_hints(BookFkProbeModel, holder) == get_type_hints(holder)
+
+
+# -- a reference whose target is not known ------------------------------------
+# With no bound model to name its table, the builder named one after the
+# field (``created_by_user_id`` -> ``created_by_users``): a foreign key to a
+# table that does not exist, which failed every create_all on the base.
+# ``UserModel.DB(declarative_base())`` (StaticPermissions does this) builds
+# against a fresh, empty registry and hit exactly that.
+
+
+def test_an_unknown_reference_target_gets_no_invented_foreign_key() -> None:
+    built = create_sqlalchemy_model(
+        CrateSegProbeModel, ModelRegistry(), base_model=declarative_base()
+    )
+    column = built.__table__.columns["owner_shelf_seg_probe_id"]
+    assert not column.foreign_keys
+    assert "target unresolved" in (column.comment or "")
+
+
+def test_a_model_on_a_bare_base_references_its_own_table() -> None:
+    from sqlalchemy import create_engine
+
+    from zephyrex.logic.BLL_Auth.user import UserModel
+
+    base = declarative_base()
+    users = UserModel.DB(base)
+    targets = {
+        fk.target_fullname
+        for fk in users.__table__.columns["created_by_user_id"].foreign_keys
+    }
+    assert targets == {"users.id"}
+
+    engine = create_engine("sqlite://")
+    try:
+        base.metadata.create_all(engine)  # raised NoReferencedTableError
+    finally:
+        engine.dispose()
