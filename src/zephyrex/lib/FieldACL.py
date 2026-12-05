@@ -182,7 +182,7 @@ def permission_check_for(requester: Any) -> Callable[[str], bool]:
             return _deny
 
         def check(permission: str) -> bool:
-            return resolver(requester, permission)  # type: ignore[misc]
+            return resolver(requester, permission)
 
     def guarded(permission: str) -> bool:
         try:

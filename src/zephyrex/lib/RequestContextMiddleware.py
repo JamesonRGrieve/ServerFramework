@@ -62,7 +62,7 @@ def correlation_id_for(traceparent: Optional[str]) -> str:
 def _header(scope: Scope, name: bytes) -> Optional[str]:
     for key, value in scope.get("headers") or ():
         if key.lower() == name:
-            return value.decode("latin-1")
+            return str(value.decode("latin-1"))
     return None
 
 

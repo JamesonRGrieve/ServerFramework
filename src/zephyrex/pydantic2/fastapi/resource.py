@@ -257,7 +257,7 @@ def _included_model(
 
     relation = inverse_relations(model_cls, model_registry).get(key)
     if relation is not None:
-        return relation[0]  # type: ignore[no-any-return]
+        return relation[0]
     field = model_cls.model_fields.get(key)
     return _model_in_annotation(field.annotation) if field else None
 

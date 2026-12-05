@@ -251,7 +251,7 @@ def _per_committed_registry(
             model_registry.__dict__["_query_memo"] = held
     except AttributeError:
         return compute()
-    memo = held[1]
+    memo: Dict[Any, Any] = held[1]
     key = (kind, model_class)
     if key not in memo:
         memo[key] = compute()
