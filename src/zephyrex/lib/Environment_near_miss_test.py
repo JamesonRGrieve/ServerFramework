@@ -60,7 +60,8 @@ def test_bounded_distance_agrees_with_levenshtein(limit):
         ("DATABSE_PORT", "DATABASE_PORT", True),
         ("DATABASE_PROT", "DATABASE_PORT", True),
         ("DATABASE_PRT", "DATABASE_PORT", True),
-        ("DATABASE_HOST", "DATABASE_PORT", False),
+        ("DATABASE_HOST", "DATABASE_PORT", True),  # H->P, S->R
+        ("DATABASE_HOST", "DATABASE_NAME", False),
         ("X" * 40, "Y" * 40, False),
     ],
 )
