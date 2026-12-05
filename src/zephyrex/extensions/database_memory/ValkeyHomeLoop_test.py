@@ -173,17 +173,21 @@ class TestWiring:
 
         saved = (
             (manager_module, "_entity_cache", manager_module._entity_cache),
-            (eventbus, "_active_bus", eventbus._active_bus),
             (replay, "_GLOBAL_REPLAY_CACHE", replay._GLOBAL_REPLAY_CACHE),
             (response, "_response_cache", response._response_cache),
             (inbound, "_rate_limit_counter", inbound._rate_limit_counter),
             (home_module, "_home_loop", home_module._home_loop),
         )
+        # The wiring swaps the event bus and closes the one it replaced: give
+        # it a bus of its own, and put the real one back through set_event_bus
+        # so followers move back with it.
+        previous_bus = eventbus.set_event_bus(eventbus.InMemoryEventBus())
         try:
             yield
         finally:
             for module, name, value in saved:
                 setattr(module, name, value)
+            eventbus.set_event_bus(previous_bus)
 
     def test_entity_cache_switch_off(self, monkeypatch):
         from zephyrex.extensions.database_memory.EXT_DatabaseMemory import (
