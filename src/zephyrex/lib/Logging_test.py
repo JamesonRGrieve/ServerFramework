@@ -208,3 +208,41 @@ def test_log_redacts_a_urls_password(captured_log_output, url):
     assert "CANARY-db-pass" not in output
     assert "[REDACTED]@" in output
     assert url.split("://")[0] + "://" in output  # the rest stays readable
+
+
+def test_a_level_no_handler_takes_is_never_formatted():
+    """``logger.debug("…%s", row)`` at INFO rendered the row and built an
+    ``opt()`` on every call, on the list/get hot paths (SF Data, 2026-12-04):
+    below loguru's lowest handler level nothing is formatted now."""
+    from types import SimpleNamespace
+
+    from zephyrex.lib.Logging import StdlibCompatibleLogger
+
+    rendered: list = []
+    emitted: list = []
+
+    class Row:
+        def __str__(self) -> str:
+            rendered.append(1)
+            return "row"
+
+    class Target:
+        def log(self, level, message, *args, **kwargs):
+            emitted.append((level, message))
+
+    inner = SimpleNamespace(
+        _core=SimpleNamespace(min_level=20),  # the lowest handler takes INFO
+        opt=lambda **_: Target(),
+        level=lambda name: SimpleNamespace(no={"NOTICE": 22}[name]),
+    )
+    wrapped = StdlibCompatibleLogger(inner)
+
+    wrapped.debug("row %s", Row())
+    wrapped.trace("row %s", Row())
+    assert rendered == [] and emitted == []
+
+    wrapped.info("row %s", Row())
+    wrapped.log("NOTICE", "custom %s", "level")
+    wrapped.log(10, "numeric %s", "debug")
+    assert rendered == [1]
+    assert emitted == [("INFO", "row row"), ("NOTICE", "custom level")]

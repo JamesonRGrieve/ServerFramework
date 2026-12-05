@@ -11,5 +11,5 @@ author = "ZephyrexTechnologies"
 entry_module = "EXT_DatabaseMemory"
 minimum_framework_version = "0.0.0"
 
-pip_dependencies = ["redis>=4.2.0"]
+pip_dependencies = ["redis>=4.5.4"]
 system_dependencies = []

@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 import tldextract
 from dotenv import load_dotenv
 from inflect import engine
-from pydantic import BaseModel, create_model, field_validator, model_validator
+from pydantic import BaseModel, field_validator, model_validator
 
 _env_logger = logging.getLogger("zephyrex.environment")
 
@@ -49,6 +49,53 @@ def plural_noun(word: str) -> str:
     if plural != word or word in _INVARIANT_NOUNS:
         return str(plural)
     return str(_modern.plural(word))
+
+
+ENVIRONMENT_NAMES = frozenset({"local", "staging", "development", "production", "ci"})
+DEFAULT_ENVIRONMENT = "local"
+# Held to production's secrets, and served no development surfaces.
+PRODUCTION_LIKE_ENVIRONMENTS = frozenset({"production", "staging"})
+# Short names APP_ENV accepts for the canonical ones.
+_ENVIRONMENT_ALIASES = {"prod": "production", "dev": "development"}
+
+
+def canonical_environment(environment: Optional[str], app_env: Optional[str]) -> str:
+    """The one environment name, from ``ENVIRONMENT`` and its legacy alias
+    ``APP_ENV``. ``ENVIRONMENT`` wins unless it is unset or ``local`` (its
+    default); then ``APP_ENV`` names it, short forms included (``prod``,
+    ``dev``). An ``APP_ENV`` that names no environment is ignored.
+
+    The fail-closed secrets gate (``AppSettings``) and the runtime gates
+    (:func:`resolve_environment`: docs, CORS, GraphiQL, live credentials)
+    both read this. They used to resolve separately, so ``APP_ENV=prod``
+    enforced production secrets while serving public docs and GraphiQL
+    and picking the test credentials (security audit, 2026-12-04)."""
+    name = (environment or "").strip().lower() or DEFAULT_ENVIRONMENT
+    if name != DEFAULT_ENVIRONMENT:
+        return name
+    alias = (app_env or "").strip().lower()
+    alias = _ENVIRONMENT_ALIASES.get(alias, alias)
+    return alias if alias in ENVIRONMENT_NAMES else DEFAULT_ENVIRONMENT
+
+
+# Development secrets generated for this process: every validation of
+# AppSettings (a settings refresh) reuses them, so a token signed before a
+# refresh still verifies after it.
+_GENERATED_DEV_SECRETS: Dict[str, str] = {}
+
+
+def _generated_dev_secret(name: str) -> str:
+    return _GENERATED_DEV_SECRETS.setdefault(name, secrets.token_urlsafe(32))
+
+
+# Defaults extensions and providers declare in ``_env``, by variable name;
+# the first declaration of a name wins.
+_EXTENSION_ENV_DEFAULTS: Dict[str, str] = {}
+
+
+def extension_env_defaults() -> Dict[str, str]:
+    """The defaults extensions have declared (``_env``), by variable name."""
+    return dict(_EXTENSION_ENV_DEFAULTS)
 
 
 class AppSettings(BaseModel):
@@ -163,6 +210,17 @@ class AppSettings(BaseModel):
         return v
 
     @model_validator(mode="after")
+    def _reconcile_environment_alias(self):
+        """Honour APP_ENV as a legacy alias for ENVIRONMENT, by the same rule
+        every runtime gate reads through :func:`resolve_environment`
+        (:func:`canonical_environment`), so the secrets gate and the docs,
+        CORS, GraphiQL and credential gates never see different names."""
+        canonical = canonical_environment(self.ENVIRONMENT, self.APP_ENV)
+        if canonical != self.ENVIRONMENT:
+            object.__setattr__(self, "ENVIRONMENT", canonical)
+        return self
+
+    @model_validator(mode="after")
     def _generate_dev_secrets(self):
         """Auto-generate random secrets for non-production environments.
 
@@ -172,46 +230,37 @@ class AppSettings(BaseModel):
         the operator notices but doesn't have to configure secrets just to
         develop.
         """
-        if self.ENVIRONMENT in ("production", "staging"):
+        # Canonical here too, whatever order pydantic runs the validators in:
+        # an APP_ENV=prod deployment once got generated secrets this way and
+        # passed the production gate with none set (2026-12-04).
+        if (
+            canonical_environment(self.ENVIRONMENT, self.APP_ENV)
+            in PRODUCTION_LIKE_ENVIRONMENTS
+        ):
             return self
         if not (self.JWT_SECRET or "").strip():
-            generated = secrets.token_urlsafe(32)
-            object.__setattr__(self, "JWT_SECRET", generated)
-            _env_logger.warning(
-                "JWT_SECRET was empty — generated a random key for %s; tokens "
-                "will not survive a restart. Set JWT_SECRET explicitly to "
-                "suppress this warning.",
-                self.ENVIRONMENT,
-            )
+            first = "JWT_SECRET" not in _GENERATED_DEV_SECRETS
+            object.__setattr__(self, "JWT_SECRET", _generated_dev_secret("JWT_SECRET"))
+            if first:
+                _env_logger.warning(
+                    "JWT_SECRET was empty — generated a random key for %s; tokens "
+                    "will not survive a restart. Set JWT_SECRET explicitly to "
+                    "suppress this warning.",
+                    self.ENVIRONMENT,
+                )
         if (self.ROOT_API_KEY or "").strip() in ("", "n0ne"):
             # Never logged: an unknown random key leaves root API-key access
             # closed until the operator sets one.
-            object.__setattr__(self, "ROOT_API_KEY", secrets.token_urlsafe(32))
-            _env_logger.warning(
-                "ROOT_API_KEY was unset or default 'n0ne' — generated an "
-                "unlogged random key, so root API-key access is disabled. "
-                "Set ROOT_API_KEY to use it."
+            first = "ROOT_API_KEY" not in _GENERATED_DEV_SECRETS
+            object.__setattr__(
+                self, "ROOT_API_KEY", _generated_dev_secret("ROOT_API_KEY")
             )
-        return self
-
-    @model_validator(mode="after")
-    def _reconcile_environment_alias(self):
-        """Honour APP_ENV as a legacy alias for ENVIRONMENT.
-
-        Two env-var names (`APP_ENV` vs `ENVIRONMENT`) used to feed
-        independent fail-closed gates; a deployment that set only one
-        left the others asleep. Resolve to a single canonical value here
-        before any gate reads it.
-        """
-        alias = (self.APP_ENV or "").strip().lower()
-        if alias and self.ENVIRONMENT == "local":
-            valid = {"local", "staging", "development", "production", "ci"}
-            if alias in valid:
-                object.__setattr__(self, "ENVIRONMENT", alias)
-            elif alias == "prod":
-                object.__setattr__(self, "ENVIRONMENT", "production")
-            elif alias == "dev":
-                object.__setattr__(self, "ENVIRONMENT", "development")
+            if first:
+                _env_logger.warning(
+                    "ROOT_API_KEY was unset or default 'n0ne' — generated an "
+                    "unlogged random key, so root API-key access is disabled. "
+                    "Set ROOT_API_KEY to use it."
+                )
         return self
 
     @model_validator(mode="after")
@@ -230,7 +279,7 @@ class AppSettings(BaseModel):
         enforce here so a misconfigured production deployment cannot
         boot a partially-initialised framework.
         """
-        if self.ENVIRONMENT not in ("production", "staging"):
+        if self.ENVIRONMENT not in PRODUCTION_LIKE_ENVIRONMENTS:
             return self
         problems: List[str] = []
         if (self.ROOT_API_KEY or "").strip() in ("", "n0ne"):
@@ -307,62 +356,17 @@ class AppSettings(BaseModel):
     model_config = {"env_file": ".env", "case_sensitive": True, "extra": "ignore"}  # type: ignore[typeddict-unknown-key]
 
     @classmethod
-    def register_env_vars(cls, env: Dict[str, Any]) -> None:
-        """
-        Register additional environment variables at runtime.
-        This allows extensions and providers to inject their own environment variables.
+    def register_env_vars(cls, env: Optional[Dict[str, Any]]) -> None:
+        """Record the defaults an extension or provider declares (``_env``).
 
-        Args:
-            env: Dictionary mapping environment variable names to their default values
-        """
-        from zephyrex.lib.Logging import logger
-
-        if not env:
-            return
-
-        try:
-            registered_count = 0
-            new_fields = {}
-
-            # Add new fields from env
-            for var_name, default_value in env.items():
-                if var_name not in cls.model_fields:
-                    # Infer type from default value
-                    if isinstance(default_value, bool):
-                        field_type = bool
-                    elif isinstance(default_value, int):
-                        field_type = int  # type: ignore[assignment]
-                    elif isinstance(default_value, float):
-                        field_type = float  # type: ignore[assignment]
-                    elif isinstance(default_value, str):
-                        field_type = str  # type: ignore[assignment]
-                    else:
-                        # Default to str for unknown types
-                        field_type = str  # type: ignore[assignment]
-
-                    new_fields[var_name] = (field_type, default_value)
-                    registered_count += 1
-                    logger.debug(
-                        f"Registered environment variable: {var_name} = {default_value}"
-                    )
-                else:
-                    logger.debug(
-                        f"Environment variable {var_name} already exists, skipping"
-                    )
-
-            # Create new model with additional fields if we have any
-            if new_fields:
-                # Create new model class
-                new_model = create_model(cls.__name__, __base__=BaseModel, **new_fields)  # type: ignore[call-overload]
-
-            # Log success message if we registered any new variables
-            if registered_count > 0:
-                logger.debug(
-                    f"Successfully registered {registered_count} new environment variables"
-                )
-
-        except Exception as e:
-            logger.error(f"Error registering environment variables: {e}")
+        A name that is a settings field is skipped: its value comes from the
+        environment or the field's own default, never from whichever
+        extension declared it last (the database providers each declared a
+        different DATABASE_PORT)."""
+        for var_name, default_value in (env or {}).items():
+            if var_name in cls.model_fields:
+                continue
+            _EXTENSION_ENV_DEFAULTS.setdefault(var_name, str(default_value))
 
 
 def _discover_encryption_dependent(extension_names: set) -> set:
@@ -456,56 +460,24 @@ def refresh_settings() -> None:
 
 
 def register_extension_env_vars(env: Optional[Dict[str, Any]]) -> None:
-    """
-    Register environment variables from extensions and providers.
-    This updates both the AppSettings model and the global settings instance.
+    """Record the defaults an extension or provider declares (``_env``).
 
-    Args:
-        env: Dictionary mapping environment variable names to their default values
-    """
-    from zephyrex.lib.Logging import logger
-
-    if not env:
-        return
-
-    # Register with the model class
+    The settings singleton is left as it is. Every registration used to
+    re-validate it: in development that generated new secrets (so tokens
+    signed earlier no longer verified), in production it re-scanned the
+    extensions' source, and every field an extension also declared took
+    the last declaration's default."""
     AppSettings.register_env_vars(env)
-
-    # Update the global settings instance
-    global settings
-
-    # Create new settings instance with the updated model
-    try:
-        # Merge current environment with new defaults
-        env_data = dict(os.environ)
-        for var_name, default_value in env.items():
-            if var_name not in env_data:
-                env_data[var_name] = str(default_value)
-
-        # Create new settings instance
-        new_settings = AppSettings.model_validate(env_data)
-
-        # Update the global settings
-        settings = new_settings
-
-        logger.debug(
-            f"Updated global settings with {len(env)} new environment variables"
-        )
-
-    except Exception as e:
-        logger.error(f"Error updating global settings: {e}")
 
 
 def resolve_environment() -> str:
-    """Canonical environment name from ENVIRONMENT or APP_ENV.
+    """Canonical environment name (:func:`canonical_environment`) from
+    ``ENVIRONMENT`` and ``APP_ENV``, lowercase.
 
     Reads ``os.environ`` directly so monkeypatching is honoured.
-    ENVIRONMENT wins when both are set. Returns lowercase.
     """
-    return (
-        (os.environ.get("ENVIRONMENT") or os.environ.get("APP_ENV") or "development")
-        .strip()
-        .lower()
+    return canonical_environment(
+        os.environ.get("ENVIRONMENT"), os.environ.get("APP_ENV")
     )
 
 
@@ -515,6 +487,13 @@ def is_production() -> bool:
 
 def is_staging() -> bool:
     return resolve_environment() == "staging"
+
+
+def is_production_like() -> bool:
+    """Production or staging: the environments ``AppSettings`` holds to
+    production's secrets, and that must not serve development surfaces
+    (public OpenAPI docs, a wildcard CORS fallback)."""
+    return resolve_environment() in PRODUCTION_LIKE_ENVIRONMENTS
 
 
 DEVELOPMENT_ENVIRONMENTS = frozenset({"development", "dev", "local", "ci", "test"})
@@ -577,6 +556,12 @@ def env_int(var: str, default: int = 0) -> int:
         return default
 
 
+# The public suffix list bundled with tldextract, read offline. Its default
+# extractor fetches the live list from the internet on first use (an
+# unchecked outbound request that blocks) and caches it under $HOME.
+_TLD_EXTRACT = tldextract.TLDExtract(cache_dir=None, suffix_list_urls=())
+
+
 def extract_base_domain(uri: str) -> str:
     """
     Extracts the base domain or IP address from a given URI or email-like string.
@@ -629,7 +614,7 @@ def extract_base_domain(uri: str) -> str:
         return hostname
 
     # Domain — use tldextract for .co.uk etc.
-    extracted = tldextract.extract(hostname)
+    extracted = _TLD_EXTRACT(hostname)
     if not extracted.domain and not extracted.suffix:
         return hostname  # fallback
 

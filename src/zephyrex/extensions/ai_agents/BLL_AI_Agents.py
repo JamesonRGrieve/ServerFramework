@@ -30,6 +30,7 @@ import re
 import secrets
 from contextvars import ContextVar
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import datetime
 from enum import IntEnum
 from typing import Any, ClassVar, Dict, List, Literal, Optional, Set
@@ -39,6 +40,7 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel as RouteModel
 from pydantic import ConfigDict, Field
 
+from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
 from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptManager, PromptModel
 from zephyrex.extensions.conversations.BLL_Conversations import (
     ArtifactManager,
@@ -242,6 +244,9 @@ class AbilityGrant:
     ability_id: str
     name: str
     extension: str
+    # Who made the grant: an ability acting with the server's authority is
+    # usable only through ROOT's or SYSTEM's (AbilityInvoker.may_grant).
+    granted_by: Optional[str] = dataclass_field(default=None, compare=False)
 
 
 def tool_names(grants: List[AbilityGrant]) -> Dict[str, AbilityGrant]:
@@ -1480,32 +1485,64 @@ class AgentAbilityManager(AbstractBLLManager, RouterMixin):
 
     def create_validation(self, entity: Any) -> None:
         _visible(_as(AgentManager, self), entity.agent_id, "Agent not found")
-        _visible(_catalog(AbilityManager, self), entity.ability_id, "Ability not found")
+        ability = _visible(
+            _catalog(AbilityManager, self), entity.ability_id, "Ability not found"
+        )
+        self._refuse_server_authority(ability)
+
+    def _refuse_server_authority(self, ability: Any) -> None:
+        """403 for a grant the requester may not make: an ability that acts
+        with the server's authority, granted by anyone but ROOT or SYSTEM."""
+        from zephyrex.extensions.ai_agents.AbilityInvoker import may_grant
+
+        extension = _catalog(ExtensionManager, self).get(id=ability.extension_id).name
+        method = loaded_ability(self.model_registry, extension, ability.name)
+        if not may_grant(self.requester.id, extension, ability.name, method):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"{extension}.{ability.name} acts with the server's authority: "
+                    "only an administrator may grant it to an agent"
+                ),
+            )
 
     def grants(self, agent_id: str) -> List[AbilityGrant]:
         """The abilities the agent may use: its enabled grants, each with
         the extension that performs it. A grant whose ability is gone is
         left out."""
+        links = self.list(agent_id=agent_id, enabled=True)
+        if not links:
+            return []
+        # Two queries for the whole set (not two per grant): a turn reads its
+        # agent's grants before it starts.
         abilities = _catalog(AbilityManager, self)
+        by_id = {
+            str(row.id): row
+            for row in abilities.list(
+                filters=[abilities.DB.id.in_({link.ability_id for link in links})]
+            )
+        }
         extensions = _catalog(ExtensionManager, self)
-        extension_names: Dict[str, str] = {}
+        extension_ids = {row.extension_id for row in by_id.values()}
+        extension_names = {
+            str(row.id): row.name
+            for row in (
+                extensions.list(filters=[extensions.DB.id.in_(extension_ids)])
+                if extension_ids
+                else []
+            )
+        }
         found: List[AbilityGrant] = []
-        for link in self.list(agent_id=agent_id, enabled=True):
-            try:
-                ability = abilities.get(id=link.ability_id)
-            except HTTPException as error:
-                if error.status_code != 404:
-                    raise
+        for link in links:
+            ability = by_id.get(str(link.ability_id))
+            if ability is None or str(ability.extension_id) not in extension_names:
                 continue
-            if ability.extension_id not in extension_names:
-                extension_names[ability.extension_id] = extensions.get(
-                    id=ability.extension_id
-                ).name
             found.append(
                 AbilityGrant(
                     ability_id=link.ability_id,
                     name=ability.name,
-                    extension=extension_names[ability.extension_id],
+                    extension=extension_names[str(ability.extension_id)],
+                    granted_by=link.created_by_user_id,
                 )
             )
         return found

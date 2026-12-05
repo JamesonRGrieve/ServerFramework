@@ -58,7 +58,6 @@ from zephyrex.extensions.ExternalErrors import (
     RateLimitExternalError,
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.Environment import env
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -314,18 +313,20 @@ class TuningJobManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=403, detail="Not authorized to use this account"
             )
-        root = env("ROOT_ID")
+        # Server authority that sees live rows only: a ROOT read outside
+        # live_reads would hand back a deleted account, or a deleted
+        # provider, as if it were live.
         instance = ProviderInstanceModel.model_validate(
-            ProviderInstanceManager(
-                model_registry=self.model_registry, requester_id=root
-            ).get(id=provider_instance_id),
+            ProviderInstanceManager.trusted(self.model_registry).get(
+                id=provider_instance_id
+            ),
             from_attributes=True,
         )
         if instance.enabled is False:
             raise InvalidInputExternalError("This account is disabled")
-        provider = ProviderManager(
-            model_registry=self.model_registry, requester_id=root
-        ).get(id=instance.provider_id)
+        provider = ProviderManager.trusted(self.model_registry).get(
+            id=instance.provider_id
+        )
         from zephyrex.extensions.ai_tuning.EXT_AI_Tuning import EXT_AI_Tuning
 
         for candidate in EXT_AI_Tuning.providers:

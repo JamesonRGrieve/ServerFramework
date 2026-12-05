@@ -45,10 +45,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Iterable, List, Optional, Tuple, Type, cast
 
-import inflect
 import stringcase
-
-_inflect_engine = inflect.engine()
 
 
 def _is_router_mixin_manager(cls: Any) -> bool:
@@ -104,24 +101,21 @@ def _iter_manager_classes(registry: Any) -> List[Type]:
 
 
 def _resource_name_for(manager_cls: Type) -> str:
-    """Derive the snake_case singular resource name for ``manager_cls``.
+    """The snake_case singular resource name ``manager_cls`` serves: the
+    server's own (``pydantic2.util.manager_resource_name``), so acronyms stay
+    whole (``APIKeyManager`` -> ``api_key``, not ``a_p_i_key``). Leading
+    underscores (fake/test classes) are removed first."""
+    from zephyrex.pydantic2.util import manager_resource_name
 
-    Mirrors the convention in ``Pydantic2FastAPI.register_route``:
-    strip the ``Manager`` suffix and snake_case the remainder.
-    Leading underscores (used for fake/test classes) are removed so the
-    resource name remains a valid identifier-ish snake_case string.
-    """
-    name = manager_cls.__name__
-    name = name.lstrip("_")
-    if name.endswith("Manager"):
-        name = name[: -len("Manager")]
-    return cast(str, stringcase.snakecase(name))
+    return manager_resource_name(manager_cls).lstrip("_")
 
 
 def _resource_name_plural_for(resource_name: str) -> str:
-    """Plural form of ``resource_name`` using inflect with classical plurals."""
-    plural = _inflect_engine.plural(resource_name)
-    return plural if isinstance(plural, str) and plural else f"{resource_name}s"
+    """The plural the server puts on the wire for ``resource_name``
+    (list and batch envelopes): ``lib.Environment.plural_noun``."""
+    from zephyrex.lib.Environment import plural_noun
+
+    return plural_noun(resource_name)
 
 
 def _endpoint_for(manager_cls: Type, resource_name: str) -> str:

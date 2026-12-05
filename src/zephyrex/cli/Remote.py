@@ -4,6 +4,7 @@ root key (``X-API-Key``) instead of run in-process."""
 
 from __future__ import annotations
 
+import ipaddress
 from typing import Any, Dict, Mapping, Optional
 
 import httpx
@@ -16,6 +17,24 @@ from zephyrex.cli.Context import (
 )
 
 REMOTE_TIMEOUT_SECONDS = 60.0
+LOOPBACK_NAMES = frozenset({"localhost"})
+
+
+def key_travels_safely(url: httpx.URL) -> bool:
+    """Whether the root key may be sent to ``url``: over https, or over plain
+    http only to this machine (loopback). A plain-http remote would send the
+    root key in clear text."""
+    if url.scheme == "https":
+        return True
+    if url.scheme != "http":
+        return False
+    host = (url.host or "").lower().rstrip(".")
+    if host in LOOPBACK_NAMES or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 class RemoteClient:
@@ -27,20 +46,29 @@ class RemoteClient:
         self.http = http
         self.last_etag: Optional[str] = None
         self.last_status: Optional[int] = None
+        # Why every call is refused before anything is sent (connect's check).
+        self.refusal: Optional[str] = None
 
     @classmethod
     def connect(cls, url: str, key: str) -> "RemoteClient":
-        """A client for ``url``; with no key it refuses its first call."""
+        """A client for ``url``; with no key, or a URL the key may not travel
+        to (:func:`key_travels_safely`), it refuses its first call."""
         headers = {"Accept": "application/json"}
         if key:
             headers["X-API-Key"] = key
-        return cls(
+        client = cls(
             httpx.Client(
                 base_url=url.rstrip("/"),
                 headers=headers,
                 timeout=REMOTE_TIMEOUT_SECONDS,
             )
         )
+        if not key_travels_safely(client.http.base_url):
+            client.refusal = (
+                "--remote sends the root key: use an https:// URL"
+                " (plain http only to localhost)"
+            )
+        return client
 
     def call(
         self,
@@ -58,6 +86,8 @@ class RemoteClient:
             raise CLIError(
                 ExitCode.USAGE, f"--remote needs the root key in {REMOTE_KEY_ENV}"
             )
+        if self.refusal:
+            raise CLIError(ExitCode.USAGE, self.refusal)
         try:
             response = self.http.request(
                 method,

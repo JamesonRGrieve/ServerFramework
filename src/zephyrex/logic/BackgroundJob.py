@@ -14,9 +14,10 @@ fails a job whose worker died with its process and undoes what it left.
   ``job-<id>``, under a copy of the caller's context (requester, correlation
   id) with the request's deadline cleared; a second thread beats
   ``heartbeat_at`` every ``heartbeat_seconds`` until the work ends. What
-  ``work`` returns becomes ``result`` (state ``done``); what it raises
-  becomes ``error`` (state ``failed``). Every row write goes through one
-  lock.
+  ``work`` returns becomes ``result`` (state ``done``). A :class:`JobError`
+  it raises becomes ``error`` (state ``failed``); any other exception is
+  logged, and the row says only that the job failed, with a reference to
+  the log entry. Every row write goes through one lock.
 - :func:`check_stale`: a ``running`` row whose last beat is older than
   ``stale_seconds`` and whose thread is not alive in this process is
   stale: it is marked ``failed`` and ``on_stale(row)`` (the app's undo)
@@ -46,6 +47,25 @@ HEARTBEAT_SECONDS = 20.0
 STALE_SECONDS = 180.0
 
 Write = Callable[[Dict[str, Any]], Any]
+
+#: What a failed job's row says when the failure is not one meant for its reader.
+FAILED_MESSAGE = "The job failed"
+
+
+class JobError(Exception):
+    """A job's failure meant for whoever reads its row: ``work`` (or an
+    ``on_stale`` undo) raises it with a message written for them, and the
+    row shows that message. Any other exception's text stays in the log (it
+    can hold SQL, paths or a provider's answer); the row shows
+    ``FAILED_MESSAGE`` and a reference to find the log entry by."""
+
+
+def _reference() -> str:
+    """The id tying a failed job's row to its log entry: the request's
+    correlation id, or a fresh one."""
+    from zephyrex.lib.RequestContext import get_correlation_id, mint_correlation_id
+
+    return get_correlation_id() or mint_correlation_id()
 
 
 class BackgroundJobMixinModel:
@@ -160,10 +180,15 @@ def start_job(
         beater.start()
         try:
             outcome = work(job)
-        except Exception as exc:  # noqa: BLE001 - recorded on the row
-            logger.exception(f"Job {job_id} failed")
+        except JobError as exc:
             stopped.set()
-            _finish(job, FAILED, error=str(exc) or exc.__class__.__name__)
+            _finish(job, FAILED, error=str(exc) or FAILED_MESSAGE)
+            return
+        except Exception:  # noqa: BLE001 - recorded on the row, without its detail
+            reference = _reference()
+            logger.exception("Job %s failed (reference %s)", job_id, reference)
+            stopped.set()
+            _finish(job, FAILED, error=f"{FAILED_MESSAGE} (reference {reference})")
             return
         stopped.set()
         _finish(
@@ -232,8 +257,16 @@ def check_stale(
     if on_stale is not None:
         try:
             outcome = on_stale(row)
-        except Exception as exc:  # noqa: BLE001 - reported on the row
+        except JobError as exc:
             outcome = f"undoing it failed ({exc})"
+        except Exception:  # noqa: BLE001 - reported on the row, without its detail
+            reference = _reference()
+            logger.exception(
+                "Job %s: undoing it failed (reference %s)",
+                getattr(row, "id", None),
+                reference,
+            )
+            outcome = f"undoing it failed (reference {reference})"
         if outcome:
             write({"error": f"{error}; {outcome}"})
     return True
