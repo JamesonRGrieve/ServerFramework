@@ -235,6 +235,41 @@ class TestEventStreams:
         assert client.post("/events", headers=stream).status_code in (405, 406)
 
 
+class TestOpenAPIDocument:
+    """The suffix rewrite turned ``/openapi.json`` into ``/openapi``: the
+    document answered 404 in every environment."""
+
+    def _client(self, root_path: str = "") -> TestClient:
+        app = FastAPI()
+        app.add_middleware(ContentNegotiationMiddleware)
+
+        @app.get("/items")
+        def items() -> dict:
+            return {"items": [1]}
+
+        return TestClient(app, root_path=root_path)
+
+    @pytest.mark.parametrize("root_path", ["", "/api"])
+    def test_the_openapi_document_is_served(self, root_path: str) -> None:
+        answer = self._client(root_path).get(f"{root_path}/openapi.json")
+        assert answer.status_code == 200
+        assert "/items" in answer.json()["paths"]
+
+    def test_a_json_suffix_still_routes(self) -> None:
+        assert self._client().get("/items.json").json() == {"items": [1]}
+
+    def test_without_an_openapi_url_the_path_is_negotiated(self) -> None:
+        app = FastAPI(openapi_url=None)
+        app.add_middleware(ContentNegotiationMiddleware)
+
+        @app.get("/openapi")
+        def impostor() -> dict:
+            return {"served": "the /openapi route"}
+
+        answer = TestClient(app).get("/openapi.json")
+        assert answer.json() == {"served": "the /openapi route"}
+
+
 class TestFormBodies:
     def test_one_string_per_field(self) -> None:
         body = "grant_type=authorization_code&code=a%2Bb&redirect_uri=&scope=x+y"

@@ -111,6 +111,15 @@ def skip_negotiation(path_pattern: str) -> None:
 EVENT_STREAM = "text/event-stream"
 
 
+def _is_the_openapi_document(scope: Scope) -> bool:
+    """Whether the request is for the app's own OpenAPI document. Its path
+    ends in ``.json``, and the suffix rewrite turned ``/openapi.json`` into
+    ``/openapi``, which no route serves: the document answered 404 in every
+    environment, EXPOSE_DOCS or not."""
+    openapi_url = getattr(scope.get("app"), "openapi_url", None)
+    return bool(openapi_url) and route_path(scope) == openapi_url
+
+
 def asks_for_a_stream(scope: Scope) -> bool:
     """Whether the request is a GET that accepts server-sent events."""
     if scope.get("method", "GET") != "GET":
@@ -490,6 +499,7 @@ class ContentNegotiationMiddleware:
                 pattern.fullmatch(route_path(scope)) for pattern in _PASS_THROUGH_PATHS
             )
             or asks_for_a_stream(scope)
+            or _is_the_openapi_document(scope)
         ):
             await self.app(scope, receive, send)
             return
