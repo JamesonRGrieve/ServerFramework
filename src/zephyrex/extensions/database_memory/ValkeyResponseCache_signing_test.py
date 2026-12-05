@@ -84,3 +84,33 @@ async def test_short_or_foreign_values_are_misses(raw):
     cache = ValkeyResponseCache(store)
     store.store["resp:v1/widget:0:abc"] = raw
     assert await cache.get("resp:v1/widget:0:abc") is None
+
+
+async def test_without_a_jwt_secret_only_this_process_s_entries_are_served(
+    monkeypatch,
+):
+    """With no JWT_SECRET the key is random per process: an entry signed
+    with a key anyone could derive (an empty secret), or by another worker,
+    is a miss. Nothing unverified is ever served."""
+    import hashlib
+    import hmac
+
+    from zephyrex.lib import Environment, SignedValues
+
+    monkeypatch.setattr(Environment.settings, "JWT_SECRET", "")
+    monkeypatch.setattr(SignedValues, "_keys", {})
+    store = harness.FakeValkey()
+    cache = ValkeyResponseCache(store)
+    key = "resp:v1/widget:0:abc"
+
+    payload = json.dumps(FORGED).encode()
+    derivable = hmac.new(b"", SIGNING_CONTEXT.encode(), hashlib.sha256).digest()
+    tag = hmac.new(derivable, key.encode() + b"\0" + payload, hashlib.sha256)
+    store.store[key] = tag.digest() + payload
+    assert await cache.get(key) is None
+
+    await cache.put(key, 200, '{"ok": true}', {})
+    assert await cache.get(key) is not None
+    monkeypatch.setattr(SignedValues, "_process_secret", b"another worker")
+    monkeypatch.setattr(SignedValues, "_keys", {})
+    assert await cache.get(key) is None
