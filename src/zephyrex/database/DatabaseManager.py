@@ -265,30 +265,54 @@ def get_database_info(db_prefix: str = ""):
 ROLLBACK_SCOPE_INFO = "rollback_scope"
 
 
+# How long dispose_all waits for an async pool to close from inside a
+# running event loop before it drops the pool instead.
+_ASYNC_DISPOSE_TIMEOUT = 10.0
+
+
 def _dispose_async_engine(async_engine: AsyncEngine) -> None:
-    """Dispose ``async_engine``'s pool from synchronous code.
+    """Dispose ``async_engine``'s pool from synchronous code, closing its
+    connections.
 
     ``AsyncEngine`` has no synchronous dispose: ``dispose_all`` called a
     ``sync_dispose`` that does not exist, the ``AttributeError`` was
     swallowed, and every async pool (with its open connections, files and,
     on aiosqlite, a thread per connection) outlived the app it belonged to.
-    With no event loop running, the pool's connections are closed on a
-    loop of its own; inside a running loop, which this cannot block, the
-    pool is dropped and its connections close as they are collected."""
+    The pool is disposed on an event loop of its own: this thread's when
+    none is running, else a short-lived thread's, as a running loop cannot
+    run it here. Only dropping the pool there (``close=False``) left each
+    aiosqlite connection's thread holding its SQLite file open (the suite's
+    leak guard caught it, sf-cli-118)."""
     import asyncio
+    import threading
 
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
+    def dispose_on_a_loop_of_its_own() -> None:
         try:
             asyncio.run(async_engine.dispose())
         except Exception as exc:  # noqa: BLE001
             logger.debug("async engine dispose failed: %s", exc)
-        return
+
     try:
-        async_engine.sync_engine.dispose(close=False)
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("async engine dispose failed: %s", exc)
+        asyncio.get_running_loop()
+    except RuntimeError:
+        dispose_on_a_loop_of_its_own()
+        return
+    worker = threading.Thread(
+        target=dispose_on_a_loop_of_its_own,
+        name="zephyrex-async-dispose",
+        daemon=True,
+    )
+    worker.start()
+    worker.join(timeout=_ASYNC_DISPOSE_TIMEOUT)
+    if worker.is_alive():
+        logger.warning(
+            "async engine dispose still running after %ss; dropping the pool",
+            _ASYNC_DISPOSE_TIMEOUT,
+        )
+        try:
+            async_engine.sync_engine.dispose(close=False)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("async engine dispose failed: %s", exc)
 
 
 def _sync_to_async_url(sync_url: str) -> str:
