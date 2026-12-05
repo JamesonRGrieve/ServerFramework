@@ -35,7 +35,7 @@ except ImportError:
 
 from zephyrex.lib.ClassMembers import decorated_functions
 from zephyrex.lib.Dependencies import Dependencies
-from zephyrex.lib.Environment import AbstractRegistry, env
+from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Paths import (
     extension_roots as _extension_roots,
@@ -362,7 +362,7 @@ def _dispatcher(
     return dispatch_sync
 
 
-class ExtensionRegistry(AbstractRegistry):
+class ExtensionRegistry:
     """Registry for managing static extension classes and their models."""
 
     def __init__(
