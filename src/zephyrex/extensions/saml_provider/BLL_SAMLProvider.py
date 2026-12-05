@@ -570,7 +570,7 @@ def signing_identity(model_registry: Any) -> SigningIdentity:
         raise HTTPException(status_code=503, detail=str(exc)) from None
 
 
-async def off_loop(work: Callable[[], T]) -> T:
+async def signing_off_loop(work: Callable[[], T]) -> T:
     """Run blocking pysaml2/xmlsec1 work on a worker thread, bounded."""
     try:
         return await asyncio.wait_for(
@@ -599,7 +599,7 @@ class SignedInUser(RouteModel):
     authenticated_at: datetime
 
 
-class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
+class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
     """The IdP's protocol endpoints. They authenticate for themselves: an
     SP's message carries no session, and an unauthenticated browser is sent
     to sign in rather than refused."""
@@ -670,7 +670,7 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
             ) as server:
                 return work(server)
 
-        return await off_loop(run)
+        return await signing_off_loop(run)
 
     async def _error_page(
         self,
@@ -870,7 +870,7 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
     async def metadata_route(self) -> Response:
         identity = signing_identity(self.model_registry)
         site = idp_site()
-        xml = await off_loop(lambda: IdP.metadata_xml(site, identity))
+        xml = await signing_off_loop(lambda: IdP.metadata_xml(site, identity))
         return Response(xml, media_type=METADATA_MEDIA_TYPE)
 
     @custom_route(
@@ -917,9 +917,7 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("SAML Identity Provider",),
         summary="IdP-initiated sign-in to an SP that allows it",
     )
-    async def initiate_route(
-        self, sp: str, relay_state: Optional[str] = None
-    ) -> Response:
+    def initiate_route(self, sp: str, relay_state: Optional[str] = None) -> Response:
         registration = self._registrations().enabled_by_entity_id(sp)
         if registration is None:
             raise _forbidden("not a registered service provider")

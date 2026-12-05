@@ -29,6 +29,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 from zephyrex.extensions.local_ai import Hardware
 from zephyrex.extensions.local_ai.LocalModels import LOADED_MODELS
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency, PIP_Dependency
+from zephyrex.lib.OffLoop import off_loop
 
 
 class EXT_Local_AI(AbstractStaticExtension):
@@ -78,7 +79,8 @@ class EXT_Local_AI(AbstractStaticExtension):
 
     @classmethod
     @ability("loaded_models")
-    async def loaded_models(cls) -> List[Dict[str, Any]]:
+    @off_loop
+    def loaded_models(cls) -> List[Dict[str, Any]]:
         """The models in memory, of every format: since when, last used
         when, and how many calls each has answered."""
         return LOADED_MODELS.summaries()

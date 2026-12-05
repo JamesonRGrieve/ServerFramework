@@ -34,6 +34,7 @@ from zephyrex.extensions.email.EXT_EMail import (
     dispatch_email_delivery_event,
     from_email_setting,
 )
+from zephyrex.extensions.email.PinnedMail import GUARDED, smtp_target
 from zephyrex.extensions.ExternalErrors import DegradationPolicy, fail_fast
 from zephyrex.extensions.FieldMappings import (
     Compose,
@@ -273,6 +274,7 @@ class StalwartProvider(AbstractEmailProvider):
                 "password": password,
                 "start_tls": use_tls,
                 "from_email": from_email,
+                GUARDED: cls.guarded(instance),
                 "auth_strategy": auth_strategy,
             }
             return AbstractProviderInstance_SDK(config)
@@ -385,8 +387,9 @@ class StalwartProvider(AbstractEmailProvider):
                 bucket.acquire_blocking(timeout=30.0)
             await aiosmtplib.send(
                 message,
-                hostname=config["host"],
-                port=config["port"],
+                **await smtp_target(
+                    config["host"], config["port"], bool(config.get(GUARDED))
+                ),
                 username=config["username"],
                 password=config["password"],
                 start_tls=config["start_tls"],

@@ -10,7 +10,6 @@ as the server (directories are its configuration, not a user's).
 The complementary ``ldap_provider`` extension is the other side: this
 server answering LDAP for third-party consumers."""
 
-import asyncio
 from typing import Any, ClassVar, Dict, List, Set
 
 from zephyrex.extensions.AbstractExtensionProvider import (
@@ -24,6 +23,7 @@ from zephyrex.extensions.ldap_consumer.BLL_LDAPConsumer import (
 from zephyrex.extensions.ldap_consumer.LDAPClient import ALLOW_PLAINTEXT_LOOPBACK
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency, PIP_Dependency
 from zephyrex.lib.Environment import env
+from zephyrex.lib.OffLoop import off_loop
 
 
 class EXT_LDAPConsumer(AbstractStaticExtension):
@@ -68,7 +68,8 @@ class EXT_LDAPConsumer(AbstractStaticExtension):
 
     @classmethod
     @ability("list_ldap_directories")
-    async def list_ldap_directories(cls) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_ldap_directories(cls) -> List[Dict[str, Any]]:
         """The enabled directories: id, name, host and how each is secured."""
         manager = cls.as_requester(LdapLoginManager, env("ROOT_ID"))
         return [
@@ -78,21 +79,21 @@ class EXT_LDAPConsumer(AbstractStaticExtension):
 
     @classmethod
     @ability("check_ldap_directory")
-    async def check_ldap_directory(cls, directory_id: str) -> Dict[str, Any]:
+    @off_loop
+    def check_ldap_directory(cls, directory_id: str) -> Dict[str, Any]:
         """Reach the directory securely and bind as its service account."""
         client = client_for(cls._registry(), directory_id)
-        await asyncio.to_thread(client.check)
+        client.check()
         return {"reachable": True, "security": client.settings.security}
 
     @classmethod
     @ability("find_ldap_account")
-    async def find_ldap_account(
-        cls, directory_id: str, username: str
-    ) -> Dict[str, Any]:
+    @off_loop
+    def find_ldap_account(cls, directory_id: str, username: str) -> Dict[str, Any]:
         """The person ``username`` names in the directory: DN, stable id,
         email, display name and groups."""
         client = client_for(cls._registry(), directory_id)
-        account = await asyncio.to_thread(client.find, username)
+        account = client.find(username)
         return {
             "dn": account.dn,
             "external_id": account.external_id,

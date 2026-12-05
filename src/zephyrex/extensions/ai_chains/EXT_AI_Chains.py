@@ -19,6 +19,7 @@ from zephyrex.extensions.ai_chains.BLL_AI_Chains import (
 )
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
+from zephyrex.lib.OffLoop import off_loop
 
 
 def _row(model: Any) -> Dict[str, Any]:
@@ -88,7 +89,8 @@ class EXT_AI_Chains(AbstractStaticExtension):
 
     @classmethod
     @ability("list_chains")
-    async def list_chains(
+    @off_loop
+    def list_chains(
         cls, requester_id: str, favourites_only: bool = False
     ) -> List[Dict[str, Any]]:
         """The chains the user can see: id, name, description, favourite."""
@@ -106,7 +108,8 @@ class EXT_AI_Chains(AbstractStaticExtension):
 
     @classmethod
     @ability("get_chain_run")
-    async def get_chain_run(cls, requester_id: str, run_id: str) -> Dict[str, Any]:
+    @off_loop
+    def get_chain_run(cls, requester_id: str, run_id: str) -> Dict[str, Any]:
         """A run with the steps it executed, in order."""
         run = cls.runs(requester_id).get(id=run_id)
         results: ChainStepResultManager = cls.as_requester(
@@ -116,7 +119,8 @@ class EXT_AI_Chains(AbstractStaticExtension):
 
     @classmethod
     @ability("cancel_chain_run")
-    async def cancel_chain_run(
+    @off_loop
+    def cancel_chain_run(
         cls, requester_id: str, run_id: str, reason: Optional[str] = None
     ) -> Dict[str, Any]:
         """Stop a run: at once if it has not started, else before its next

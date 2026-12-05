@@ -34,6 +34,7 @@ from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
 from zephyrex.lib.EventStream import event_stream
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -487,13 +488,15 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
 
         deadline = datetime.now(UTC) + timedelta(seconds=self._ttl_seconds())
         while datetime.now(UTC) < deadline:
-            row = self._get_row_by_id(pairing_id)
+            # Each tick's read runs on a worker thread: a stream lives for
+            # the pairing's TTL, and its reads must not hold the event loop.
+            row = await call_off_loop(self._get_row_by_id, pairing_id)
             if row is None:
                 yield "event: error\ndata: unknown_pairing_id\n\n"
                 return
             state = self._state_for(row)
             if state in ("approved", "denied", "expired"):
-                status = self.get_status(pairing_id)
+                status = await call_off_loop(self.get_status, pairing_id)
                 yield (f"event: {state}\n" f"data: {status.model_dump_json()}\n\n")
                 return
             await asyncio.sleep(poll_interval)

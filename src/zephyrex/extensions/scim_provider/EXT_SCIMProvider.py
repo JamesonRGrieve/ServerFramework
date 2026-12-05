@@ -27,6 +27,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 from zephyrex.lib.Dependencies import Dependencies
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import ProviderInstanceManager
+from zephyrex.lib.OffLoop import off_loop
 
 
 class EXT_SCIMProvider(AbstractStaticExtension):
@@ -122,7 +123,8 @@ class EXT_SCIMProvider(AbstractStaticExtension):
 
     @classmethod
     @ability("list_scim_targets")
-    async def list_scim_targets(cls) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_scim_targets(cls) -> List[Dict[str, Any]]:
         """The configured SCIM targets: id, name and provider."""
         return cls.instances_of()
 

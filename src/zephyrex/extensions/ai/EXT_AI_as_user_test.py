@@ -53,12 +53,22 @@ class TestAsUser(ExtensionServerMixin):
         paths = ["own", "team", "system", "root", "other", "off"]
         http = local_http_server(
             {
-                f"/{name}/messages": (
-                    200,
-                    {"Content-Type": "application/json"},
-                    _reply(name),
-                )
-                for name in paths
+                **{
+                    f"/{name}/messages": (
+                        200,
+                        {"Content-Type": "application/json"},
+                        _reply(name),
+                    )
+                    for name in paths
+                },
+                **{
+                    f"/{name}/models": (
+                        200,
+                        {"Content-Type": "application/json"},
+                        json.dumps({"data": [{"id": f"model-{name}"}]}).encode(),
+                    )
+                    for name in paths
+                },
             }
         )
         provider_id = (
@@ -161,6 +171,24 @@ class TestAsUser(ExtensionServerMixin):
         assert refused.value.status_code == 404
         assert http.requests == []
 
+    async def test_a_user_lists_the_models_of_an_instance_they_may_use(
+        self, chain, admin_a
+    ):
+        http, ids = chain
+        models = await EXT_AI.list_instance_models(ids["team"], as_user=admin_a.id)
+        assert models == ["model-team"]
+        assert [r.path for r in http.requests] == ["/team/models"]
+
+    @pytest.mark.parametrize("key", ["other", "root", "off"])
+    async def test_a_user_lists_no_models_of_an_instance_they_may_not_use(
+        self, chain, admin_a, key
+    ):
+        http, ids = chain
+        with pytest.raises(HTTPException) as refused:
+            await EXT_AI.list_instance_models(ids[key], as_user=admin_a.id)
+        assert refused.value.status_code == 404
+        assert http.requests == []
+
     async def test_without_as_user_the_root_rotation_serves(self, chain):
         http, _ = chain
         answer = await EXT_AI.chat(HI)
@@ -172,6 +200,10 @@ class TestAsUser(ExtensionServerMixin):
             ("chat", EXT_AI.chat),
             ("embed", EXT_AI.embed),
             ("speak", EXT_AI.speak),
+            ("complete_text", EXT_AI.complete_text),
+            ("decide", EXT_AI.decide),
+            ("count_tokens", EXT_AI.count_tokens),
+            ("list_instance_models", EXT_AI.list_instance_models),
         ):
             properties = ability_to_tool_schema(name, ability)["function"][
                 "parameters"

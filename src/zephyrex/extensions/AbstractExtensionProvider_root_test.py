@@ -63,8 +63,36 @@ def test_root_is_rebuilt_when_a_different_registry_is_attached(email_registry):
 
 @pytest.fixture
 def configured_email_registry(isolated_extension_server, monkeypatch):
-    """An email app whose SendGrid provider is configured, so the seeders
-    create its root instance and link it into Root_Email."""
+    """An email app whose SendGrid provider is the only one configured, so
+    the seeders link its root instance, and only it, into Root_Email.
+
+    The seeder links every provider with any of its variables set, each at
+    the rotation's head; with two linked, which one a rotation tries first
+    is the database's row order. Another provider's variable left set by
+    an earlier test in the same worker (SMTP2go's, in gate 06) made this
+    test reach SMTP2go, so every other email provider's variables are
+    cleared here."""
+    import importlib
+    import pkgutil
+
+    import zephyrex.extensions.email as email_package
+    from zephyrex.extensions.email.EXT_EMail import AbstractEmailProvider
+
+    for module in pkgutil.iter_modules(email_package.__path__):
+        if module.name.startswith("PRV_") and not module.name.endswith("_test"):
+            importlib.import_module(f"zephyrex.extensions.email.{module.name}")
+
+    def providers(cls: type) -> list:
+        found = []
+        for sub in cls.__subclasses__():
+            found.append(sub)
+            found.extend(providers(sub))
+        return found
+
+    for provider in providers(AbstractEmailProvider):
+        for variable in getattr(provider, "_env", None) or {}:
+            if not variable.startswith("SENDGRID_"):
+                monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv("SENDGRID_API_KEY", "SG.test-key")
     monkeypatch.setenv("SENDGRID_FROM_EMAIL", "noreply@example.com")
     isolated_extension_server("email")

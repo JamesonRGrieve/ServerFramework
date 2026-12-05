@@ -33,6 +33,9 @@ MAX_DIGITS = 10_000
 MAX_VARIABLES = 10
 DECIMAL_DIGITS = 15
 SYMBOLIC_TIMEOUT_SECONDS = 10.0
+# How long a call waits for the worker while another call holds it, before it
+# is answered busy: callers never queue behind slow computations unbounded.
+SYMBOLIC_BUSY_WAIT_SECONDS = 2.0
 WORKER_MEMORY_BYTES = 2 * 1024**3
 VARIABLE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,15}$")
 
@@ -242,12 +245,21 @@ class SymbolicTimeout(Exception):
     """The worker did not answer in time and was killed."""
 
 
+class SymbolicBusy(Exception):
+    """Another call held the worker past ``busy_wait_seconds``."""
+
+
 class SymbolicWorker:
     """One worker process (a fresh interpreter, so nothing of this
     process's ``__main__`` runs in it), serving one request at a time."""
 
-    def __init__(self, timeout_seconds: float = SYMBOLIC_TIMEOUT_SECONDS) -> None:
+    def __init__(
+        self,
+        timeout_seconds: float = SYMBOLIC_TIMEOUT_SECONDS,
+        busy_wait_seconds: float = SYMBOLIC_BUSY_WAIT_SECONDS,
+    ) -> None:
         self.timeout_seconds = timeout_seconds
+        self.busy_wait_seconds = busy_wait_seconds
         self._lock = threading.Lock()
         self._process: Optional[subprocess.Popen[bytes]] = None
 
@@ -272,30 +284,37 @@ class SymbolicWorker:
         self._process = None
 
     def run(self, operation: str, *args: Any) -> Tuple[str, Any]:
-        """The worker's reply (see ``answer``); a blocking call."""
-        with self._lock:
-            process = self._started()
-            if process.stdin is None or process.stdout is None:
-                raise RuntimeError("the worker was started without pipes")
-            request = json.dumps({"operation": operation, "args": list(args)})
-            try:
-                process.stdin.write(request.encode() + b"\n")
-                process.stdin.flush()
-                ready, _, _ = select.select(
-                    [process.stdout], [], [], self.timeout_seconds
-                )
-                line = process.stdout.readline() if ready else None
-            except (BrokenPipeError, OSError):
-                line = b""
-            if line is None:
-                self.stop()
-                raise SymbolicTimeout(operation)
-            if not line:
-                # The worker exited (killed for memory, or it failed to start).
-                self.stop()
-                return ("error", "the worker exited")
-            status, value = json.loads(line)
-            return str(status), value
+        """The worker's reply (see ``answer``); a blocking call. Raises
+        ``SymbolicBusy`` when another call keeps the worker past
+        ``busy_wait_seconds``."""
+        if not self._lock.acquire(timeout=self.busy_wait_seconds):
+            raise SymbolicBusy(operation)
+        try:
+            return self._run_locked(operation, args)
+        finally:
+            self._lock.release()
+
+    def _run_locked(self, operation: str, args: Tuple[Any, ...]) -> Tuple[str, Any]:
+        process = self._started()
+        if process.stdin is None or process.stdout is None:
+            raise RuntimeError("the worker was started without pipes")
+        request = json.dumps({"operation": operation, "args": list(args)})
+        try:
+            process.stdin.write(request.encode() + b"\n")
+            process.stdin.flush()
+            ready, _, _ = select.select([process.stdout], [], [], self.timeout_seconds)
+            line = process.stdout.readline() if ready else None
+        except (BrokenPipeError, OSError):
+            line = b""
+        if line is None:
+            self.stop()
+            raise SymbolicTimeout(operation)
+        if not line:
+            # The worker exited (killed for memory, or it failed to start).
+            self.stop()
+            return ("error", "the worker exited")
+        status, value = json.loads(line)
+        return str(status), value
 
 
 def limit_memory() -> None:

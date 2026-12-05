@@ -38,7 +38,12 @@ from typing import (
 from fastapi import HTTPException
 
 from zephyrex.extensions.ai_agents.BLL_AI_Agents import IN_AGENT_ABILITY, AbilityGrant
-from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
+from zephyrex.extensions.AbstractExtensionProvider import (
+    USER_AUTHORITY,
+    ability_authority,
+    is_stream,
+    loaded_ability,
+)
 from zephyrex.database.StaticPermissions import is_root_id, is_system_id
 from zephyrex.extensions.ExternalErrors import BaseExternalError
 from zephyrex.lib.Logging import logger
@@ -55,15 +60,17 @@ REQUESTER = "requester_id"
 # own write to a human GM's table.
 SERVER_ONLY = frozenset({"as_user", "instance_ids", "params", "approved_by"})
 
-# Abilities no agent may use, granted or not: the turn itself, running other
-# turns, changing what agents may do, and a stream (an async iterator, which a
-# tool call can't consume).
+# Abilities no agent may use, granted or not, whoever granted them: the turn
+# itself, running other turns, changing what agents may do. Checked before
+# any granter is (a ROOT grant does not open them). Streams are refused by
+# type as well (is_stream); the two named here stay as a second guard.
 NEVER_AGENT_INVOCABLE: frozenset[str] = frozenset(
     {
         "thinking_turn",
         "take_turn",
         "grant_ability",
         "chat_stream",
+        "complete_text_stream",
     }
 )
 
@@ -163,8 +170,10 @@ def ability_to_tool_schema(
 
 
 def acts_for_user(method: Callable[..., Any]) -> bool:
-    """Whether ``method`` acts for the user its ``requester_id`` names."""
-    return REQUESTER in inspect.signature(method).parameters
+    """Whether ``method`` acts for the user its ``requester_id`` names: it
+    takes one and is not marked ``authority="server"`` (the marker only
+    tightens; see AbstractExtensionProvider.ability_authority)."""
+    return ability_authority(method) == USER_AUTHORITY
 
 
 def may_grant(
@@ -237,6 +246,13 @@ class AbilityInvoker:
         (see :func:`may_grant`)."""
         return may_grant(grant.granted_by, grant.extension, grant.name, method)
 
+    def offers(self, grant: AbilityGrant, method: Callable[..., Any]) -> bool:
+        """Whether a granted, resolved ability is shown to the model as a
+        tool: not a stream (a tool call cannot consume one), and its grant
+        permits it. Every tool list (build_tools, a turn's schemas) asks
+        this, so none offers what invoke would refuse."""
+        return not is_stream(method) and self.grant_permits(grant, method)
+
     def build_tools(self, allowed: Mapping[str, AbilityGrant]) -> List[Dict[str, Any]]:
         """Schemas for the granted tools the agent may use and that resolve."""
         tools: List[Dict[str, Any]] = []
@@ -244,7 +260,7 @@ class AbilityInvoker:
             if not self.is_allowed(tool, allowed):
                 continue
             method = self.resolve(allowed[tool])
-            if method is not None and self.grant_permits(allowed[tool], method):
+            if method is not None and self.offers(allowed[tool], method):
                 tools.append(ability_to_tool_schema(tool, method))
         return tools
 
@@ -263,6 +279,9 @@ class AbilityInvoker:
         method = self.resolve(grant)
         if method is None:
             raise ToolInvocationError(f"{tool!r} is not an ability that can run")
+        if is_stream(method):
+            # A tool call cannot consume a stream, whatever it is named.
+            raise AbilityAccessDenied(f"The agent may not use {tool!r}: it streams")
         if not self.grant_permits(grant, method):
             logger.warning(
                 "Agent %s refused %s.%s for %s: it acts with the server's "

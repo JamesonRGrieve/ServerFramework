@@ -9,10 +9,12 @@ from typing import Any, ClassVar, Dict, Optional
 from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
     PermanentExternalError,
+    TransientExternalError,
 )
 from zephyrex.extensions.math.EXT_Math import AbstractMathProvider
 from zephyrex.extensions.math.Symbolic import (
     SYMBOLIC_TIMEOUT_SECONDS,
+    SymbolicBusy,
     SymbolicTimeout,
     SymbolicWorker,
 )
@@ -29,6 +31,12 @@ class PRV_SymPy_Math(AbstractMathProvider):
     async def _run(cls, operation: str, *args: Any) -> Dict[str, Any]:
         try:
             status, value = await asyncio.to_thread(cls._worker.run, operation, *args)
+        except SymbolicBusy as exc:
+            # Another computation holds the worker: fail over (to another
+            # instance, else 503) rather than queue behind it.
+            raise TransientExternalError(
+                "The SymPy worker is busy; try again shortly", provider=cls.name
+            ) from exc
         except SymbolicTimeout as exc:
             raise PermanentExternalError(
                 f"No {operation} answer within {SYMBOLIC_TIMEOUT_SECONDS:.0f} seconds",

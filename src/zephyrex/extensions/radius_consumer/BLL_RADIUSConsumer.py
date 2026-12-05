@@ -56,6 +56,7 @@ from zephyrex.extensions.radius_consumer.RADIUSClient import (
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
+from zephyrex.extensions.IdentityLink import sign_in_answer
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.SecretEncryption import decrypt_secret, encrypt_secret
 from zephyrex.logic.AbstractLogicManager import (
@@ -633,12 +634,7 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
             )
         tracker.clear(ip, LOCKOUT_SCOPE)
         user = self._account(server, username)
-        challenge = UserManager.mfa_challenge(str(user["id"]), self.model_registry)
-        if challenge is not None:
-            return RadiusLoginResult(**challenge)
-        return RadiusLoginResult(
-            **UserManager._complete_login(user, self.model_registry, response)
-        )
+        return RadiusLoginResult(**sign_in_answer(user, self.model_registry, response))
 
     def _hold(
         self, server: RadiusServerModel, username: str, host_index: int, state: bytes
