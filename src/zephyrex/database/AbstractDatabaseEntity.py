@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import (
     Any,
     Dict,
+    Iterable,
     Iterator,
     List,
     Literal,
@@ -2180,3 +2181,47 @@ def create_reference_mixin(target_entity, **kwargs):
     RefMixin.Optional = OptionalRefMixin
 
     return RefMixin
+
+
+def db_call(db_cls: Any, name: str) -> Any:
+    """``db_cls``'s classmethod ``name`` (``count``, ``list``, ``get`` ...),
+    bound to ``db_cls``, even when a column of the same name shadows it.
+
+    A model field named like a BaseMixin classmethod (an inventory's
+    ``count``) becomes an instrumented attribute on the DB class, so
+    ``db_cls.count(...)`` calls the column and fails. Code that runs on an
+    arbitrary model calls through this instead."""
+    for klass in type.mro(db_cls):
+        attribute = klass.__dict__.get(name)
+        if isinstance(attribute, (classmethod, staticmethod)):
+            return attribute.__get__(None, db_cls)
+    raise AttributeError(f"{db_cls.__name__} has no classmethod {name!r}")
+
+
+def _shadowed_classmethods(class_: Any, names: Iterable[str]) -> List[str]:
+    """The ``names`` that are classmethods of ``class_``'s bases."""
+    bases = type.mro(class_)[1:]
+    return sorted(
+        name
+        for name in names
+        if any(
+            isinstance(base.__dict__.get(name), (classmethod, staticmethod))
+            for base in bases
+        )
+    )
+
+
+@event.listens_for(BaseMixin, "after_mapper_constructed", propagate=True)
+def _warn_on_shadowed_classmethods(mapper: Any, class_: Any) -> None:
+    """Name every column that shadows one of the model's classmethods: calls
+    through the class reach the column, and only ``db_call`` reaches the
+    method."""
+    shadowed = _shadowed_classmethods(class_, mapper.columns.keys())
+    if shadowed:
+        logger.warning(
+            "%s: field(s) %s shadow the classmethod(s) of the same name; "
+            "call them through db_call(%s, name)",
+            class_.__name__,
+            ", ".join(shadowed),
+            class_.__name__,
+        )

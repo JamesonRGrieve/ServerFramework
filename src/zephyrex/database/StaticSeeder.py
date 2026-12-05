@@ -12,6 +12,7 @@ import inspect
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 from sqlalchemy import select
+from zephyrex.database.AbstractDatabaseEntity import db_call
 from zephyrex.database.DatabaseManager import DatabaseManager
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
@@ -35,6 +36,16 @@ class SeedBatch:
 
 
 # Helper lookup functions
+
+
+def _has_classmethod(model_class, name: str) -> bool:
+    """Whether ``model_class`` has the classmethod ``name``, a column of
+    that name notwithstanding."""
+    try:
+        db_call(model_class, name)
+    except AttributeError:
+        return False
+    return True
 
 
 def _get_entity_by_name(
@@ -336,10 +347,10 @@ def _seed_items(
             (k for k in ("id", "name", "email") if k in item), None
         )
         try:
-            if hasattr(model_class, "exists"):
+            if _has_classmethod(model_class, "exists"):
 
                 if check_field:
-                    exists = model_class.exists(
+                    exists = db_call(model_class, "exists")(
                         env("ROOT_ID"),
                         model_registry,
                         **{check_field: item[check_field]},
@@ -366,7 +377,7 @@ def _seed_items(
         if not exists:
             try:
                 # Create the item
-                if hasattr(model_class, "create"):
+                if _has_classmethod(model_class, "create"):
                     # Use the model's seed_id if available, otherwise fall back to SYSTEM_ID
                     creator_id = env("SYSTEM_ID")
 
@@ -378,7 +389,7 @@ def _seed_items(
                             f"Using seed_creator_id ({creator_id}) as creator for {class_name}",
                         )
 
-                    model_class.create(
+                    db_call(model_class, "create")(
                         creator_id, model_registry, return_type="db", **item
                     )
                     logger.log(
