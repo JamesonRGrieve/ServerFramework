@@ -12,8 +12,10 @@ from typing import Any, Dict, List
 from zephyrex.logic.BackgroundJob import (
     DONE,
     FAILED,
+    FAILED_MESSAGE,
     RUNNING,
     BackgroundJobMixinModel,
+    JobError,
     check_stale,
     is_stale,
     start_job,
@@ -51,14 +53,75 @@ def test_a_job_reports_beats_and_records_its_result():
 
 
 def test_a_failing_job_records_its_error():
+    """A JobError's message is written for the row's reader and shown."""
     row = _Row()
 
     def work(job):
-        raise RuntimeError("scenario gone")
+        raise JobError("scenario gone")
 
     start_job("j2", work, row.write, heartbeat_seconds=10).join(5)
     assert row.fields["state"] == FAILED
     assert row.fields["error"] == "scenario gone"
+
+
+# What an unexpected failure can carry, which the job's GET must never return.
+_INTERNAL = '(psycopg.errors.UndefinedTable) relation "campaign_private" at /srv/app'
+
+
+def _without_detail(error: str) -> str:
+    """The reference in a generic failure message, after checking it holds
+    none of the failure's own text."""
+    assert _INTERNAL not in error and "psycopg" not in error and "/srv" not in error
+    assert "reference " in error
+    reference = error.rsplit("reference ", 1)[1].rstrip(")")
+    assert reference
+    return reference
+
+
+def test_an_unexpected_failure_keeps_its_detail_off_the_row():
+    """Any other exception's text (SQL, paths, a provider's answer) stays in
+    the log: the row, which the job's GET returns, says only that the job
+    failed and gives the reference its log entry carries."""
+    from zephyrex.lib.RequestContext import set_correlation_id
+
+    row = _Row()
+
+    def work(job):
+        raise RuntimeError(_INTERNAL)
+
+    set_correlation_id("corr-123")
+    try:
+        start_job("j2b", work, row.write, heartbeat_seconds=10).join(5)
+    finally:
+        set_correlation_id(None)
+    assert row.fields["state"] == FAILED
+    assert row.fields["error"].startswith(FAILED_MESSAGE)
+    assert _without_detail(row.fields["error"]) == "corr-123"
+
+
+def test_a_failed_undo_keeps_its_detail_off_the_row():
+    row = _stale_row()
+    writes: List[Dict[str, Any]] = []
+
+    def undo(_row: Any) -> str:
+        raise RuntimeError(_INTERNAL)
+
+    assert check_stale(row, writes.append, undo)
+    _without_detail(writes[-1]["error"])
+    assert "undoing it failed" in writes[-1]["error"]
+
+
+def test_a_failed_undo_with_a_job_error_says_why():
+    row = _stale_row()
+    writes: List[Dict[str, Any]] = []
+
+    def undo(_row: Any) -> str:
+        raise JobError("the copy's files were already gone")
+
+    assert check_stale(row, writes.append, undo)
+    assert writes[-1]["error"].endswith(
+        "; undoing it failed (the copy's files were already gone)"
+    )
 
 
 def test_the_job_thread_drops_the_request_deadline():

@@ -6,7 +6,7 @@ them."""
 import os
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Type
+from typing import Any, Callable, Dict, Iterator, Optional, Type
 
 import pytest
 
@@ -72,11 +72,20 @@ def build_extension_app(
     )
 
 
+def extension_app_lifetime(request: pytest.FixtureRequest) -> Iterator[Any]:
+    """Build the module's extension app, and dispose it when the module is done."""
+    from zephyrex.testing.fixtures import dispose_test_app
+
+    app = build_extension_app(request)
+    yield app
+    dispose_test_app(app)
+
+
 @pytest.fixture(scope="module")
-def extension_app(request: pytest.FixtureRequest) -> Any:
+def extension_app(request: pytest.FixtureRequest) -> Iterator[Any]:
     """The app of the extension whose folder holds the test module, built
     once per module."""
-    return build_extension_app(request)
+    yield from extension_app_lifetime(request)
 
 
 @pytest.fixture
