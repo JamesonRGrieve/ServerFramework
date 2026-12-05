@@ -42,7 +42,7 @@ def header(rate: int, channels: int, width: int, data_bytes: int) -> bytes:
         1,
         channels,
         rate,
-        rate * channels * width,
+        min(rate * channels * width, 0xFFFFFFFF),
         channels * width,
         8 * width,
         b"data",
@@ -142,7 +142,9 @@ async def test_audio_within_the_limit_is_decoded_off_the_loop(monkeypatch, reads
 @pytest.mark.parametrize("width, channels", [(1, 1), (2, 2), (4, 3)])
 def test_a_block_decode_matches_the_whole_one(monkeypatch, width, channels):
     monkeypatch.setattr(speech_module, "DECODE_BLOCK_FRAMES", 1000)
-    tone = np.sin(np.linspace(0, 40 * np.pi, 4321)).astype(np.float32)
+    # 0.9 of full scale: wav() scales in float32, where a full-scale 32-bit
+    # sample rounds past int32 and wraps.
+    tone = 0.9 * np.sin(np.linspace(0, 40 * np.pi, 4321)).astype(np.float32)
     samples = wav_samples(wav_audio(wav(tone, 8000, width, channels)))
     assert samples.dtype == np.float32 and len(samples) == 4321
     assert np.allclose(samples, tone, atol=0.02)
