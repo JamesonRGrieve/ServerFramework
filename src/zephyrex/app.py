@@ -593,14 +593,16 @@ def build_app(model_registry: ModelRegistry):
             if watchdog is not None:
                 watchdog.stop()
 
-    # H-4 — gate the OpenAPI surface in production. Unauthenticated docs
-    # let an attacker enumerate every route, parameter, and admin endpoint
-    # without any rate-limited probe. Set EXPOSE_DOCS=true if a deployment
-    # genuinely wants public docs.
-    from zephyrex.lib.Environment import is_production
+    # H-4 — gate the OpenAPI surface in production and staging (a staging
+    # deployment is reachable and holds production's secrets). Unauthenticated
+    # docs let an attacker enumerate every route, parameter, and admin
+    # endpoint without any rate-limited probe. Set EXPOSE_DOCS=true if a
+    # deployment genuinely wants public docs.
+    from zephyrex.lib.Environment import is_production_like
 
+    production_like = is_production_like()
     expose_docs = (env("EXPOSE_DOCS") or "").strip().lower() == "true"
-    docs_enabled = expose_docs or not is_production()
+    docs_enabled = expose_docs or not production_like
 
     app = FastAPI(
         title=env("APP_NAME"),
@@ -617,18 +619,17 @@ def build_app(model_registry: ModelRegistry):
     # ------------------------------------------------------------------
     # CORS configuration (Item 71a).
     #
-    # Production deployments MUST declare allowed origins via the
-    # ``APP_CORS_ALLOWED_ORIGINS`` env var (comma-separated). The
-    # framework refuses to start if production is configured with a
-    # wildcard origin or with ``allow_credentials=True`` + ``*``.
-    # Development deployments without an explicit allowlist fall back
-    # to ``*`` (without credentials) and emit a startup warning.
+    # Production and staging deployments MUST declare allowed origins via
+    # the ``APP_CORS_ALLOWED_ORIGINS`` env var (comma-separated). The
+    # framework refuses to start if either is configured with a wildcard
+    # origin or with ``allow_credentials=True`` + ``*``. Development
+    # deployments without an explicit allowlist fall back to ``*``
+    # (without credentials) and emit a startup warning.
     # ------------------------------------------------------------------
-    from zephyrex.lib.Environment import is_production
     from zephyrex.lib.InboundSecurity import parse_cors_origins, validate_cors_config
     from zephyrex.lib.SessionCookies import SessionCookieMiddleware
 
-    app_env = "production" if is_production() else "development"
+    app_env = "production" if production_like else "development"
     raw_origins = env("APP_CORS_ALLOWED_ORIGINS", default="")
     parsed_origins = parse_cors_origins(raw_origins)
 
