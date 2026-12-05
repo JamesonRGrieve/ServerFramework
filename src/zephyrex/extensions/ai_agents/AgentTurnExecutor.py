@@ -71,6 +71,7 @@ from zephyrex.extensions.ExternalErrors import (
 )
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.BLL_Extensions import AbilityManager, ExtensionManager
 from zephyrex.logic.BLL_Providers import ProviderInstanceManager, RotationManager
 
@@ -195,7 +196,32 @@ class AgentTurnExecutor:
     async def run(self, invocation_instance_id: str) -> Dict[str, Any]:
         """Run the turn and return a summary. A failed turn is recorded on
         its instance (status 'failed', error) and returned, never raised, so
-        one bad turn never stops what scheduled it."""
+        one bad turn never stops what scheduled it. Every read and write of
+        the turn's records runs off the event loop."""
+        instance, lifecycle = await call_off_loop(self._begin, invocation_instance_id)
+        try:
+            summary = await self._run_turn(instance)
+        except (BaseExternalError, HTTPException, ToolInvocationError) as failed:
+            reason = failed.detail if isinstance(failed, HTTPException) else str(failed)
+            return await call_off_loop(
+                self._failed, lifecycle, instance.id, str(reason)
+            )
+        except Exception:  # the task-runner boundary: record, never propagate
+            logger.exception("Agent turn %s failed", instance.id)
+            return await call_off_loop(
+                self._failed, lifecycle, instance.id, "internal error"
+            )
+        await call_off_loop(
+            lifecycle.update,
+            id=instance.id,
+            status="succeeded",
+            completed_at=datetime.now(timezone.utc),
+        )
+        return {"status": "succeeded", **summary}
+
+    def _begin(self, invocation_instance_id: str) -> Tuple[Any, Any]:
+        """The turn's instance, marked running, and the manager that
+        records its lifecycle."""
         instance = self._as(InvocationInstanceManager, self.requester_id).get(
             id=invocation_instance_id
         )
@@ -203,18 +229,7 @@ class AgentTurnExecutor:
         lifecycle.update(
             id=instance.id, status="running", started_at=datetime.now(timezone.utc)
         )
-        try:
-            summary = await self._run_turn(instance)
-        except (BaseExternalError, HTTPException, ToolInvocationError) as failed:
-            reason = failed.detail if isinstance(failed, HTTPException) else str(failed)
-            return self._failed(lifecycle, instance.id, str(reason))
-        except Exception:  # the task-runner boundary: record, never propagate
-            logger.exception("Agent turn %s failed", instance.id)
-            return self._failed(lifecycle, instance.id, "internal error")
-        lifecycle.update(
-            id=instance.id, status="succeeded", completed_at=datetime.now(timezone.utc)
-        )
-        return {"status": "succeeded", **summary}
+        return instance, lifecycle
 
     @staticmethod
     def _failed(lifecycle: Any, instance_id: str, reason: str) -> Dict[str, Any]:
@@ -228,6 +243,19 @@ class AgentTurnExecutor:
         return {"status": "failed", "error": reason}
 
     async def _run_turn(self, instance: Any) -> Dict[str, Any]:
+        turn, activities, system_prompt, tools = await call_off_loop(
+            self._prepare_turn, instance
+        )
+        agent, acting, root = turn.agent, turn.acting, turn.root
+        in_band = self.tool_mode == IN_BAND
+        chat_fn = self._chat_fn_override or self._make_rotation_chat(agent, acting)
+        return await self._converse(
+            turn, activities, root, system_prompt, tools, in_band, chat_fn
+        )
+
+    def _prepare_turn(self, instance: Any) -> Tuple[TurnContext, Any, str, Any]:
+        """Everything a turn reads before it asks the model: the agent, its
+        grants, the turn's root activity, its prompt and its tools."""
         agent = self._as(AgentManager, self.requester_id).get(id=instance.agent_id)
         acting = agent.user_id or self.requester_id
         allowed = tool_names(self._as(AgentAbilityManager, acting).grants(agent.id))
@@ -248,8 +276,21 @@ class AgentTurnExecutor:
         tools = None if in_band else self._build_tools(turn)
         if in_band:
             system_prompt += self._in_band_tool_instructions(turn)
-        chat_fn = self._chat_fn_override or self._make_rotation_chat(agent, acting)
+        return turn, activities, system_prompt, tools
 
+    async def _converse(
+        self,
+        turn: TurnContext,
+        activities: Any,
+        root: Any,
+        system_prompt: str,
+        tools: Any,
+        in_band: bool,
+        chat_fn: ChatTransport,
+    ) -> Dict[str, Any]:
+        """Ask the model, run the tools it calls, until it calls none or
+        the turn's step limit; the turn's summary."""
+        instance = turn.instance
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": instance.payload or "Take your turn."},
@@ -305,7 +346,7 @@ class AgentTurnExecutor:
             for section in (final_reasoning, final_content)
             if section and section.strip()
         )
-        activities.update(id=root.id, body=body or "(no output)")
+        await call_off_loop(activities.update, id=root.id, body=body or "(no output)")
         return {
             "instance_id": instance.id,
             "root_activity_id": root.id,
@@ -336,7 +377,8 @@ class AgentTurnExecutor:
         if not name:
             return "Tool call refused: it named no ability.", False
         if not turn.invoker.is_allowed(name, turn.allowed):
-            self._record(
+            await call_off_loop(
+                self._record,
                 turn,
                 name,
                 f"Denied: {name}",
@@ -355,28 +397,40 @@ class AgentTurnExecutor:
                 await turn.invoker.invoke(name, args, turn.allowed)
             )
         except AbilityAccessDenied as denied:
-            self._record(
-                turn, name, f"Denied: {name}", str(denied), ActivityState.ERROR
+            await call_off_loop(
+                self._record,
+                turn,
+                name,
+                f"Denied: {name}",
+                str(denied),
+                ActivityState.ERROR,
             )
             return f"Refused: {denied}", False
         except ToolInvocationError as failed:
-            self._record(turn, name, name, str(failed), ActivityState.ERROR)
+            await call_off_loop(
+                self._record, turn, name, name, str(failed), ActivityState.ERROR
+            )
             return f"Failed: {failed}", False
-        self._record(turn, name, name, outcome, ActivityState.SUCCESS)
+        await call_off_loop(
+            self._record, turn, name, name, outcome, ActivityState.SUCCESS
+        )
         return outcome, False
 
     async def _do_self(
         self, ability: str, args: Dict[str, Any], turn: TurnContext, tool: str
     ) -> str:
         if ability == ABILITIES_ABILITY:
-            return self._do_abilities(args, turn, tool)
+            found: str = await call_off_loop(self._do_abilities, args, turn, tool)
+            return found
         if ability == MEMORIZE_ABILITY:
             result = await self._do_memorize(args, turn)
         elif ability == TRIM_ABILITY:
-            result = self._do_trim(args, turn)
+            result = await call_off_loop(self._do_trim, args, turn)
         else:
             result = await self._do_recall(args, turn)
-        self._record(turn, tool, ability, result, ActivityState.SUCCESS)
+        await call_off_loop(
+            self._record, turn, tool, ability, result, ActivityState.SUCCESS
+        )
         return result
 
     async def _do_speak(
@@ -384,11 +438,19 @@ class AgentTurnExecutor:
     ) -> Tuple[str, bool]:
         """Post the agent's message in the conversation the turn is about
         (or the one named), as the agent."""
-        from zephyrex.extensions.conversations.BLL_Conversations import MessageManager
-
         text = args.get("message") or args.get("content") or args.get("body") or ""
         if not text:
             return "Nothing was said (empty message).", False
+        spoken: Tuple[str, bool] = await call_off_loop(
+            self._speak, args, turn, tool, text
+        )
+        return spoken
+
+    def _speak(
+        self, args: Dict[str, Any], turn: TurnContext, tool: str, text: str
+    ) -> Tuple[str, bool]:
+        from zephyrex.extensions.conversations.BLL_Conversations import MessageManager
+
         conversation_id = args.get("conversation_id") or self._resolve_conversation(
             turn
         )
@@ -426,7 +488,9 @@ class AgentTurnExecutor:
             return f"Stored to long-term memory{f' under {key!r}' if key else ''}."
         if not key:
             return "Short-term memory requires a key."
-        self._short_term(turn.acting).remember(turn.agent.id, key, content)
+        await call_off_loop(
+            self._short_term(turn.acting).remember, turn.agent.id, key, content
+        )
         return f"Remembered {key!r} in short-term memory."
 
     def _do_trim(self, args: Dict[str, Any], turn: TurnContext) -> str:
@@ -703,7 +767,7 @@ class AgentTurnExecutor:
         ) -> Dict[str, Any]:
             from zephyrex.extensions.ai.EXT_AI import CHAT, EXT_AI
 
-            rotation = self._thinking_rotation(agent, acting, CHAT)
+            rotation = await call_off_loop(self._thinking_rotation, agent, acting, CHAT)
             answer: Dict[str, Any] = await rotation.arotate(
                 EXT_AI.provider_call(CHAT),
                 messages,
@@ -975,6 +1039,24 @@ async def fire_turn(
     """One turn of the agent, its owner's: made as them, run, and returned
     finished (succeeded or failed). HTTPException when the turn cannot be
     made (the agent is gone, or its owner may no longer run it)."""
+    owner, instances, instance = await call_off_loop(
+        _made_turn, model_registry, agent_id, payload, trigger_id, trigger_message_id
+    )
+    runner = executor or AgentTurnExecutor(
+        model_registry=model_registry, requester_id=owner
+    )
+    await runner.run(instance.id)
+    return await call_off_loop(instances.get, id=instance.id)
+
+
+def _made_turn(
+    model_registry: Any,
+    agent_id: str,
+    payload: Optional[str],
+    trigger_id: Optional[str],
+    trigger_message_id: Optional[str],
+) -> Tuple[str, Any, Any]:
+    """The turn's owner, their instance manager, and the instance made."""
     root = env("ROOT_ID")
     # A deleted agent is gone (404), even to the monitor, which acts as ROOT.
     agent = AgentManager.trusted(model_registry).get(id=agent_id)
@@ -988,8 +1070,4 @@ async def fire_turn(
         trigger_message_id=trigger_message_id,
         payload=payload,
     )
-    runner = executor or AgentTurnExecutor(
-        model_registry=model_registry, requester_id=owner
-    )
-    await runner.run(instance.id)
-    return instances.get(id=instance.id)
+    return owner, instances, instance
