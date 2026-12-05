@@ -251,3 +251,125 @@ def test_hook_context_is_generic_at_runtime():
     # Subscription should be a no-op at runtime.
     Subscripted = HookContext[..., int]
     assert Subscripted is not None
+
+
+# ---------------------------------------------------------------------------
+# Dispatch cost: a method with no hooks calls straight through
+# ---------------------------------------------------------------------------
+
+
+class _Registryless:
+    """A manager-shaped object for the dispatcher alone (no database)."""
+
+    target_id = None
+
+    def __init__(self) -> None:
+        from zephyrex.logic.AbstractLogicManager import HookRegistry
+
+        self._hook_registry = HookRegistry()
+
+
+class _RegistrylessClass(_Registryless):
+    _hook_registry = None  # the dispatcher checks the class has one
+
+
+@pytest.mark.unit
+def test_a_method_without_hooks_builds_no_context(monkeypatch):
+    """Every hooked call built a HookContext (copying its arguments) and ran
+    the after-hook bookkeeping, hooks or none."""
+    import zephyrex.logic.AbstractLogicManager.hooks as hooks_module
+
+    def no_context(*args, **kwargs):
+        raise AssertionError("a HookContext was built for a method with no hooks")
+
+    monkeypatch.setattr(hooks_module, "HookContext", no_context)
+    manager = _RegistrylessClass()
+    manager._hook_registry = _Registryless()._hook_registry
+    seen = []
+    result = hooks_module.call_with_hooks(
+        manager,
+        "get",
+        ("positional",),
+        {"id": "x"},
+        lambda *a, **k: seen.append((a, k)) or "answer",
+    )
+    assert result == "answer"
+    assert seen == [(("positional",), {"id": "x"})]
+
+
+@pytest.mark.unit
+def test_the_fast_path_still_fills_the_target_id():
+    import zephyrex.logic.AbstractLogicManager.hooks as hooks_module
+
+    manager = _RegistrylessClass()
+    manager._hook_registry = _Registryless()._hook_registry
+    manager.target_id = "target-1"
+    seen = []
+    hooks_module.call_with_hooks(
+        manager, "update", (), {"name": "n"}, lambda **k: seen.append(k)
+    )
+    assert seen == [{"name": "n", "id": "target-1"}]
+
+
+@pytest.mark.unit
+def test_a_method_with_a_hook_still_runs_it():
+    import zephyrex.logic.AbstractLogicManager.hooks as hooks_module
+
+    manager = _RegistrylessClass()
+    manager._hook_registry = _Registryless()._hook_registry
+    ran = []
+
+    def before(context):
+        ran.append(context.method_name)
+        context.kwargs["id"] = "changed"
+
+    manager._hook_registry.register_hook(_RegistrylessClass, "get", "before", before)
+    seen = []
+    hooks_module.call_with_hooks(
+        manager, "get", (), {"id": "x"}, lambda **k: seen.append(k)
+    )
+    assert ran == ["get"] and seen == [{"id": "changed"}]
+
+
+# ---------------------------------------------------------------------------
+# Hook target resolution never asks an attribute for its truth value
+# ---------------------------------------------------------------------------
+
+
+class _NoTruthValue:
+    """Like a numpy array: asking its truth value raises."""
+
+    def __bool__(self):
+        raise ValueError("truth value is ambiguous")
+
+
+@pytest.mark.unit
+def test_resolving_a_hook_target_skips_values_without_a_truth_value(monkeypatch):
+    """The module scan asked every attribute for its truth value; it guarded
+    numpy arrays alone (importing numpy for it), so any other such value
+    in a scanned module broke hook registration. Only classes are looked at
+    now."""
+    import sys
+    import types
+
+    from zephyrex.logic.AbstractLogicManager import AbstractBLLManager, hook_bll
+
+    class ScanProbeManager(AbstractBLLManager):
+        def frobnicate(self):
+            return 1
+
+    probe = types.ModuleType("zx_scan_probe_test")
+    probe.AAA_no_truth = _NoTruthValue()  # type: ignore[attr-defined]
+    probe.ZZ_Manager = ScanProbeManager  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "zx_scan_probe_test", probe)
+
+    def resolve():
+        # Called from a frame whose globals do not hold the manager class,
+        # so the module scan runs.
+        @hook_bll(ScanProbeManager.frobnicate, timing=HookTiming.BEFORE)
+        def probe_hook(context):
+            pass
+
+    resolve()
+    registered = ScanProbeManager._hook_registry.get_hooks("frobnicate")["before"]
+    assert [h["func"].__name__ for h in registered] == ["probe_hook"]

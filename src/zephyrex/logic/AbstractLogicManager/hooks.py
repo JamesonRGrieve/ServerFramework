@@ -14,8 +14,6 @@ from typing import (
     Union,
 )
 
-import numpy as np
-
 from zephyrex.database.DatabaseManager import RollbackScope
 from zephyrex.lib.ClassMembers import instance_methods
 from zephyrex.lib.Logging import logger
@@ -548,14 +546,11 @@ def hook_bll(
                             for attr_name in dir(module):
                                 try:
                                     attr = getattr(module, attr_name, None)
-                                    if type(attr) is np.ndarray:
-                                        # Avoids ValueError: The truth value of an array with more than one element is ambiguous. Use a.any() or a.all()
-                                        val_check_attr = list(attr)
-                                    else:
-                                        val_check_attr = attr  # type: ignore[assignment]
+                                    # Only classes are candidates: an attribute
+                                    # is never asked for its truth value (an
+                                    # array's raises).
                                     if (
-                                        val_check_attr
-                                        and inspect.isclass(attr)
+                                        inspect.isclass(attr)
                                         and issubclass(attr, AbstractBLLManager)
                                         and hasattr(attr, method_name)
                                         and getattr(attr, method_name) is target
@@ -848,6 +843,9 @@ def _should_execute_hook(hook_info: Dict[str, Any], context: HookContext) -> boo
         return False
 
 
+_NO_HOOKS: Dict[str, List[Dict[str, Any]]] = {"before": [], "after": []}
+
+
 def call_with_hooks(
     self: "AbstractBLLManager",
     method_name: str,
@@ -883,14 +881,19 @@ def _call_with_hooks(
         if method_name in ["get", "update", "delete"] and not args:
             kwargs["id"] = self.target_id
 
-    context = HookContext(self, method_name, args, kwargs, timing=HookTiming.BEFORE)  # type: ignore[var-annotated]
-
-    # Execute before hooks
     hooks = (
         self._hook_registry.get_hooks(method_name)
         if hasattr(self.__class__, "_hook_registry")
-        else {"before": [], "after": []}
+        else _NO_HOOKS
     )
+    # Most methods have no hooks: call straight through, without a context
+    # (it copies the arguments) or the after-hook bookkeeping.
+    if not hooks["before"] and not hooks["after"]:
+        return call(*args, **kwargs)
+
+    context = HookContext(self, method_name, args, kwargs, timing=HookTiming.BEFORE)  # type: ignore[var-annotated]
+
+    # Execute before hooks
 
     for hook_info in hooks["before"]:
         if _should_execute_hook(hook_info, context):
