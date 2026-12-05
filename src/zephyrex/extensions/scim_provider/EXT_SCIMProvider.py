@@ -27,7 +27,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 from zephyrex.lib.Dependencies import Dependencies
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import ProviderInstanceManager
-from zephyrex.lib.OffLoop import off_loop
+from zephyrex.lib.OffLoop import call_off_loop, off_loop
 
 
 class EXT_SCIMProvider(AbstractStaticExtension):
@@ -75,7 +75,7 @@ class EXT_SCIMProvider(AbstractStaticExtension):
         """Push ``target``'s pending links (its id or name)."""
         from zephyrex.extensions.scim_provider.SCIMSync import SCIMSync, target_instance
 
-        instance = target_instance(registry, target)
+        instance = await call_off_loop(target_instance, registry, target)
         async with cls._lock(str(instance.id)):
             run = await SCIMSync.open(registry, instance)
             return (await run.drain()).as_dict()
@@ -85,7 +85,7 @@ class EXT_SCIMProvider(AbstractStaticExtension):
         """Bring ``target`` (its id or name) fully in line."""
         from zephyrex.extensions.scim_provider.SCIMSync import SCIMSync, target_instance
 
-        instance = target_instance(registry, target)
+        instance = await call_off_loop(target_instance, registry, target)
         async with cls._lock(str(instance.id)):
             run = await SCIMSync.open(registry, instance)
             return (await run.reconcile()).as_dict()
@@ -132,7 +132,8 @@ class EXT_SCIMProvider(AbstractStaticExtension):
     @ability("push_scim_target")
     async def push_scim_target(cls, requester_id: str, target: str) -> Dict[str, Any]:
         """Push the changes waiting for a target the requester can see."""
-        return await cls.push(cls._visible_target(requester_id, target), target)
+        registry = await call_off_loop(cls._visible_target, requester_id, target)
+        return await cls.push(registry, target)
 
     @classmethod
     @ability("reconcile_scim_target")
@@ -141,4 +142,5 @@ class EXT_SCIMProvider(AbstractStaticExtension):
     ) -> Dict[str, Any]:
         """Bring a target the requester can see fully in line with the
         framework's users and teams."""
-        return await cls.reconcile(cls._visible_target(requester_id, target), target)
+        registry = await call_off_loop(cls._visible_target, requester_id, target)
+        return await cls.reconcile(registry, target)

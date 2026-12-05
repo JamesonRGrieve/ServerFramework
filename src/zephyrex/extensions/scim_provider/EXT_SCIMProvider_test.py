@@ -736,3 +736,45 @@ class TestGroupsAndScope(Live):
         assert remote(provider, a)["displayName"] == "Ada Lovelace"
         assert not provider.by_name("Groups", team.name)
         assert len(provider.resources["Users"]) == 7
+
+
+class TestVisibilityOffTheLoop(ExtensionServerMixin):
+    """The push and reconcile abilities await the target over HTTP, so they
+    are coroutines; the check that the requester can see the target must
+    still run off the loop."""
+
+    extension_class = EXT_SCIMProvider
+
+    @pytest.mark.parametrize("ability", ["push_scim_target", "reconcile_scim_target"])
+    def test_the_visibility_check_does_not_hold_the_loop(
+        self, server, monkeypatch, ability
+    ):
+        import asyncio
+        import time
+
+        from fastapi import HTTPException
+
+        slow_seconds = 1.0
+
+        def slow_visible(requester_id: str, target: str) -> Any:
+            time.sleep(slow_seconds)  # a target read that takes its time
+            raise HTTPException(status_code=404, detail="Not found")
+
+        monkeypatch.setattr(EXT_SCIMProvider, "_visible_target", slow_visible)
+
+        async def concurrently() -> Any:
+            running = asyncio.ensure_future(
+                getattr(EXT_SCIMProvider, ability)(
+                    requester_id=str(uuid.uuid4()), target="nowhere"
+                )
+            )
+            started = time.monotonic()
+            await asyncio.sleep(0.05)  # another request's turn on the loop
+            waited = time.monotonic() - started
+            with pytest.raises(HTTPException) as refused:
+                await running
+            return waited, refused.value.status_code
+
+        waited, status_code = asyncio.run(concurrently())
+        assert waited < slow_seconds / 2, waited
+        assert status_code == 404
