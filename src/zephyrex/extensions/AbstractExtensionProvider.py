@@ -8,8 +8,10 @@ from enum import Enum
 from pathlib import Path
 from time import monotonic
 from types import ModuleType
+import collections.abc
 import functools
 import inspect
+import typing
 import weakref
 from typing import (
     Any,
@@ -164,6 +166,35 @@ def ability_authority(method: Callable[..., Any]) -> str:
     if info.get("authority") == SERVER_AUTHORITY or not takes_requester(method):
         return SERVER_AUTHORITY
     return USER_AUTHORITY
+
+
+_STREAM_TYPES = (
+    collections.abc.AsyncIterator,
+    collections.abc.AsyncIterable,
+    collections.abc.AsyncGenerator,
+)
+
+
+def is_stream(method: Callable[..., Any]) -> bool:
+    """Whether ``method`` (an ability, or a dispatcher over one) yields a
+    stream rather than one result: an async generator, or a callable whose
+    return annotation is an async iterator, iterable or generator (a
+    coroutine that opens the stream and returns it, as ``chat_stream``). A
+    tool call cannot consume one, whatever the ability is named."""
+    if inspect.isasyncgenfunction(inspect.unwrap(method)):
+        return True
+    try:
+        returned = inspect.signature(method, eval_str=True).return_annotation
+    except (NameError, TypeError, ValueError):
+        returned = inspect.signature(method).return_annotation
+    if isinstance(returned, str):  # An annotation that did not resolve.
+        return returned.split("[", 1)[0].rsplit(".", 1)[-1] in {
+            "AsyncIterator",
+            "AsyncIterable",
+            "AsyncGenerator",
+        }
+    origin = typing.get_origin(returned) or returned
+    return isinstance(origin, type) and issubclass(origin, _STREAM_TYPES)
 
 
 def implements(extension_name: str, ability_name: str, backend: str) -> Callable:

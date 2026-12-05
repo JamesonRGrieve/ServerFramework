@@ -7,7 +7,7 @@ told whose call it serves."""
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, AsyncGenerator, AsyncIterator
 
 import pytest
 
@@ -20,6 +20,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
     ability_authority,
     backend_selector,
     implements,
+    is_stream,
     loaded_ability,
     takes_requester,
 )
@@ -115,3 +116,51 @@ async def test_a_backend_told_the_user_serves_the_call():
     dispatch = loaded_ability(registry(Native, Told), "native", "for_a_user")
     assert dispatch is not None
     assert await dispatch(2, requester_id="alice") == "backend 2 for alice"
+
+
+class Streams:
+    name = "streams"
+
+    @classmethod
+    @ability("opened")
+    async def opened(cls, requester_id: str | None = None) -> AsyncIterator[dict]:
+        """A coroutine that opens a stream and returns it (as chat_stream)."""
+
+        async def events() -> AsyncIterator[dict]:
+            yield {"content": "x"}
+
+        return events()
+
+    @classmethod
+    @ability("generated")
+    async def generated(cls, requester_id: str | None = None) -> AsyncGenerator:
+        yield {"content": "x"}
+
+    @classmethod
+    @ability("answered")
+    async def answered(cls, requester_id: str | None = None) -> dict:
+        return {"content": "x"}
+
+
+@pytest.mark.parametrize("name", ["opened", "generated"])
+def test_a_stream_is_known_by_its_type_whatever_its_name(name):
+    assert is_stream(getattr(Streams, name))
+
+
+def test_one_result_is_no_stream():
+    assert not is_stream(Streams.answered)
+    assert not is_stream(Native.for_a_user)
+
+
+def test_a_dispatcher_over_a_stream_is_a_stream():
+    async def select(ability_name: str, arguments: dict) -> Any:
+        return None
+
+    assert is_stream(_dispatcher("opened", Streams.opened, {}, select))
+
+
+def test_the_ais_streams_are_streams():
+    from zephyrex.extensions.ai.EXT_AI import EXT_AI
+
+    assert is_stream(EXT_AI.chat_stream) and is_stream(EXT_AI.complete_text_stream)
+    assert not is_stream(EXT_AI.chat)
