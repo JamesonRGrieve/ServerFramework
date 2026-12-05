@@ -11,5 +11,5 @@ author = "ZephyrexTechnologies"
 entry_module = "EXT_MCPClient"
 minimum_framework_version = "0.0.0"
 
-pip_dependencies = ["httpx2>=2.13", "mcp-types>=2.2", "mcp>=2.2"]
+pip_dependencies = ["httpcore2>=2.13", "httpx2>=2.13", "mcp-types>=2.2", "mcp>=2.2"]
 system_dependencies = []

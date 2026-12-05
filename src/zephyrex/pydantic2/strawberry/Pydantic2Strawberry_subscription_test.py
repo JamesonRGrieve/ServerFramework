@@ -18,7 +18,7 @@ import asyncio
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, Dict, List, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -36,7 +36,7 @@ CURRENT = "graphql-transport-ws"
 
 def _a_subscription(server) -> str:
     fields = server.app.state.model_registry.gql._schema.subscription_type.fields
-    names = sorted(name for name in fields if name != "noop")
+    names: List[str] = sorted(name for name in fields if name != "noop")
     assert names, "the test app should expose model subscriptions"
     return names[0]
 
@@ -54,7 +54,8 @@ def _first_answer(server, headers=None) -> Dict[str, Any]:
                 "payload": {"query": "subscription { %s }" % _a_subscription(server)},
             }
         )
-        return socket.receive_json()
+        reply: Dict[str, Any] = socket.receive_json()
+        return reply
 
 
 def _assert_refused(answer: Dict[str, Any]) -> None:
@@ -111,7 +112,7 @@ class _Requester:
 
 
 class _Column:
-    def __eq__(self, other: object) -> Any:  # type: ignore[override]
+    def __eq__(self, other: object) -> Any:
         return ("id", other)
 
 
@@ -150,7 +151,9 @@ def _graphql() -> GraphQLManager:
 
 
 def _resolver(graphql: GraphQLManager, action: str):
-    graphql._add_subscription_resolver(f"row{action.title()}", _RowManager, action)
+    # A stand-in manager: only what the resolver reads (Model, get, DB).
+    stand_in = cast(Any, _RowManager)
+    graphql._add_subscription_resolver(f"row{action.title()}", stand_in, action)
     field = graphql._subscription_fields[f"row{action.title()}"]
     return field.base_resolver.wrapped_func
 
@@ -169,7 +172,8 @@ async def _first_event(graphql, action, publish) -> Dict[str, Any]:
         await asyncio.sleep(0.01)
     await publish()
     try:
-        return json.loads(await asyncio.wait_for(pending, timeout=10))
+        event: Dict[str, Any] = json.loads(await asyncio.wait_for(pending, timeout=10))
+        return event
     finally:
         await stream.aclose()
 

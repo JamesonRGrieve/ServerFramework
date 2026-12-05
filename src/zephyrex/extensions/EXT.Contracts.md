@@ -449,7 +449,7 @@ Invariants:
 ### `ability` (decorator)
 
 - Module: `zephyrex.extensions.AbstractExtensionProvider`
-- Signature: `ability(name: 'Optional[str]' = None, enabled: 'bool' = True) -> 'Callable'`
+- Signature: `ability(name: 'Optional[str]' = None, enabled: 'bool' = True, authority: 'str' = 'user') -> 'Callable'`
 - Live docstring: Decorator to mark a static method as an extension ability.
 
 Marks a provider method as a callable ability.

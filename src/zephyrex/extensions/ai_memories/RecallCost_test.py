@@ -61,7 +61,7 @@ class TestRecallCost(ExtensionServerMixin):
 
     @pytest.fixture
     def embedded(self, monkeypatch):
-        async def embedding_of(text):
+        async def embedding_of(text, requester_id=None):
             return fixed_embedding(text)
 
         monkeypatch.setattr(memories_module, "embedding_of", embedding_of)

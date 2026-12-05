@@ -32,6 +32,7 @@ from typing import (
     Dict,
     Iterator,
     List,
+    NamedTuple,
     Optional,
     Tuple,
     Type,
@@ -58,6 +59,7 @@ from zephyrex.extensions.ExternalErrors import (
     RateLimitExternalError,
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -95,6 +97,19 @@ MIRRORED = (
     "hyperparameters",
     "finished_at",
 )
+
+
+class _Submission(NamedTuple):
+    """What submit checked, off the loop, before it calls the provider."""
+
+    provider: Type[AbstractTuningProvider]
+    instance: ProviderInstanceModel
+    model: str
+    suffix: Optional[str]
+    hyperparameters: Dict[str, Any]
+    seed: Optional[int]
+    training: bytes
+    validation: Optional[bytes]
 
 
 class TuningJobModel(
@@ -351,20 +366,24 @@ class TuningJobManager(AbstractBLLManager, RouterMixin):
         learning_rate_multiplier: Optional[float] = None,
         seed: Optional[int] = None,
     ) -> Any:
-        """Check everything, then upload and start the job: the record."""
-        model = checked_model(base_model)
-        named = checked_suffix(suffix)
-        hyperparameters = checked_hyperparameters(
-            n_epochs, batch_size, learning_rate_multiplier
+        """Check everything, then upload and start the job: the record.
+        The checks (the datasets parsed line by line, up to their cap) and
+        the account lookup run off the event loop."""
+        checked: _Submission = await call_off_loop(
+            self._checked_submission,
+            provider_instance_id,
+            base_model,
+            training_data,
+            validation_data,
+            suffix,
+            n_epochs,
+            batch_size,
+            learning_rate_multiplier,
+            seed,
         )
-        chosen_seed = checked_seed(seed)
-        training = checked_dataset(training_data)
-        validation = (
-            None
-            if validation_data is None
-            else checked_dataset(validation_data, "validation_data")
-        )
-        provider, instance = self.account(provider_instance_id, spend=True)
+        provider, instance = checked.provider, checked.instance
+        model, named = checked.model, checked.suffix
+        training, validation = checked.training, checked.validation
         uploaded = await provider.upload_dataset(instance, training, "training.jsonl")
         validation_file_id = None
         if validation is not None:
@@ -377,10 +396,11 @@ class TuningJobManager(AbstractBLLManager, RouterMixin):
             uploaded["file_id"],
             validation_file_id,
             named,
-            hyperparameters,
-            chosen_seed,
+            checked.hyperparameters,
+            checked.seed,
         )
-        return self.create(
+        return await call_off_loop(
+            self.create,
             **job,
             provider=provider.name,
             provider_instance_id=provider_instance_id,
@@ -396,25 +416,70 @@ class TuningJobManager(AbstractBLLManager, RouterMixin):
             refreshed_at=datetime.now(UTC),
         )
 
-    async def refresh(self, job_id: str) -> Any:
-        record = self.editable(job_id)
-        provider, instance = self.account(record.provider_instance_id)
-        return self.mirror(
-            record, await provider.get_job(instance, record.provider_job_id)
+    def _checked_submission(
+        self,
+        provider_instance_id: str,
+        base_model: str,
+        training_data: str,
+        validation_data: Optional[str],
+        suffix: Optional[str],
+        n_epochs: Optional[int],
+        batch_size: Optional[int],
+        learning_rate_multiplier: Optional[float],
+        seed: Optional[int],
+    ) -> _Submission:
+        """Everything submit checks before it calls the provider."""
+        model = checked_model(base_model)
+        named = checked_suffix(suffix)
+        hyperparameters = checked_hyperparameters(
+            n_epochs, batch_size, learning_rate_multiplier
+        )
+        chosen_seed = checked_seed(seed)
+        training = checked_dataset(training_data)
+        validation = (
+            None
+            if validation_data is None
+            else checked_dataset(validation_data, "validation_data")
+        )
+        provider, instance = self.account(provider_instance_id, spend=True)
+        return _Submission(
+            provider,
+            instance,
+            model,
+            named,
+            hyperparameters,
+            chosen_seed,
+            training,
+            validation,
         )
 
-    async def cancel(self, job_id: str) -> Any:
-        record = self.editable(job_id)
+    def _job_account(
+        self, job_id: str, edit: bool = False
+    ) -> Tuple[Any, Type[AbstractTuningProvider], ProviderInstanceModel]:
+        """The job (one the requester may edit, with ``edit``) and its
+        account's provider and instance."""
+        record = self.editable(job_id) if edit else self.get(id=job_id)
         provider, instance = self.account(record.provider_instance_id)
-        return self.mirror(
-            record, await provider.cancel_job(instance, record.provider_job_id)
+        return record, provider, instance
+
+    async def refresh(self, job_id: str) -> Any:
+        record, provider, instance = await call_off_loop(
+            self._job_account, job_id, edit=True
         )
+        job = await provider.get_job(instance, record.provider_job_id)
+        return await call_off_loop(self.mirror, record, job)
+
+    async def cancel(self, job_id: str) -> Any:
+        record, provider, instance = await call_off_loop(
+            self._job_account, job_id, edit=True
+        )
+        job = await provider.cancel_job(instance, record.provider_job_id)
+        return await call_off_loop(self.mirror, record, job)
 
     async def events(
         self, job_id: str, after: Optional[str], limit: int
     ) -> JobEventsPage:
-        record = self.get(id=job_id)
-        provider, instance = self.account(record.provider_instance_id)
+        record, provider, instance = await call_off_loop(self._job_account, job_id)
         page = await provider.job_events(
             instance, record.provider_job_id, after, checked_limit(limit)
         )
@@ -423,8 +488,7 @@ class TuningJobManager(AbstractBLLManager, RouterMixin):
     async def checkpoints(
         self, job_id: str, after: Optional[str], limit: int
     ) -> JobCheckpointsPage:
-        record = self.get(id=job_id)
-        provider, instance = self.account(record.provider_instance_id)
+        record, provider, instance = await call_off_loop(self._job_account, job_id)
         page = await provider.job_checkpoints(
             instance, record.provider_job_id, after, checked_limit(limit)
         )
@@ -433,7 +497,9 @@ class TuningJobManager(AbstractBLLManager, RouterMixin):
     async def provider_jobs(
         self, provider_instance_id: str, after: Optional[str], limit: int
     ) -> ProviderJobsPage:
-        provider, instance = self.account(provider_instance_id, spend=True)
+        provider, instance = await call_off_loop(
+            self.account, provider_instance_id, spend=True
+        )
         page = await provider.list_jobs(instance, after, checked_limit(limit))
         return ProviderJobsPage.model_validate(page)
 
