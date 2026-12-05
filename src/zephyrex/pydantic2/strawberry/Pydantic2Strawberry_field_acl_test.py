@@ -158,16 +158,15 @@ def test_apply_field_acl_returns_none_unchanged():
     assert gm._apply_field_acl(manager, None) is None
 
 
-def test_apply_field_acl_no_op_when_no_requester():
-    """System-key audit jobs and framework-internal callers reach
-    resolvers without a requester; the helper is a no-op so they still
-    work (per the FieldACL contract)."""
+def test_apply_field_acl_hides_restricted_fields_without_a_requester():
+    """A resolver reached without a requester (an anonymous query) holds no
+    restricted field: the ACL fails closed rather than passing the record
+    through whole. System jobs act as SYSTEM_ID, which holds every field."""
     gm = _make_graphql_manager()
     manager = _FakeManagerNoRequester()
     user = _Sensitive(id=1, name="Alice", ssn="x", salary=0.0)
     result = gm._apply_field_acl(manager, user)
-    # Pass-through: still a model instance, not a dict.
-    assert result is user
+    assert result == {"id": 1, "name": "Alice"}
 
 
 def test_apply_field_acl_no_op_when_model_has_no_restricted_fields():
