@@ -294,7 +294,7 @@ def test_a_refused_boot_leaves_no_database_open(production_app):
 
     before = leaks.open_sqlite_files()
     with pytest.raises((ValueError, RuntimeError), match="CORS"):
-        production_app(PRODUCTION_ALIASES[0])
+        production_app({"APP_ENV": "prod"})
     assert leaks.module_leaks(before) == {}
 
 
