@@ -175,6 +175,21 @@ def dispose_test_app(app) -> None:
     db_manager.dispose_all()
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _module_leaves_no_database_open():
+    """Fail the module that leaves SQLite files open: an app or engine it
+    built and never disposed (see zephyrex.testing.leaks). Autouse and
+    module-scoped, so it is set up before the module's own fixtures and
+    checks after they are all torn down."""
+    from zephyrex.testing import leaks
+
+    before = leaks.open_sqlite_files()
+    yield
+    leaked = leaks.module_leaks(before)
+    if leaked:
+        pytest.fail(leaks.describe(leaked), pytrace=False)
+
+
 def _build_test_server(db_prefix: str, extensions: str = _CORE_TEST_EXTENSIONS):
     """Build a FastAPI test app with the given database prefix and extensions.
 

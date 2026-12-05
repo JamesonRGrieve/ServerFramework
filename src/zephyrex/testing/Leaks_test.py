@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The leak guard sees an undisposed database, and only that."""
+
+import os
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+from zephyrex.testing import leaks
+
+pytestmark = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="reads /proc/self/fd"
+)
+
+
+def test_an_open_connection_is_an_open_file(tmp_path: Path) -> None:
+    path = os.path.realpath(tmp_path / "probe.ext.gw9.database.db")
+    before = leaks.open_sqlite_files()
+    assert before is not None
+    connection = sqlite3.connect(path)
+    connection.execute("create table t (x)")
+    try:
+        assert leaks.left_open(before, leaks.open_sqlite_files() or {}, ()) == {path: 1}
+    finally:
+        connection.close()
+    assert leaks.left_open(before, leaks.open_sqlite_files() or {}, ()) == {}
+
+
+def test_a_held_connection_counts_until_closed(tmp_path: Path) -> None:
+    """module_leaks collects before it reports (an unreferenced connection
+    closes on collection), so what still counts is what something holds."""
+    path = os.path.realpath(tmp_path / "probe.ext.gw9.database.db")
+    before = leaks.open_sqlite_files()
+    held = sqlite3.connect(path)
+    held.execute("create table t (x)")
+    try:
+        assert leaks.module_leaks(before) == {path: 1}
+    finally:
+        held.close()
+    assert leaks.module_leaks(before) == {}
+
+
+def test_left_open_counts_growth_and_spares_session_apps() -> None:
+    before = {"/w/test.ai_agents.gw1.database.db": 2, "/w/test.gw1.database.db": 4}
+    after = {
+        "/w/test.ai_agents.gw1.database.db": 5,  # 3 more: a second app
+        "/w/test.gw1.database.db": 9,  # the session server's pool grew
+        "/w/mock.gw1.database.db": 2,  # the session mock server, built now
+        "/w/test.email.gw1.database.db": 1,  # a new app left open
+        "/w/test.metadata.gw1.database.db": 1,
+    }
+    del after["/w/test.metadata.gw1.database.db"]
+    assert leaks.left_open(before, after, leaks.session_prefixes("gw1")) == {
+        "/w/test.ai_agents.gw1.database.db": 3,
+        "/w/test.email.gw1.database.db": 1,
+    }
+
+
+def test_the_message_names_each_file() -> None:
+    text = leaks.describe({"/w/b.db": 2, "/w/a.db": 1})
+    assert "left 3 SQLite descriptors open" in text
+    assert text.index("1 on /w/a.db") < text.index("2 on /w/b.db")
