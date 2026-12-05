@@ -547,7 +547,7 @@ class OauthAuthorizationCodeModel(
     """A single-use authorization code, bound to its client, redirect URI
     and PKCE challenge. Only its SHA-256 is stored."""
 
-    code_hash: str = Field(..., json_schema_extra=UNIQUE)
+    code_hash: str = Field(..., json_schema_extra=UNIQUE, exclude=True)
     client_id: str = Field(...)
     redirect_uri: str = Field(...)
     scopes: str = Field(...)
@@ -584,7 +584,7 @@ class OauthTokenModel(
     authorization code share its ``family_id``: a replayed code or refresh
     token revokes the family."""
 
-    token_hash: str = Field(..., json_schema_extra=UNIQUE)
+    token_hash: str = Field(..., json_schema_extra=UNIQUE, exclude=True)
     token_type: str = Field(..., description="access_token or refresh_token")
     client_id: str = Field(...)
     scopes: str = Field(...)

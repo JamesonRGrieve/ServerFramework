@@ -61,7 +61,7 @@ from zephyrex.logic.AbstractLogicManager import (
     UpdateMixinModel,
     _cache_sync_run,
 )
-from zephyrex.logic.EventBus import get_event_bus
+from zephyrex.logic.EventBus import Following, follow, get_event_bus
 from zephyrex.pydantic2.fastapi import RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
 from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
@@ -180,13 +180,13 @@ class RoomHub:
     event bus; a stream that can't keep up is closed rather than grown."""
 
     _streams: dict[tuple[str, str], dict[str, _Stream]] = field(default_factory=dict)
-    _subscribed_bus: Any = None
+    _following: Optional[Following] = None
 
     def _ensure_bus_subscription(self) -> None:
-        bus = get_event_bus()
-        if self._subscribed_bus is not bus:
-            bus.subscribe(RoomChange, self.deliver)
-            self._subscribed_bus = bus
+        # Follows the active bus, so a swap (to Valkey at startup) leaves
+        # nothing subscribed on the bus it replaced.
+        if self._following is None:
+            self._following = follow(RoomChange, self.deliver)
 
     def join(self, room: tuple[str, str]) -> tuple[str, asyncio.Queue[Optional[str]]]:
         self._ensure_bus_subscription()

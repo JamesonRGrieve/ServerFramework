@@ -625,6 +625,22 @@ def env(var: str, default: Optional[str] = "") -> str:
     return _EXTENSION_ENV_DEFAULTS.get(var, "")
 
 
+def env_is_set(var: str) -> bool:
+    """Whether the deployment configured ``var``: a settings field with a
+    non-empty value, or a non-empty process environment variable.
+
+    Unlike :func:`env`, a default an extension or provider declared in
+    ``_env`` does not count. Use this, not ``bool(env(name))``, wherever
+    the question is "did the operator configure it" (readiness, which
+    providers to seed, what a status report calls set): declared defaults
+    answer ``env()`` for every provider, configured or not.
+    """
+    if hasattr(settings, var):
+        value = getattr(settings, var)
+        return value is not None and bool(str(value).strip())
+    return bool(os.environ.get(var, "").strip())
+
+
 def env_bool(var: str, default: bool = False) -> bool:
     """Get an environment variable as a boolean.
 
