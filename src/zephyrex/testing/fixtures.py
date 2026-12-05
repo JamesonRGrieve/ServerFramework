@@ -32,7 +32,7 @@ def default_test_environment() -> None:
 default_test_environment()
 
 import pytest  # noqa: E402
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 from fastapi.testclient import TestClient
 
 from zephyrex.bootstrap import setup_python_path
@@ -71,7 +71,7 @@ _CORE_TEST_EXTENSIONS = ",".join(CORE_COMPANION_EXTENSIONS)
 # CENTRALIZED TEST DATA GENERATORS (from PR #104)
 # =============================================================================
 
-faker = Faker()
+faker = lazy_faker()
 
 
 class FieldGenerators:

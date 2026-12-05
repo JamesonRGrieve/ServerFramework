@@ -20,7 +20,7 @@ from enum import Enum
 from typing import Any, Dict, List, Optional, Type, cast
 
 import pytest
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 
 from zephyrex.AbstractTest import (
     AbstractTest,
@@ -135,7 +135,7 @@ class AbstractSDKTest(AbstractTest, ABC):
     )
 
     # Faker for generating test data
-    faker = Faker()
+    faker = lazy_faker()
 
     # Tests to skip
     _skip_tests: List[SkipThisTest] = []

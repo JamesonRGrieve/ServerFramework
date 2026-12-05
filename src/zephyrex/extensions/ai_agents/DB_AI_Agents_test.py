@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import uuid
 
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 
 from zephyrex.AbstractTest import CategoryOfTest, ClassOfTestsConfig, ParentEntity
 from zephyrex.database.AbstractDBTest import AbstractDBTest
@@ -49,7 +49,7 @@ AbstractDBTest.test_config = ClassOfTestsConfig(
     categories=[CategoryOfTest.DATABASE, CategoryOfTest.EXTENSION]
 )
 
-faker = Faker()
+faker = lazy_faker()
 
 
 class TestAgent(AbstractDBTest, ExtensionServerMixin):
