@@ -6,13 +6,17 @@ from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlparse
 
 import tldextract
-from dotenv import load_dotenv
+from dotenv import find_dotenv, load_dotenv
 from inflect import engine
 from pydantic import BaseModel, field_validator, model_validator
 
 _env_logger = logging.getLogger("zephyrex.environment")
 
-load_dotenv()
+# The project's .env: searched from the working directory upward, never from
+# the installed package's directory (that found a consumer's .env only when
+# its venv sat inside the project, and loaded any .env above site-packages).
+# The process environment always wins over the file (override=False).
+load_dotenv(find_dotenv(usecwd=True), override=False)
 
 inflection = engine()
 
