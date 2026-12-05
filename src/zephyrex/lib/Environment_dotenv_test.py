@@ -29,19 +29,25 @@ def _imported_value(
     }
     environ["PYTHONPATH"] = str(package_parent)
     environ.update(extra or {})
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import os, zephyrex.lib.Environment;"
-            f"print(os.environ.get({NAME!r}, '<unset>'))",
-        ],
-        cwd=cwd,
-        env=environ,
-        capture_output=True,
-        text=True,
-        timeout=300,
+    # A script file, as a real process runs: under ``python -c`` python-dotenv
+    # treats the process as interactive and searches from the working
+    # directory whatever the code asks, which hides the bug.
+    script = cwd / "zx_dotenv_probe.py"
+    script.write_text(
+        "import os, zephyrex.lib.Environment\n"
+        f"print(os.environ.get({NAME!r}, '<unset>'))\n"
     )
+    try:
+        result = subprocess.run(
+            [sys.executable, str(script)],
+            cwd=cwd,
+            env=environ,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    finally:
+        script.unlink()
     assert result.returncode == 0, result.stderr[-2000:]
     return result.stdout.strip().splitlines()[-1]
 
