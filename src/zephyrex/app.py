@@ -30,14 +30,6 @@ from fastapi.responses import JSONResponse
 
 from zephyrex.database.DatabaseManager import DatabaseManager
 from zephyrex.lib.Environment import env, inflection
-from zephyrex.lib.RequestContext import (
-    DeadlineExceededError,
-    clear_request_context,
-    mint_correlation_id,
-    set_correlation_id,
-    set_request_deadline_ms,
-    set_request_user,
-)
 from zephyrex.pydantic2.registry import ModelRegistry
 
 # The installed framework's own source tree: what the source headers and
@@ -118,14 +110,6 @@ def setup_extension_dependencies():
 
 if __name__ == "__main__":
     setup_extension_dependencies()
-
-
-import re as _re_module
-
-# Strict W3C trace-id: exactly 32 lowercase hex chars (the all-zero value is
-# the W3C "invalid" sentinel and is rejected). The ingest path lowercases
-# before matching so case-insensitive clients are still accepted (M-9).
-_STRICT_TRACE_ID_RE = _re_module.compile(r"^[0-9a-f]{32}$")
 
 
 def install_extension_dependencies_with_restart(extensions_str: str):
@@ -720,149 +704,6 @@ def build_app(model_registry: ModelRegistry):
                 return
             await self.app(scope, receive, send)
 
-    # JWT extraction middleware. RequestContext.user is the canonical actor
-    # identity for rate limiting (InboundSecurity), tenancy filters, and
-    # downstream BLL authorization. It MUST only be populated from a
-    # signature-verified token, otherwise this is a global auth bypass.
-    async def extract_jwt_context(request: Request, call_next):
-        """Extract JWT token data and set request context"""
-        clear_request_context()  # Clear any previous context
-
-        # Get authorization header
-        auth_header = request.headers.get("Authorization", "")
-        if auth_header.startswith("Bearer "):
-            try:
-                import jwt
-
-                from zephyrex.lib.Environment import env
-
-                token = auth_header.replace("Bearer ", "").strip()
-                jwt_secret = env("JWT_SECRET")
-                if not jwt_secret:
-                    raise jwt.InvalidTokenError("JWT_SECRET unset")
-                # Match ``UserManager.verify_token`` exactly: require the
-                # full claim set (``exp``, ``nbf``, ``iat``, ``jti``,
-                # ``aud``, ``iss``) and validate aud/iss values. Anything
-                # weaker here lets a forged or cross-tenant token populate
-                # ``RequestContext.user`` for routes that consume it but
-                # do not also call ``verify_token`` themselves.
-                from zephyrex.logic.BLL_Auth import UserManager
-
-                payload = UserManager._decode_jwt(token)
-
-                model_registry = getattr(request.app.state, "model_registry", None)
-                if model_registry is not None:
-
-                    UserManager._enforce_session_not_revoked(payload, model_registry)
-
-                user_info = {
-                    "user_id": payload.get("sub"),
-                    "email": payload.get("email"),
-                    "timezone": payload.get("timezone", "UTC"),
-                }
-                set_request_user(user_info)
-            except Exception:
-                # Verification failed — leave context empty; downstream auth
-                # dependencies will produce the 401.
-                pass
-
-        # Item 47 — read X-Request-Timeout-Ms (gRPC-style relative ms)
-        # and convert to an absolute monotonic deadline at ingress so all
-        # subsequent budget checks share one time source.
-        timeout_header = request.headers.get("X-Request-Timeout-Ms")
-        if timeout_header:
-            try:
-                set_request_deadline_ms(int(timeout_header))
-            except (TypeError, ValueError):
-                pass
-
-        # Item 34 — propagate the W3C ``traceparent`` from the inbound
-        # request into the contextvar that ``ProviderHTTPClient`` reads.
-        # The value is forwarded verbatim on every outbound provider call
-        # so traces correlate across the API → BLL → rotation → outbound
-        # boundary in OTel-compatible backends. ``baggage`` is treated
-        # the same way (forwarded but not parsed). When the header is
-        # absent, no trace context is set — this preserves the no-op
-        # path for environments that have not configured tracing.
-        traceparent_header = request.headers.get("traceparent")
-        traceparent_token = None
-        if traceparent_header:
-            try:
-                from zephyrex.lib.ProviderHTTPClient import set_traceparent
-
-                traceparent_token = set_traceparent(traceparent_header)
-            except ImportError:
-                # ProviderHTTPClient not on path (test isolation, etc.) — no-op.
-                traceparent_token = None
-
-        # Item 85 — derive the per-request correlation id. When a
-        # ``traceparent`` header is present, parse out the 32-hex
-        # trace-id segment so log lines correlate with distributed-
-        # tracing backends (W3C format:
-        # ``<version>-<trace-id>-<parent-id>-<flags>``). Otherwise mint
-        # a fresh ``uuid4().hex`` so every request still has an id.
-        # M-9 — accept only strict-W3C lowercase hex; uppercase / mixed
-        # case is normalized to lower so downstream parsers stay happy
-        # and the value is still safe to interpolate into log lines.
-        correlation_id_value: Optional[str] = None
-        if traceparent_header:
-            parts = traceparent_header.split("-")
-            if len(parts) >= 2:
-                trace_id = parts[1].lower()
-                if _STRICT_TRACE_ID_RE.match(trace_id) and trace_id != "0" * 32:
-                    correlation_id_value = trace_id
-        if correlation_id_value is None:
-            correlation_id_value = mint_correlation_id()
-        set_correlation_id(correlation_id_value)
-
-        try:
-            response = await call_next(request)
-        except DeadlineExceededError as exc:
-            logger.debug("Request deadline exceeded: %s (layer=%s)", exc, exc.layer)
-            return JSONResponse(
-                status_code=504,
-                content={"detail": "Request deadline exceeded"},
-            )
-        finally:
-            # Item 34 — restore the prior traceparent contextvar (or
-            # clear it) so a request with a header does not leak into
-            # the next request's outbound calls.
-            if traceparent_token is not None:
-                try:
-                    from zephyrex.lib.ProviderHTTPClient import _traceparent
-
-                    _traceparent.reset(traceparent_token)
-                except (ImportError, ValueError):
-                    pass
-
-        # NOTE: A previous debugging block here printed POST response bodies
-        # to stdout, including JSON payloads. Removed (Item 73) — that path
-        # leaked PII and credentials into production logs and offered no
-        # observability that structured logging (Item 85) does not.
-
-        # Item 39 — inject ``Deprecation`` / ``Sunset`` HTTP headers when
-        # the matched route's manager declares ``deprecated_in`` /
-        # ``sunset_in``. The values are opaque strings forwarded
-        # verbatim so clients can surface the contract without the
-        # framework imposing a date format.
-        try:
-            route = request.scope.get("route")
-            endpoint = getattr(route, "endpoint", None) if route else None
-            manager_class = getattr(endpoint, "_router_mixin_manager", None)
-            if manager_class is not None:
-                deprecated_in = getattr(manager_class, "deprecated_in", None)
-                sunset_in = getattr(manager_class, "sunset_in", None)
-                if deprecated_in:
-                    response.headers["Deprecation"] = str(deprecated_in)
-                if sunset_in:
-                    response.headers["Sunset"] = str(sunset_in)
-        except Exception:
-            # Header injection is best-effort; never break the response.
-            pass
-
-        clear_request_context()  # Clear context after request
-        return response
-
     # ------------------------------------------------------------------
     # The middleware stack. Starlette runs the last one added outermost, so
     # they are added innermost first; the request meets them bottom-up:
@@ -875,7 +716,8 @@ def build_app(model_registry: ModelRegistry):
     #   BodySizeLimit                         413 past the body cap
     #   RequestSessionScope                   closes the sessions it opened
     #   SessionCookie                         cookie -> bearer, CSRF
-    #   extract_jwt_context                   RequestContext.user, from the
+    #   RequestContext                        the request's auth memo, and
+    #                                         RequestContext.user from the
     #                                         bearer or the cookie's token
     #   RateLimit                             counts per ip, user or tenant
     #   ContentNegotiation                    transcodes only a body that
@@ -883,17 +725,17 @@ def build_app(model_registry: ModelRegistry):
     #   JSONDepth                             the JSON the route will parse
     #   ETag                                  validators on the JSON answer
     # ------------------------------------------------------------------
-    from starlette.middleware.base import BaseHTTPMiddleware
 
     from zephyrex.database.RequestSessions import RequestSessionScope
     from zephyrex.lib.ContentNegotiation import ContentNegotiationMiddleware
     from zephyrex.lib.Provenance import SourceHeadersMiddleware
+    from zephyrex.lib.RequestContextMiddleware import RequestContextMiddleware
 
     app.add_middleware(ETagMiddleware)
     app.add_middleware(JSONDepthMiddleware)
     app.add_middleware(ContentNegotiationMiddleware)
     app.add_middleware(RateLimitMiddleware)
-    app.add_middleware(BaseHTTPMiddleware, dispatch=extract_jwt_context)
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(SessionCookieMiddleware)
     app.add_middleware(RequestSessionScope)
     app.add_middleware(BodySizeLimitMiddleware)

@@ -354,11 +354,6 @@ def test_every_route_checks_its_session(
         assert counts["session"] >= 1, (name, counts)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="app.py's JWT middleware opens request_auth_scope in SF HTTP's "
-    "change; that change removes this marker",
-)
 def test_each_route_checks_its_session_once(
     server: Any, model_registry: Any, no_entity_cache: None
 ) -> None:
