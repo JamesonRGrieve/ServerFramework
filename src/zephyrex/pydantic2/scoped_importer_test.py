@@ -132,7 +132,9 @@ def test_modules_import_scope_by_scope_in_glob_order(
     tmp_path: Path,
 ) -> None:
     """The order is the enabled extensions' order, and within one extension
-    the flat files in ``glob`` order, then its package-form modules. A
+    the files in ``glob`` order. (Package-form modules sort after the flat
+    files, but an extension cannot hold one yet: the extension loader looks
+    only for ``<stem>.py``.) A
     dependency graph built from each file's imports once sat on top of this
     and never had an edge (it keyed classes without the ``zephyrex.`` root
     every import uses), so this order is the one boots have always had.
@@ -143,9 +145,6 @@ def test_modules_import_scope_by_scope_in_glob_order(
     for extension in (first, second):
         for stem in ("zulu", "alpha", "mike"):
             (tmp_path / extension / f"{FILE_TYPE}_{stem}.py").write_text("VALUE = 1\n")
-        package = tmp_path / extension / f"{FILE_TYPE}_pkg"
-        package.mkdir()
-        (package / "__init__.py").write_text("VALUE = 1\n")
     _enable(monkeypatch, f"{second},{first}")
 
     imported, errors = ScopedModuleImporter({})._scoped_import(
@@ -156,13 +155,7 @@ def test_modules_import_scope_by_scope_in_glob_order(
     for extension in (second, first):
         root = tmp_path / extension
         files = glob.glob(str(root / f"{FILE_TYPE}_*.py"))
-        packages = [
-            p for p in glob.glob(str(root / f"{FILE_TYPE}_*")) if Path(p).is_dir()
-        ]
         expected += [f"zephyrex.extensions.{extension}.{Path(f).stem}" for f in files]
-        expected += [
-            f"zephyrex.extensions.{extension}.{Path(p).name}" for p in packages
-        ]
     assert errors == []
     assert imported == expected
-    assert len(imported) == 10
+    assert len(imported) == 6

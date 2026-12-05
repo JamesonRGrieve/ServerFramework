@@ -65,7 +65,13 @@ def test_a_document_over_the_token_limit_is_refused(schema):
 
 
 def test_a_document_under_the_token_limit_runs(schema):
-    fields = " ".join(["__typename"] * (GQL_MAX_TOKENS - 2))
+    # Exactly the limit, in few fields: graphql-core (3.3.2+) compares
+    # same-named fields pairwise within a complexity budget, and thousands
+    # of bare ``__typename``s exhaust it ("Validation aborted"). That is its
+    # own defence, not the token limit under test here.
+    field = "__typename @include(if: true) @skip(if: false)"  # 15 tokens
+    count, rest = divmod(GQL_MAX_TOKENS - 2, 15)
+    fields = " ".join([field] * count + ["__typename"] * rest)
     result = schema.execute_sync("{ %s }" % fields)
     assert result.errors is None
 
