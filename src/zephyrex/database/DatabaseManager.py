@@ -257,6 +257,14 @@ def get_database_info(db_prefix: str = ""):
         return {"type": db_type, "name": db_name, "url": db_url, "file_path": db_file}
 
 
+# ``Session.info`` key set on every session a rollback scope binds: its
+# ``commit()`` only releases a savepoint, though the Session still fires
+# ``after_commit``, so a listener that announces commits (GraphQL
+# subscription events) skips sessions carrying it, as the hook layer
+# skips AFTER hooks inside a scope.
+ROLLBACK_SCOPE_INFO = "rollback_scope"
+
+
 def _dispose_async_engine(async_engine: AsyncEngine) -> None:
     """Dispose ``async_engine``'s pool from synchronous code.
 
@@ -820,6 +828,7 @@ class DatabaseManager:
                 join_transaction_mode="create_savepoint",
                 autoflush=False,
                 expire_on_commit=False,
+                info={ROLLBACK_SCOPE_INFO: True},
             )
         )
         try:
