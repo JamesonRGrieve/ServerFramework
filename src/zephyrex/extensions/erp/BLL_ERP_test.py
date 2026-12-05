@@ -266,12 +266,21 @@ class TestAccess(ERPServerMixin):
             with _Refused(404):
                 ERPDocuments.for_requester(model_registry, admin_a.id, str(operator.id))
         finally:
-            db.update(
-                requester_id=root,
-                model_registry=model_registry,
-                new_properties={"deleted_at": None, "deleted_by_user_id": None},
-                filters=[db.id == provider.id],
-            )
+            # Undeleted for the tests after this one; a Core update, since the
+            # ORM's soft-delete filter hides the row from every manager path.
+            from sqlalchemy import update
+
+            table = db.__table__
+            session = model_registry.DB.session()
+            try:
+                session.execute(
+                    update(table)
+                    .where(table.c.id == provider.id)
+                    .values(deleted_at=None, deleted_by_user_id=None)
+                )
+                session.commit()
+            finally:
+                session.close()
         assert live_instance(model_registry, str(operator.id)) is not None
 
     def test_a_disabled_instance_or_another_extensions_serves_no_one(

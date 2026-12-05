@@ -212,15 +212,17 @@ class TestAddresses:
             fetched.append(payload["urls"])
             raise AssertionError("the server followed a contract's lookup")
 
-        async def reverted(self, *args, **kwargs):
+        async def reverted(*args, **kwargs):
             raise OffchainLookup({"urls": ["http://169.254.169.254/{data}"]})
 
         monkeypatch.setattr(async_eth, "async_handle_offchain_lookup", handler)
-        monkeypatch.setattr(async_eth.AsyncEth, "_call", reverted)
         instance = provider_instance(
             PRV_Ethereum_Crypto, settings={"rpc_url": SEPOLIA_RPC}
         )
         web3 = PRV_Ethereum_Crypto._web3(instance)
+        # The node's answer: the contract reverted with OffchainLookup. (On the
+        # instance: web3's Method descriptor refuses reads off the class.)
+        monkeypatch.setattr(web3.eth, "_call", reverted)
         with pytest.raises(OffchainLookup):
             await web3.eth.call({"to": ZERO_ADDRESS, "data": "0x70a08231"})
         assert fetched == []
