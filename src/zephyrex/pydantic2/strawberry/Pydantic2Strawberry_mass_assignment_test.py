@@ -11,8 +11,10 @@ import uuid
 
 import pytest
 
-FORGED_ID = str(uuid.uuid4())
-FORGED_USER = str(uuid.uuid4())
+# Fixed values: a parameter drawn at import time would differ between xdist
+# workers, which then disagree on the collected test ids.
+FORGED_ID = "0f0f0f0f-0000-4000-8000-00000000f0f0"
+FORGED_USER = "0f0f0f0f-0000-4000-8000-00000000f0f1"
 
 
 @pytest.mark.parametrize(
@@ -23,6 +25,7 @@ FORGED_USER = str(uuid.uuid4())
         ("createdAt", "2001-01-01T00:00:00Z"),
         ("deletedAt", "2001-01-01T00:00:00Z"),
     ],
+    ids=["id", "createdByUserId", "createdAt", "deletedAt"],
 )
 def test_a_create_cannot_set_server_written_fields(server, admin_a, field, value):
     name = f"MassAssign {uuid.uuid4().hex[:8]}"
