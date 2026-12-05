@@ -35,6 +35,10 @@ ALLOWED = {
         "its server, mock_server, isolated_server and isolated_extension_server "
         "fixtures dispose every app they build"
     ),
+    "zephyrex/lib/Dependencies_server_test.py": (
+        "wraps instance() to give _ExtServerContext its own database; the "
+        "test checks the context disposes the app"
+    ),
     "zephyrex/testing/factories.py": (
         "create_test_extension_server is consumer API returning a TestClient; "
         "the caller disposes its .app (no caller in this repo)"
