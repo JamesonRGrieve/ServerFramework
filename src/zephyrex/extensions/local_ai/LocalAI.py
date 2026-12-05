@@ -56,6 +56,7 @@ from zephyrex.extensions.local_ai.LocalModels import (
 from zephyrex.lib.Dependencies import Dependencies
 from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Providers import ProviderInstanceManager, ProviderInstanceModel
+from zephyrex.lib.OffLoop import off_loop
 
 TEXT_COMPLETION = "text_completion"
 DEFAULT_MAX_TOKENS = 512
@@ -397,7 +398,8 @@ class AbstractLocalAIExtension(AbstractStaticExtension):
 
     @classmethod
     @ability("list_local_models")
-    async def list_local_models(cls, requester_id: str) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_local_models(cls, requester_id: str) -> List[Dict[str, Any]]:
         """The models of this format the user can see, with whether each is
         downloaded and loaded; one not (or wrongly) configured names why."""
         root = cls.root
