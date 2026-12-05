@@ -4388,6 +4388,7 @@ class TestOnlyLiveMembershipsCount:
             user_id=user_id,
             team_id=team_id,
             return_type="dict",
+            include_deleted=True,
         )
         return [row["deleted_at"] for row in rows]
 
