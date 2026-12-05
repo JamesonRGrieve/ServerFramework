@@ -2,7 +2,7 @@
 
 Exercises the full hook lifecycle through real ``AbstractBLLManager``
 subclasses — not mocks. Each test builds a minimal manager, registers
-hooks via the public API (``hook_bll`` / ``non_critical_hook``), calls
+hooks via the public API (``hook_bll``), calls
 a hooked method, and asserts the observable outcome (propagated error,
 swallowed error with metric, argument mutation, result override, etc.).
 """
@@ -235,12 +235,12 @@ def test_after_hook_defaults_to_non_blocking():
 
 
 # ---------------------------------------------------------------------------
-# 6. non_critical_hook alias wires blocking=False
+# 6. blocking=False: a failing hook never fails the operation
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.unit
-def test_non_critical_hook_is_non_blocking():
+def test_a_non_blocking_hook_never_fails_the_operation():
     def crashy(ctx: HookContext) -> None:
         raise RuntimeError("should be swallowed")
 

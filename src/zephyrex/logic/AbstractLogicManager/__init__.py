@@ -15,7 +15,6 @@ from zephyrex.logic.AbstractLogicManager.hooks import (
     auto_register_hooks as auto_register_hooks,
     discover_hookable_methods as discover_hookable_methods,
     hook_bll as hook_bll,
-    non_critical_hook as non_critical_hook,
     wrap_method_with_hooks as wrap_method_with_hooks,
 )
 from zephyrex.logic.AbstractLogicManager.models import (

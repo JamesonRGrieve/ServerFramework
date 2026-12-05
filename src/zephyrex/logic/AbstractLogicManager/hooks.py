@@ -674,30 +674,6 @@ def hook_bll(
     return decorator
 
 
-def non_critical_hook(
-    target: Union[Type["AbstractBLLManager"], Callable],
-    timing: Union[HookTiming, str] = HookTiming.AFTER,
-    priority: int = 50,
-    condition: Optional[Callable[[HookContext], bool]] | None = None,
-    before: Optional[List[str]] | None = None,
-    after: Optional[List[str]] | None = None,
-) -> Callable:
-    """Item 22 ergonomic alias for ``hook_bll(..., blocking=False)``.
-
-    Use this for AFTER hooks that should never break the underlying
-    operation (audit, notification, analytics).
-    """
-    return hook_bll(
-        target=target,
-        timing=timing,
-        priority=priority,
-        condition=condition,
-        before=before,
-        after=after,
-        blocking=False,
-    )
-
-
 def _register_hook_on_class(
     target_class: Type["AbstractBLLManager"],
     method_name: str,
