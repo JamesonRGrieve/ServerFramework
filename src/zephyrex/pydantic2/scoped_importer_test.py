@@ -158,4 +158,4 @@ def test_modules_import_scope_by_scope_in_glob_order(
         expected += [f"zephyrex.extensions.{extension}.{Path(f).stem}" for f in files]
     assert errors == []
     assert imported == expected
-    assert len(imported) == 6
+    assert len(imported) == 8  # the fixture's module and three more, twice

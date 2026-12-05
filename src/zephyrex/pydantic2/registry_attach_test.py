@@ -34,12 +34,16 @@ def test_attach_to_app_mounts_every_router(server):
     registry = server.app.state.model_registry
     served = registry.app
     assert registry.ep_routers, "the test registry should hold routers"
-    expected = {
-        route.path for router in registry.ep_routers.values() for route in router.routes
-    }
+    # Compared through OpenAPI: FastAPI keeps an included router as one
+    # lazy entry in ``routes``, not as its paths.
+    reference = FastAPI()
+    for router in registry.ep_routers.values():
+        reference.include_router(router)
+    expected = set(reference.openapi()["paths"])
+    assert expected
 
     with attached_to(registry, FastAPI()) as app:
-        mounted = {route.path for route in app.routes}
+        mounted = set(app.openapi()["paths"])
         assert app.state.model_registry is registry
 
     assert expected <= mounted
