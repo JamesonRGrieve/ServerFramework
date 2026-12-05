@@ -63,34 +63,33 @@ def chain(registry: Any) -> List[str]:
 
 
 @pytest.fixture
-def two_providers(monkeypatch):
+def two_providers(monkeypatch, request):
     """Boot email apps, each on a database of its own (a fresh file, not
-    the worker's shared one), with SendGrid and SMTP2go both configured."""
+    the worker's shared one), with SendGrid and SMTP2go both configured.
+    Each app is disposed at the test's teardown."""
     from fastapi.testclient import TestClient
 
-    from zephyrex.app import instance
-    from zephyrex.testing.fixtures import dispose_test_app, prepare_test_registry
+    from zephyrex.testing.apps import build_for
+    from zephyrex.testing.fixtures import prepare_test_registry
 
     monkeypatch.setenv("SENDGRID_API_KEY", "SG.test-key")
     monkeypatch.setenv("SENDGRID_FROM_EMAIL", "noreply@example.com")
     monkeypatch.setenv("SMTP2GO_API_KEY", "api-test-key")
     monkeypatch.setenv("SMTP2GO_FROM_EMAIL", "noreply@example.com")
-    built: List[Any] = []
 
     def boot() -> Any:
         prepare_test_registry()
-        app = instance(
-            db_prefix=f"test.rootorder.{uuid.uuid4().hex[:12]}", extensions="email"
+        app = build_for(
+            request,
+            db_prefix=f"test.rootorder.{uuid.uuid4().hex[:12]}",
+            extensions="email",
         )
-        built.append(app)
         TestClient(app)
         registry = ModelRegistry.attached()
         assert registry is not None
         return registry
 
-    yield boot
-    for app in built:
-        dispose_test_app(app)
+    return boot
 
 
 def test_two_configured_providers_rotate_in_one_order(two_providers):
