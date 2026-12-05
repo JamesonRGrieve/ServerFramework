@@ -62,7 +62,10 @@ def _invalidate_session_cache(session_key: str | None) -> None:
                 cache.invalidate("session", session_key, {"session_key": session_key})
             )
     except Exception:
-        pass
+        # The cached session outlives its revocation until the entry expires.
+        from zephyrex.lib.Logging import logger
+
+        logger.warning("Session cache invalidation failed", exc_info=True)
 
 
 class SessionModel(

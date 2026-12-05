@@ -158,7 +158,9 @@ def make_merge_registrar(name: str, handler: MergeHandler) -> Callable[[], None]
         try:
             register_merge_handler(name, handler)
         except Exception:  # pragma: no cover — defensive
-            pass
+            # A merge would then leave this extension's rows on the absorbed
+            # account: say so, rather than fail the extension's boot.
+            logger.exception(f"Merge handler {name!r} could not be registered")
 
     return _register
 
