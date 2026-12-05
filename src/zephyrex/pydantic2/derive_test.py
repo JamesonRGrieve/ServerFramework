@@ -13,7 +13,7 @@ from zephyrex.pydantic2.derive import derive_update
 
 
 def _schema(model) -> dict:
-    schema = model.model_json_schema()
+    schema: dict = model.model_json_schema()
     schema.pop("title", None)
     return schema
 
