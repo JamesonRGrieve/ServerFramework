@@ -21,7 +21,8 @@ from zephyrex.lib.Environment import env
 from zephyrex.testing.factories import TEST_PASSWORD, create_user
 
 ROUTE = "/v1/user_credential"
-# The secret columns no GraphQL type reads (camelCase), from the sweep.
+# The secret columns no GraphQL type reads (camelCase), from the sweep: each
+# is write-only on its model (Secret_fields_test), so no type carries it.
 SECRET_GRAPHQL_NAMES = frozenset(
     {
         "passwordHash",

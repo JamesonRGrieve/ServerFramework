@@ -167,7 +167,9 @@ class DevicePairingRequestModel(
         None, description="Session row id created at approval time"
     )
     binding_hash: str | None = Field(
-        None, description="SHA-256 of the requesting device's binding secret"
+        None,
+        description="SHA-256 of the requesting device's binding secret",
+        exclude=True,
     )
     token_in_body: bool = Field(
         False, description="Deliver the session as a bearer token, not cookies"

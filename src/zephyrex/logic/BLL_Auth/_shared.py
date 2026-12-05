@@ -79,8 +79,10 @@ class OneTimeTokenMixin(BaseModel):
     pairing Item 59) can share one verified implementation.
     """
 
-    code_hash: str = Field(..., description="bcrypt hash of the raw code")
-    code_salt: str = Field(..., description="Salt used when hashing the code")
+    code_hash: str = Field(..., description="bcrypt hash of the raw code", exclude=True)
+    code_salt: str = Field(
+        ..., description="Salt used when hashing the code", exclude=True
+    )
     # H-5 — indexable HMAC fingerprint of the raw code so verify-time
     # lookup is a single indexed row read instead of a bcrypt-against-
     # every-unused-token loop. The bcrypt comparison still runs to
@@ -92,6 +94,7 @@ class OneTimeTokenMixin(BaseModel):
             "HMAC-SHA256(FRAMEWORK_FERNET_KEY or JWT_SECRET, raw_code) hex. "
             "Indexed; replaces the unbounded bcrypt-loop verify."
         ),
+        exclude=True,
     )
     expires_at: datetime = Field(..., description="UTC expiry timestamp")
     is_used: bool = Field(False, description="Whether this token has been redeemed")
@@ -144,8 +147,9 @@ class OneTimeTokenMixin(BaseModel):
         """Generate 256 bits of entropy, return ``(raw_code, instance)``.
 
         The raw code is base64url-encoded for URL safety; only the bcrypt
-        hash, salt, and fingerprint are persisted. The instance can be
-        merged into a concrete subclass via ``.model_dump()``.
+        hash, salt, and fingerprint are persisted. They are write-only
+        (``exclude=True``): read them by attribute, as the callers that
+        store them do; a ``.model_dump()`` leaves them out.
         """
         raw_bytes = secrets.token_bytes(32)
         raw_code = _b64.urlsafe_b64encode(raw_bytes).rstrip(b"=").decode("ascii")
