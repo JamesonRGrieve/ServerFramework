@@ -45,6 +45,7 @@ from zephyrex.lib.Preconditions import (
 from zephyrex.pydantic2.util import manager_resource_name
 
 from .examples import ExampleGenerator
+from .include_deleted import accepts_include_deleted
 from .limits import MAX_BATCH_SIZE, MAX_PAGE_SIZE
 from .query import (
     _apply_field_projection_to_entity,
@@ -703,6 +704,7 @@ def _build_get_route(
     # at def-time to the per-model class FastAPI needs for query
     # validation. mypy can't resolve a dynamic attribute access used
     # as an annotation, so this is ignored rather than restructured.
+    @accepts_include_deleted(get_manager, manager_property, [resource_name])
     def get_resource(
         request: Dict = Depends(get_request_info),
         id: str = Path(..., description=f"{stringcase.titlecase(resource_name)} ID"),
@@ -959,6 +961,7 @@ def _build_list_route(
         dependencies=dependencies,
         responses=responses,
     )
+    @accepts_include_deleted(get_manager, manager_property, [resource_name_plural])
     def list_resources(
         request: Dict = Depends(get_request_info),
         # see get_resource() above: dynamic attr-as-annotation, live at runtime
@@ -1839,6 +1842,7 @@ def _build_search_route(
         responses=responses,
         openapi_extra=_multiformat_request_body_extra(),
     )
+    @accepts_include_deleted(get_manager, manager_property, [resource_name_plural])
     def search_resources(
         request: Dict = Depends(get_request_info),
         # see get_resource() above: dynamic attr-as-annotation, live at runtime

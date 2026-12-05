@@ -118,10 +118,16 @@ class ResourceManager:
             "POST", self.config.endpoint, data=payload, resource_name=self.config.name
         )
 
-    def get(self, resource_id: str) -> Dict[str, Any]:
-        """Get a resource by ID."""
+    def get(self, resource_id: str, include_deleted: bool = False) -> Dict[str, Any]:
+        """Get a resource by ID. ``include_deleted`` (ROOT only) answers a
+        soft-deleted one with its tombstone instead of 410."""
         endpoint = f"{self.config.endpoint}/{resource_id}"
-        return self.handler._request("GET", endpoint, resource_name=self.config.name)
+        return self.handler._request(
+            "GET",
+            endpoint,
+            query_params={"include_deleted": "true"} if include_deleted else None,
+            resource_name=self.config.name,
+        )
 
     def list(
         self,
@@ -129,14 +135,18 @@ class ResourceManager:
         limit: int = 100,
         sort_by: Optional[str] = None,
         sort_order: str = "asc",
+        include_deleted: bool = False,
         **filters,
     ) -> Dict[str, Any]:
-        """List resources with optional filtering and pagination."""
+        """List resources with optional filtering and pagination.
+        ``include_deleted`` (ROOT only) lists soft-deleted ones too."""
         params = {
             "offset": offset,
             "limit": limit,
             **filters,
         }
+        if include_deleted:
+            params["include_deleted"] = "true"
 
         if sort_by:
             params["sort_by"] = sort_by
@@ -169,8 +179,10 @@ class ResourceManager:
         limit: int = 100,
         sort_by: Optional[str] = None,
         sort_order: str = "asc",
+        include_deleted: bool = False,
     ) -> Dict[str, Any]:
-        """Search resources."""
+        """Search resources. ``include_deleted`` (ROOT only) includes
+        soft-deleted ones."""
         if not self.config.supports_search:
             raise SDKException(f"Search not supported for {self.config.name}")
 
@@ -179,6 +191,8 @@ class ResourceManager:
             "limit": limit,
             **criteria,
         }
+        if include_deleted:
+            params["include_deleted"] = "true"
 
         if sort_by:
             params["sort_by"] = sort_by

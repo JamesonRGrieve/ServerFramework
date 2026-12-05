@@ -98,6 +98,29 @@ def _mutation_precondition(
         raise GraphQLError(exc.message, extensions=extensions) from exc
 
 
+@contextmanager
+def _deleted_rows(manager: Any, include_deleted: bool) -> Iterator[None]:
+    """``includeDeleted`` on a get or list field, as REST's
+    ``include_deleted``: ROOT reads its tombstones inside ``audit_reads()``;
+    anyone else asking is refused (FORBIDDEN, 403); false reads live."""
+    if not include_deleted:
+        yield
+        return
+    from fastapi import HTTPException
+
+    from zephyrex.database.AbstractDatabaseEntity import audit_reads
+    from zephyrex.pydantic2.fastapi.include_deleted import ROOT_ONLY, require_root
+
+    try:
+        require_root(manager)
+    except HTTPException as exc:
+        raise GraphQLError(
+            ROOT_ONLY, extensions={"code": "FORBIDDEN", "status": 403}
+        ) from exc
+    with audit_reads():
+        yield
+
+
 def _is_plain_pydantic_model(candidate: Any) -> TypeGuard[Type[BaseModel]]:
     """A Pydantic model class that is not itself a Strawberry type."""
     return (
@@ -1326,7 +1349,9 @@ class GraphQLManager(ErrorHandlerMixin):
             )
         else:
             # Create resolver with only ID parameter to avoid unknown argument errors
-            async def resolver(id: str, info: Info) -> return_type:  # type: ignore[valid-type]
+            async def resolver(
+                id: str, info: Info, include_deleted: bool = False
+            ) -> return_type:  # type: ignore[valid-type]
                 try:
                     context = self._get_context_from_info(info)
                     requester_id = context.get("requester_id")
@@ -1339,7 +1364,8 @@ class GraphQLManager(ErrorHandlerMixin):
                     )
 
                     # Call manager.get with just the ID
-                    result = manager.get(id=id, include=None, fields=None)
+                    with _deleted_rows(manager, include_deleted):
+                        result = manager.get(id=id, include=None, fields=None)
                     return self._apply_field_acl(manager, result)  # type: ignore[no-any-return]
                 except Exception as e:
                     logger.error(f"Error in {field_name} resolver: {e}")
@@ -1412,6 +1438,7 @@ class GraphQLManager(ErrorHandlerMixin):
                 limit: Optional[int] = 100,
                 offset: Optional[int] = 0,
                 info: Info = None,  # type: ignore[assignment]
+                include_deleted: bool = False,
             ) -> List[return_type]:  # type: ignore[valid-type]
                 try:
                     context = self._get_context_from_info(info)
@@ -1425,12 +1452,13 @@ class GraphQLManager(ErrorHandlerMixin):
                     )
 
                     # Call manager.list with pagination support
-                    result = manager.list(
-                        offset=offset or 0,
-                        limit=limit or 100,
-                        include=None,
-                        fields=None,
-                    )
+                    with _deleted_rows(manager, include_deleted):
+                        result = manager.list(
+                            offset=offset or 0,
+                            limit=limit or 100,
+                            include=None,
+                            fields=None,
+                        )
                     return self._apply_field_acl(manager, result)  # type: ignore[no-any-return]
                 except Exception as e:
                     logger.error(f"Error in {field_name} resolver: {e}")
