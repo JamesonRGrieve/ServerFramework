@@ -308,13 +308,15 @@ class TestRotation:
 
     async def test_chat_skips_a_speech_only_provider(self, models):
         server, _, _ = models
-        answer = await EXT_AI.chat([{"role": "user", "content": "Hi"}])
+        answer = await EXT_AI.chat(
+            [{"role": "user", "content": "Hi"}], requester_id=env("SYSTEM_ID")
+        )
         assert answer["message"]["content"] == "Hello."
         assert [r.path for r in server.requests] == ["/messages"]
 
     async def test_speech_skips_a_chat_only_provider(self, models):
         server, _, _ = models
-        spoken = await EXT_AI.speak("Hello there")
+        spoken = await EXT_AI.speak("Hello there", requester_id=env("SYSTEM_ID"))
         assert base64.b64decode(spoken["audio_base64"]) == b"ID3fake-mp3"
         assert spoken["content_type"] == "audio/mpeg"
         assert len(server.requests) == 1
@@ -325,7 +327,9 @@ class TestRotation:
         assert raised.value.status_code == 503
 
     async def test_generate_text(self, models):
-        assert (await EXT_AI.generate_text("Hi"))["text"] == "Hello."
+        assert (await EXT_AI.generate_text("Hi", requester_id=env("SYSTEM_ID")))[
+            "text"
+        ] == "Hello."
 
     async def test_tokens_are_recorded(self, models, extension_app):
         _, claude, _ = models
@@ -344,7 +348,9 @@ class TestRotation:
     async def test_input_is_checked_before_any_call(self, models):
         server, _, _ = models
         with pytest.raises(InvalidInputExternalError):
-            await EXT_AI.chat([{"role": "robot", "content": "x"}])
+            await EXT_AI.chat(
+                [{"role": "robot", "content": "x"}], requester_id=env("SYSTEM_ID")
+            )
         with pytest.raises(InvalidInputExternalError):
-            await EXT_AI.transcribe("not base64!")
+            await EXT_AI.transcribe("not base64!", requester_id=env("SYSTEM_ID"))
         assert server.requests == []
