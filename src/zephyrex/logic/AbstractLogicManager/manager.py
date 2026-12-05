@@ -383,6 +383,38 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         caches = getattr(_entity_cache, "caches", None)
         return caches is None or bool(caches(self.DB.__tablename__))
 
+    def _cache_entity(self, entity: Any, entity_id: Optional[str] = None) -> None:
+        """Put ``entity`` (just created, read or written) in the entity cache
+        under ``entity_id`` (default: its own id), with its index fields.
+        The cache is best effort: a failure is logged, never raised."""
+        cache = _entity_cache
+        if cache is None or entity is None:
+            return
+        try:
+            dto_dict = (
+                entity.model_dump(mode="json")
+                if hasattr(entity, "model_dump")
+                else obj_to_dict(entity)
+            )
+            key = entity_id or dto_dict.get("id")
+            if not key:
+                return
+            index_vals = {
+                f: dto_dict.get(f)
+                for f in self._cache_index_fields
+                if f in dto_dict and dto_dict.get(f)
+            }
+            _cache_sync_run(
+                cache.put(self.DB.__tablename__, key, dto_dict, index_vals or None)
+            )
+        except Exception as exc:  # noqa: BLE001 - the cache is best effort
+            logger.debug(
+                "Entity cache put failed for %s %s: %s",
+                self.DB.__tablename__,
+                entity_id,
+                exc,
+            )
+
     @property
     def requester(self) -> Requester:
         """The authenticated requester. Raises ``AttributeError`` when the
@@ -1583,28 +1615,8 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             **create_args,
         )
 
-        cache = _entity_cache
-        if cache is not None and self._caches_entities and entity is not None:
-            try:
-                dto_dict = (
-                    entity.model_dump(mode="json")
-                    if hasattr(entity, "model_dump")
-                    else obj_to_dict(entity)
-                )
-                eid = dto_dict.get("id")
-                if eid:
-                    index_vals = {
-                        f: dto_dict.get(f)
-                        for f in self._cache_index_fields
-                        if f in dto_dict and dto_dict.get(f)
-                    }
-                    _cache_sync_run(
-                        cache.put(
-                            self.DB.__tablename__, eid, dto_dict, index_vals or None
-                        )
-                    )
-            except Exception:
-                pass
+        if _entity_cache is not None and self._caches_entities:
+            self._cache_entity(entity)
 
         return entity
 
@@ -1706,24 +1718,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             and not include
             and not fields
         ):
-            try:
-                dto_dict = (
-                    result.model_dump(mode="json")
-                    if hasattr(result, "model_dump")
-                    else obj_to_dict(result)
-                )
-                index_vals = {
-                    f: dto_dict.get(f)
-                    for f in self._cache_index_fields
-                    if f in dto_dict and dto_dict.get(f)
-                }
-                _cache_sync_run(
-                    cache.put(
-                        self.DB.__tablename__, entity_id, dto_dict, index_vals or None
-                    )
-                )
-            except Exception:
-                pass
+            self._cache_entity(result, entity_id)
 
         return cast(ModelT, result)
 
@@ -2325,20 +2320,9 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                         {k: v for k, v in old_index_vals.items() if v} or None,
                     )
                 )
-                if updated_entity is not None:
-                    dto_dict = (
-                        updated_entity.model_dump(mode="json")
-                        if hasattr(updated_entity, "model_dump")
-                        else obj_to_dict(updated_entity)
-                    )
-                    index_vals = {
-                        f: dto_dict.get(f)
-                        for f in self._cache_index_fields
-                        if f in dto_dict and dto_dict.get(f)
-                    }
-                    _cache_sync_run(cache.put(table, id, dto_dict, index_vals or None))
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - the cache is best effort
+                logger.debug("Entity cache invalidate failed for %s: %s", id, exc)
+            self._cache_entity(updated_entity, id)
 
         return cast(ModelT, updated_entity)
 
