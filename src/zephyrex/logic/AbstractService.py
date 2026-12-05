@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import (
     Any,
+    Awaitable,
     Callable,
     ClassVar,
     Deque,
@@ -25,6 +26,7 @@ from typing import (
 from sqlalchemy.orm import Session
 
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 
 T = TypeVar("T", bound="AbstractService")
 
@@ -294,7 +296,7 @@ class AbstractService(ABC):
                 self._last_run_time = current_time  # type: ignore[assignment]
 
                 # Run the update method
-                await self.update()
+                await call_off_loop(self.update)
 
                 # Reset failure counter after successful execution
                 self._reset_failures()
@@ -308,10 +310,17 @@ class AbstractService(ABC):
                     break  # Stop the service if we shouldn't retry
 
     @abstractmethod
-    async def update(self) -> None:
+    def update(self) -> Optional[Awaitable[None]]:
         """
         Main method to perform the service's work.
         This method should be implemented by all service subclasses.
+
+        The service loop runs on the server's event loop, beside every
+        request. Write ``update`` as ``async def`` only when it awaits; work
+        that calls synchronous managers, the database or a blocking client
+        belongs in a plain ``def``, which the loop runs on a worker thread
+        (:func:`zephyrex.lib.OffLoop.call_off_loop`), so it never holds the
+        requests up.
         """
         pass
 
@@ -517,9 +526,9 @@ class ScheduledService(AbstractService):
                         min(1.0, max(0.05, (due - now).total_seconds()))
                     )
                     continue
-                await self.update()
+                await call_off_loop(self.update)
                 self.last_run_at = now
-                self._persist_last_run()
+                await call_off_loop(self._persist_last_run)
                 self._reset_failures()
                 # Always yield to the event loop so external stop() calls
                 # are observable even when ``interval_seconds == 0``.
@@ -617,7 +626,11 @@ class QueueConsumerService(AbstractService):
             return None
         return await self.queue_source.pull_one()
 
-    async def process(self, item: dict) -> None:  # pragma: no cover - override me
+    def process(
+        self, item: dict
+    ) -> Optional[Awaitable[None]]:  # pragma: no cover - override me
+        """One item's work: ``async def`` when it awaits, a plain ``def``
+        (run on a worker thread) when it calls synchronous code."""
         raise NotImplementedError
 
     def _item_key(self, item: dict) -> str:
@@ -630,7 +643,7 @@ class QueueConsumerService(AbstractService):
             return
         key = self._item_key(item)
         try:
-            await self.process(item)
+            await call_off_loop(self.process, item)
             if self.queue_source is not None:
                 await self.queue_source.ack(item)
             self._attempts.pop(key, None)
@@ -695,11 +708,9 @@ class FairQueueConsumerService(QueueConsumerService):
 
     async def handler(self, item: Any) -> None:
         if self._handler is not None:
-            result = self._handler(item)
-            if asyncio.iscoroutine(result):
-                await result
+            await call_off_loop(self._handler, item)
             return
-        await self.process(item)
+        await call_off_loop(self.process, item)
 
     async def _drain_into_partitions(self) -> None:
         if self.queue_source is None:
