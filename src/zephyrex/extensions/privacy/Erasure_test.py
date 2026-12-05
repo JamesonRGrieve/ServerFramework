@@ -128,9 +128,10 @@ class TestErasureOnAccountDeletion(ExtensionServerMixin):
 
     @staticmethod
     def _alive(server, user) -> bool:
-        return (
-            server.get("/v1/user", headers={"Authorization": f"Bearer {user.jwt}"})
-        ).status_code == 200
+        response = server.get(
+            "/v1/user", headers={"Authorization": f"Bearer {user.jwt}"}
+        )
+        return bool(response.status_code == 200)
 
     def test_an_admin_deletion_erases_the_account_once(self, server, erased):
         from zephyrex.logic.BLL_Auth import UserManager
