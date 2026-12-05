@@ -1935,6 +1935,7 @@ class UpdateMixin(SoftDeleteMixin):
             for hook in hooks:
                 hook(entity, db)
 
+    @classmethod
     @with_session
     def delete_where(
         cls: Type[T],
