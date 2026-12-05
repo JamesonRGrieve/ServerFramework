@@ -603,82 +603,6 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         # Initialize any search transformers
         self._register_search_transformers()
 
-    def _update_models_from_registry(self):
-        """
-        Update the class Model attributes to use registry-bound models with extensions.
-
-        This method finds the registry-bound version of the manager's model and updates
-        the class attributes so all methods use the extended models.
-        """
-        if not self.model_registry or not self.model_registry.is_committed():
-            return
-
-        # Get the manager's model class name (e.g., "UserModel" from UserManager)
-        manager_name = self.__class__.__name__
-        if manager_name.endswith("Manager"):
-            model_name = manager_name[:-7] + "Model"  # Remove "Manager", add "Model"
-        else:
-            # Fallback: try to infer from the existing Model attribute
-            model_name = (
-                self.Model.__name__ if hasattr(self.Model, "__name__") else None
-            )
-
-        if not model_name:
-            logger.debug(f"Could not determine model name for manager {manager_name}")
-            return
-
-        # Find the registry-bound model with the same name and module
-        for bound_model in self.model_registry.bound_models:
-            if (
-                bound_model.__name__ == model_name
-                and bound_model.__module__ == self.Model.__module__
-            ):
-                # Update the class attributes to use the registry-bound model
-                self.__class__._model = bound_model
-                logger.debug(
-                    f"Updated {manager_name}.Model to use registry-bound {model_name}"
-                )
-
-                # Update Reference and Network models using the new programmatic approach
-                if hasattr(bound_model, "Reference"):
-                    self.__class__.ReferenceModel = bound_model.Reference
-                    logger.debug(
-                        f"Updated {manager_name}.ReferenceModel to use {model_name}.Reference"
-                    )
-
-                # For models with NetworkMixin, they have NetworkModel method
-                if hasattr(bound_model, "NetworkModel"):
-                    # Resolve the NetworkModel immediately since we have model_registry available
-                    try:
-                        resolved_network = bound_model.NetworkModel(self.model_registry)
-                        self.__class__.NetworkModel = resolved_network
-                        logger.debug(
-                            f"Updated {manager_name}.NetworkModel to use resolved {model_name}.NetworkModel"
-                        )
-                    except Exception as e:
-                        logger.warning(
-                            f"Failed to resolve NetworkModel for {model_name}: {e}, keeping function reference"
-                        )
-
-                break
-
-        # Also check if NetworkModel is still a callable and needs resolution
-        # This handles cases where NetworkModel was set in __init_subclass__ as Model.NetworkModel
-        if (
-            callable(self.__class__.NetworkModel)
-            and self.model_registry
-            and hasattr(self.__class__.NetworkModel, "__name__")
-            and self.__class__.NetworkModel.__name__ == "NetworkModel"
-        ):
-            try:
-                resolved_network = self.__class__.NetworkModel(self.model_registry)
-                self.__class__.NetworkModel = resolved_network
-                logger.debug(f"Resolved callable NetworkModel for {manager_name}")
-            except Exception as e:
-                logger.warning(
-                    f"Failed to resolve callable NetworkModel for {manager_name}: {e}"
-                )
-
     def __enter__(self):
         return self
 
@@ -720,17 +644,6 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         self._target_loaded = True
         if value and hasattr(value, "id"):
             self.target_id = value.id
-
-    @property
-    def target_team(self):
-        """
-        Get target team.
-
-        Returns:
-            The target team entity
-        """
-
-        return None
 
     @property
     def target_user_id(self) -> Optional[str]:
@@ -1163,27 +1076,6 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
 
         return fields_list
 
-    def validate_includes(
-        self, includes: Optional[Union[List[str], str]]
-    ) -> Optional[List[str]]:
-        """
-        Validate that requested includes exist as valid relationships for the model.
-
-        This is a lightweight wrapper that runs resolve_include_paths() for
-        its validation and discards the paths.
-        """
-        if not includes:
-            return includes  # type: ignore[return-value]
-
-        includes_list = self._parse_includes(includes)
-
-        if not includes_list:
-            return includes_list
-
-        self.resolve_include_paths(self.DB, includes_list)
-
-        return includes_list
-
     def _include_paths(
         self, include: Optional[Union[List[str], str]]
     ) -> List[IncludePath]:
@@ -1499,14 +1391,6 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
 
     def create_validation(self, entity):
         """Override this method to add validation logic for entity creation."""
-        pass
-
-    def update_validation(self, entity):
-        """Override this method to add validation logic for entity update."""
-        pass
-
-    def delete_validation(self, entity):
-        """Override this method to add validation logic for entity deletion."""
         pass
 
     def search_validation(self, params):
