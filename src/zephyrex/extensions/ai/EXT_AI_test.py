@@ -321,7 +321,7 @@ class TestRotation:
 
     async def test_no_provider_offers_it(self, models):
         with pytest.raises(HTTPException) as raised:
-            await EXT_AI.embed(["text"])
+            await EXT_AI.embed(["text"], requester_id=env("ROOT_ID"))
         assert raised.value.status_code == 503
 
     async def test_generate_text(self, models):

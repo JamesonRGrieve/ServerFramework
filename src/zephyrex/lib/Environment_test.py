@@ -21,24 +21,16 @@ class TestMixin:
 
 
 @pytest.fixture
-def clean_environment(monkeypatch):
-    """Fixture to ensure clean environment for each test."""
-    # Store original environment
+def clean_environment():
+    """Give the test's environment changes back when it ends. Restored
+    directly: monkeypatch.setenv here recorded the test's own values as the
+    ones to restore, so they outlived it (APP_EXTENSIONS="auth,email,database"
+    failed every later boot on the worker)."""
+    from zephyrex.testing.fixtures import restore_environment
+
     original_environ = dict(os.environ)
-
-    # Use monkeypatch to temporarily modify os.environ
-    # This preserves VSCode pytest extension variables
     yield
-
-    # Restore original environment properly
-    # Remove any keys that weren't in the original
-    for key in list(os.environ.keys()):
-        if key not in original_environ:
-            monkeypatch.delenv(key, raising=False)
-
-    # Restore original values
-    for key, value in original_environ.items():
-        monkeypatch.setenv(key, value)
+    restore_environment(original_environ)
 
 
 @pytest.fixture
