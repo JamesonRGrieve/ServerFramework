@@ -29,7 +29,13 @@ from pydantic import Field
 
 from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.Environment import env
+from zephyrex.logic.RootAccess import (
+    create_as,
+    live_rows,
+    root_delete,
+    root_id,
+    root_update,
+)
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -214,60 +220,6 @@ class TermChange(ResponseModel):
     text: Optional[str] = Field(None, min_length=1, max_length=MAX_TERM)
 
 
-def _root() -> str:
-    return str(env("ROOT_ID"))
-
-
-def _db(model: Any, model_registry: Any) -> Any:
-    return model.DB(model_registry.DB.manager.Base)
-
-
-def _rows(model: Any, model_registry: Any, conditions: Any) -> List[Any]:
-    db = _db(model, model_registry)
-    return (
-        db.list(
-            requester_id=_root(),
-            model_registry=model_registry,
-            filters=[*conditions(db), db.deleted_at.is_(None)],
-            return_type="dto",
-            override_dto=model,
-        )
-        or []
-    )
-
-
-def _set(model: Any, model_registry: Any, row_id: str, **fields: Any) -> Any:
-    db = _db(model, model_registry)
-    return db.update(
-        requester_id=_root(),
-        model_registry=model_registry,
-        new_properties=fields,
-        filters=[db.id == row_id],
-        return_type="dto",
-        override_dto=model,
-    )
-
-
-def _drop(model: Any, model_registry: Any, conditions: Any) -> None:
-    db = _db(model, model_registry)
-    for row in _rows(model, model_registry, conditions):
-        db.delete(
-            requester_id=_root(),
-            model_registry=model_registry,
-            filters=[db.id == row.id],
-        )
-
-
-def _add(model: Any, model_registry: Any, requester_id: str, **fields: Any) -> Any:
-    return _db(model, model_registry).create(
-        requester_id=requester_id,
-        model_registry=model_registry,
-        return_type="dto",
-        override_dto=model,
-        **fields,
-    )
-
-
 def in_effect(version: int, parties: List[Any]) -> bool:
     """Whether every party has confirmed ``version``."""
     return bool(parties) and all(p.confirmed_version == version for p in parties)
@@ -333,23 +285,25 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
         return str(self.requester.id)
 
     def _parties(self, agreement_id: str) -> List[Any]:
-        return _rows(
+        return live_rows(
             AgreementPartyModel,
             self.model_registry,
-            lambda db: [db.agreement_id == agreement_id],
+            where=lambda db: [db.agreement_id == agreement_id],
         )
 
     def _terms(self, agreement_id: str) -> List[Any]:
-        return _rows(
+        return live_rows(
             AgreementTermModel,
             self.model_registry,
-            lambda db: [db.agreement_id == agreement_id],
+            where=lambda db: [db.agreement_id == agreement_id],
         )
 
     def _party_to(self, agreement_id: str) -> tuple[Any, List[Any]]:
         """The agreement and its parties, when the requester is one; else 404."""
-        found = _rows(
-            AgreementModel, self.model_registry, lambda db: [db.id == agreement_id]
+        found = live_rows(
+            AgreementModel,
+            self.model_registry,
+            where=lambda db: [db.id == agreement_id],
         )
         parties = self._parties(agreement_id) if found else []
         if not found or self._me not in {str(p.user_id) for p in parties}:
@@ -370,7 +324,7 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
 
     def _changed(self, agreement: Any) -> AgreementEntry:
         """Terms changed: a new version, which everyone confirms again."""
-        _set(
+        root_update(
             AgreementModel,
             self.model_registry,
             agreement.id,
@@ -379,8 +333,8 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
         return self._shown(agreement.id)
 
     def _term(self, term_id: str) -> tuple[Any, Any]:
-        found = _rows(
-            AgreementTermModel, self.model_registry, lambda db: [db.id == term_id]
+        found = live_rows(
+            AgreementTermModel, self.model_registry, where=lambda db: [db.id == term_id]
         )
         if not found:
             raise HTTPException(status_code=404, detail="Term not found")
@@ -391,12 +345,16 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
         me = self._me
         ids = {
             p.agreement_id
-            for p in _rows(
-                AgreementPartyModel, self.model_registry, lambda db: [db.user_id == me]
+            for p in live_rows(
+                AgreementPartyModel,
+                self.model_registry,
+                where=lambda db: [db.user_id == me],
             )
         }
         found = (
-            _rows(AgreementModel, self.model_registry, lambda db: [db.id.in_(ids)])
+            live_rows(
+                AgreementModel, self.model_registry, where=lambda db: [db.id.in_(ids)]
+            )
             if ids
             else []
         )
@@ -432,7 +390,7 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
     def start_route(self, body: AgreementStart) -> AgreementEntry:
         me = self._me
         others = list(dict.fromkeys(u for u in body.party_user_ids if u != me))
-        agreement = _add(
+        agreement = create_as(
             AgreementModel,
             self.model_registry,
             me,
@@ -441,10 +399,10 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
             version=1,
         )
         for user_id in [me, *others]:
-            _add(
+            create_as(
                 AgreementPartyModel,
                 self.model_registry,
-                _root(),
+                root_id(),
                 agreement_id=agreement.id,
                 user_id=user_id,
             )
@@ -470,7 +428,7 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
         elif body.revisit_on is not None:
             fields["revisit_on"] = body.revisit_on
         if fields:
-            _set(AgreementModel, self.model_registry, agreement.id, **fields)
+            root_update(AgreementModel, self.model_registry, agreement.id, **fields)
         return self._shown(agreement.id)
 
     @custom_route(
@@ -506,10 +464,10 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=409, detail="An agreement has room for twelve people"
             )
-        _add(
+        create_as(
             AgreementPartyModel,
             self.model_registry,
-            _root(),
+            root_id(),
             agreement_id=agreement.id,
             user_id=body.user_id,
         )
@@ -543,10 +501,13 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
             )
         if body.user_id not in {str(p.user_id) for p in parties}:
             raise HTTPException(status_code=404, detail="They are not in it")
-        _drop(
+        root_delete(
             AgreementPartyModel,
             self.model_registry,
-            lambda db: [db.agreement_id == agreement.id, db.user_id == body.user_id],
+            where=lambda db: [
+                db.agreement_id == agreement.id,
+                db.user_id == body.user_id,
+            ],
         )
         return self._mine()
 
@@ -568,7 +529,7 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
                 status_code=409,
                 detail="That agreement has as many terms as it can hold",
             )
-        _add(
+        create_as(
             AgreementTermModel,
             self.model_registry,
             self._me,
@@ -599,7 +560,7 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
             fields["text"] = body.text.strip()
         if not fields:
             return self._shown(agreement.id)
-        _set(
+        root_update(
             AgreementTermModel,
             self.model_registry,
             term.id,
@@ -620,7 +581,9 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
     )
     def remove_term_route(self, term_id: str, body: NoDetails) -> AgreementEntry:
         agreement, term = self._term(term_id)
-        _drop(AgreementTermModel, self.model_registry, lambda db: [db.id == term.id])
+        root_delete(
+            AgreementTermModel, self.model_registry, where=lambda db: [db.id == term.id]
+        )
         return self._changed(agreement)
 
     @custom_route(
@@ -636,7 +599,7 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
     def confirm_route(self, agreement_id: str, body: NoDetails) -> AgreementEntry:
         agreement, parties = self._party_to(agreement_id)
         (mine,) = [p for p in parties if str(p.user_id) == self._me]
-        _set(
+        root_update(
             AgreementPartyModel,
             self.model_registry,
             mine.id,
@@ -652,26 +615,34 @@ AgreementTermModel.Manager = AgreementTermManager
 
 def erase_agreement(agreement_id: str, model_registry: Any) -> None:
     """An agreement goes, with its parties and terms."""
-    _drop(
-        AgreementTermModel, model_registry, lambda db: [db.agreement_id == agreement_id]
+    root_delete(
+        AgreementTermModel,
+        model_registry,
+        where=lambda db: [db.agreement_id == agreement_id],
     )
-    _drop(
+    root_delete(
         AgreementPartyModel,
         model_registry,
-        lambda db: [db.agreement_id == agreement_id],
+        where=lambda db: [db.agreement_id == agreement_id],
     )
-    _drop(AgreementModel, model_registry, lambda db: [db.id == agreement_id])
+    root_delete(
+        AgreementModel, model_registry, where=lambda db: [db.id == agreement_id]
+    )
 
 
 def erase_agreements(user_id: str, model_registry: Any) -> None:
     """A deleted account's agreements go, for everyone in them; it leaves
     other people's. Terms it wrote in those stay: they belong to the
     agreement. Safe to run twice."""
-    for agreement in _rows(
-        AgreementModel, model_registry, lambda db: [db.created_by_user_id == user_id]
+    for agreement in live_rows(
+        AgreementModel,
+        model_registry,
+        where=lambda db: [db.created_by_user_id == user_id],
     ):
         erase_agreement(agreement.id, model_registry)
-    _drop(AgreementPartyModel, model_registry, lambda db: [db.user_id == user_id])
+    root_delete(
+        AgreementPartyModel, model_registry, where=lambda db: [db.user_id == user_id]
+    )
 
 
 register_eraser("agreements", erase_agreements)

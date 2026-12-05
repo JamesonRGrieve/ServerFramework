@@ -1073,6 +1073,55 @@ class TestAbstractLogicManager:
         other.register_search_transformer("only_other", lambda value: [])
         assert "only_other" not in self.base_manager.search_transformers
 
+    def _tagged_rows(self, count: int = 5):
+        """``count`` rows sharing a fresh description tag, and the filter
+        selecting them."""
+        from zephyrex.logic.AbstractLogicManager import FieldComparison
+
+        tag = uuid.uuid4().hex[:8]
+        for index in range(count):
+            self.base_manager.create(name=f"paged-{tag}-{index}", description=tag)
+        return [
+            FieldComparison(AbstractDbBaseEntityTestModel, "description", "eq", tag)
+        ], tag
+
+    def test_list_s_last_page_is_counted_with_its_filters(self):
+        """page=-1 resolved against a count that ignored ``filters=``: with
+        other rows in the table it landed past the end and returned nothing."""
+        only_tagged, tag = self._tagged_rows()
+        last = self.base_manager.list(
+            filters=only_tagged, sort_by="name", page=-1, page_size=2
+        )
+        assert [row.name for row in last] == [f"paged-{tag}-4"]
+
+    def test_search_pages_from_the_end_as_list_does(self):
+        only_tagged, tag = self._tagged_rows()
+        last = self.base_manager.search(
+            filters=only_tagged, sort_by="name", page=-1, page_size=2
+        )
+        second_last = self.base_manager.search(
+            filters=only_tagged, sort_by="name", page=-2, page_size=2
+        )
+        assert [row.name for row in last] == [f"paged-{tag}-4"]
+        assert [row.name for row in second_last] == [
+            f"paged-{tag}-2",
+            f"paged-{tag}-3",
+        ]
+
+    def test_search_refuses_an_unknown_sort_field_as_list_does(self):
+        """search ignored an unknown sort_by and returned rows in no order."""
+        for query in (self.base_manager.list, self.base_manager.search):
+            with pytest.raises(HTTPException) as refused:
+                query(sort_by="no_such_field")
+            assert refused.value.status_code == 422
+
+    def test_search_and_list_return_the_same_rows(self):
+        only_tagged, _ = self._tagged_rows(3)
+        listed = self.base_manager.list(filters=only_tagged, sort_by="name")
+        searched = self.base_manager.search(filters=only_tagged, sort_by="name")
+        assert [row.id for row in listed] == [row.id for row in searched]
+        assert type(listed[0]) is type(searched[0])
+
     @pytest.mark.parametrize(
         "operator, value",
         [

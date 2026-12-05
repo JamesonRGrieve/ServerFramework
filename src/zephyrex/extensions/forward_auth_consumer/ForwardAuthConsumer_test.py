@@ -788,3 +788,46 @@ class TestForwardAuthSignIn(ExtensionServerMixin):
             requester_id=user_b.id
         )
         assert identity in [link["identity"] for link in listed]
+
+    def test_the_verifier_read_does_not_hold_the_event_loop(
+        self, server: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Sign-in awaits the verifier's answer, so it is a coroutine; its
+        verifier lookup must still run off the loop."""
+        import asyncio
+
+        from fastapi import HTTPException, Response
+        from starlette.requests import Request
+
+        slow_seconds = 1.0
+
+        def slow_verifier(_manager: Any, _name: Optional[str]) -> Any:
+            time.sleep(slow_seconds)  # a database that takes its time
+            raise HTTPException(status_code=503, detail="not configured")
+
+        monkeypatch.setattr(
+            ForwardAuthIdentityManager, "trusted_verifier", slow_verifier
+        )
+        manager = self.root_links(server)
+        request = Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "path": "/",
+                "headers": [],
+                "query_string": b"",
+            }
+        )
+
+        async def concurrently() -> Tuple[float, int]:
+            signing_in = asyncio.ensure_future(manager.login_route(request, Response()))
+            started = time.monotonic()
+            await asyncio.sleep(0.05)  # another request's turn on the loop
+            waited = time.monotonic() - started
+            with pytest.raises(HTTPException) as refused:
+                await signing_in
+            return waited, refused.value.status_code
+
+        waited, status_code = asyncio.run(concurrently())
+        assert waited < slow_seconds / 2, waited
+        assert status_code == 503

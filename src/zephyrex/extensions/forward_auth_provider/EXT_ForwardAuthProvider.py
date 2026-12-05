@@ -54,6 +54,7 @@ from zephyrex.extensions.forward_auth_provider.BLL_ForwardAuthProvider import (
 )
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
 from zephyrex.lib.Environment import env
+from zephyrex.lib.OffLoop import off_loop
 
 
 class EXT_ForwardAuthProvider(AbstractStaticExtension):
@@ -97,13 +98,15 @@ class EXT_ForwardAuthProvider(AbstractStaticExtension):
 
     @classmethod
     @ability("list_forward_auth_rules")
-    async def list_forward_auth_rules(cls) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_forward_auth_rules(cls) -> List[Dict[str, Any]]:
         """The rules in force (enabled, not deleted)."""
         return [rule.model_dump(mode="json") for rule in enabled_rules(cls._registry())]
 
     @classmethod
     @ability("check_forward_auth_access")
-    async def check_forward_auth_access(
+    @off_loop
+    def check_forward_auth_access(
         cls, user_id: str, host: str, path: str
     ) -> Dict[str, Any]:
         """Whether the user, signed in, would pass forward auth for

@@ -478,6 +478,35 @@ class TestUsers(ScimServer):
         assert deleted.status_code == 204, deleted.text
         assert self.account(registry, created["id"]) is None
 
+    def test_a_deprovisioning_delete_reports_the_account_deleted(
+        self, server, registry, root, monkeypatch
+    ):
+        """The delete went to the database layer, so nothing ran after it:
+        the account kept its sessions, API keys and certificates. It now goes
+        through UserManager.delete, which reports the deletion; a
+        deprovisioning that only deactivates reports nothing."""
+        from zephyrex.logic.BLL_Auth import account_deletion
+
+        reported: List[str] = []
+        monkeypatch.setattr(
+            account_deletion,
+            "_handlers",
+            account_deletion._handlers + [lambda user_id, _: reported.append(user_id)],
+        )
+        kept = self.register(server, root)
+        deactivated = self.provision(server, kept)
+        server.delete(
+            f"{SCIM}/Users/{deactivated['id']}", headers=bearer(kept["token"])
+        )
+        assert reported == []
+
+        deleting = self.register(server, root, delete_on_deprovision=True)
+        created = self.provision(server, deleting)
+        server.delete(
+            f"{SCIM}/Users/{created['id']}", headers=bearer(deleting["token"])
+        )
+        assert reported == [created["id"]]
+
 
 class TestIsolation(ScimServer):
     def test_a_connection_sees_only_its_own(self, server, root, okta):

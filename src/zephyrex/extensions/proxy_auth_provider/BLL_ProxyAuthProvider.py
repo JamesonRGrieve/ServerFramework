@@ -25,13 +25,13 @@ those requests could not reach an upstream unchanged.
 """
 
 import re
-from datetime import datetime, timezone
 from typing import Any, AsyncIterator, ClassVar, FrozenSet, List, Optional, Tuple
 
 import httpx
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
+from zephyrex.extensions.IdentityLink import live_team_ids, live_user
 from zephyrex.extensions.proxy_auth_provider.PRV_Upstream import (
     PRV_Upstream_ProxyAuthProvider,
     Upstream,
@@ -50,9 +50,9 @@ from zephyrex.extensions.proxy_auth_provider.ProxyHeaders import (
 )
 from zephyrex.lib.ContentNegotiation import skip_negotiation
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.ProviderHTTPClient import (
     ClientPolicy,
     SSRFGuardError,
@@ -60,7 +60,7 @@ from zephyrex.lib.ProviderHTTPClient import (
     validate_outbound_url_async,
 )
 from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
-from zephyrex.logic.BLL_Auth import TeamModel, UserModel, UserTeamModel
+from zephyrex.logic.BLL_Auth import UserModel
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel, ProviderManager
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.fastapi.types import RouteType
@@ -75,53 +75,6 @@ class RequestTooLarge(Exception):
 
 class ResponseTooLarge(Exception):
     """The upstream's body ran past its response cap; the answer is cut off."""
-
-
-def live_user(model_registry: Any, user_id: str) -> Optional[UserModel]:
-    """The user, unless deleted (a ROOT read includes deleted rows)."""
-    UserDB = UserModel.DB(model_registry.DB.manager.Base)
-    users: List[UserModel] = UserDB.list(
-        requester_id=env("ROOT_ID"),
-        model_registry=model_registry,
-        id=user_id,
-        filters=[UserDB.deleted_at.is_(None)],
-        return_type="dto",
-        override_dto=UserModel,
-    )
-    return users[0] if users else None
-
-
-def live_team_ids(model_registry: Any, user_id: str) -> FrozenSet[str]:
-    """The teams the user belongs to through an enabled, unexpired,
-    undeleted membership of a team that is not deleted."""
-    base = model_registry.DB.manager.Base
-    UserTeamDB = UserTeamModel.DB(base)
-    now = datetime.now(timezone.utc)
-    memberships: List[UserTeamModel] = UserTeamDB.list(
-        requester_id=env("ROOT_ID"),
-        model_registry=model_registry,
-        user_id=user_id,
-        enabled=True,
-        filters=[UserTeamDB.deleted_at.is_(None)],
-        return_type="dto",
-        override_dto=UserTeamModel,
-    )
-    member_of = [
-        str(m.team_id)
-        for m in memberships
-        if m.expires_at is None or ensure_utc(m.expires_at) > now
-    ]
-    if not member_of:
-        return frozenset()
-    TeamDB = TeamModel.DB(base)
-    teams: List[TeamModel] = TeamDB.list(
-        requester_id=env("ROOT_ID"),
-        model_registry=model_registry,
-        filters=[TeamDB.id.in_(member_of), TeamDB.deleted_at.is_(None)],
-        return_type="dto",
-        override_dto=TeamModel,
-    )
-    return frozenset(str(team.id) for team in teams)
 
 
 def identity_of(user: UserModel, teams: FrozenSet[str]) -> Identity:
@@ -245,12 +198,20 @@ class ProxyAuthManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(status_code=403, detail="Not a member of its teams")
         return upstream
 
-    async def forward(self, request: Request, upstream_name: str) -> Response:
+    def admitted(
+        self, upstream_name: str
+    ) -> Tuple[UserModel, FrozenSet[str], Upstream]:
+        """The requester, their live teams and the upstream they may reach;
+        403 for a disabled account. Synchronous reads: ``forward`` runs this
+        on a worker thread."""
         user = live_user(self.model_registry, str(self.requester.id))
         if user is None or user.active is False:
             raise HTTPException(status_code=403, detail="This account is disabled")
         teams = live_team_ids(self.model_registry, str(user.id))
-        upstream = self.upstream_for(upstream_name, teams)
+        return user, teams, self.upstream_for(upstream_name, teams)
+
+    async def forward(self, request: Request, upstream_name: str) -> Response:
+        user, teams, upstream = await call_off_loop(self.admitted, upstream_name)
         rest, query = raw_rest_and_query(request, upstream_name)
         try:
             url, target = upstream_target(upstream.base_url, rest, query)
