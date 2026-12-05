@@ -222,7 +222,8 @@ class Store:
 
     class _Pipe:
         def __init__(self, store: "Store") -> None:
-            self.store, self.sets = store, []
+            self.store = store
+            self.sets: list = []
 
         def set(self, key: str, value, ex=None) -> None:
             self.sets.append((key, value))
