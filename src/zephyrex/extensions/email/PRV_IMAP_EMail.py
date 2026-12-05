@@ -12,7 +12,6 @@ import asyncio
 import email as _email
 import imaplib
 import os
-import smtplib
 from decimal import Decimal
 from email.header import decode_header
 from email.mime.application import MIMEApplication
@@ -35,6 +34,7 @@ from zephyrex.extensions.email.EXT_EMail import (
     from_email_setting,
 )
 from zephyrex.extensions.email.InboundIMAP import IMAP_INBOUND_SETTINGS
+from zephyrex.extensions.email.PinnedMail import GUARDED, imap_class, smtp_class
 from zephyrex.extensions.ExternalErrors import DegradationPolicy, fail_fast
 from zephyrex.extensions.RateLimit import RateLimit
 from zephyrex.lib.Dependencies import Dependencies
@@ -184,6 +184,7 @@ class IMAPProvider(AbstractEmailProvider):
             "password": cls.setting(instance, "password"),
             "from_email": cls.setting(instance, FROM_EMAIL_SETTING) or username,
             "use_ssl": cls.setting_flag(instance, "use_ssl"),
+            GUARDED: cls.guarded(instance),
         }
 
     @classmethod
@@ -232,11 +233,8 @@ class IMAPProvider(AbstractEmailProvider):
 
     @classmethod
     def _imap_connect(cls, cfg: Dict[str, Any]):
-        conn: imaplib.IMAP4
-        if cfg["use_ssl"]:
-            conn = imaplib.IMAP4_SSL(cfg["imap_host"], cfg["imap_port"])
-        else:
-            conn = imaplib.IMAP4(cfg["imap_host"], cfg["imap_port"])
+        imap = imap_class(bool(cfg.get(GUARDED)), cfg["use_ssl"])
+        conn = imap(cfg["imap_host"], cfg["imap_port"])
         conn.login(cfg["username"], cfg["password"])
         return conn
 
@@ -291,9 +289,8 @@ class IMAPProvider(AbstractEmailProvider):
             def deliver() -> None:
                 # A blocking SMTP exchange (up to its 30 s timeout): on a
                 # worker thread, not the event loop.
-                with smtplib.SMTP(
-                    cfg["smtp_host"], cfg["smtp_port"], timeout=30
-                ) as server:
+                smtp = smtp_class(bool(cfg.get(GUARDED)))
+                with smtp(cfg["smtp_host"], cfg["smtp_port"], timeout=30) as server:
                     server.starttls()
                     server.login(cfg["username"], cfg["password"])
                     server.send_message(message)

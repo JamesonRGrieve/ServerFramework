@@ -37,6 +37,7 @@ from zephyrex.extensions.ExternalErrors import (
     TransientExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
+from zephyrex.lib.ProviderHTTPClient import SSRFGuardError
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 MCP_REQUEST_TIMEOUT_SECONDS = 60.0
@@ -142,6 +143,12 @@ class AbstractMCPServerProvider(AbstractStaticProvider):
         for leaf in leaves(error):
             if isinstance(leaf, BaseExternalError):
                 return leaf
+            if isinstance(leaf, SSRFGuardError):
+                # Refused at connect: the server's name resolved to a
+                # blocked address.
+                return InvalidInputExternalError(
+                    f"Outbound URL refused by SSRF guard: {leaf}", provider=cls.name
+                )
             if isinstance(leaf, MCPError):
                 if leaf.error.code == INVALID_PARAMS:
                     return InvalidInputExternalError(

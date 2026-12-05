@@ -33,9 +33,11 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 from zephyrex.extensions.ai.EXT_AI import (
     CHAT,
     EMBEDDINGS,
+    TEXT_COMPLETION,
     AbstractAIProvider,
     checked_messages,
     checked_texts,
+    completion_answer,
 )
 from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
@@ -58,7 +60,6 @@ from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Providers import ProviderInstanceManager, ProviderInstanceModel
 from zephyrex.lib.OffLoop import off_loop
 
-TEXT_COMPLETION = "text_completion"
 DEFAULT_MAX_TOKENS = 512
 MAX_TOKENS_CEILING = 32768
 DEFAULT_TIMEOUT_SECONDS = 120.0
@@ -118,22 +119,6 @@ def checked_temperature(temperature: Optional[float]) -> Optional[float]:
             f"temperature is between 0 and {MAX_TEMPERATURE:g}"
         )
     return temperature
-
-
-def completion_answer(
-    text: str,
-    finish_reason: Optional[str],
-    model: str,
-    input_tokens: Optional[int],
-    output_tokens: Optional[int],
-) -> Dict[str, Any]:
-    """A raw text continuation: ``{text, finish_reason, model, usage}``."""
-    return {
-        "text": text,
-        "finish_reason": finish_reason,
-        "model": model,
-        "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens},
-    }
 
 
 class AbstractLocalAIProvider(AbstractAIProvider):
@@ -315,8 +300,10 @@ class AbstractLocalAIProvider(AbstractAIProvider):
         prompt: str,
         max_tokens: Optional[int],
         temperature: Optional[float],
+        params: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """``prompt`` continued as raw text: a :func:`completion_answer`."""
+        """``prompt`` continued as raw text: a :func:`completion_answer`
+        (a local model takes no extra request fields)."""
         raise cls.unsupported("text completion")
 
     @classmethod
