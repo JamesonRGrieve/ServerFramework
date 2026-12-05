@@ -18,8 +18,12 @@ CURRENT = "graphql-transport-ws"
 
 @pytest.fixture(scope="module")
 def attached(server):
-    app = FastAPI()
-    server.app.state.model_registry.attach_to_app(app)
+    from zephyrex.pydantic2.registry_attach_test import attached_to
+
+    with attached_to(server.app.state.model_registry, FastAPI()) as app:
+        # The mounts stay on ``app``; the registry is rebound to the app it
+        # served, so later tests on this worker see that one.
+        pass
     return TestClient(app)
 
 

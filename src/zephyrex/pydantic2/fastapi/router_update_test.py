@@ -145,3 +145,33 @@ def test_a_model_without_update_gets_no_update_mutation():
 )
 def test_update_mutations_stay_where_they_can_work_or_are_declared(manager):
     assert RouteType.UPDATE in _graphql_operations(manager)
+
+
+def test_the_hook_layer_wraps_the_inherited_update():
+    """The tests above run with update wrapped, as every manager's is: the
+    hook layer gives each subclass its own wrapper around the inherited
+    update. An identity check against AbstractBLLManager.update read every
+    manager as overriding it, so a model without Update got its PUT route
+    and update mutations back."""
+    import inspect
+
+    assert NoteManager.update is not AbstractBLLManager.update
+    assert inspect.unwrap(NoteManager.update) is inspect.unwrap(
+        AbstractBLLManager.update
+    )
+
+
+@pytest.mark.parametrize(
+    "manager,expected",
+    [
+        (NoteManager, False),
+        (PageManager, True),
+        (OwnUpdateNoteManager, True),
+    ],
+)
+def test_serves_updates_sees_through_the_hook_wrapper(manager, expected):
+    from zephyrex.pydantic2.fastapi.router import serves_updates
+
+    assert (
+        serves_updates(manager, _Registry(LedgerNoteModel, LedgerPageModel)) is expected
+    )

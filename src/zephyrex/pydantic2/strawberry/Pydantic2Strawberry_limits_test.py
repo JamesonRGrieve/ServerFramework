@@ -69,11 +69,25 @@ def test_a_document_under_the_token_limit_runs(schema):
     # same-named fields pairwise within a complexity budget, and thousands
     # of bare ``__typename``s exhaust it ("Validation aborted"). That is its
     # own defence, not the token limit under test here.
-    field = "__typename @include(if: true) @skip(if: false)"  # 15 tokens
-    count, rest = divmod(GQL_MAX_TOKENS - 2, 15)
-    fields = " ".join([field] * count + ["__typename"] * rest)
-    result = schema.execute_sync("{ %s }" % fields)
+    result = schema.execute_sync(_document_of(GQL_MAX_TOKENS))
     assert result.errors is None
+
+
+def test_one_token_over_the_limit_is_refused_by_the_token_limit(schema):
+    # The same shape one token longer: refused by our limit, at parse,
+    # before graphql-core's own validation budget could be reached.
+    result = schema.execute_sync(_document_of(GQL_MAX_TOKENS + 1))
+    assert result.data is None
+    messages = _errors(result)
+    assert any("tokens" in message for message in messages)
+    assert "Validation aborted." not in messages
+
+
+def _document_of(tokens: int) -> str:
+    """A ``{ ... }`` document of exactly ``tokens`` tokens, in few fields."""
+    field = "__typename @include(if: true) @skip(if: false)"  # 15 tokens
+    count, rest = divmod(tokens - 2, 15)
+    return "{ %s }" % " ".join([field] * count + ["__typename"] * rest)
 
 
 def test_the_limits_follow_the_settings(server, monkeypatch):
