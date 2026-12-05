@@ -44,6 +44,10 @@ SECTION = (
 # the loop.
 REVIEWED: FrozenSet[str] = frozenset(
     {
+        "oauth_consumer OAuthConsumerManager.authorize_route",
+        "oauth_consumer OAuthConsumerManager.callback_route",
+        "oauth_consumer OAuthConsumerManager.link_authorize_route",
+        "oauth_consumer OAuthConsumerManager.link_callback_route",
         "entitlements EntitlementSeatManager.purchase_route",
         "proxy_auth_provider ProxyAuthManager.get_route",
         "proxy_auth_provider ProxyAuthManager.delete_route",
@@ -60,10 +64,6 @@ REVIEWED: FrozenSet[str] = frozenset(
 # else their synchronous calls through ``call_off_loop``.
 PENDING: FrozenSet[str] = frozenset(
     {
-        "oauth_consumer OAuthConsumerManager.authorize_route",
-        "oauth_consumer OAuthConsumerManager.callback_route",
-        "oauth_consumer OAuthConsumerManager.link_authorize_route",
-        "oauth_consumer OAuthConsumerManager.link_callback_route",
         "saml_provider SamlIdPEndpointsManager.metadata_route",
         "saml_provider SamlIdPEndpointsManager.sso_redirect_route",
         "saml_provider SamlIdPEndpointsManager.sso_post_route",
@@ -75,12 +75,15 @@ PENDING: FrozenSet[str] = frozenset(
 
 # Ability coroutines that await real I/O and run every synchronous call off
 # the loop.
-REVIEWED_ABILITIES: FrozenSet[str] = frozenset()
+REVIEWED_ABILITIES: FrozenSet[str] = frozenset(
+    {
+        "oauth_consumer EXT_OAuthConsumer.oauth_access_token",
+    }
+)
 
 # Ability coroutines still to fix.
 PENDING_ABILITIES: FrozenSet[str] = frozenset(
     {
-        "oauth_consumer EXT_OAuthConsumer.oauth_access_token",
         "saml_provider EXT_SAMLProvider.saml_idp_metadata",
         "scim_provider EXT_SCIMProvider.push_scim_target",
         "scim_provider EXT_SCIMProvider.reconcile_scim_target",
