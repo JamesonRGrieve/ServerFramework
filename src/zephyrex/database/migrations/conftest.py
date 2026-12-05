@@ -8,9 +8,7 @@ directly.
 """
 
 import os
-import sys
 import sqlite3
-from pathlib import Path
 
 import pytest
 
@@ -30,11 +28,11 @@ def migration_db_info(tmp_path):
 
 @pytest.fixture(scope="function")
 def migration_manager(migration_db_info):
-    """A fresh MigrationManager in test_mode bound to a tmp_path SQLite."""
-    src_path = Path(__file__).resolve().parent.parent.parent
-    if str(src_path) not in sys.path:
-        sys.path.insert(0, str(src_path))
+    """A fresh MigrationManager in test_mode bound to a tmp_path SQLite.
 
+    It used to put the package directory (src/zephyrex) on ``sys.path`` for
+    good, which exposed ``lib``/``extensions`` as top-level packages to every
+    later test on the worker and failed Migration_paths_test after it."""
     from zephyrex.database.migrations.Migration import MigrationManager
 
     return MigrationManager(test_mode=True, custom_db_info=migration_db_info)
