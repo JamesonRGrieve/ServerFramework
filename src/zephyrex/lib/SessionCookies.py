@@ -34,6 +34,7 @@ from fastapi import Response
 
 from zephyrex.lib.Environment import env
 from zephyrex.lib.ConstantTime import secure_equals
+from zephyrex.lib.RoutePath import route_path
 
 SESSION_COOKIE = "zx_session"
 CSRF_COOKIE = "zx_csrf"
@@ -179,7 +180,7 @@ class SessionCookieMiddleware:
         if (
             scope["type"] == "http"
             and scope["method"] not in _SAFE_METHODS
-            and _cross_site_write_path(scope["path"])
+            and _cross_site_write_path(route_path(scope))
         ):
             await self.app(scope, receive, send)
             return

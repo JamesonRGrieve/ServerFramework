@@ -62,7 +62,7 @@ from .resource import (
     _build_links,
     _populate_includes_on_serialized,
     _populate_reverse_includes,
-    _resolve_has_permission,
+    _field_acl_applies,
     apply_field_acl_to_payload,
     create_manager_factory,
     extract_body_data,
@@ -898,7 +898,7 @@ def _build_get_route(
                 else {}
             )
 
-            if _resolve_has_permission(manager) is not None:
+            if _field_acl_applies(manager, target_model):
                 content = {resource_name: serialized_entity}
                 if _links:
                     content["_links"] = _links
@@ -1380,7 +1380,7 @@ def _build_list_route(
                     status_code=status.HTTP_200_OK,
                 )
 
-            if _resolve_has_permission(manager) is not None:
+            if _field_acl_applies(manager, target_model):
                 return JSONResponse(
                     content=jsonable_encoder(
                         {

@@ -262,6 +262,7 @@ from zephyrex.lib.InboundSecurity import (
     discover_rate_limited_routes,
     register_rate_limited_route,
     reset_rate_limit_state,
+    set_rate_limit_counter,
 )
 
 
@@ -1550,3 +1551,152 @@ class TestJSONDepthMiddleware:
         )
         assert [m["body"] for m in got] == [b'{"a": [', b"1]}"]
         assert sent[0]["status"] == 204
+
+    @staticmethod
+    def _reference_exceeds_depth(body: bytes, max_depth: int) -> bool:
+        """The byte-at-a-time scanner the guard used before its fast path,
+        kept as the oracle the guard must agree with."""
+        depth = 0
+        in_string = False
+        escaped = False
+        for ch in body:
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif ch == 92:
+                    escaped = True
+                elif ch == 34:
+                    in_string = False
+            elif ch == 34:
+                in_string = True
+            elif ch in (123, 91):
+                depth += 1
+                if depth > max_depth:
+                    return True
+            elif ch in (125, 93):
+                depth -= 1
+        return False
+
+    @pytest.mark.parametrize("seed", range(20))
+    def test_agrees_with_the_reference_scanner(self, seed):
+        """Characterization: random bodies built from the characters that
+        matter (brackets, quotes, backslashes, filler), well-formed or not,
+        get the same verdict as the reference scanner."""
+        import random
+
+        rng = random.Random(seed)
+        alphabet = b'[]{}"\\ax,:'
+        guard = JSONDepthMiddleware(app=None, max_depth=8)
+        for _ in range(500):
+            body = bytes(rng.choice(alphabet) for _ in range(rng.randint(0, 120)))
+            assert guard._exceeds_depth(body) == self._reference_exceeds_depth(
+                body, 8
+            ), body
+
+    @pytest.mark.parametrize(
+        "body, expected",
+        [
+            (b"[" * 8 + b"]" * 8, False),  # exactly the limit
+            (b"[" * 9 + b"]" * 9, True),  # one past it
+            (b"[" * 9, True),  # unclosed, past it
+            (b"]" * 50 + b"[" * 9, False),  # closers first pre-pay
+            (b'"' + b"[" * 50, False),  # an unterminated string
+            (b'"\\' + b"[" * 50, False),  # a string ending in a backslash
+            (b'"a\\\\"' + b"[" * 9, True),  # an escaped backslash ends it
+            (b'{"k": "\\"[[[[[[[[[[\\""}', False),  # escaped quotes inside
+            (b"", False),
+        ],
+    )
+    def test_edges(self, body, expected):
+        guard = JSONDepthMiddleware(app=None, max_depth=8)
+        assert guard._exceeds_depth(body) is expected
+        assert self._reference_exceeds_depth(body, 8) is expected
+
+    def test_a_large_flat_body_is_scanned_quickly(self):
+        """A 4 MB body of strings with a few thousand brackets is judged
+        without a Python-level pass over every byte: at least twice as
+        fast as the byte-at-a-time scanner it replaced, timed on the same
+        body under the same load (a fixed bound fails on a loaded runner;
+        the margin measured 3.6x on 58138's cores, and a return to a
+        per-byte pass would be about 1x)."""
+        guard = JSONDepthMiddleware(app=None, max_depth=32)
+        record = b'{"name": "' + b"x" * 4000 + b'", "tags": ["a", "b"]}'
+        body = b"[" + b",".join([record] * 1000) + b"]"
+
+        def best_of_three(scan) -> float:
+            timings = []
+            for _ in range(3):
+                start = time.perf_counter()
+                assert not scan()
+                timings.append(time.perf_counter() - start)
+            return min(timings)
+
+        fast = best_of_three(lambda: guard._exceeds_depth(body))
+        reference = best_of_three(lambda: self._reference_exceeds_depth(body, 32))
+        assert fast * 2 < reference, (fast, reference)
+
+
+class TestRateLimitAsyncCounter:
+    """A counter backend with ``aincr`` (the Valkey one) is awaited on the
+    request's loop; the sync ``incr`` would block the loop on a bridge."""
+
+    def setup_method(self):
+        reset_rate_limit_state()
+
+    def teardown_method(self):
+        reset_rate_limit_state()
+
+    @staticmethod
+    async def _run(count_or_error):
+        class Counter:
+            calls = 0
+
+            def incr(self, key, window_seconds):
+                raise AssertionError("sync incr called from the event loop")
+
+            async def aincr(self, key, window_seconds):
+                Counter.calls += 1
+                if isinstance(count_or_error, BaseException):
+                    raise count_or_error
+                return count_or_error
+
+        set_rate_limit_counter(Counter())
+        register_rate_limited_route("POST", "/v1/async-limited", 2, 60, "ip")
+
+        async def app(scope, receive, send):
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok"})
+
+        sent: list = []
+
+        async def send(message):
+            sent.append(message)
+
+        async def receive():
+            return {"type": "http.request", "body": b""}
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/v1/async-limited",
+            "client": ("5.5.5.5", 1),
+            "headers": [],
+        }
+        await RateLimitMiddleware(app)(scope, receive, send)
+        return sent[0], Counter.calls
+
+    @pytest.mark.asyncio
+    async def test_the_async_counter_is_awaited(self):
+        start, calls = await self._run(2)
+        assert (start["status"], calls) == (200, 1)
+        assert (b"x-ratelimit-remaining", b"0") in start["headers"]
+
+    @pytest.mark.asyncio
+    async def test_past_the_limit_is_refused(self):
+        start, _ = await self._run(3)
+        assert start["status"] == 429
+
+    @pytest.mark.asyncio
+    async def test_a_slow_or_failing_counter_fails_open(self):
+        start, _ = await self._run(TimeoutError())
+        assert start["status"] == 200

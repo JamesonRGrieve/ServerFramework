@@ -5,9 +5,14 @@ Caches full JSON responses keyed by (method, path, query, requester_id).
 Supports Cache-Control compliance (no-cache / no-store), ETag generation,
 and conditional request handling (If-None-Match → 304).
 
-Response cache keys are prefixed with ``resp:`` and include a SHA-256 hash
-of the request identity. Invalidation uses ``SCAN`` over a path-prefix
-pattern to clear all cached responses for a resource when it is mutated.
+A response is cached under its resource (the path's first two segments,
+``v1/team`` for ``/v1/team`` and ``/v1/team/123/user`` alike), the
+resource's current generation and a SHA-256 hash of the request identity:
+``resp:<resource>:<generation>:<hash>``. A write to the resource bumps its
+generation (one ``INCR`` of ``resp:gen:<resource>``), so every response
+cached under it, its lists and its records alike, is no longer found; the
+old entries expire with their TTL. It replaced a ``SCAN`` for the written
+path's own keys, which left the resource's cached lists stale.
 """
 
 from __future__ import annotations
@@ -16,6 +21,8 @@ import hashlib
 import json
 import logging
 from typing import Any, Optional, cast
+
+from zephyrex.lib.ResponseCache import cache_resource
 
 _logger = logging.getLogger(__name__)
 
@@ -35,12 +42,27 @@ class ValkeyResponseCache:
         path: str,
         query: str,
         requester_id: str | None,
+        generation: int = 0,
     ) -> str:
-        """Deterministic, tenant-safe cache key."""
+        """Deterministic, tenant-safe cache key, under the path's resource
+        and that resource's generation."""
         raw = f"{method}:{path}:{query}:{requester_id or 'anon'}"
         digest = hashlib.sha256(raw.encode()).hexdigest()
-        path_prefix = "/".join(path.strip("/").split("/")[:3])
-        return f"resp:{path_prefix}:{digest}"
+        return f"resp:{cache_resource(path)}:{generation}:{digest}"
+
+    @staticmethod
+    def generation_key(resource: str) -> str:
+        return f"resp:gen:{resource}"
+
+    async def key_for(
+        self, method: str, path: str, query: str, requester_id: str | None
+    ) -> str:
+        """The key a response to this request is cached under now. Raises
+        when the resource's generation can't be read: the caller then
+        serves from the source rather than guess a generation."""
+        raw = await self._client.get(self.generation_key(cache_resource(path)))
+        generation = int(raw) if raw is not None else 0
+        return self.cache_key(method, path, query, requester_id, generation)
 
     @staticmethod
     def etag_for(body: str) -> str:
@@ -80,12 +102,19 @@ class ValkeyResponseCache:
         except Exception as exc:
             _logger.debug("ValkeyResponseCache.put error: %s", exc)
 
-    async def invalidate_prefix(self, path_prefix: str) -> None:
-        """Delete all response cache keys matching a path prefix."""
-        clean_prefix = "/".join(path_prefix.strip("/").split("/")[:3])
-        pattern = f"resp:{clean_prefix}:*"
+    async def invalidate_prefix(
+        self, path_prefix: str, *, raise_errors: bool = False
+    ) -> None:
+        """Retire every response cached under ``path_prefix``'s resource by
+        bumping its generation. A failure is logged as a warning, or raised
+        when ``raise_errors`` (the write path retries, then fails the
+        resource's cache closed)."""
+        resource = cache_resource(path_prefix)
         try:
-            async for key in self._client.scan_iter(match=pattern, count=500):
-                await self._client.delete(key)
+            await self._client.incr(self.generation_key(resource))
         except Exception as exc:
-            _logger.debug("ValkeyResponseCache.invalidate_prefix error: %s", exc)
+            if raise_errors:
+                raise
+            _logger.warning(
+                "Response cache invalidation of %s failed: %s", resource, exc
+            )
