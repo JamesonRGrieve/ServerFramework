@@ -238,6 +238,13 @@ class SchemaModelSource(Protocol):
     def action_managers(self) -> List[type]: ...
 
 
+def _credential(params: Dict[str, Any], name: str) -> Optional[str]:
+    """A credential from a connection_init payload: the key as given or in
+    lower case (clients send both), and a string only."""
+    value = params.get(name, params.get(name.lower()))
+    return value if isinstance(value, str) and value else None
+
+
 def _event_channel_base(manager_class: Any) -> str:
     """The broadcast channel prefix for one manager's CRUD events. Publishers
     and subscriptions both use it: they once used three different names (the
@@ -1961,43 +1968,54 @@ class GraphQLManager(ErrorHandlerMixin):
 
                     # Fallback: try to authenticate from Authorization header or API key
                     elif hasattr(request, "headers"):
-                        auth_header = request.headers.get("authorization")
-                        api_key = request.headers.get("x-api-key")
+                        requester_id = self._requester_from_credentials(
+                            request.headers.get("authorization"),
+                            request.headers.get("x-api-key"),
+                            request,
+                        )
 
-                        # Check for API key first (for system entities)
-                        if api_key:
-                            from zephyrex.lib.InboundSecurity import (
-                                resolve_principal_from_api_key,
-                            )
-
-                            resolved = resolve_principal_from_api_key(api_key)
-                            if resolved is not None:
-                                requester_id = resolved
-                        # Fall back to JWT authentication
-                        elif auth_header:
-                            try:
-                                from zephyrex.lib.AuthProvider import get_auth_provider
-
-                                if self.model_registry:
-                                    # Use the static auth method with model_registry parameter
-                                    user = get_auth_provider().auth(
-                                        model_registry=self.model_registry,
-                                        authorization=auth_header,
-                                        request=request,
-                                    )
-                                    if user and hasattr(user, "id"):
-                                        requester_id = user.id
-                            except Exception as e:
-                                logger.log(
-                                    "SQL",
-                                    f"Failed to authenticate user from GraphQL context: {e}",
-                                )
+            # A websocket's credentials may come in its connection_init
+            # payload instead (browsers cannot set websocket headers),
+            # checked exactly as headers are. Never from a query string.
+            params = ctx.get("connection_params") if isinstance(ctx, dict) else None
+            if not requester_id and isinstance(params, dict):
+                requester_id = self._requester_from_credentials(
+                    _credential(params, "Authorization"),
+                    _credential(params, "X-API-Key"),
+                    None,
+                )
 
         # Set requester_id in context if found
         if requester_id:
             context["requester_id"] = requester_id
 
         return context
+
+    def _requester_from_credentials(
+        self, authorization: Any, api_key: Any, request: Any
+    ) -> Optional[str]:
+        """The requester an API key or an ``Authorization`` value names, or
+        ``None``. An API key is checked first (system entities); a JWT goes
+        through the auth provider, which refuses invalid and revoked tokens."""
+        if api_key:
+            from zephyrex.lib.InboundSecurity import resolve_principal_from_api_key
+
+            resolved = resolve_principal_from_api_key(api_key)
+            return str(resolved) if resolved is not None else None
+        if not authorization or not self.model_registry:
+            return None
+        try:
+            from zephyrex.lib.AuthProvider import get_auth_provider
+
+            user = get_auth_provider().auth(
+                model_registry=self.model_registry,
+                authorization=authorization,
+                request=request,
+            )
+        except Exception as e:
+            logger.log("SQL", f"Failed to authenticate user from GraphQL context: {e}")
+            return None
+        return getattr(user, "id", None) if user else None
 
     def _convert_input_to_dict(self, input_obj: Any) -> Dict[str, Any]:
         """Convert input object to dictionary, converting camelCase keys to snake_case for Python/Pydantic compatibility"""
