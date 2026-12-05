@@ -53,6 +53,8 @@ def without(networks: Any, removed: str) -> tuple:
     cut = ipaddress.ip_network(removed)
     kept: List[Any] = []
     for net in networks:
+        if net.subnet_of(cut):  # A piece of an earlier cut, inside this one.
+            continue
         kept.extend(net.address_exclude(cut) if cut.subnet_of(net) else [net])
     return tuple(kept)
 

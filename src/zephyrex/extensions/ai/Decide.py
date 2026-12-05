@@ -71,7 +71,7 @@ def checked_questions(questions: Any) -> dict[str, dict[str, Any]]:
             valid = isinstance(criteria, list) and all(
                 isinstance(n, str) for n in criteria
             )
-        if not valid or len(set(criteria)) < MIN_OPTIONS:
+        if not valid or criteria is None or len(set(criteria)) < MIN_OPTIONS:
             raise InvalidInputExternalError(
                 f"question {key!r}: criteria are at least {MIN_OPTIONS} distinct "
                 "options (a choice's may be option → description)"

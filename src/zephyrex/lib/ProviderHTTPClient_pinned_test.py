@@ -11,8 +11,10 @@ a request on a kept-alive connection pays no lookup at all."""
 from __future__ import annotations
 
 import asyncio
+import http.server
 import ipaddress
 import socket
+import threading
 from typing import Any, Dict, List
 
 import httpcore
@@ -153,17 +155,49 @@ async def test_one_answer_holding_a_private_address_refuses_them_all(monkeypatch
         module._checked("mixed.test", infos)
 
 
-async def test_a_kept_alive_connection_pays_one_lookup(monkeypatch, local_http_server):
-    """Two requests to one origin: one lookup, at the one connect (the old
-    path looked the host up twice per request and again to connect)."""
+class KeepAlive(http.server.BaseHTTPRequestHandler):
+    """Answers HTTP/1.1 with a length, so a client keeps the connection."""
+
+    protocol_version = "HTTP/1.1"
+    connections: List[Any] = []
+    requests = 0
+
+    def setup(self) -> None:
+        super().setup()
+        KeepAlive.connections.append(self.client_address)
+
+    def do_GET(self) -> None:
+        KeepAlive.requests += 1
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+async def test_a_kept_alive_connection_pays_one_lookup(monkeypatch):
+    """Two requests to one origin over one kept-alive connection: one
+    lookup, at the one connect (the old path looked the host up twice per
+    request and again to connect)."""
     unblock_loopback(monkeypatch)
-    server = local_http_server({"/a": (200, JSON, b"{}")}, allow=False)
-    port = server.base_url.rsplit(":", 1)[1]
-    resolver = Resolver(monkeypatch, {"count.test": ["127.0.0.1"]})
-    client = ProviderHTTPClient(policy=ClientPolicy(timeout=5.0))
-    await client.get(f"http://count.test:{port}/a")
-    await client.get(f"http://count.test:{port}/a")
-    assert len(server.requests) == 2
+    monkeypatch.setattr(KeepAlive, "connections", [])
+    monkeypatch.setattr(KeepAlive, "requests", 0)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), KeepAlive)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        port = server.server_address[1]
+        resolver = Resolver(monkeypatch, {"count.test": ["127.0.0.1"]})
+        client = ProviderHTTPClient(policy=ClientPolicy(timeout=5.0))
+        await client.get(f"http://count.test:{port}/a")
+        await client.get(f"http://count.test:{port}/a")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert KeepAlive.requests == 2
+    assert len(KeepAlive.connections) == 1  # The second request reused it.
     assert resolver.lookups == {"count.test": 1}
 
 
@@ -230,3 +264,21 @@ async def test_an_operator_trusted_host_connects_unchecked(
     server = local_http_server({"/": (200, JSON, b"{}")})
     assert await ProviderHTTPClient().get(f"{server.base_url}/") == {}
     assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "url", ["http://localhost:6379", "http://LOCALHOST/x", "http://db.localhost/"]
+)
+def test_a_loopback_name_is_refused_without_a_lookup(monkeypatch, url):
+    """``localhost`` is the loopback by definition: refused before any lookup,
+    so a client that connects lazily never takes it."""
+    # Were it looked up, it would answer a public address and pass.
+    resolver = Resolver(monkeypatch, {"localhost": [PUBLIC], "db.localhost": [PUBLIC]})
+    with pytest.raises(module.SSRFGuardError, match="loopback"):
+        module.refuse_statically(url)
+    assert resolver.lookups == {}
+
+
+def test_the_operator_may_still_allow_localhost(monkeypatch):
+    monkeypatch.setenv("EGRESS_ALLOWED_HOSTS", "localhost:6379")
+    module.refuse_statically("http://localhost:6379")

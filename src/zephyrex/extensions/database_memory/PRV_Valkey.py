@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Awaitable, Callable, ClassVar, Dict, List
+from typing import Any, Awaitable, Callable, ClassVar, Dict, List, Optional
 
 from zephyrex.extensions.database_memory.EXT_DatabaseMemory import (
     AbstractDatabaseMemoryProvider,
@@ -89,10 +89,12 @@ def _pinned_connection(base: Any) -> Any:
         async def _connect(self) -> None:
             addresses = await checked_addresses_async(self.host, self.port)
             failure: Any = None
-            for address in addresses or [None]:
+            candidates: List[Optional[str]] = list(addresses or [None])
+            for address in candidates:
                 self._address = address
                 try:
-                    return await super()._connect()
+                    await super()._connect()
+                    return
                 except OSError as exc:
                     failure = exc
             raise failure

@@ -16,7 +16,8 @@ import imaplib
 import poplib
 import smtplib
 import socket
-from typing import Any, Optional
+import ssl
+from typing import Any, Optional, Tuple, cast
 
 from zephyrex.lib.ProviderHTTPClient import pinned_socket
 
@@ -31,7 +32,8 @@ class PinnedSMTP(smtplib.SMTP):
     def _get_socket(self, host: Any, port: Any, timeout: Any) -> socket.socket:
         if timeout is not None and not timeout:
             raise ValueError("Non-blocking socket (timeout=0) is not supported")
-        return pinned_socket(host, port, timeout, self.source_address)
+        source = cast(Optional[Tuple[str, int]], self.source_address)
+        return pinned_socket(host, port, timeout, source)
 
 
 def _imap_socket(connection: imaplib.IMAP4, timeout: Any) -> socket.socket:
@@ -53,7 +55,10 @@ class PinnedIMAP4_SSL(imaplib.IMAP4_SSL):
 
     def _create_socket(self, timeout: Any) -> socket.socket:
         sock = _imap_socket(self, timeout)
-        return self.ssl_context.wrap_socket(sock, server_hostname=self.host)
+        wrapped: socket.socket = self.ssl_context.wrap_socket(
+            sock, server_hostname=self.host
+        )
+        return wrapped
 
 
 class PinnedPOP3(poplib.POP3):
@@ -73,7 +78,9 @@ class PinnedPOP3_SSL(poplib.POP3_SSL):
         if timeout is not None and not timeout:
             raise ValueError("Non-blocking socket (timeout=0) is not supported")
         sock = pinned_socket(self.host, self.port, timeout)
-        return self.context.wrap_socket(sock, server_hostname=self.host)
+        context: ssl.SSLContext = getattr(self, "context")  # Not in the stubs.
+        wrapped: socket.socket = context.wrap_socket(sock, server_hostname=self.host)
+        return wrapped
 
 
 def pop3_class(guarded: bool, ssl: bool) -> type[poplib.POP3]:

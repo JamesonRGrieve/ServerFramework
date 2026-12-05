@@ -18,6 +18,7 @@ import pytest
 import uvicorn
 from fastapi import HTTPException
 from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
 
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
@@ -125,7 +126,15 @@ def mcp_hosts() -> Iterator[Dict[str, str]]:
     """Two real MCP servers on loopback: one open, one wanting ``TOKEN``."""
     servers, hosts = [], {}
     for label, wrap in (("open", None), ("token", TOKEN)):
-        app = build_server().streamable_http_app()
+        # The server's own rebinding protection takes the loopback and the
+        # name the pinned-connect test reaches it by.
+        app = build_server().streamable_http_app(
+            transport_security=TransportSecuritySettings(
+                enable_dns_rebinding_protection=True,
+                allowed_hosts=["127.0.0.1:*", "pinned.test:*"],
+                allowed_origins=[],
+            )
+        )
         port = free_port()
         server = uvicorn.Server(
             uvicorn.Config(

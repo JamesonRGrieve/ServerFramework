@@ -225,6 +225,13 @@ def _outbound_host_to_resolve(url: str) -> Optional[Tuple[str, int]]:
     if host in trusted or allow_key_with_port in trusted:
         return None
 
+    # A name that is loopback by definition (RFC 6761) needs no lookup to
+    # refuse: a lazy client (Valkey's) would otherwise take it and fail only
+    # at its first command.
+    if host == "localhost" or host.endswith(".localhost"):
+        raise SSRFGuardError(
+            f"Refusing outbound URL {_where(url)!r}: {host!r} is the loopback"
+        )
     # Literal-IP fast path.
     try:
         ipaddress.ip_address(host)
