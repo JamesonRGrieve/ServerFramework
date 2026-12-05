@@ -13,6 +13,14 @@ generation (one ``INCR`` of ``resp:gen:<resource>``), so every response
 cached under it, its lists and its records alike, is no longer found; the
 old entries expire with their TTL. It replaced a ``SCAN`` for the written
 path's own keys, which left the resource's cached lists stale.
+
+Every entry is signed under its key (``zephyrex.lib.SignedValues``, context
+``zephyrex-response-cache``). Whoever else can write this Valkey (a shared
+instance, another app) could otherwise plant a response under a key it can
+compute (method, path, query and a user id are all it needs) and have it
+served to that user as the API's answer. An entry that does not verify,
+unsigned, altered or moved from another key, is a miss: the request is
+served from its source and the fresh response is cached over it.
 """
 
 from __future__ import annotations
@@ -23,10 +31,13 @@ import logging
 from typing import Any, Optional, cast
 
 from zephyrex.lib.ResponseCache import cache_resource
+from zephyrex.lib.SignedValues import sign, verify
 
 _logger = logging.getLogger(__name__)
 
 _DEFAULT_TTL = 60
+
+SIGNING_CONTEXT = "zephyrex-response-cache"
 
 
 class ValkeyResponseCache:
@@ -74,7 +85,17 @@ class ValkeyResponseCache:
             raw = await self._client.get(key)
             if raw is None:
                 return None
-            return cast(dict, json.loads(raw))
+            if isinstance(raw, str):
+                raw = raw.encode()
+            payload = verify(key, raw, SIGNING_CONTEXT)
+            if payload is None:
+                # Debug, not warning: after an upgrade every entry written
+                # before signing misses this way until its TTL ends.
+                _logger.debug(
+                    "ValkeyResponseCache: an unsigned or altered entry at %s", key
+                )
+                return None
+            return cast(dict, json.loads(payload))
         except Exception as exc:
             _logger.debug("ValkeyResponseCache.get error: %s", exc)
             return None
@@ -98,7 +119,9 @@ class ValkeyResponseCache:
                     "etag": self.etag_for(body),
                 }
             )
-            await self._client.set(key, payload, ex=effective_ttl)
+            await self._client.set(
+                key, sign(key, payload.encode(), SIGNING_CONTEXT), ex=effective_ttl
+            )
         except Exception as exc:
             _logger.debug("ValkeyResponseCache.put error: %s", exc)
 
