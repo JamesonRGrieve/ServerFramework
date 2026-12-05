@@ -148,7 +148,8 @@ def test_a_many_to_one_to_a_deleted_parent_loads_nothing(db: Session) -> None:
 
 
 def test_the_include_deleted_option_reads_tombstones(db: Session) -> None:
-    """ROOT's audit reads set it (``_should_include_deleted``)."""
+    """ROOT's reads inside ``audit_reads`` set it, as does
+    ``include_deleted=True`` (``_should_include_deleted``)."""
     rows = db.scalars(select(Note).execution_options(include_deleted=True)).all()
     assert _ids(rows) == ["deleted", "live"]
     legacy = db.query(Note).execution_options(include_deleted=True).all()
