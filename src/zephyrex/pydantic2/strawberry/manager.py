@@ -351,13 +351,12 @@ class GraphQLManager(ErrorHandlerMixin):
 
         schema_extensions: List[Any] = []
         # Introspection, like GraphiQL, only in development (GRAPHQL_DEV_TOOLS).
+        # A failure to install the guard fails the build: it once left
+        # introspection open in production.
         if not graphql_developer_tools():
-            try:
-                from strawberry.extensions import DisableIntrospection
+            from strawberry.extensions import DisableIntrospection
 
-                schema_extensions.append(DisableIntrospection())
-            except Exception:
-                pass
+            schema_extensions.append(DisableIntrospection())
 
         # Always bound what one document may ask for, before any resolver
         # runs: nesting depth, parsed tokens, and aliases (each alias of a
