@@ -77,7 +77,7 @@ class PRV_Ethereum_Crypto(AbstractCryptoProvider):
             PIP_Dependency(
                 name="web3",
                 friendly_name="web3.py",
-                semver=">=7.0",
+                semver=">=7.15",  # CCIP Read SSRF (CVE-2026-40072) fixed in 7.15
                 reason="EVM JSON-RPC and ERC-20 contracts",
             ),
             PIP_Dependency(
@@ -105,12 +105,16 @@ class PRV_Ethereum_Crypto(AbstractCryptoProvider):
     def _web3(cls, instance: ProviderInstanceModel) -> Any:
         from web3 import AsyncWeb3
 
-        return AsyncWeb3(
-            AsyncWeb3.AsyncHTTPProvider(
-                cls.endpoint(instance, "rpc_url"),
-                request_kwargs={"timeout": CRYPTO_REQUEST_TIMEOUT_SECONDS},
-            )
+        provider = AsyncWeb3.AsyncHTTPProvider(
+            cls.endpoint(instance, "rpc_url"),
+            request_kwargs={"timeout": CRYPTO_REQUEST_TIMEOUT_SECONDS},
         )
+        # No CCIP Read (EIP-3668): a token contract is the caller's to name,
+        # and its OffchainLookup would have web3 fetch any URL the contract
+        # gives, past the SSRF guard (CVE-2026-40072). ERC-20 reads never
+        # need it.
+        provider.global_ccip_read_enabled = False
+        return AsyncWeb3(provider)
 
     @classmethod
     def _account(cls, instance: ProviderInstanceModel) -> Any:

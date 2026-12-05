@@ -316,3 +316,123 @@ class TestRemoving(ExtensionServerMixin):
         )
         assert removed.status_code == 200, removed.text
         assert removed.json()["titles"] == []
+
+
+class TestLiveOnlyWrites(ExtensionServerMixin):
+    """What the watch lists' ROOT writes (RootAccess) do with a row already
+    gone: they act on live rows only, so a deleted row is never written
+    again and its tombstone stays as it was."""
+
+    extension_class = EXT_Media
+
+    @pytest.fixture(autouse=True)
+    def catalogue(self, monkeypatch):
+        async def info(media: str) -> Dict[str, Any]:
+            return CATALOGUE[media]
+
+        monkeypatch.setattr(EXT_Media, "get_media_info", info)
+
+    @staticmethod
+    def _list_with_title(server, keeper, member) -> Dict[str, Any]:
+        made = server.post(
+            "/v1/watch-lists",
+            json={"name": "Films"},
+            headers=TestWatchLists._headers(keeper),
+        ).json()
+        server.post(
+            f"/v1/watch-lists/{made['id']}/members",
+            json={"user_id": member.id},
+            headers=TestWatchLists._headers(keeper),
+        )
+        added = server.post(
+            f"/v1/watch-lists/{made['id']}/titles",
+            json={"media_id": "tmdb:movie:603"},
+            headers=TestWatchLists._headers(keeper),
+        )
+        assert added.status_code == 200, added.text
+        return {"list_id": made["id"], "title_id": added.json()["title_id"]}
+
+    @staticmethod
+    def _tombstone(registry, model, row_id: str) -> Any:
+        from zephyrex.logic.RootAccess import db_for, root_id
+
+        db = db_for(model, registry)
+        # ROOT's own read: the row as stored, deleted or not.
+        (row,) = db.list(
+            requester_id=root_id(),
+            model_registry=registry,
+            filters=[db.id == row_id],
+        )
+        return row
+
+    def test_a_deleted_row_is_not_written_again(self, server):
+        from fastapi import HTTPException
+
+        from zephyrex.extensions.media.BLL_Media import WatchListTitleModel
+        from zephyrex.logic.RootAccess import root_delete, root_update
+
+        keeper, alex = create_user(server), create_user(server)
+        made = self._list_with_title(server, keeper, alex)
+        removed = server.post(
+            f"/v1/watch-lists/titles/{made['title_id']}/remove",
+            json={},
+            headers=TestWatchLists._headers(keeper),
+        )
+        assert removed.status_code == 200, removed.text
+        registry = server.app.state.model_registry
+        before = self._tombstone(registry, WatchListTitleModel, made["title_id"])
+        assert before["deleted_at"] is not None
+
+        with pytest.raises(HTTPException) as refused:
+            root_update(
+                WatchListTitleModel, registry, made["title_id"], watched_on=date.today()
+            )
+        assert refused.value.status_code == 404
+        assert (
+            root_delete(
+                WatchListTitleModel,
+                registry,
+                where=lambda db: [db.id == made["title_id"]],
+            )
+            == 0
+        )
+        after = self._tombstone(registry, WatchListTitleModel, made["title_id"])
+        assert after["deleted_at"] == before["deleted_at"]
+        assert after["watched_on"] is None
+        marked = server.post(
+            f"/v1/watch-lists/titles/{made['title_id']}/watched",
+            json={"watched": True},
+            headers=TestWatchLists._headers(keeper),
+        )
+        assert marked.status_code == 404, marked.text
+
+    def test_unwanting_takes_only_my_want_and_is_safe_twice(self, server):
+        keeper, alex = create_user(server), create_user(server)
+        made = self._list_with_title(server, keeper, alex)
+        url = f"/v1/watch-lists/titles/{made['title_id']}/want"
+        wanted = server.post(
+            url, json={"want": True}, headers=TestWatchLists._headers(alex)
+        )
+        assert sorted(wanted.json()["wanted_by"]) == sorted([keeper.id, alex.id])
+        for _ in range(2):
+            unwanted = server.post(
+                url, json={"want": False}, headers=TestWatchLists._headers(alex)
+            )
+            assert unwanted.status_code == 200, unwanted.text
+            assert unwanted.json()["wanted_by"] == [keeper.id]
+
+    def test_erasing_an_account_twice_is_safe(self, server):
+        from zephyrex.extensions.media.BLL_Media import (
+            WatchListModel,
+            erase_watch_lists,
+        )
+        from zephyrex.logic.RootAccess import live_rows
+
+        keeper, alex = create_user(server), create_user(server)
+        made = self._list_with_title(server, keeper, alex)
+        registry = server.app.state.model_registry
+        erase_watch_lists(keeper.id, registry)
+        erase_watch_lists(keeper.id, registry)
+        assert not live_rows(
+            WatchListModel, registry, where=lambda db: [db.id == made["list_id"]]
+        )

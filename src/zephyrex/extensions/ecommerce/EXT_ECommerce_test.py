@@ -235,6 +235,83 @@ class TestMirror(ExtensionServerMixin):
             ("post", "/v1/store_return/search"),
         }
 
+    def _store_orders(self, registry, user, store):
+        rows = StoreOrderManager(model_registry=registry, requester_id=user.id).list(
+            provider_instance_id=store["id"]
+        )
+        return {row.platform_order_id: row for row in rows}, len(rows)
+
+    @staticmethod
+    def _numbered(ids, total="10", status="processing"):
+        return [
+            order(
+                platform_id,
+                status=status,
+                total=total,
+                currency="CAD",
+                order_date=PLACED.isoformat(),
+            )
+            for platform_id in ids
+        ]
+
+    @pytest.fixture
+    def lookups(self, monkeypatch):
+        """How many times the mirror reads the store's rows."""
+        calls = []
+        original = StoreOrderManager.list
+
+        def counted(manager, *args, **kwargs):
+            calls.append(kwargs)
+            return original(manager, *args, **kwargs)
+
+        monkeypatch.setattr(StoreOrderManager, "list", counted)
+        return calls
+
+    def test_a_batch_is_looked_up_in_one_read(self, server, admin_a, store, lookups):
+        registry = server.app.state.model_registry
+        ids = [f"20{n:02d}" for n in range(8)]
+        mirror(registry, store["id"], "order", self._numbered(ids))
+        assert len(lookups) == 1
+        lookups.clear()
+        mirror(registry, store["id"], "order", self._numbered(ids, total="11"))
+        assert len(lookups) == 1
+        rows, count = self._store_orders(registry, admin_a, store)
+        assert count == len(ids)
+        assert {str(row.total) for row in rows.values()} == {"11"}
+
+    def test_a_batch_past_the_lookup_size_still_finds_every_row(
+        self, server, admin_a, store, lookups, monkeypatch
+    ):
+        from zephyrex.extensions.ecommerce import BLL_ECommerce
+
+        monkeypatch.setattr(BLL_ECommerce, "MIRROR_LOOKUP_BATCH", 2)
+        registry = server.app.state.model_registry
+        ids = [f"30{n:02d}" for n in range(5)]
+        mirror(registry, store["id"], "order", self._numbered(ids))
+        lookups.clear()
+        mirror(registry, store["id"], "order", self._numbered(ids, status="shipped"))
+        assert len(lookups) == 3
+        rows, count = self._store_orders(registry, admin_a, store)
+        assert count == len(ids)
+        assert {row.status for row in rows.values()} == {"shipped"}
+
+    def test_an_id_twice_in_one_batch_is_one_row_with_the_last_values(
+        self, server, admin_a, store
+    ):
+        registry = server.app.state.model_registry
+        batch = self._numbered(["4001"], total="1") + self._numbered(
+            ["4001"], total="2", status="shipped"
+        )
+        assert mirror(registry, store["id"], "order", batch) == 2
+        rows, count = self._store_orders(registry, admin_a, store)
+        assert count == 1
+        assert str(rows["4001"].total) == "2" and rows["4001"].status == "shipped"
+
+    def test_an_empty_batch_writes_and_reads_nothing(self, server, store, lookups):
+        registry = server.app.state.model_registry
+        assert mirror(registry, store["id"], "order", []) == 0
+        assert lookups == []
+
     def test_sales_report_counts_only_what_was_sold(self, server, admin_a, store):
         registry = server.app.state.model_registry
         mirror(registry, store["id"], "order", self._orders())
