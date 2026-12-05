@@ -36,6 +36,7 @@ from strawberry.types import Info
 from zephyrex.lib.AbstractPydantic2 import ErrorHandlerMixin
 from zephyrex.lib.Environment import inflection, plural_noun
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.Preconditions import PreconditionError, expect_versions
 from zephyrex.lib.TypeUnions import unwrap_optional
 from zephyrex.pydantic2.fastapi.types import AuthType, RouterMixin, RouteType
@@ -77,6 +78,24 @@ _PRECONDITION_CODES: Dict[int, str] = {
     412: "PRECONDITION_FAILED",
     428: "PRECONDITION_REQUIRED",
 }
+
+
+# What one GraphQL document may ask for, unless the deployment's settings
+# say otherwise: nesting depth, parsed tokens and aliases.
+GQL_MAX_DEPTH = 10
+GQL_MAX_TOKENS = 5000
+GQL_MAX_ALIASES = 30
+
+
+def _positive_setting(name: str, default: int) -> int:
+    """A positive integer setting, or ``default`` when it is unset or not one."""
+    from zephyrex.lib.Environment import env
+
+    try:
+        value = int(env(name) or default)
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
 
 
 @contextmanager
@@ -138,6 +157,73 @@ def _input_value(annotation: Any, value: Any) -> Any:
     return value
 
 
+# A list field's page when the query names none, as REST's default.
+DEFAULT_PAGE_SIZE = 100
+
+# A filter input field is ``<model field>_<suffix>``; each suffix is one
+# comparison.
+_FILTER_OPERATORS = {"contains": "contains", "equals": "eq", "gt": "gt", "lt": "lt"}
+
+
+def _page(limit: Optional[int], offset: Optional[int]) -> Tuple[int, int]:
+    """A list field's ``limit`` and ``offset``, held to what REST allows: a
+    page of 1 to ``MAX_PAGE_SIZE`` records from a non-negative offset. An
+    unnamed limit is ``DEFAULT_PAGE_SIZE``; a value out of range is refused,
+    never widened (a negative LIMIT means no limit to SQLite)."""
+    from zephyrex.pydantic2.fastapi.limits import MAX_PAGE_SIZE
+
+    if limit is None:
+        limit = DEFAULT_PAGE_SIZE
+    if not 1 <= limit <= MAX_PAGE_SIZE:
+        raise GraphQLError(f"limit must be between 1 and {MAX_PAGE_SIZE}")
+    if offset is None:
+        offset = 0
+    if offset < 0:
+        raise GraphQLError("offset must not be negative")
+    return limit, offset
+
+
+def _field_permission_check(manager: Any) -> Optional[Callable[[str], bool]]:
+    """The requester's permission check for field ACL, or None when the
+    manager has none (framework-internal callers). An import failure is not
+    "no ACL": it propagates, so a broken install fails closed."""
+    from zephyrex.pydantic2.fastapi import _resolve_has_permission
+
+    return _resolve_has_permission(manager)
+
+
+def _filter_comparisons(manager: Any, given: Any) -> List[Any]:
+    """The comparisons a list field's ``filter`` input names. Filtering on a
+    field the requester may not read is refused: the rows that match would
+    tell its value."""
+    if given is None:
+        return []
+    from zephyrex.lib.FieldACL import validate_query_field_access
+    from zephyrex.logic.AbstractLogicManager.models import FieldComparison
+
+    model_cls = type(manager).Model
+    named = []
+    for name, value in vars(given).items():
+        if value is None or name.startswith("_"):
+            continue
+        field_name, _, suffix = name.rpartition("_")
+        operator = _FILTER_OPERATORS.get(suffix)
+        if operator is None or field_name not in model_cls.model_fields:
+            raise GraphQLError(f"Unknown filter {convert_field_name(name)}")
+        named.append(FieldComparison(model_cls, field_name, operator, value))
+    refused = validate_query_field_access(
+        model_cls,
+        [comparison.field_name for comparison in named],
+        _field_permission_check(manager),
+        context="filter",
+    )
+    if refused:
+        raise GraphQLError(
+            "Cannot filter on " + ", ".join(convert_field_name(f) for f in refused)
+        )
+    return named
+
+
 class SchemaModelSource(Protocol):
     """What schema generation reads from a model registry."""
 
@@ -150,6 +236,22 @@ class SchemaModelSource(Protocol):
     def apply(self, type: Type[Any], /) -> Type[Any]: ...
 
     def action_managers(self) -> List[type]: ...
+
+
+def _event_channel_base(manager_class: Any) -> str:
+    """The broadcast channel prefix for one manager's CRUD events. Publishers
+    and subscriptions both use it: they once used three different names (the
+    GraphQL type, the model, the manager), so no event reached a subscriber."""
+    return str(manager_class.__name__.lower())
+
+
+def _event_entity_id(message: Any) -> Optional[str]:
+    """The id a published CRUD event names, or ``None`` for an unreadable one."""
+    try:
+        entity_id = json.loads(message)["id"]
+    except (TypeError, ValueError, KeyError):
+        return None
+    return str(entity_id) if entity_id is not None else None
 
 
 class GraphQLManager(ErrorHandlerMixin):
@@ -262,32 +364,40 @@ class GraphQLManager(ErrorHandlerMixin):
         # client can't enumerate every type/field and a depth-bomb attacker
         # can't iterate the catalogue cheaply. Routed through graphql_developer_tools
         # so APP_ENV / ENVIRONMENT cannot diverge (C-2).
-        from zephyrex.lib.Environment import env as _env, graphql_developer_tools
+        from zephyrex.lib.Environment import graphql_developer_tools
 
         schema_extensions: List[Any] = []
         # Introspection, like GraphiQL, only in development (GRAPHQL_DEV_TOOLS).
+        # A failure to install the guard fails the build: it once left
+        # introspection open in production.
         if not graphql_developer_tools():
-            try:
-                from strawberry.extensions import DisableIntrospection
+            from strawberry.extensions import DisableIntrospection
 
-                schema_extensions.append(DisableIntrospection())
-            except Exception:
-                pass
+            schema_extensions.append(DisableIntrospection())
 
-        # Always enforce a query-depth limit. An attacker who nests 30+ levels
-        # of selection sets can otherwise force quadratic-or-worse work in the
-        # resolver layer. GQL_DEPTH default aligns with AppSettings (L-1).
-        try:
-            from strawberry.extensions import QueryDepthLimiter
+        # Always bound what one document may ask for, before any resolver
+        # runs: nesting depth, parsed tokens, and aliases (each alias of a
+        # list field is its own query, so aliases multiply work; fragments
+        # are counted where they are spread).
+        from strawberry.extensions import (
+            MaxAliasesLimiter,
+            MaxTokensLimiter,
+            QueryDepthLimiter,
+        )
 
-            depth_raw = _env("GQL_DEPTH") or "10"
-            try:
-                max_depth = max(1, int(depth_raw))
-            except (TypeError, ValueError):
-                max_depth = 10
-            schema_extensions.append(QueryDepthLimiter(max_depth=max_depth))
-        except Exception as e:
-            logger.warning(f"Could not install QueryDepthLimiter: {e}")
+        schema_extensions.append(
+            QueryDepthLimiter(max_depth=_positive_setting("GQL_DEPTH", GQL_MAX_DEPTH))
+        )
+        schema_extensions.append(
+            MaxTokensLimiter(
+                max_token_count=_positive_setting("GQL_MAX_TOKENS", GQL_MAX_TOKENS)
+            )
+        )
+        schema_extensions.append(
+            MaxAliasesLimiter(
+                max_alias_count=_positive_setting("GQL_MAX_ALIASES", GQL_MAX_ALIASES)
+            )
+        )
 
         schema = strawberry.Schema(
             query=query_type,
@@ -674,7 +784,7 @@ class GraphQLManager(ErrorHandlerMixin):
             if readable:
                 for event in ("Created", "Updated", "Deleted"):
                     self._add_subscription_resolver(
-                        f"{model_name_camel}{event}", model_name
+                        f"{model_name_camel}{event}", manager_class, event.lower()
                     )
 
             logger.log("SQL", f"Generated GraphQL components for {model_name}")
@@ -1254,29 +1364,31 @@ class GraphQLManager(ErrorHandlerMixin):
     def _apply_field_acl(self, manager: Any, result: Any) -> Any:
         """Item 45 — apply field-level ACL to a GraphQL resolver result.
 
-        Walks the manager → requester chain to resolve ``has_permission``
-        and removes (or masks) restricted fields from the serialized
-        payload before Strawberry hands it back to the client. Returns
-        ``result`` unchanged when no permission resolver is present
-        (framework-internal callers, system-key audit jobs) so the same
-        resolver code paths work end-to-end with and without ABAC.
+        A restricted field the requester may not read is answered as null
+        (or the mask placeholder, under ``FIELD_ACL_SENTINEL=mask``). Rows
+        stay model instances: Strawberry and the navigation resolvers read
+        them by attribute (``row.id``, ``row.<ref>_id``), and the dict
+        ``apply_field_acl_to_response`` returns for REST resolved every
+        field to an AttributeError, so a filtered row came back all null.
+        A non-null restricted field then errors for a denied requester
+        rather than leak. A row that is not a model (a dict) is filtered
+        as REST filters it.
 
-        The model class for the ACL lookup is derived from
-        the manager class's ``Model`` (the same source
-        ``_generate_components_for_model`` consults). The helper lazy-
-        imports the FieldACL primitives to keep the GraphQL stack
-        importable even if the FieldACL module is absent in a stripped
-        deployment build.
+        The model class for the ACL lookup is the manager class's
+        ``Model``. Returns ``result`` unchanged when the manager has no
+        permission check (framework-internal callers). A FieldACL import
+        failure propagates: it once returned the result unfiltered.
         """
         if result is None:
             return result
-        try:
-            from zephyrex.lib.FieldACL import apply_field_acl_to_response
-            from zephyrex.pydantic2.fastapi import _resolve_has_permission
-        except Exception:
-            return result
+        from zephyrex.lib.FieldACL import (
+            MASK_PLACEHOLDER,
+            SENTINEL_MASK,
+            apply_field_acl_to_response,
+            collect_restricted_fields,
+        )
 
-        has_perm = _resolve_has_permission(manager)
+        has_perm = _field_permission_check(manager)
         if has_perm is None:
             return result
 
@@ -1284,13 +1396,36 @@ class GraphQLManager(ErrorHandlerMixin):
         if model_cls is None:
             return result
 
+        denied = [
+            name
+            for name, required in collect_restricted_fields(model_cls)
+            if not all(has_perm(permission) for permission in required)
+        ]
+        if not denied:
+            return result
+
         import os
 
         sentinel_mode = os.getenv("FIELD_ACL_SENTINEL")
+        hidden = MASK_PLACEHOLDER if sentinel_mode == SENTINEL_MASK else None
         kwargs: Dict[str, Any] = {}
         if sentinel_mode:
             kwargs["sentinel_mode"] = sentinel_mode
-        return apply_field_acl_to_response(result, model_cls, has_perm, **kwargs)
+
+        def hide(row: Any) -> Any:
+            if isinstance(row, BaseModel):
+                return row.model_copy(
+                    update={
+                        name: hidden
+                        for name in denied
+                        if name in type(row).model_fields
+                    }
+                )
+            return apply_field_acl_to_response(row, model_cls, has_perm, **kwargs)
+
+        if isinstance(result, list):
+            return [hide(row) for row in result]
+        return hide(result)
 
     def _add_query_resolver(
         self,
@@ -1360,7 +1495,7 @@ class GraphQLManager(ErrorHandlerMixin):
 
             async def user_list_resolver(
                 teamId: Optional[str] = None,
-                limit: Optional[int] = 100,
+                limit: Optional[int] = DEFAULT_PAGE_SIZE,
                 offset: Optional[int] = 0,
                 info: Info = None,  # type: ignore[assignment]
                 **kwargs: Optional[str],
@@ -1384,9 +1519,10 @@ class GraphQLManager(ErrorHandlerMixin):
                             snake_key = stringcase.snakecase(key)
                             filter_params[snake_key] = value  # type: ignore[assignment]
 
+                        page_limit, page_offset = _page(limit, offset)
                         result = manager.list(
-                            offset=offset or 0,
-                            limit=limit or 100,
+                            offset=page_offset,
+                            limit=page_limit,
                             include=None,
                             fields=None,
                             **filter_params,
@@ -1409,7 +1545,7 @@ class GraphQLManager(ErrorHandlerMixin):
 
             async def resolver(
                 filter: Optional[filter_type] = None,  # type: ignore[valid-type]
-                limit: Optional[int] = 100,
+                limit: Optional[int] = DEFAULT_PAGE_SIZE,
                 offset: Optional[int] = 0,
                 info: Info = None,  # type: ignore[assignment]
             ) -> List[return_type]:  # type: ignore[valid-type]
@@ -1424,10 +1560,11 @@ class GraphQLManager(ErrorHandlerMixin):
                         model_registry=self.model_registry, requester_id=requester_id
                     )
 
-                    # Call manager.list with pagination support
+                    page_limit, page_offset = _page(limit, offset)
                     result = manager.list(
-                        offset=offset or 0,
-                        limit=limit or 100,
+                        filters=_filter_comparisons(manager, filter),
+                        offset=page_offset,
+                        limit=page_limit,
                         include=None,
                         fields=None,
                     )
@@ -1443,7 +1580,8 @@ class GraphQLManager(ErrorHandlerMixin):
     ) -> FrozenSet[RouteType]:
         """The CRUD operations REST serves for ``manager_class`` (see
         ``create_router_from_manager``): none for a manager without
-        RouterMixin, its ``routes_to_register`` otherwise (all when unset).
+        RouterMixin, its ``routes_to_register`` otherwise (when unset: all,
+        less updates where ``serves_updates`` says the model has none).
         The self-scoped user manager keeps its own current-user resolvers."""
         if self._is_self_scoped(manager_class):
             return frozenset(RouteType)
@@ -1451,7 +1589,11 @@ class GraphQLManager(ErrorHandlerMixin):
             return frozenset()
         declared = manager_class.routes_to_register
         if declared is None:
-            return frozenset(RouteType)
+            from zephyrex.pydantic2.fastapi.router import serves_updates
+
+            if serves_updates(manager_class, self.model_registry):
+                return frozenset(RouteType)
+            return frozenset(RouteType) - {RouteType.UPDATE, RouteType.BATCH_UPDATE}
         return frozenset(RouteType(route) for route in declared)
 
     @staticmethod
@@ -1505,23 +1647,23 @@ class GraphQLManager(ErrorHandlerMixin):
         Shared by the create/update/delete resolvers. The event is published on
         ``f"{channel_base}_{action}"`` with ``action`` the past-tense verb
         (``created``/``updated``/``deleted``) echoed in the message body; ``verb``
-        is the present-tense verb used only in the failure log line. Create/update
-        pass ``result`` — serialized to a ``data`` payload inside the same ``try``
-        as the publish, so a serialization failure is logged exactly as the
-        original per-resolver code did; delete passes ``entity_id`` for an ``id``
-        payload. Broadcast failures are swallowed and logged, never propagated.
+        is the present-tense verb used only in the failure log line. The body
+        names the row by ``id`` only: create/update pass ``result`` (its id is
+        taken), delete passes ``entity_id``. Broadcast failures are swallowed
+        and logged, never propagated.
         """
         try:
-            body: Dict[str, Any] = {"action": action}
+            # The id only: a subscriber re-reads the row as itself
+            # (``_event_as_seen_by``). The whole row once went on the bus
+            # (secrets included), and as model_dump() its datetimes failed
+            # json.dumps, so no created or updated event was ever published.
             if result is not _UNSET:
-                if hasattr(result, "model_dump"):
-                    body["data"] = result.model_dump()
-                elif hasattr(result, "dict"):
-                    body["data"] = result.dict()
-                else:
-                    body["data"] = str(result)
-            else:
-                body["id"] = entity_id
+                entity_id = (
+                    result.get("id")
+                    if isinstance(result, dict)
+                    else getattr(result, "id", None)
+                )
+            body: Dict[str, Any] = {"action": action, "id": entity_id}
             await self.broadcast.publish(
                 channel=f"{channel_base}_{action}",
                 message=json.dumps(body),
@@ -1552,7 +1694,7 @@ class GraphQLManager(ErrorHandlerMixin):
                     result = manager.create(**data)
 
                 await self._publish_mutation_event(
-                    return_type.__name__.lower(),
+                    _event_channel_base(manager_class),
                     "created",
                     "create",
                     result=result,
@@ -1592,7 +1734,7 @@ class GraphQLManager(ErrorHandlerMixin):
                         result = manager.update(requester_id, **data)
 
                     await self._publish_mutation_event(
-                        return_type.__name__.lower(),
+                        _event_channel_base(manager_class),
                         "updated",
                         "update",
                         result=result,
@@ -1623,7 +1765,7 @@ class GraphQLManager(ErrorHandlerMixin):
                         result = manager.update(id, **data)
 
                     await self._publish_mutation_event(
-                        return_type.__name__.lower(),
+                        _event_channel_base(manager_class),
                         "updated",
                         "update",
                         result=result,
@@ -1658,7 +1800,7 @@ class GraphQLManager(ErrorHandlerMixin):
                         manager.delete(id=requester_id)
 
                     await self._publish_mutation_event(
-                        manager_class.__name__.lower(),
+                        _event_channel_base(manager_class),
                         "deleted",
                         "delete",
                         entity_id=requester_id,
@@ -1688,7 +1830,7 @@ class GraphQLManager(ErrorHandlerMixin):
                         manager.delete(id=id)
 
                     await self._publish_mutation_event(
-                        manager_class.__name__.lower(),
+                        _event_channel_base(manager_class),
                         "deleted",
                         "delete",
                         entity_id=id,
@@ -1706,16 +1848,68 @@ class GraphQLManager(ErrorHandlerMixin):
                 resolver, manager_class
             )
 
-    def _add_subscription_resolver(self, field_name: str, model_name: str) -> None:
-        """Add a subscription resolver for model events"""
+    def _add_subscription_resolver(
+        self,
+        field_name: str,
+        manager_class: Type[ManagerContract],
+        action: str,
+    ) -> None:
+        """Add a subscription to one model's ``action`` events (``created``,
+        ``updated`` or ``deleted``).
 
-        async def resolver() -> AsyncGenerator[str, None]:
-            channel = f"{model_name.lower()}_created"  # Simplified for now
+        The subscriber must be authenticated, and receives only what it could
+        read itself: each event is re-read as the subscriber (a created or
+        updated row through the manager's ``get``, with the field ACL; a
+        deleted one through the requester-scoped read that includes deleted
+        rows) and dropped when that read refuses or finds nothing. The
+        resolver once took no requester at all and streamed each published
+        payload as it was; it listened on a channel nothing published to, so
+        nothing reached it until the channels were aligned.
+        """
+
+        async def resolver(info: Info) -> AsyncGenerator[str, None]:
+            # Before subscribing: an unauthenticated request gets an error,
+            # not a stream.
+            manager, _ = self._authenticated_manager(manager_class, info)
+            channel = f"{_event_channel_base(manager_class)}_{action}"
             async with self.broadcast.subscribe(channel=channel) as subscriber:
                 async for event in subscriber:  # type: ignore[union-attr]
-                    yield event.message  # type: ignore[union-attr]
+                    message = event.message  # type: ignore[union-attr]
+                    entity_id = _event_entity_id(message)
+                    if entity_id is None:
+                        continue
+                    seen = await call_off_loop(
+                        self._event_as_seen_by, manager, action, entity_id
+                    )
+                    if seen is not None:
+                        yield json.dumps(seen)
 
         self._subscription_fields[field_name] = strawberry.subscription(resolver)
+
+    def _event_as_seen_by(
+        self, manager: Any, action: str, entity_id: str
+    ) -> Optional[Dict[str, Any]]:
+        """The event as ``manager``'s requester may see it, or ``None``."""
+        try:
+            if action == "deleted":
+                rows = manager.DB.list(
+                    requester_id=manager.requester.id,
+                    model_registry=self.model_registry,
+                    return_type="db",
+                    filters=[manager.DB.id == entity_id],
+                    include_deleted=True,
+                    limit=1,
+                )
+                return {"action": action, "id": entity_id} if rows else None
+            row = self._apply_field_acl(manager, manager.get(id=entity_id))
+        except Exception as error:
+            # Not found, not permitted, or unreadable: not this subscriber's.
+            logger.debug(f"Subscription event {action} {entity_id} withheld: {error}")
+            return None
+        if row is None:
+            return None
+        data = row.model_dump(mode="json") if hasattr(row, "model_dump") else row
+        return {"action": action, "data": data}
 
     def _convert_filter_to_params(self, filter_obj: Optional[Any]) -> Dict[str, Any]:
         """Convert filter object to search parameters"""
@@ -2044,95 +2238,6 @@ class GraphQLManager(ErrorHandlerMixin):
 
         return None
 
-    def _create_navigation_resolver(
-        self,
-        source_model: Type[BaseModel],
-        target_model: Type[BaseModel],
-        field_name: str,
-        is_reverse: bool = False,
-    ) -> Callable:
-        """Create a resolver for navigation properties."""
-
-        if is_reverse:
-            # Reverse navigation (one-to-many)
-            async def reverse_resolver(
-                self, info: Info, limit: Optional[int] = 100, offset: Optional[int] = 0
-            ) -> List[target_model]:  # type: ignore[valid-type]
-                try:
-                    context = self._get_context_from_info(info)
-                    requester_id = context.get("requester_id")
-
-                    if not requester_id:
-                        raise Exception("Authentication required")
-
-                    # Get the manager for the target model
-                    manager_class = self._get_manager_for_model(target_model)
-                    if not manager_class:
-                        return []
-
-                    manager = manager_class(
-                        model_registry=self.model_registry, requester_id=requester_id
-                    )
-
-                    # Build filter based on the foreign key
-                    foreign_key_field = f"{field_name}_id"
-                    filter_params = {foreign_key_field: self.id}
-
-                    # Get the related items
-                    results = manager.list(limit=limit, offset=offset, **filter_params)
-
-                    return results  # type: ignore[no-any-return]
-
-                except Exception as e:
-                    logger.error(f"Error in reverse navigation resolver: {e}")
-                    return []
-
-            return reverse_resolver
-        else:
-            # Forward navigation (many-to-one)
-            async def forward_resolver(self, info: Info) -> Optional[target_model]:  # type: ignore[valid-type]
-                try:
-                    # Check if we already have the object loaded
-                    if (
-                        hasattr(self, field_name)
-                        and getattr(self, field_name) is not None
-                    ):
-                        return getattr(self, field_name)  # type: ignore[no-any-return]
-
-                    # Get the foreign key value
-                    foreign_key = getattr(self, f"{field_name}_id", None)
-                    if not foreign_key:
-                        return None
-
-                    context = self._get_context_from_info(info)
-                    requester_id = context.get("requester_id")
-
-                    if not requester_id:
-                        raise Exception("Authentication required")
-
-                    # Get the manager for the target model
-                    manager_class = self._get_manager_for_model(target_model)
-                    if not manager_class:
-                        return None
-
-                    manager = manager_class(
-                        requester_id=requester_id, model_registry=self.model_registry
-                    )
-
-                    # Get the related item
-                    result = manager.get(id=foreign_key)
-
-                    # Cache it on the object for future access
-                    setattr(self, field_name, result)
-
-                    return result  # type: ignore[no-any-return]
-
-                except Exception as e:
-                    logger.error(f"Error in forward navigation resolver: {e}")
-                    return None
-
-            return forward_resolver
-
     def _reverse_nav_loader_store(self, info: Info) -> Dict[Any, "RequestDataLoader"]:
         """Return the per-request cache of reverse-navigation DataLoaders.
 
@@ -2160,8 +2265,8 @@ class GraphQLManager(ErrorHandlerMixin):
         foreign_key_field: str,
         manager_class: Any,
         requester_id: str,
-        limit: Optional[int],
-        offset: Optional[int],
+        limit: int,
+        offset: int,
     ) -> "RequestDataLoader":
         """Get (or lazily build) the per-request DataLoader for one reverse
         relationship.
@@ -2185,6 +2290,7 @@ class GraphQLManager(ErrorHandlerMixin):
             return existing
 
         model_registry = self.model_registry
+        manager_ref = self
 
         def batch_load(keys: Sequence[Hashable]) -> List[List[Any]]:
             from zephyrex.logic.AbstractLogicManager.models import FieldComparison
@@ -2193,6 +2299,18 @@ class GraphQLManager(ErrorHandlerMixin):
             manager = manager_class(
                 model_registry=model_registry, requester_id=requester_id
             )
+            if len(key_list) == 1:
+                # One parent: its page is the query's own LIMIT/OFFSET.
+                rows = manager.list(
+                    filters=[
+                        FieldComparison(
+                            source_model, foreign_key_field, "eq", key_list[0]
+                        )
+                    ],
+                    limit=limit,
+                    offset=offset,
+                )
+                return [list(manager_ref._apply_field_acl(manager, rows))]
             # One batched query for every parent id at once.
             rows = manager.list(
                 filters=[
@@ -2205,10 +2323,16 @@ class GraphQLManager(ErrorHandlerMixin):
                 bucket = buckets.get(fk_value)
                 if bucket is not None:
                     bucket.append(row)
-            start = offset or 0
-            if limit is None:
-                return [buckets[key][start:] for key in key_list]
-            return [buckets[key][start : start + limit] for key in key_list]
+            # Field ACL after bucketing: it copies rows, and filters a dict row
+            # (not a model) into a new dict, so bucket on the originals.
+            return [
+                list(
+                    manager_ref._apply_field_acl(
+                        manager, buckets[key][offset : offset + limit]
+                    )
+                )
+                for key in key_list
+            ]
 
         loader = RequestDataLoader(batch_load)
         store[cache_key] = loader
@@ -2235,6 +2359,7 @@ class GraphQLManager(ErrorHandlerMixin):
             return existing
 
         model_registry = self.model_registry
+        manager_ref = self
 
         def batch_load(keys: Sequence[Hashable]) -> List[Any]:
             from zephyrex.logic.AbstractLogicManager.models import FieldComparison
@@ -2248,7 +2373,10 @@ class GraphQLManager(ErrorHandlerMixin):
                 limit=len(key_list),
             )
             by_id = {getattr(row, "id", None): row for row in rows}
-            return [by_id.get(key) for key in key_list]
+            return [
+                manager_ref._apply_field_acl(manager, by_id.get(key))
+                for key in key_list
+            ]
 
         loader = RequestDataLoader(batch_load)
         store[cache_key] = loader
@@ -2292,8 +2420,14 @@ class GraphQLManager(ErrorHandlerMixin):
         manager_ref: "GraphQLManager" = self
 
         async def resolver(
-            self, info: Info, limit: Optional[int] = 100, offset: Optional[int] = 0
+            self,
+            info: Info,
+            limit: Optional[int] = DEFAULT_PAGE_SIZE,
+            offset: Optional[int] = 0,
         ):
+            # Out of range is refused before the lookup, whose errors are
+            # answered with an empty list.
+            page_limit, page_offset = _page(limit, offset)
             try:
                 context = manager_ref._get_context_from_info(info)
                 requester_id = context.get("requester_id")
@@ -2322,8 +2456,8 @@ class GraphQLManager(ErrorHandlerMixin):
                     foreign_key_field,
                     manager_class,
                     requester_id,
-                    limit,
-                    offset,
+                    page_limit,
+                    page_offset,
                 )
                 results = await loader.load(self.id)
 

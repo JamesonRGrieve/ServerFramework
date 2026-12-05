@@ -1290,11 +1290,18 @@ def build_app(model_registry: ModelRegistry):
     # Set up GraphQL using the model registry
     if env("GQL").strip().lower() == "true":
         if model_registry.gql:
+            from starlette.requests import HTTPConnection
             from starlette.requests import Request as StarletteRequest
             from strawberry.fastapi import GraphQLRouter
+            from strawberry.subscriptions import GRAPHQL_TRANSPORT_WS_PROTOCOL
 
-            def get_context(request: StarletteRequest):
-                """Context getter for GraphQL that provides authentication context"""
+            def get_context(request: HTTPConnection):
+                """Context getter for GraphQL that provides authentication context.
+
+                ``HTTPConnection``, not ``Request``: FastAPI injects it for the
+                websocket (subscriptions) as well as HTTP. Typed ``Request``,
+                every websocket connection failed resolving the getter.
+                """
                 from zephyrex.lib.Logging import logger
 
                 context: Dict[str, str] = {}
@@ -1343,7 +1350,13 @@ def build_app(model_registry: ModelRegistry):
                             user = UserManager.auth(
                                 model_registry=model_registry,
                                 authorization=auth_header,
-                                request=request,
+                                # A websocket is not a Request (no method or
+                                # body); auth reads one only for HTTP.
+                                request=(
+                                    request
+                                    if isinstance(request, StarletteRequest)
+                                    else None
+                                ),
                             )
                             if user and user.id:
                                 context["requester_id"] = user.id
@@ -1388,6 +1401,9 @@ def build_app(model_registry: ModelRegistry):
             graphql_app = GraphQLRouter(
                 schema=model_registry.gql,
                 context_getter=get_context,
+                # graphql-transport-ws only; the legacy graphql-ws subprotocol
+                # is refused (see ModelRegistry's mount).
+                subscription_protocols=(GRAPHQL_TRANSPORT_WS_PROTOCOL,),
                 # GraphiQL only in development (GRAPHQL_DEV_TOOLS).
                 **graphql_router_options(),
             )
