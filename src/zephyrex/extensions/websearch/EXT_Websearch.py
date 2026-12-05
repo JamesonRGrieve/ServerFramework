@@ -231,7 +231,7 @@ class EXT_Websearch(AbstractStaticExtension):
         # Parsing up to MAX_PAGE_BYTES of HTML in pure Python takes long
         # enough to stall every other request on the worker; research reads
         # several pages at once.
-        return await call_off_loop(
+        page: Dict[str, Any] = await call_off_loop(
             read_page,
             fetched.url,
             fetched.content_type,
@@ -239,6 +239,7 @@ class EXT_Websearch(AbstractStaticExtension):
             max_chars,
             fetched.truncated,
         )
+        return page
 
     @classmethod
     @ability("research")
