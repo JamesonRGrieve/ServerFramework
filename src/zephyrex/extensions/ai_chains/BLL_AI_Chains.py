@@ -48,6 +48,7 @@ from zephyrex.extensions.ai_agents.AbilityInvoker import (
 from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptManager, PromptModel
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.SafeExpression import ExpressionError, check
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -404,11 +405,13 @@ class ChainManager(AbstractBLLManager, RouterMixin):
         from zephyrex.extensions.ai_chains.ChainEngine import ChainEngine
 
         runs = _as(ChainRunManager, self)
-        run = runs.create(chain_id=chain_id, inputs=check_inputs(inputs))
+        run = await call_off_loop(
+            runs.create, chain_id=chain_id, inputs=check_inputs(inputs)
+        )
         await ChainEngine(
             model_registry=self.model_registry, requester_id=self.requester.id
         ).run(run.id)
-        return runs.get(id=run.id)
+        return await call_off_loop(runs.get, id=run.id)
 
     @custom_route(
         method="POST",

@@ -23,6 +23,7 @@ from pydantic import Field
 
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -237,7 +238,8 @@ class MemoryManager(AbstractBLLManager, RouterMixin):
     ) -> Any:
         """Embed ``content`` (when a model is configured) and keep it."""
         vector, model = await embedding_of(content)
-        return self.create(
+        return await call_off_loop(
+            self.create,
             agent_id=agent_id,
             content=content,
             key=key,
