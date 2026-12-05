@@ -1661,7 +1661,13 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
             setting = instance.get_setting(key)
             if setting:
                 return setting
-        if env_var is not None and cls.reads_environment(instance):
+        # A value the deployment set, not a declared _env default: those
+        # answer env() too, and would silently outrank ``default`` here.
+        if (
+            env_var is not None
+            and cls.reads_environment(instance)
+            and env_is_set(env_var)
+        ):
             env_value = cls.get_env_value(env_var)
             if env_value:
                 return str(env_value)

@@ -104,3 +104,33 @@ def test_the_root_status_reports_defaults_as_unset(monkeypatch):
     (entry,) = status.providers
     assert all(s.set for s in entry.settings)
     assert entry.configured is True
+
+
+def test_resolve_setting_prefers_the_call_sites_default_over_a_declared_one(
+    monkeypatch,
+):
+    """The resolver's order before gate 2: a deployment-set value, then the
+    call site's own default; a declared default must not outrank it."""
+    name = _name("RESOLVE")
+    register_extension_env_vars({name: "declared-default"})
+    monkeypatch.delenv(name, raising=False)
+    assert env(name) == "declared-default"
+    resolved = AbstractStaticProvider.resolve_setting(
+        None, "unused", env_var=name, default="call-site-default"
+    )
+    assert resolved == "call-site-default"
+
+    monkeypatch.setenv(name, "operator-value")
+    assert (
+        AbstractStaticProvider.resolve_setting(
+            None, "unused", env_var=name, default="call-site-default"
+        )
+        == "operator-value"
+    )
+
+
+def test_resolve_setting_without_a_default_ignores_a_declared_one(monkeypatch):
+    name = _name("RESOLVE_NONE")
+    register_extension_env_vars({name: "declared-default"})
+    monkeypatch.delenv(name, raising=False)
+    assert AbstractStaticProvider.resolve_setting(None, "unused", env_var=name) is None
