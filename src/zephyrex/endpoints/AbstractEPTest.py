@@ -5184,9 +5184,9 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
         "unicode_payload",
         [
             "＜script＞",  # fullwidth < and >
-            "admin​",  # zero-width space
+            "admin\u200b",  # zero-width space
             "\x00",  # escaped null
-            "‮" + "txet",  # RTL override
+            "\u202e" + "txet",  # RTL override
             "tësẗ",  # combining diaeresis
         ],
     )

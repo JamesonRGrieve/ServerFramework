@@ -835,7 +835,7 @@ class TestUnicodeAdvanced:
         """Bidirectional control characters must not appear in security identifiers."""
         response = server.post(
             "/v1/team",
-            json={"team": {"name": "‮edoc‬"}},
+            json={"team": {"name": "\u202eedoc\u202c"}},
             headers={"Authorization": f"Bearer {admin_a.jwt}"},
         )
         assert response.status_code != 500
