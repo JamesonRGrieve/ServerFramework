@@ -12,7 +12,8 @@ each module, so the module that leaks is the one that fails.
 
 import gc
 import os
-from typing import Dict, Iterable, Optional
+import threading
+from typing import Dict, Iterable, List, Optional
 
 _SQLITE_SUFFIXES = (
     ".db",
@@ -85,6 +86,86 @@ def module_leaks(before: Optional[Dict[str, int]]) -> Dict[str, int]:
     return left_open(before, after, keep)
 
 
+def holders(leaked: Dict[str, int]) -> List[str]:
+    """The live SQLAlchemy engines on the leaked files, with their pools'
+    state, and the threads running: what still holds them."""
+    try:
+        from sqlalchemy.engine import Engine
+    except ImportError:  # pragma: no cover
+        return []
+    names = {os.path.basename(path).split("-")[0] for path in leaked}
+    found = []
+    engines = [o for o in gc.get_objects() if isinstance(o, Engine)]
+    for engine in engines:
+        database = os.path.basename(str(engine.url.database or ""))
+        if database in names:
+            found.append(f"  engine {database} pool: {engine.pool.status()}")
+            found.extend(
+                f"    held by {owner}" for owner in owners(engine, ignore=[engines])
+            )
+    found.append(
+        "  threads: "
+        + ", ".join(sorted(_thread_label(t) for t in threading.enumerate()))
+    )
+    return found
+
+
+def owners(obj: object, depth: int = 3, ignore: Iterable[object] = ()) -> List[str]:
+    """Who keeps ``obj`` alive, ``depth`` referrers up: each chain ends at a
+    module's globals, a class's attributes, or the last object reached. A
+    disposed app's engine reached from a module global is used again by
+    whatever reads that global."""
+    import inspect
+    import sys
+
+    modules = {
+        id(m.__dict__): name
+        for name, m in list(sys.modules.items())
+        if getattr(m, "__dict__", None) is not None
+    }
+    chains: List[str] = []
+    # This walk's own lists, and the caller's, refer to what it walks.
+    ours: set = {id(chains), *(id(o) for o in ignore)}
+
+    def label(ref: object) -> str:
+        if id(ref) in modules:
+            return f"module {modules[id(ref)]}"
+        return type(ref).__qualname__
+
+    def walk(target: object, path: List[str], level: int) -> None:
+        ours.add(id(path))
+        refs = [
+            r
+            for r in gc.get_referrers(target)
+            if not inspect.isframe(r) and id(r) not in ours
+        ]
+        ours.add(id(refs))
+        if not refs or level == depth:
+            chains.append(" <- ".join(path))
+            return
+        for ref in refs[:3]:
+            step = label(ref)
+            if id(ref) in modules or isinstance(ref, type):
+                chains.append(" <- ".join(path + [step]))
+            elif len(chains) < 8:
+                walk(ref, path + [step], level + 1)
+
+    walk(obj, [type(obj).__qualname__], 0)
+    return chains[:8]
+
+
+def _thread_label(thread: threading.Thread) -> str:
+    """A thread's name with the function it runs, where it has one: an
+    unnamed thread is only "Thread-N" otherwise."""
+    target = getattr(thread, "_target", None)
+    if target is None:
+        return thread.name
+    owner = getattr(target, "__self__", None)
+    where = getattr(target, "__module__", None) or type(owner).__module__
+    what = getattr(target, "__qualname__", None) or repr(target)
+    return f"{thread.name} ({where}.{what})"
+
+
 def describe(leaked: Dict[str, int]) -> str:
     total = sum(leaked.values())
     lines = [f"  {count} on {path}" for path, count in sorted(leaked.items())]
@@ -92,5 +173,6 @@ def describe(leaked: Dict[str, int]) -> str:
         f"this module left {total} SQLite descriptors open: an app or engine "
         "it built was not disposed. Build apps through zephyrex.testing.apps "
         "(built_app, build_for, boot_alone) or dispose them with "
-        "zephyrex.testing.fixtures.dispose_test_app.\n" + "\n".join(lines)
+        "zephyrex.testing.fixtures.dispose_test_app.\n"
+        + "\n".join(lines + holders(leaked))
     )

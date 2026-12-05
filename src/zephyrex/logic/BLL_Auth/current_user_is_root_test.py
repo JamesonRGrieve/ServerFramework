@@ -15,8 +15,8 @@ def _profile(server: Any, user: Any) -> Any:
     return response.json()["user"]
 
 
-def test_an_ordinary_user_is_told_they_are_not_root(server: Any, user: Any) -> None:
-    assert _profile(server, user)["is_root"] is False
+def test_an_ordinary_user_is_told_they_are_not_root(server: Any, user_b: Any) -> None:
+    assert _profile(server, user_b)["is_root"] is False
 
 
 def test_the_root_account_is_told_it_is_root(server: Any) -> None:

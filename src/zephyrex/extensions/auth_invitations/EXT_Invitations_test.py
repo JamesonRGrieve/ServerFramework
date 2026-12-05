@@ -2,7 +2,6 @@
 
 Covers:
 - Canonical classes live at the extension import path.
-- Core ``BLL_Auth`` PEP 562 forwards to the extension.
 - Importing ``BLL_Invitations`` registers its implementation of every
   documented hook in ``BLL_Auth._invitation_hooks``.
 - Core registration paths degrade safely when the extension is absent
@@ -49,12 +48,6 @@ class TestCanonicalClassLocation:
         assert hasattr(InvitationAcceptanceResponse, "model_fields")
         for f in ("success", "message", "team_id", "role_id", "user_team_id"):
             assert f in InvitationAcceptanceResponse.model_fields
-
-    def test_pep562_forward_in_core(self):
-        assert BLL_Auth.InvitationModel is InvitationModel
-        assert BLL_Auth.InvitationManager is InvitationManager
-        assert BLL_Auth.InviteeModel is InviteeModel
-        assert BLL_Auth.InviteeManager is InviteeManager
 
 
 class TestExtensionLifecycle:

@@ -13,6 +13,7 @@ own conftest.
 
 import os
 import uuid
+from typing import Dict, List
 
 # bcrypt's lowest cost, for the hashes a test suite makes. Read once, when
 # BLL_Auth is imported, so it is set before the imports below; a consumer
@@ -153,14 +154,36 @@ def _restore_settings_after_test():
     Force-reset the env vars before refreshing settings to ensure the
     values are correct regardless of monkeypatch/patch.dict restoration
     order.
+
+    Every other variable gets back the value it had when the test started.
+    A test that sets one directly (or runs code that does: ``run()``, the
+    CLI, a migration adding an extension) and does not undo it would
+    otherwise reach every later test on the worker: an ``APP_EXTENSIONS``
+    naming an extension no root holds fails each boot after it.
     """
+    before = dict(os.environ)
     yield
+    restore_environment(before)
     os.environ["JWT_SECRET"] = "test-jwt-secret-32-bytes-or-more-aaaaaa"
     os.environ["JWT_AUDIENCE"] = "test-aud"
     os.environ["JWT_ISSUER"] = "test-iss"
     from zephyrex.lib.Environment import refresh_settings
 
     refresh_settings()
+
+
+def restore_environment(before: Dict[str, str]) -> List[str]:
+    """Put ``os.environ`` back to ``before``: drop the variables added since,
+    reset the ones changed or removed. Returns the names it put back."""
+    changed = []
+    for key in [key for key in os.environ if key not in before]:
+        del os.environ[key]
+        changed.append(key)
+    for key, value in before.items():
+        if os.environ.get(key) != value:
+            os.environ[key] = value
+            changed.append(key)
+    return sorted(changed)
 
 
 def dispose_test_app(app) -> None:

@@ -62,65 +62,8 @@ from zephyrex.logic.BLL_Auth.rate_limit import (
     RateLimitPolicyModel as RateLimitPolicyModel,
 )
 
-
-# UserRecoveryQuestion model+manager moved to extension `auth_recovery_questions`
-# (Scope #1). Apps that want question-based recovery enable that extension via
-# APP_EXTENSIONS. Re-export the names so existing imports of
-# `BLL_Auth.UserRecoveryQuestionModel` continue to resolve when the extension
-# is loaded; otherwise raise a clear error pointing to the migration path.
-def _moved_to_extension(name: str, extension: str):
-    raise ImportError(
-        f"{name} was extracted to extension {extension!r}. Add {extension!r} "
-        f"to APP_EXTENSIONS or import from "
-        f"zephyrex.extensions.{extension}.BLL_Recovery_Questions."
-    )
-
-
-_EXTRACTED = {
-    "UserRecoveryQuestionModel": (
-        "auth_recovery_questions",
-        "BLL_Recovery_Questions",
-    ),
-    "UserRecoveryQuestionManager": (
-        "auth_recovery_questions",
-        "BLL_Recovery_Questions",
-    ),
-    "FailedLoginAttemptModel": ("auth_lockout", "BLL_Lockout"),
-    "FailedLoginAttemptManager": ("auth_lockout", "BLL_Lockout"),
-    "SessionModel": ("auth_session", "BLL_Session"),
-    "SessionManager": ("auth_session", "BLL_Session"),
-    "MetadataModel": ("metadata", "BLL_Metadata"),
-    "UserMetadataManager": ("metadata", "BLL_Metadata"),
-    "TeamMetadataManager": ("metadata", "BLL_Metadata"),
-    "PermissionModel": ("acl_rbac", "BLL_ACL"),
-    "PermissionManager": ("acl_rbac", "BLL_ACL"),
-    "InvitationModel": ("auth_invitations", "BLL_Invitations"),
-    "InvitationManager": ("auth_invitations", "BLL_Invitations"),
-    "InviteeModel": ("auth_invitations", "BLL_Invitations"),
-    "InviteeManager": ("auth_invitations", "BLL_Invitations"),
-}
-
-
-def __getattr__(name: str):  # PEP 562 — lazy module-level attribute access
-    if name in _EXTRACTED:
-        ext, module = _EXTRACTED[name]
-        try:
-            mod = __import__(
-                f"zephyrex.extensions.{ext}.{module}",
-                fromlist=[name],
-            )
-            return getattr(mod, name)
-        except (ImportError, AttributeError):
-            _moved_to_extension(name, ext)
-    raise AttributeError(name)
-
-
-# Symbols still anchored in core. Extracted classes (UserRecoveryQuestion*,
-# FailedLoginAttempt*, SessionModel/SessionManager, Metadata*, Invitation*,
-# Invitee*, Permission*) are resolved lazily through the PEP 562 ``__getattr__``
-# shim above, which forwards to the relevant extension when loaded and raises a
-# typed migration error otherwise. Listing them in ``__all__`` would force eager
-# imports and break the lazy-loading contract.
+# Symbols anchored in core. Classes extracted to extensions are imported
+# from those extensions.
 __all__ = [
     "UserModel",
     "UserManager",

@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import datetime
 from enum import IntEnum
-from typing import Any, ClassVar, Dict, List, Literal, Optional, Set
+from typing import Any, ClassVar, Dict, List, Literal, Optional, Set, Tuple
 
 from croniter import croniter
 from fastapi import HTTPException, Request
@@ -54,6 +54,7 @@ from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import rate_limit
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.RecordTarget import can_edit
 from zephyrex.lib.SecretEncryption import encrypt_secret
 from zephyrex.lib.SessionCookies import accept_cross_site_writes
@@ -799,11 +800,13 @@ class AgentManager(AbstractBLLManager, RouterMixin):
         )
 
         instances = _as(InvocationInstanceManager, self)
-        instance = instances.create(agent_id=agent_id, payload=payload)
+        instance = await call_off_loop(
+            instances.create, agent_id=agent_id, payload=payload
+        )
         await AgentTurnExecutor(
             model_registry=self.model_registry, requester_id=self.requester.id
         ).run(instance.id)
-        return instances.get(id=instance.id)
+        return await call_off_loop(instances.get, id=instance.id)
 
     @custom_route(
         method="POST",
@@ -1659,7 +1662,7 @@ def fire_conversation_message_turns(context: HookContext) -> None:
     messages = [m for m in created_records(context.result) if m.user_id]
     if not messages:
         return
-    from zephyrex.logic.AbstractLogicManager.manager import _fire_and_forget
+    from zephyrex.logic.BackgroundWork import fire_and_forget
 
     registry = context.manager.model_registry
 
@@ -1667,29 +1670,17 @@ def fire_conversation_message_turns(context: HookContext) -> None:
         for message in messages:
             await _wake_agents_for(registry, message)
 
-    _fire_and_forget(wake())
+    fire_and_forget(wake(), owner=getattr(registry, "database_manager", None))
 
 
 async def _wake_agents_for(registry: Any, message: Any) -> None:
     from zephyrex.extensions.ai_agents.AgentTurnExecutor import fire_turn
     from zephyrex.extensions.ai_agents.EventSources import count_firing
 
-    # Root sees deleted rows too: a deleted seat or trigger must not wake.
-    root = env("ROOT_ID")
-    seats = ConversationAgentManager(requester_id=root, model_registry=registry).list(
-        conversation_id=message.conversation_id, active=True, deleted_at=None
+    woken: List[Tuple[Any, List[Any]]] = await call_off_loop(
+        _woken_seats, registry, message
     )
-    triggers = InvocationTriggerManager(requester_id=root, model_registry=registry)
-    for seat in seats:
-        listening = triggers.list(
-            agent_id=seat.agent_id,
-            invocation_type="event",
-            event_source="conversation_message",
-            enabled=True,
-            deleted_at=None,
-        )
-        if not seat.auto_respond and not listening:
-            continue
+    for seat, listening in woken:
         try:
             await fire_turn(
                 registry,
@@ -1707,7 +1698,31 @@ async def _wake_agents_for(registry: Any, message: Any) -> None:
             )
             continue
         if listening:
-            count_firing(registry, listening[0])
+            await call_off_loop(count_firing, registry, listening[0])
+
+
+def _woken_seats(registry: Any, message: Any) -> List[Tuple[Any, List[Any]]]:
+    """Each active seat in the message's conversation that answers it (it
+    auto-responds, or has an enabled conversation-message trigger), with
+    those triggers."""
+    # Root sees deleted rows too: a deleted seat or trigger must not wake.
+    root = env("ROOT_ID")
+    seats = ConversationAgentManager(requester_id=root, model_registry=registry).list(
+        conversation_id=message.conversation_id, active=True, deleted_at=None
+    )
+    triggers = InvocationTriggerManager(requester_id=root, model_registry=registry)
+    woken: List[Tuple[Any, List[Any]]] = []
+    for seat in seats:
+        listening = triggers.list(
+            agent_id=seat.agent_id,
+            invocation_type="event",
+            event_source="conversation_message",
+            enabled=True,
+            deleted_at=None,
+        )
+        if seat.auto_respond or listening:
+            woken.append((seat, listening))
+    return woken
 
 
 async def fire_email_triggers(model_registry: Any, message: InboundEmail) -> None:

@@ -28,6 +28,7 @@ from pydantic import Field
 
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -184,9 +185,12 @@ class ScimLinkManager(AbstractBLLManager, RouterMixin):
         from zephyrex.extensions.scim_provider.EXT_SCIMProvider import EXT_SCIMProvider
 
         # The caller must be able to see the target (404 otherwise).
-        ProviderInstanceManager(
-            model_registry=self.model_registry, requester_id=self.requester.id
-        ).get(id=body.provider_instance_id)
+        await call_off_loop(
+            ProviderInstanceManager(
+                model_registry=self.model_registry, requester_id=self.requester.id
+            ).get,
+            id=body.provider_instance_id,
+        )
         summary = await EXT_SCIMProvider.reconcile(
             self.model_registry, body.provider_instance_id
         )

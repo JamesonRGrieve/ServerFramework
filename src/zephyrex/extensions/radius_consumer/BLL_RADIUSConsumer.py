@@ -56,7 +56,7 @@ from zephyrex.extensions.radius_consumer.RADIUSClient import (
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
-from zephyrex.extensions.IdentityLink import sign_in_answer
+from zephyrex.extensions.IdentityLink import register_identity_link, sign_in_answer
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.SecretEncryption import decrypt_secret, encrypt_secret
 from zephyrex.logic.AbstractLogicManager import (
@@ -797,3 +797,10 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
         self, body: RadiusChallengeAnswer, request: Request, response: Response
     ) -> RadiusLoginResult:
         return self.answer(body, response, _client_ip(request))
+
+
+# A deleted account's RADIUS usernames are deleted with it; a merge moves them to the
+# surviving account (one it already holds is dropped).
+register_identity_link(
+    "radius_consumer", RadiusIdentityModel, key=("radius_server_id", "username")
+)

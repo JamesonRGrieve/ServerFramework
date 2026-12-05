@@ -15,10 +15,10 @@ from zephyrex.extensions.auth_device_pairing.EXT_Auth_DevicePairing import (
     EXT_Auth_DevicePairing,
 )
 from zephyrex.lib.Environment import env
+from zephyrex.extensions.auth_session.BLL_Session import SessionModel
 from zephyrex.logic.BLL_Auth import (
     InvalidGrantError,
     PasswordlessGrantRegistry,
-    SessionModel,
     UserIdGrantPayload,
     UserManager,
 )

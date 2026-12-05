@@ -317,14 +317,24 @@ class MigrationManager:
         """``(table, owner_or_core, extenders_csv_or_-)`` for every table of a
         registry committed with ``extensions``, sorted by table name."""
         registry = self._commit_standalone_registry(extensions)
-        metadata = registry.database_manager.Base.metadata
-        rows = []
-        for table_name in sorted(metadata.tables):
-            table = metadata.tables[table_name]
-            owner = self.env_is_table_owned_by_extension(table) or "core"
-            extenders = self.env_table_extenders(table)
-            rows.append((table_name, owner, ",".join(extenders) if extenders else "-"))
-        return rows
+        try:
+            metadata = registry.database_manager.Base.metadata
+            rows = []
+            for table_name in sorted(metadata.tables):
+                table = metadata.tables[table_name]
+                owner = self.env_is_table_owned_by_extension(table) or "core"
+                extenders = self.env_table_extenders(table)
+                rows.append(
+                    (table_name, owner, ",".join(extenders) if extenders else "-")
+                )
+            return rows
+        finally:
+            # The audit needs only the metadata: release the registry's
+            # database now rather than at close().
+            db_manager = registry.database_manager
+            if db_manager in self._owned_db_managers:
+                self._owned_db_managers.remove(db_manager)
+            self._dispose_db_manager(db_manager)
 
     def audit_table_ownership(self) -> bool:
         """Log a tab-separated audit of table → owner → extenders for the
@@ -532,6 +542,9 @@ class MigrationManager:
 
         # Initialize database manager
         self._db_manager = None
+        # The DatabaseManagers this manager made (the db_manager property's,
+        # each standalone registry's): close() disposes them.
+        self._owned_db_managers: list = []
         self._model_registry = model_registry
         self._test_versions_root = (
             Path(test_versions_root) if test_versions_root else None
@@ -569,7 +582,30 @@ class MigrationManager:
             # DatabaseManager.__init__ already calls init_engine_config(db_prefix)
             db_prefix = "test.migration" if self.test_mode else ""
             self._db_manager = DatabaseManager(db_prefix)
+            self._owned_db_managers.append(self._db_manager)
         return self._db_manager
+
+    def close(self) -> None:
+        """Dispose the DatabaseManagers this manager made, with their engines
+        and pooled connections (sync and async): until then every one keeps
+        its SQLite files open for the life of the process."""
+        while self._owned_db_managers:
+            self._dispose_db_manager(self._owned_db_managers.pop())
+        self._db_manager = None
+
+    def __enter__(self) -> "MigrationManager":
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
+
+    @staticmethod
+    def _dispose_db_manager(db_manager) -> None:
+        try:
+            db_manager.cleanup_thread()
+            db_manager.dispose_all()
+        except Exception as e:  # disposal never hides the caller's outcome
+            logger.warning(f"Disposing a migration DatabaseManager failed: {e}")
 
     def _get_versions_directory_name(self):
         """Get the appropriate versions directory name based on test mode."""
@@ -1059,9 +1095,15 @@ class MigrationManager:
         extensions_csv = ",".join(extensions)
         db_prefix = self.db_info.get("name", "") if self.db_info else ""
         db_mgr = DatabaseManager(db_prefix=db_prefix)
-        registry = create_registry_with_db_manager(db_mgr, extensions_csv)
-        db_mgr.Base._model_registry = registry
-        registry.commit(extensions=extensions_csv)
+        try:
+            registry = create_registry_with_db_manager(db_mgr, extensions_csv)
+            db_mgr.Base._model_registry = registry
+            registry.commit(extensions=extensions_csv)
+        except BaseException:
+            self._dispose_db_manager(db_mgr)
+            raise
+        # Kept until close(): the caller may go on using the registry.
+        self._owned_db_managers.append(db_mgr)
         return registry
 
     def run_extension_migration(
@@ -2072,6 +2114,7 @@ def main():
             manager.cleanup_test_artifacts()
         except Exception as e:
             logger.warning(f"Error during final cleanup: {e}", exc_info=True)
+        manager.close()
 
     sys.exit(0 if success else 1)
 

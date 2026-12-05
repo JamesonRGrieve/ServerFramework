@@ -29,6 +29,7 @@ from fastapi import HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from zephyrex.extensions.IdentityLink import register_authenticator
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
@@ -250,7 +251,10 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
         rows = DB.list(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
-            filters=[DB.id == pairing_id],
+            # Read as ROOT, which sees soft-deleted rows: a deleted pairing
+            # (its approver's account erased) is unknown, and never
+            # delivers its session.
+            filters=[DB.id == pairing_id, DB.deleted_at.is_(None)],
             return_type="dto",
             override_dto=DevicePairingRequestModel,
         )
@@ -360,7 +364,7 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
         # Tag the issued session row with the pending_state="approved" marker
         # for observability and look up its DB id to wire to the pairing row.
         SessionDB_cls = __import__(
-            "zephyrex.logic.BLL_Auth", fromlist=["SessionModel"]
+            "zephyrex.extensions.auth_session.BLL_Session", fromlist=["SessionModel"]
         ).SessionModel
         SessionDB = SessionDB_cls.DB(self.model_registry.DB.manager.Base)
         session_rows = SessionDB.list(
@@ -459,13 +463,16 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
             new_properties={"consumed_at": datetime.now(UTC)},
         )
         SessionDB_cls = __import__(
-            "zephyrex.logic.BLL_Auth", fromlist=["SessionModel"]
+            "zephyrex.extensions.auth_session.BLL_Session", fromlist=["SessionModel"]
         ).SessionModel
         SessionDB = SessionDB_cls.DB(self.model_registry.DB.manager.Base)
         session_rows = SessionDB.list(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
-            filters=[SessionDB.id == row.pending_session_id],
+            filters=[
+                SessionDB.id == row.pending_session_id,
+                SessionDB.deleted_at.is_(None),
+            ],
             return_type="dto",
             override_dto=SessionDB_cls,
         )
@@ -620,3 +627,13 @@ device_pairing_grant_validator = make_user_id_grant_validator(
 )
 
 PasswordlessGrantRegistry.register("device_pairing", device_pairing_grant_validator)
+
+
+# Pairings a deleted account approved go with it (none then signs a device
+# in as it); a merge drops the absorbed account's.
+register_authenticator(
+    "auth_device_pairing",
+    DevicePairingRequestModel,
+    secrets=("code_fingerprint",),
+    user_column="approver_user_id",
+)

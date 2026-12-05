@@ -48,7 +48,7 @@ import threading
 import uuid
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import Dict, List, Literal, Optional
+from typing import Awaitable, Callable, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -209,21 +209,22 @@ class InMemoryOutboxStore(OutboxStore):
 # OutboxDrainService -- built on Item 28's QueueConsumerService
 # ---------------------------------------------------------------------------
 
+#: Delivers one claimed entry (as a dict); raising marks it failed.
+OutboxOperationExecutor = Callable[[dict], Awaitable[None]]
+
 
 class OutboxDrainService:
     """Background drain for the outbox.
 
-    Built on top of :class:`logic.AbstractService.QueueConsumerService`. The
-    class is constructed lazily by :func:`make_outbox_drain_service` so that
-    importing :mod:`logic.Outbox` does not pull the service layer at module
-    load time -- this keeps the import graph acyclic for callers that only
-    need the model + store types (e.g. BLL writers enrolling rows).
+    Built on top of :class:`logic.AbstractService.QueueConsumerService`,
+    which it imports when constructed, not at module load, so callers that
+    only need the model and store types keep an acyclic import graph.
     """
 
     def __init__(
         self,
         store: OutboxStore,
-        executor: "Optional[OutboxOperationExecutor]" = None,  # type: ignore[valid-type]
+        executor: Optional[OutboxOperationExecutor] = None,
         max_retries: int = 5,
         **service_kwargs,
     ) -> None:
@@ -331,25 +332,3 @@ class OutboxDrainService:
 
     async def run_service_loop(self) -> None:
         await self._consumer.run_service_loop()
-
-
-# Type alias used in OutboxDrainService.__init__. Defined late because the
-# class signature only needs ``Callable`` semantics.
-OutboxOperationExecutor = "Optional[ ... ]"  # documented below.
-
-import typing as _t  # noqa: E402
-
-OutboxOperationExecutor = _t.Callable[[dict], _t.Awaitable[None]]  # type: ignore[assignment]
-
-
-def make_outbox_drain_service(
-    store: OutboxStore,
-    executor: Optional[OutboxOperationExecutor] = None,  # type: ignore[valid-type]
-    **kwargs,
-) -> OutboxDrainService:
-    """Factory that produces a fully-wired :class:`OutboxDrainService`.
-
-    Provided as the canonical construction path so callers do not have to
-    remember the keyword names accepted by the underlying consumer.
-    """
-    return OutboxDrainService(store=store, executor=executor, **kwargs)

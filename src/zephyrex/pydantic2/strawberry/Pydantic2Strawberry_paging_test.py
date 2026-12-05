@@ -16,7 +16,7 @@ for, the filter it names, and the field ACL on every row it reaches.
 
 import asyncio
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 import pytest
 from graphql import GraphQLError
@@ -55,15 +55,15 @@ def _matches(row: BaseModel, comparison: Any) -> bool:
     value = getattr(row, comparison.field_name)
     op = comparison.operator
     if op == "in":
-        return value in comparison.value
+        return bool(value in comparison.value)
     if op == "eq":
-        return value == comparison.value
+        return bool(value == comparison.value)
     if op == "contains":
-        return comparison.value in value
+        return bool(comparison.value in value)
     raise AssertionError(f"unexpected operator {op}")
 
 
-def _manager_for(model, rows: List[BaseModel], log: List[dict], granted: bool):
+def _manager_for(model, rows: Sequence[BaseModel], log: List[dict], granted: bool):
     class FakeManager:
         Model = model
 

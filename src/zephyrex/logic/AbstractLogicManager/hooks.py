@@ -212,23 +212,12 @@ class HookRegistry:
         self._invalidate()
 
     def get_hooks(self, method_name: str) -> Dict[str, List[Dict[str, Any]]]:
-        """
-        Get all hooks for a method, including inherited ones.
+        """Every hook on ``method_name``, inherited ones included: ``before`` and
+        ``after`` lists in Item 21's order (explicit ``before/after``
+        constraints, then priority, then extension name, then function name).
 
-        Args:
-            method_name: Name of the method to get hooks for
-
-        Returns:
-            Dictionary with 'before' and 'after' lists of hook info dictionaries.
-            Lists are returned in the deterministic four-tier order described
-            in Item 21: explicit ``before/after`` constraints, then priority,
-            then extension name, then function name.
-
-        The combined, sorted result is memoized per method name and reused
-        until any registry in the parent chain is mutated (see ``_invalidate``
-        / ``_chain_version``). Callers treat the result as read-only, matching
-        the existing contract -- no caller mutates the returned dict or lists.
-        """
+        Memoized per method until a registry in the parent chain changes
+        (``_invalidate`` / ``_chain_version``); callers treat it as read-only."""
         version = self._chain_version()
         cached = self._get_hooks_cache.get(method_name)
         if cached is not None and cached[0] == version:
@@ -266,23 +255,12 @@ class HookRegistry:
         after: Optional[List[str]] | None = None,
         blocking: Optional[bool] | None = None,
     ) -> None:
-        """
-        Register a hook for a specific method.
-
-        Args:
-            target_class: The manager class to register the hook on
-            method_name: Name of the method to hook
-            timing: When to execute ('before' or 'after')
-            hook_func: Function to execute as hook
-            priority: Execution priority (lower numbers run first)
-            condition: Optional condition function for conditional execution
-            before: List of extension names this hook must run BEFORE (Item 21).
-            after: List of extension names this hook must run AFTER (Item 21).
-            blocking: If True, exceptions from the hook propagate (Item 22).
-                If False, exceptions are logged + a metric is emitted and the
-                operation continues. None preserves the timing-default
-                (BEFORE -> True, AFTER -> False).
-        """
+        """Register ``hook_func`` to run ``timing`` ('before' or 'after')
+        ``method_name``; lower ``priority`` runs first, and ``before``/``after``
+        name extensions it must precede or follow (Item 21). ``blocking``
+        (Item 22): True lets the hook's exception propagate; False logs it,
+        emits a metric and lets the operation continue; None keeps the
+        timing default (BEFORE blocks, AFTER does not)."""
         if method_name not in self.hooks:
             self.hooks[method_name] = {"before": [], "after": []}
 
@@ -674,30 +652,6 @@ def hook_bll(
     return decorator
 
 
-def non_critical_hook(
-    target: Union[Type["AbstractBLLManager"], Callable],
-    timing: Union[HookTiming, str] = HookTiming.AFTER,
-    priority: int = 50,
-    condition: Optional[Callable[[HookContext], bool]] | None = None,
-    before: Optional[List[str]] | None = None,
-    after: Optional[List[str]] | None = None,
-) -> Callable:
-    """Item 22 ergonomic alias for ``hook_bll(..., blocking=False)``.
-
-    Use this for AFTER hooks that should never break the underlying
-    operation (audit, notification, analytics).
-    """
-    return hook_bll(
-        target=target,
-        timing=timing,
-        priority=priority,
-        condition=condition,
-        before=before,
-        after=after,
-        blocking=False,
-    )
-
-
 def _register_hook_on_class(
     target_class: Type["AbstractBLLManager"],
     method_name: str,
@@ -709,20 +663,7 @@ def _register_hook_on_class(
     after: Optional[List[str]] | None = None,
     blocking: Optional[bool] | None = None,
 ) -> None:
-    """
-    Register hook on the target class registry.
-
-    Args:
-        target_class: Class to register hook on
-        method_name: Method to hook
-        timing: When to execute ('before' or 'after')
-        hook_func: Hook function
-        priority: Execution priority
-        condition: Optional condition function
-        before: list of extension names this hook must run BEFORE (Item 21).
-        after: list of extension names this hook must run AFTER (Item 21).
-        blocking: per-hook blocking override (Item 22).
-    """
+    """Register a hook on ``target_class``'s registry (see :meth:`HookRegistry.register_hook`)."""
     if not hasattr(target_class, "_hook_registry"):
         parent_registry = None
         for base in target_class.__bases__:
@@ -799,23 +740,14 @@ def auto_register_hooks(manager_class: Type["AbstractBLLManager"]) -> None:
 
 
 def _should_execute_hook(hook_info: Dict[str, Any], context: HookContext) -> bool:
-    """
-    Check if hook should execute based on condition.
+    """Whether the hook's condition lets it run.
 
     A condition that raises fails closed for a blocking hook: the error
     propagates and the operation does not run, exactly as if the hook body
     had raised. Otherwise a validation hook whose condition hits a missing
     kwarg would be skipped and the operation would proceed unvalidated. A
     non-blocking hook is logged and skipped. Blocking resolves as for the
-    hook body (Item 22): BEFORE hooks block by default, AFTER hooks do not.
-
-    Args:
-        hook_info: Hook information dictionary
-        context: Hook execution context
-
-    Returns:
-        True if hook should execute, False otherwise
-    """
+    hook body (Item 22): BEFORE hooks block by default, AFTER hooks do not."""
     condition = hook_info.get("condition")
     if condition is None:
         return True
@@ -966,13 +898,18 @@ def _call_with_hooks(
             try:
                 import asyncio
 
-                from zephyrex.logic.AbstractLogicManager.manager import (
-                    _fire_and_forget,
-                )
+                from zephyrex.logic.BackgroundWork import fire_and_forget
 
                 func = hook_info["func"]
                 if asyncio.iscoroutinefunction(func):
-                    _fire_and_forget(_observed(func(context), hook_info, method_name))
+                    fire_and_forget(
+                        _observed(func(context), hook_info, method_name),
+                        owner=getattr(
+                            getattr(self, "model_registry", None),
+                            "database_manager",
+                            None,
+                        ),
+                    )
                 else:
                     func(context)
 

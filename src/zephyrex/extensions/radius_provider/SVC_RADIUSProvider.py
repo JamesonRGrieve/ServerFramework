@@ -162,7 +162,14 @@ class RequestHandler:
             decision = self._decide(client, request, host)
             answer = wire.reply(request, decision.accepted, decision.attributes)
         except wire.MalformedPacket as exc:
-            logger.warning("radius_provider: dropped malformed %s: %s", host, exc)
+            # The reason only: never the packet's bytes (they hold the
+            # hidden password).
+            logger.warning(
+                "radius_provider: dropped malformed %s (%s): %s",
+                host,
+                client.name,
+                exc,
+            )
             answer = None
         self.duplicates.answer(key, answer)
         return answer

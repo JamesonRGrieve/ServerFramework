@@ -159,16 +159,16 @@ def live_membership_role(
     )
     if team is None or team["deleted_at"] is not None:
         return None
-    UserTeamDB = UserTeamModel.DB(model_registry.DB.manager.Base)
-    for membership in UserTeamDB.list(
-        requester_id=env("ROOT_ID"),
-        model_registry=model_registry,
-        user_id=user_id,
-        team_id=team_id,
-        enabled=True,
-        filters=[UserTeamDB.deleted_at.is_(None)],
-        return_type="dto",
-        override_dto=UserTeamModel,
+    from zephyrex.logic.RootAccess import live_rows
+
+    for membership in live_rows(
+        UserTeamModel,
+        model_registry,
+        where=lambda db: [
+            db.user_id == user_id,
+            db.team_id == team_id,
+            db.enabled == True,
+        ],
     ):
         expires_at = membership.expires_at
         if expires_at is None or ensure_utc(expires_at) > datetime.now(timezone.utc):

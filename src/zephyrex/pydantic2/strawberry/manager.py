@@ -67,6 +67,30 @@ from .dataloader import RequestDataLoader, build_request_dataloaders
 # could not tell apart from delete's id-only payload.
 _UNSET: Any = object()
 
+# Columns no GraphQL type reads or filters on, whichever type carries them
+# and however it is reached (a parent lists its children by reverse
+# navigation: user { userCredentials }, whatever the child's manager
+# serves). Secret-bearing columns not already write-only (exclude=True):
+# a password's hash and salt, one-time codes' hashes and fingerprints,
+# token and browser-binding hashes, and an encrypted account secret.
+# Until a per-field secret marker replaces it, a new secret column that is
+# not exclude=True belongs here.
+SECRET_FIELD_NAMES: FrozenSet[str] = frozenset(
+    {
+        "password_hash",
+        "password_salt",
+        "code_hash",
+        "code_salt",
+        "code_fingerprint",
+        "token_hash",
+        "binding",
+        "binding_hash",
+        "state_hash",
+        "browser_key_hash",
+        "secret",
+    }
+)
+
 # Key under which the per-request reverse-navigation DataLoader cache is stored
 # on the shared GraphQL request context. Every parent object resolving the same
 # reverse field within one request reuses one DataLoader, so their loads
@@ -990,7 +1014,7 @@ class GraphQLManager(ErrorHandlerMixin):
 
         for field_name, field_info in model_class.model_fields.items():
             # Write-only fields (``Field(exclude=True)``) are never readable.
-            if field_info.exclude:
+            if field_info.exclude or field_name in SECRET_FIELD_NAMES:
                 continue
             field_type = field_info.annotation
 
@@ -1203,7 +1227,7 @@ class GraphQLManager(ErrorHandlerMixin):
         # Create basic filter fields for string/numeric fields
         annotations: Dict[str, Type] = {}
         for field_name, field_info in model_class.model_fields.items():
-            if field_info.exclude:
+            if field_info.exclude or field_name in SECRET_FIELD_NAMES:
                 continue
             field_type = field_info.annotation
             if field_type == str:

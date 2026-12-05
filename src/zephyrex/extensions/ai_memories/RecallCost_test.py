@@ -61,7 +61,7 @@ class TestRecallCost(ExtensionServerMixin):
 
     @pytest.fixture
     def embedded(self, monkeypatch):
-        async def embedding_of(text):
+        async def embedding_of(text, requester_id=None):
             return fixed_embedding(text)
 
         monkeypatch.setattr(memories_module, "embedding_of", embedding_of)
@@ -210,6 +210,7 @@ def _benchmark_memories(count: int, dimensions: int):
         vector = [generator.uniform(-1, 1) for _ in range(dimensions)]
         found.append(
             SimpleNamespace(
+                id=f"memory-{index}",
                 content=f"memory {index} about topic {index % 17}",
                 key=None,
                 embedding=json.dumps(vector),

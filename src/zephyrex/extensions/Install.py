@@ -291,8 +291,8 @@ def _run_extension_migrations(name: str) -> None:
         return
 
     try:
-        mgr = MigrationManager()
-        ok = mgr.run_extension_migration(name, "upgrade", target="head")
+        with MigrationManager() as mgr:
+            ok = mgr.run_extension_migration(name, "upgrade", target="head")
         if not ok:
             logger.warning(
                 f"Extension {name} migration upgrade returned non-success; "

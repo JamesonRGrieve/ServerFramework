@@ -2,7 +2,6 @@
 
 Covers:
 - Canonical FailedLoginAttempt classes live at the extension path.
-- Core ``BLL_Auth`` PEP 562 forwards to the extension.
 - Importing ``BLL_Lockout`` registers its hooks in ``BLL_Auth._lockout_hooks``.
 - Core's ``UserManager.login`` consults the per-user threshold via the hook
   (no direct FailedLoginAttempt access from core anymore).
@@ -29,10 +28,6 @@ class TestCanonicalClassLocation:
     def test_classes_live_in_extension(self):
         assert FailedLoginAttemptModel.Manager is FailedLoginAttemptManager
         assert FailedLoginAttemptManager._model is FailedLoginAttemptModel
-
-    def test_pep562_forward_in_core(self):
-        assert BLL_Auth.FailedLoginAttemptModel is FailedLoginAttemptModel
-        assert BLL_Auth.FailedLoginAttemptManager is FailedLoginAttemptManager
 
 
 class TestExtensionLifecycle:

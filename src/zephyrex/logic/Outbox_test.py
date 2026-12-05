@@ -10,7 +10,6 @@ from zephyrex.logic.Outbox import (
     OutboxDrainService,
     OutboxEntry,
     OutboxStore,
-    make_outbox_drain_service,
 )
 
 
@@ -109,7 +108,7 @@ async def test_drain_service_processes_pending_entry():
     async def executor(item: dict) -> None:
         delivered.append(item.get("idempotency_key"))
 
-    drain = make_outbox_drain_service(store, executor=executor)
+    drain = OutboxDrainService(store, executor=executor)
     await drain.update()
     assert delivered == ["idem-d1"]
     assert store.find_by_idempotency_key("idem-d1").status == "complete"
@@ -123,7 +122,7 @@ async def test_drain_service_marks_failures_on_executor_raise():
     async def executor(item: dict) -> None:
         raise RuntimeError("upstream rejected")
 
-    drain = make_outbox_drain_service(store, executor=executor, max_retries=1)
+    drain = OutboxDrainService(store, executor=executor, max_retries=1)
     await drain.update()
     # Entry should now be back in pending awaiting next drain pass.
     e = store.find_by_idempotency_key("idem-d2")
