@@ -1,16 +1,52 @@
 import logging
 import os
 import secrets
+import sys
 from abc import ABC
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlparse
 
 import tldextract
 from dotenv import find_dotenv, load_dotenv
-from inflect import engine
 from pydantic import BaseModel, field_validator, model_validator
 
 _env_logger = logging.getLogger("zephyrex.environment")
+
+
+def _import_inflect_engine() -> Any:
+    """``inflect.engine``, imported without typeguard instrumentation.
+
+    inflect 7.x decorates 22 methods with typeguard 4.x's ``@typechecked``,
+    and each decoration re-reads and re-parses inflect's whole 4,000-line
+    module to instrument one function: 5.5 s of CPU in every process
+    (server workers, test workers, the CLI), about 90% of importing this
+    module (58133, 2026-12-05). The decorator is an identity function for
+    this one import only. Should anything have imported inflect first, it
+    is used as it is; without typeguard, inflect is imported normally. The
+    cost of either is speed, never behaviour.
+    """
+    if "inflect" in sys.modules:
+        return sys.modules["inflect"].engine
+    try:
+        import typeguard
+    except ImportError:
+        from inflect import engine as plain_engine
+
+        return plain_engine
+
+    def passthrough(target: Any = None, **_: Any) -> Any:
+        return target if target is not None else (lambda inner: inner)
+
+    original = typeguard.typechecked
+    setattr(typeguard, "typechecked", passthrough)
+    try:
+        from inflect import engine as fast_engine
+    finally:
+        setattr(typeguard, "typechecked", original)
+    return fast_engine
+
+
+engine = _import_inflect_engine()
 
 # The project's .env: searched from the working directory upward, never from
 # the installed package's directory (that found a consumer's .env only when
