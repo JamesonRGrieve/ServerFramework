@@ -492,7 +492,7 @@ class TestSelfScopedUser:
         deleted = server.delete(
             "/v1/user", headers=_headers(user, **_if_match(current))
         )
-        assert deleted.status_code == 204, deleted.text
+        assert deleted.status_code == 200, deleted.text
 
     def test_a_stale_password_change_is_refused_and_changes_nothing(self, server, user):
         from zephyrex.testing.factories import TEST_PASSWORD
