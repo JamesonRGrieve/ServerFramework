@@ -353,7 +353,7 @@ class _BrokerEventBus(AbstractEventBus):
         return f"{event_class.__module__}.{event_class.__name__}"
 
     async def publish(self, event: BaseModel) -> None:
-        if self._unwired:
+        if self._unwired or self._wiring:
             await self._wire_unwired()
         topic = self._topic_for(event.__class__)
         payload = json.dumps(event.model_dump()).encode("utf-8")
@@ -395,11 +395,18 @@ class _BrokerEventBus(AbstractEventBus):
         ]
 
     async def _wire_unwired(self) -> None:
+        """Wire every unwired topic, and wait for wiring a subscribe scheduled
+        on this loop, so a publish right after a subscribe reaches it."""
         for wire in self._take_unwired():
             try:
                 await wire
             except Exception as exc:  # noqa: BLE001
                 _logger.error("Event bus could not wire a topic: %s", exc)
+        loop = asyncio.get_running_loop()
+        scheduled = [task for task in self._wiring if task.get_loop() is loop]
+        if scheduled:
+            # Failures are logged by the tasks' own callback.
+            await asyncio.gather(*scheduled, return_exceptions=True)
 
     def _wired(self, task: asyncio.Task) -> None:
         self._wiring.discard(task)
