@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import json
+import uuid
 from typing import Any, List
 
 import pytest
@@ -19,7 +20,14 @@ from zephyrex.extensions.ai.EXT_AI import EXT_AI
 from zephyrex.extensions.ai.PRV_OpenAI import PRV_OpenAI_AI
 from zephyrex.extensions.ai_agents.AbilityInvoker import ability_to_tool_schema
 from zephyrex.lib.Environment import env
-from zephyrex.logic.BLL_Providers import ProviderInstanceUsageManager
+from zephyrex.logic.BLL_Providers import (
+    ProviderInstanceManager,
+    ProviderInstanceSettingManager,
+    ProviderInstanceUsageManager,
+    ProviderManager,
+    RotationManager,
+    RotationProviderInstanceManager,
+)
 
 JSON = {"Content-Type": "application/json"}
 EMBEDDINGS = {
@@ -30,10 +38,9 @@ EMBEDDINGS = {
 AUDIO = base64.b64encode(b"ID3 fake audio").decode()
 
 
-def usage_rows(extension_app: Any, instance: Any) -> List[Any]:
+def usage_rows(registry: Any, instance: Any) -> List[Any]:
     rows = ProviderInstanceUsageManager(
-        model_registry=extension_app.state.model_registry,
-        requester_id=env("ROOT_ID"),
+        model_registry=registry, requester_id=env("ROOT_ID")
     ).list(provider_instance_id=instance.id)
     return sorted((r.key, r.value, r.user_id) for r in rows)
 
@@ -42,8 +49,12 @@ class TestAttribution(ExtensionServerMixin):
     extension_class = EXT_AI
 
     @pytest.fixture
-    def openai(self, local_http_server, provider_instance, rotation_over, monkeypatch):
-        server = local_http_server(
+    def openai(self, server, local_http_server, monkeypatch):
+        """A root OpenAI instance in this server's own app (the app EXT_AI's
+        root resolves against), alone in the root rotation."""
+        registry = server.app.state.model_registry
+        root = env("ROOT_ID")
+        http = local_http_server(
             {
                 "/v1/embeddings": (200, JSON, json.dumps(EMBEDDINGS).encode()),
                 "/v1/images/generations": (
@@ -59,22 +70,47 @@ class TestAttribution(ExtensionServerMixin):
                 "/v1/audio/speech": (200, {"Content-Type": "audio/mpeg"}, b"mp3"),
             }
         )
-        instance = provider_instance(
-            PRV_OpenAI_AI,
-            api_key="sk-test",
-            settings={"base_url": f"{server.base_url}/v1"},
+        provider_id = (
+            ProviderManager(model_registry=registry, requester_id=root)
+            .get(name=PRV_OpenAI_AI.name)
+            .id
         )
-        monkeypatch.setattr(EXT_AI, "_root_rotation_cache", rotation_over(instance))
-        return server, instance
+        instance = ProviderInstanceManager(
+            model_registry=registry, requester_id=root
+        ).create(
+            name=f"attribution_{uuid.uuid4().hex[:8]}",
+            provider_id=provider_id,
+            api_key="sk-test",
+            scope="root",
+        )
+        ProviderInstanceSettingManager(
+            model_registry=registry, requester_id=root
+        ).create(
+            provider_instance_id=instance.id,
+            key="base_url",
+            value=f"{http.base_url}/v1",
+        )
+        rotation = RotationManager(model_registry=registry, requester_id=root).create(
+            name=f"attribution_rotation_{uuid.uuid4().hex[:8]}", description="d"
+        )
+        RotationProviderInstanceManager(
+            model_registry=registry, requester_id=root
+        ).create(rotation_id=rotation.id, provider_instance_id=instance.id)
+        monkeypatch.setattr(
+            EXT_AI,
+            "_root_rotation_cache",
+            RotationManager(
+                model_registry=registry, requester_id=root, target_id=rotation.id
+            ),
+        )
+        return registry, instance
 
-    async def test_an_embedding_is_recorded_against_its_user(
-        self, openai, admin_a, extension_app
-    ):
-        _, instance = openai
+    async def test_an_embedding_is_recorded_against_its_user(self, openai, admin_a):
+        registry, instance = openai
         found = await EXT_AI.embed(["a"], requester_id=admin_a.id)
         assert found["embeddings"] == [[0.1, 0.2]]
         assert found["usage"] == {"input_tokens": 4, "output_tokens": 0}
-        assert usage_rows(extension_app, instance) == [
+        assert usage_rows(registry, instance) == [
             ("input_tokens", 4, admin_a.id),
             ("requests", 1, admin_a.id),
         ]
@@ -89,30 +125,28 @@ class TestAttribution(ExtensionServerMixin):
         ids=["image", "transcription", "speech"],
     )
     async def test_a_call_without_tokens_is_one_request_for_its_user(
-        self, openai, admin_a, extension_app, call
+        self, openai, admin_a, call
     ):
-        _, instance = openai
+        registry, instance = openai
         await call(admin_a.id)
-        assert usage_rows(extension_app, instance) == [("requests", 1, admin_a.id)]
+        assert usage_rows(registry, instance) == [("requests", 1, admin_a.id)]
 
-    async def test_a_server_call_records_tokens_but_no_request(
-        self, openai, extension_app
-    ):
-        _, instance = openai
+    async def test_a_server_call_records_tokens_but_no_request(self, openai):
+        registry, instance = openai
         await EXT_AI.embed(["a"])
-        assert usage_rows(extension_app, instance) == [("input_tokens", 4, None)]
+        assert usage_rows(registry, instance) == [("input_tokens", 4, None)]
 
     async def test_as_user_is_the_user_recorded_without_a_requester(
-        self, openai, admin_a, extension_app, monkeypatch
+        self, openai, admin_a
     ):
         """``as_user`` alone names the user, as for chat (here the chain is
         the operator's system instances, so the root instance is refused)."""
         from fastapi import HTTPException
 
-        _, instance = openai
+        registry, instance = openai
         with pytest.raises(HTTPException):
             await EXT_AI.transcribe(AUDIO, as_user=admin_a.id)
-        assert usage_rows(extension_app, instance) == []
+        assert usage_rows(registry, instance) == []
 
     @pytest.mark.parametrize(
         "name",

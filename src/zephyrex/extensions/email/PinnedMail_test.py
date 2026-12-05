@@ -14,6 +14,7 @@ import ipaddress
 import socket
 import ssl
 import threading
+import time
 from typing import Any, Dict, Iterator, List
 
 import pytest
@@ -56,6 +57,15 @@ class Listener:
                 connection.sendall(b"220 test ESMTP\r\n")
             finally:
                 connection.close()
+
+    def seen(self, at_least: int = 1, timeout: float = 2.0) -> int:
+        """The connections accepted, once ``at_least`` are or ``timeout``
+        passes: a client's connect completes in the kernel before this
+        thread's accept() returns, so the count lags it."""
+        deadline = time.monotonic() + timeout
+        while self.accepted < at_least and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return self.accepted
 
     def close(self) -> None:
         self.server.close()
@@ -141,14 +151,14 @@ class TestAUsersMailServer(ExtensionServerMixin):
         )
         answer = await IMAPProvider.send_email(user, "bob@example.org", "Hi", "Hi")
         assert answer.startswith("Failed to send email")
-        assert listener.accepted == 0
+        assert listener.seen(timeout=0.3) == 0
 
 
 def test_a_name_answering_loopback_is_refused_at_connect(listener, monkeypatch):
     resolving(monkeypatch, {"private.test": ["127.0.0.1"]})
     with pytest.raises(guard.SSRFGuardError):
         PinnedSMTP("private.test", listener.port, timeout=5)
-    assert listener.accepted == 0
+    assert listener.seen(timeout=0.3) == 0
 
 
 def test_a_checked_name_is_connected_at_its_checked_address(listener, monkeypatch):
@@ -157,7 +167,7 @@ def test_a_checked_name_is_connected_at_its_checked_address(listener, monkeypatc
     with PinnedSMTP() as smtp:
         code, _ = smtp.connect("pinned.test", listener.port)
     assert code == 220
-    assert listener.accepted == 1 and lookups == {"pinned.test": 1}
+    assert listener.seen() == 1 and lookups == {"pinned.test": 1}
 
 
 async def test_aiosmtplib_gets_a_pinned_socket_and_keeps_the_host(
@@ -204,7 +214,7 @@ def test_tls_names_the_host_on_a_pinned_socket(kind, listener, monkeypatch):
         else:
             PinnedPOP3_SSL("tls.test", listener.port, context=context)
     assert RecordingContext.seen == ["tls.test"]
-    assert listener.accepted == 1
+    assert listener.seen() == 1
 
 
 def test_only_a_guarded_instance_gets_the_pinned_clients():

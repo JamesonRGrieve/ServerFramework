@@ -12,6 +12,7 @@ import asyncio
 import ipaddress
 import socket
 import threading
+import time
 from typing import Any, Iterator, List
 
 import pytest
@@ -40,6 +41,15 @@ class Listener:
                 return
             self.accepted += 1
             connection.close()
+
+    def seen(self, at_least: int = 1, timeout: float = 2.0) -> int:
+        """The connections accepted, once ``at_least`` are or ``timeout``
+        passes: a client's connect completes in the kernel before this
+        thread's accept() returns, so the count lags it."""
+        deadline = time.monotonic() + timeout
+        while self.accepted < at_least and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return self.accepted
 
 
 @pytest.fixture
@@ -107,7 +117,7 @@ async def test_a_rebinding_name_never_reaches_loopback(listener, monkeypatch):
             await client.ping()
     finally:
         await client.aclose()
-    assert listener.accepted == 0
+    assert listener.seen(timeout=0.3) == 0
 
 
 async def test_a_checked_name_is_connected_at_its_checked_address(
@@ -125,7 +135,7 @@ async def test_a_checked_name_is_connected_at_its_checked_address(
             await client.ping()  # The listener hangs up: no Valkey there.
     finally:
         await client.aclose()
-    assert listener.accepted >= 1
+    assert listener.seen() >= 1
 
 
 def test_tls_names_the_host_on_a_pinned_address():

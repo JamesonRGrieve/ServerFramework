@@ -206,14 +206,6 @@ def test_the_servers_own_connection_reads_the_environment(monkeypatch):
     assert PRV_Valkey._resolve_url(None) == "redis://operator:6379/0"
 
 
-def test_resolve_url_default_when_unset(monkeypatch):
-    monkeypatch.delenv("DATABASE_MEMORY_URL", raising=False)
-    monkeypatch.delenv("VALKEY_URL", raising=False)
-    instance = _FakeInstance(api_key=None)
-    url = PRV_Valkey._resolve_url(instance)
-    assert url.startswith("redis://localhost:6379")
-
-
 def test_prv_valkey_connect_raises_clear_error_when_redis_missing(monkeypatch):
     """When `redis-py` is not on the path, `PRV_Valkey.connect` raises
     a RuntimeError pointing at the dependency manager. The framework's
@@ -418,6 +410,24 @@ def test_real_prv_valkey_against_sandbox():
 VALKEY_VARIABLES = ("DATABASE_MEMORY_URL", "VALKEY_URI", "VALKEY_URL")
 
 
+def set_valkey_variable(monkeypatch, name: str, value: str) -> None:
+    """``env()`` reads a variable the settings declare (VALKEY_URI) from
+    the settings, taken at import, and any other from the environment."""
+    from zephyrex.lib import Environment
+
+    if hasattr(Environment.settings, name):
+        monkeypatch.setattr(Environment.settings, name, value)
+    elif value:
+        monkeypatch.setenv(name, value)
+    else:
+        monkeypatch.delenv(name, raising=False)
+
+
+def no_valkey_variables(monkeypatch) -> None:
+    for name in VALKEY_VARIABLES:
+        set_valkey_variable(monkeypatch, name, "")
+
+
 @pytest.mark.parametrize(
     "declaring", [EXT_DatabaseMemory, AbstractDatabaseMemoryProvider]
 )
@@ -429,9 +439,8 @@ def test_no_valkey_url_is_declared_by_default(declaring):
 
 @pytest.mark.parametrize("instance", [_FakeInstance(api_key=None), None])
 def test_a_deployment_configured_by_valkey_uri_alone_uses_it(monkeypatch, instance):
-    for name in VALKEY_VARIABLES:
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("VALKEY_URI", "redis://valkey.internal:6379/3")
+    no_valkey_variables(monkeypatch)
+    set_valkey_variable(monkeypatch, "VALKEY_URI", "redis://valkey.internal:6379/3")
     stub = instance or ValkeyConnectionStub()
     assert PRV_Valkey._resolve_url(stub) == "redis://valkey.internal:6379/3"
 
@@ -439,8 +448,7 @@ def test_a_deployment_configured_by_valkey_uri_alone_uses_it(monkeypatch, instan
 def test_with_no_url_anywhere_there_is_no_valkey(monkeypatch):
     from zephyrex.extensions.ExternalErrors import PermanentExternalError
 
-    for name in VALKEY_VARIABLES:
-        monkeypatch.delenv(name, raising=False)
+    no_valkey_variables(monkeypatch)
     with pytest.raises(PermanentExternalError, match="No Valkey is configured"):
         PRV_Valkey._resolve_url(ValkeyConnectionStub())
     with pytest.raises(PermanentExternalError):
@@ -450,8 +458,7 @@ def test_with_no_url_anywhere_there_is_no_valkey(monkeypatch):
 def test_boot_says_so_when_there_is_no_valkey(monkeypatch, caplog):
     import logging
 
-    for name in VALKEY_VARIABLES:
-        monkeypatch.delenv(name, raising=False)
+    no_valkey_variables(monkeypatch)
     with caplog.at_level(logging.INFO):
         EXT_DatabaseMemory.on_start()
     assert "no Valkey URL; the Valkey backends are off" in caplog.text
@@ -461,9 +468,8 @@ def test_boot_says_so_when_there_is_no_valkey(monkeypatch, caplog):
 def test_boot_is_quiet_when_a_valkey_is_named(monkeypatch, caplog, name):
     import logging
 
-    for variable in VALKEY_VARIABLES:
-        monkeypatch.delenv(variable, raising=False)
-    monkeypatch.setenv(name, "redis://valkey.internal:6379/0")
+    no_valkey_variables(monkeypatch)
+    set_valkey_variable(monkeypatch, name, "redis://valkey.internal:6379/0")
     with caplog.at_level(logging.INFO):
         EXT_DatabaseMemory.on_start()
     assert "no Valkey URL" not in caplog.text
