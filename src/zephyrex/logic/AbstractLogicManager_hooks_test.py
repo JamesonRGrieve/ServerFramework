@@ -373,3 +373,40 @@ def test_resolving_a_hook_target_skips_values_without_a_truth_value(monkeypatch)
     resolve()
     registered = ScanProbeManager._hook_registry.get_hooks("frobnicate")["before"]
     assert [h["func"].__name__ for h in registered] == ["probe_hook"]
+
+
+@pytest.mark.unit
+def test_a_failing_async_after_hook_is_reported_as_a_sync_one_is():
+    """An async AFTER hook runs on a background thread, where the
+    dispatcher's own ``except`` never saw it fail: the failure reached
+    neither the log nor the non-blocking-failure metric."""
+    import threading
+    import time
+
+    import zephyrex.logic.AbstractLogicManager.hooks as hooks_module
+
+    NON_BLOCKING_HOOK_FAILURES.clear()
+    manager = _RegistrylessClass()
+    manager._hook_registry = _Registryless()._hook_registry
+    finished = threading.Event()
+
+    async def failing_async_observer(context):
+        try:
+            raise RuntimeError("the webhook endpoint is down")
+        finally:
+            finished.set()
+
+    manager._hook_registry.register_hook(
+        _RegistrylessClass, "update", "after", failing_async_observer
+    )
+    result = hooks_module.call_with_hooks(
+        manager, "update", (), {"id": "x"}, lambda **k: "written"
+    )
+    assert result == "written"  # the operation never waits for it
+    assert finished.wait(5)
+    deadline = time.monotonic() + 5
+    keys: list = []
+    while not keys and time.monotonic() < deadline:
+        keys = [k for k in NON_BLOCKING_HOOK_FAILURES if "failing_async_observer" in k]
+        time.sleep(0.01)
+    assert keys and NON_BLOCKING_HOOK_FAILURES[keys[0]] == 1

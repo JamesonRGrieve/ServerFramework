@@ -846,6 +846,25 @@ def _should_execute_hook(hook_info: Dict[str, Any], context: HookContext) -> boo
 _NO_HOOKS: Dict[str, List[Dict[str, Any]]] = {"before": [], "after": []}
 
 
+async def _observed(coro: Any, hook_info: Dict[str, Any], method_name: str) -> None:
+    """An async AFTER hook, run in the background: its failure is logged and
+    counted as a sync hook's is (it ran on another thread, where the
+    dispatcher's own ``except`` never saw it). It cannot block the
+    operation, which has already returned."""
+    try:
+        await coro
+    except Exception as error:  # noqa: BLE001 - reported, as for a sync hook
+        func = hook_info["func"]
+        logger.error(
+            "Error in async after hook %s: %s",
+            getattr(func, "__name__", func),
+            error,
+        )
+        _emit_non_blocking_failure_metric(
+            method_name=method_name, timing="after", hook_func=func, error=error
+        )
+
+
 def call_with_hooks(
     self: "AbstractBLLManager",
     method_name: str,
@@ -953,7 +972,7 @@ def _call_with_hooks(
 
                 func = hook_info["func"]
                 if asyncio.iscoroutinefunction(func):
-                    _fire_and_forget(func(context))
+                    _fire_and_forget(_observed(func(context), hook_info, method_name))
                 else:
                     func(context)
 

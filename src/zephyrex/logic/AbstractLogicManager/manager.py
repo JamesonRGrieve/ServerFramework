@@ -276,20 +276,25 @@ def _fire_and_forget(coro) -> None:
     :func:`_cache_sync_run`. Shared so callers (non-blocking hook dispatch and
     email provider callbacks) don't each re-roll a new-event-loop-in-a-thread
     helper. The daemon thread is not joined; error handling is the coroutine's
-    own responsibility.
+    own responsibility; what escapes it is logged here, never lost to the
+    thread's stderr.
     """
     import asyncio
     import threading
+
+    name = getattr(coro, "__qualname__", None) or repr(coro)
 
     def _run() -> None:
         loop = asyncio.new_event_loop()
         try:
             asyncio.set_event_loop(loop)
             loop.run_until_complete(coro)
+        except Exception:  # noqa: BLE001 - nobody waits for this result
+            logger.exception("Background coroutine %s failed", name)
         finally:
             loop.close()
 
-    threading.Thread(target=_run, daemon=True).start()
+    threading.Thread(target=_run, name=f"fire-and-forget:{name}", daemon=True).start()
 
 
 # How many changes one ``changes`` page holds at most, and by default.
