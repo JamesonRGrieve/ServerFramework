@@ -11,7 +11,7 @@ This module provides comprehensive access to authentication-related endpoints in
 - API key management
 - Notification management
 - User and team metadata management
-- User credentials and recovery questions
+- Recovery questions (credentials are never a REST resource)
 - Failed login tracking
 
 This module now uses configuration-driven resource management following
@@ -927,74 +927,6 @@ class TeamMetadataSDK(AbstractSDKHandler):
 # ===== User Credential SDK =====
 
 
-class UserCredentialSDK(AbstractSDKHandler):
-    """SDK for user credential management operations.
-
-    Uses configuration-driven resource management for standardized CRUD operations.
-    """
-
-    user_credentials: ResourceManager
-
-    def _configure_resources(self) -> Dict[str, ResourceConfig]:
-        """Configure resources for user credential management."""
-        return {
-            "user_credentials": ResourceConfig(
-                name="user_credential",
-                name_plural="user_credentials",
-                endpoint="/v1/user_credential",
-                required_fields=["user_id", "credential_type", "credential_data"],
-                supports_search=False,
-                supports_batch=False,
-                parent_resource="user",
-            )
-        }
-
-    def create_user_credential(
-        self, user_id: str, credential_type: str, credential_data: str, **kwargs
-    ) -> Dict[str, Any]:
-        """Create user credential."""
-        credential_data_dict = {
-            "user_id": user_id,
-            "credential_type": credential_type,
-            "credential_data": credential_data,
-        }
-        credential_data_dict.update(kwargs)
-        return cast(Dict[str, Any], self.user_credentials.create(credential_data_dict))
-
-    def get_user_credential(self, credential_id: str) -> Dict[str, Any]:
-        """Get user credential by ID."""
-        return cast(Dict[str, Any], self.user_credentials.get(credential_id))
-
-    def list_user_credentials(
-        self,
-        user_id: Optional[str] = None,
-        offset: int = 0,
-        limit: int = 100,
-        **filters,
-    ) -> Dict[str, Any]:
-        """List user credentials."""
-        list_filters = filters.copy()
-        if user_id:
-            list_filters["user_id"] = user_id
-        return cast(
-            Dict[str, Any],
-            self.user_credentials.list(offset=offset, limit=limit, **list_filters),
-        )
-
-    def update_user_credential(self, credential_id: str, **updates) -> Dict[str, Any]:
-        """Update user credential."""
-        return cast(
-            Dict[str, Any], self.user_credentials.update(credential_id, updates)
-        )
-
-    def delete_user_credential(self, credential_id: str) -> None:
-        """Delete user credential."""
-        self.user_credentials.delete(credential_id)
-
-
-# ===== Recovery Question SDK =====
-
-
 class RecoveryQuestionSDK(AbstractSDKHandler):
     """SDK for recovery question management operations.
 
@@ -1203,7 +1135,6 @@ class AuthSDK(AbstractSDKHandler):
     api_keys: ResourceManager
     user_metadata: ResourceManager
     team_metadata: ResourceManager
-    user_credentials: ResourceManager
     recovery_questions: ResourceManager
     failed_logins: ResourceManager
     permissions: ResourceManager
@@ -1220,7 +1151,6 @@ class AuthSDK(AbstractSDKHandler):
         ApiKeySDK,
         UserMetadataSDK,
         TeamMetadataSDK,
-        UserCredentialSDK,
         RecoveryQuestionSDK,
         FailedLoginSDK,
         PermissionSDK,

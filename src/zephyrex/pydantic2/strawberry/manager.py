@@ -900,6 +900,8 @@ class GraphQLManager(ErrorHandlerMixin):
                 source_model,
                 source_field,
             ) in self._reverse_relationships[model_class].items():
+                if not self._reverse_navigable(source_model):
+                    continue
                 # Add annotation for the reverse field using the lazy type
                 source_gql_type: Type = self._get_or_create_type(source_model)
                 annotations[reverse_field_name] = List[source_gql_type]  # type: ignore[valid-type]
@@ -969,6 +971,8 @@ class GraphQLManager(ErrorHandlerMixin):
                 source_model,
                 source_field,
             ) in self._reverse_relationships[model_class].items():
+                if not self._reverse_navigable(source_model):
+                    continue
                 # Create a resolver method for this reverse relationship
                 resolver = self._create_reverse_navigation_resolver(
                     model_class, source_model, source_field, reverse_field_name
@@ -2028,6 +2032,28 @@ class GraphQLManager(ErrorHandlerMixin):
         # For circular dependencies, we need to create the type immediately
         # This will recursively create any dependent types
         return self._create_gql_type_from_model(model_class)
+
+    def _reverse_navigable(self, source_model: Type[BaseModel]) -> bool:
+        """Whether a parent type lists ``source_model``'s rows (``user {
+        userCredentials }``): only when its manager serves reads, as its own
+        queries do. A manager that keeps its rows off the API (a credential,
+        with its password hash) must not be reachable through its parent."""
+        manager_class = self._get_manager_for_model(source_model)
+        if manager_class is None:
+            name = source_model.__name__
+            for relationship in self.model_registry.model_relationships:
+                if (
+                    len(relationship) >= 3
+                    and getattr(relationship[0], "__name__", None) == name
+                ):
+                    manager_class = (
+                        relationship[-1] if len(relationship) == 3 else relationship[3]
+                    )
+                    break
+        if manager_class is None:
+            return True
+        operations = self._crud_operations(manager_class)
+        return bool(operations & {RouteType.GET, RouteType.LIST})
 
     def _get_manager_for_model(self, model_class: Type[BaseModel]) -> Optional[Type]:
         """Find the manager class for a given model."""

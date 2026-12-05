@@ -2397,6 +2397,12 @@ class UserCredentialModel(
 
 class UserCredentialManager(AbstractBLLManager, RouterMixin):
     _model = UserCredentialModel
+    # No REST or GraphQL CRUD (GraphQL follows this list): a credential row
+    # holds the password hash and salt. Unset, it served all of
+    # /v1/user_credential and its GraphQL fields, so a signed-in user could
+    # read password_hash. A password is set and changed through the user
+    # routes, and in-process (CLI, SCIM, LDAP, erasure) through this manager.
+    routes_to_register: ClassVar[Optional[List[RouteType]]] = []
 
     def create(self, **kwargs):
         """Create new user credentials (password)"""
