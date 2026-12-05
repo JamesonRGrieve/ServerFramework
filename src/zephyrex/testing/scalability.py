@@ -41,9 +41,12 @@ def assert_list_scaling(
             seed(seeded)
             seeded += 1
 
+    def operation(_n: int) -> None:
+        list_rows()
+
     try:
         assert_scaling_within_bounds(
-            lambda _n: list_rows(),
+            operation,
             profile,
             metric,
             engine=engine,
