@@ -30,6 +30,12 @@ except ImportError:
     HAS_DISTRO = False
 
 
+# Bounds on the package-manager commands an install runs (an apt or pip
+# install may take minutes; nothing may wait forever).
+PACKAGE_COMMAND_TIMEOUT_SECONDS = 900
+SUDO_PROBE_TIMEOUT_SECONDS = 10
+
+
 def importable(module: str) -> bool:
     """Whether a provider's optional SDK or driver ``module`` imports.
     Installed is not enough: pyodbc installs without unixODBC and then fails
@@ -59,7 +65,11 @@ def execute_command(
     """
     try:
         result = subprocess.run(
-            cmd, capture_output=capture_output, text=text, check=check
+            cmd,
+            capture_output=capture_output,
+            text=text,
+            check=check,
+            timeout=PACKAGE_COMMAND_TIMEOUT_SECONDS,
         )
         return (
             result.returncode == 0,
@@ -457,7 +467,7 @@ class PackageManager(ABC):
 
         # Add sudo if requested and not already present
         if sudo and cmd and cmd[0] != "sudo":
-            cmd = ["sudo"] + cmd
+            cmd = ["sudo", "-n"] + cmd
 
         return execute_command(cmd)
 
@@ -858,9 +868,17 @@ def _install_apt_dependencies(
         return {}
 
     # Check if we have sudo privileges
+    # Passwordless sudo only: the probe's answer is its exit code (it never
+    # raised on refusal, so a password-protected sudo was taken as usable and
+    # the install then waited at a password prompt).
     try:
-        subprocess.run(["sudo", "-n", "true"], capture_output=True, check=False)
-        has_sudo = True
+        probe = subprocess.run(
+            ["sudo", "-n", "true"],
+            capture_output=True,
+            check=False,
+            timeout=SUDO_PROBE_TIMEOUT_SECONDS,
+        )
+        has_sudo = probe.returncode == 0
     except (FileNotFoundError, subprocess.SubprocessError):
         has_sudo = False
 
@@ -889,13 +907,21 @@ def _install_apt_dependencies(
     if has_sudo:
         try:
             # Update package lists
-            subprocess.run(["sudo", "apt-get", "update", "-qq"], check=True)
+            subprocess.run(
+                ["sudo", "-n", "apt-get", "update", "-qq"],
+                check=True,
+                timeout=PACKAGE_COMMAND_TIMEOUT_SECONDS,
+            )
 
             # Install all packages in one command for efficiency
             pkg_names = [pkg_name for _, pkg_name in to_install]
-            install_cmd = ["sudo", "apt-get", "install", "-y"] + pkg_names
+            install_cmd = ["sudo", "-n", "apt-get", "install", "-y"] + pkg_names
             install_result = subprocess.run(
-                install_cmd, capture_output=True, text=True, check=False
+                install_cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=PACKAGE_COMMAND_TIMEOUT_SECONDS,
             )
 
             if install_result.returncode == 0:
@@ -906,10 +932,11 @@ def _install_apt_dependencies(
                 # If batch install fails, try individually
                 for dep, pkg_name in to_install:
                     pkg_result = subprocess.run(
-                        ["sudo", "apt-get", "install", "-y", pkg_name],
+                        ["sudo", "-n", "apt-get", "install", "-y", pkg_name],
                         capture_output=True,
                         text=True,
                         check=False,
+                        timeout=PACKAGE_COMMAND_TIMEOUT_SECONDS,
                     )
                     result[dep.name] = pkg_result.returncode == 0
                     if result[dep.name]:
@@ -990,7 +1017,11 @@ def _install_brew_dependencies(
         pkg_names = [pkg_name for _, pkg_name in to_install]
         install_cmd = ["brew", "install"] + pkg_names
         install_result = subprocess.run(
-            install_cmd, capture_output=True, text=True, check=False
+            install_cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=PACKAGE_COMMAND_TIMEOUT_SECONDS,
         )
 
         if install_result.returncode == 0:
@@ -1005,6 +1036,7 @@ def _install_brew_dependencies(
                     capture_output=True,
                     text=True,
                     check=False,
+                    timeout=PACKAGE_COMMAND_TIMEOUT_SECONDS,
                 )
                 result[dep.name] = pkg_result.returncode == 0
                 if result[dep.name]:
@@ -1097,6 +1129,7 @@ def _install_winget_dependencies(
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=PACKAGE_COMMAND_TIMEOUT_SECONDS,
             )
             result[dep.name] = pkg_result.returncode == 0
             if result[dep.name]:
@@ -1189,7 +1222,11 @@ def install_pip_dependencies(
             pip_cmd = [sys.executable, "-m", "pip", "install"] + pkg_specs
 
         install_result = subprocess.run(
-            pip_cmd, capture_output=True, text=True, check=False
+            pip_cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=PACKAGE_COMMAND_TIMEOUT_SECONDS,
         )
 
         if install_result.returncode == 0:
@@ -1210,6 +1247,7 @@ def install_pip_dependencies(
                     capture_output=True,
                     text=True,
                     check=False,
+                    timeout=PACKAGE_COMMAND_TIMEOUT_SECONDS,
                 )
                 result[name] = pkg_result.returncode == 0
                 if result[name]:
