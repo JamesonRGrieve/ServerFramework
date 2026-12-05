@@ -13,7 +13,9 @@ with embeddings from the same model.
 import asyncio
 import json
 import math
-from typing import Any, ClassVar, Dict, List, Optional, Sequence, Tuple
+import threading
+from collections import OrderedDict
+from typing import Any, ClassVar, Dict, Hashable, List, Optional, Sequence, Tuple
 
 import numpy as np
 from sqlalchemy import or_
@@ -22,6 +24,7 @@ from pydantic import BaseModel as RouteModel
 from pydantic import Field
 
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
+from zephyrex.lib.Environment import env_int
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractLogicManager import (
@@ -31,7 +34,11 @@ from zephyrex.logic.AbstractLogicManager import (
     StringSearchModel,
     UpdateMixinModel,
 )
-from zephyrex.logic.AbstractLogicManager.ownership import each_created, owned_by
+from zephyrex.logic.AbstractLogicManager.ownership import (
+    created_records,
+    each_created,
+    owned_by,
+)
 from zephyrex.logic.BLL_Auth import TeamModel, UserModel
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.fastapi.types import RouteType
@@ -46,6 +53,84 @@ MIN_SIMILARITY = 0.2
 # A query of more words than this ranks the most recent candidates without
 # narrowing them by its words first (a query is not a thousand-way OR).
 MAX_FILTER_TERMS = 32
+# Decoded embeddings kept between recalls, in bytes (0 turns the cache off).
+EMBEDDING_CACHE_SETTING = "AI_MEMORIES_EMBEDDING_CACHE_BYTES"
+DEFAULT_EMBEDDING_CACHE_BYTES = 64 * 1024 * 1024
+
+
+class EmbeddingCache:
+    """Memories' embeddings decoded from their JSON text, by memory id, as
+    float32 arrays (a list of floats would cost about eight times more),
+    least recently used first out once they pass ``max_bytes``.
+
+    Each entry is tagged with the memory's embedding model and last update,
+    so one changed in another process (or another worker) is decoded again
+    rather than served stale; the managers' writes also drop the entry
+    they change. Thread-safe: recalls rank on worker threads."""
+
+    def __init__(self) -> None:
+        self._entries: "OrderedDict[str, Tuple[Hashable, np.ndarray]]" = OrderedDict()
+        self._bytes = 0
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def max_bytes() -> int:
+        return max(0, env_int(EMBEDDING_CACHE_SETTING, DEFAULT_EMBEDDING_CACHE_BYTES))
+
+    @property
+    def size_bytes(self) -> int:
+        return self._bytes
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def vector(self, memory: Any) -> np.ndarray:
+        """``memory``'s embedding (it has one), decoded once. A memory
+        with no id (not stored) is decoded and not kept."""
+        if getattr(memory, "id", None) is None:
+            return _decoded(memory.embedding)
+        key = str(memory.id)
+        tag = (memory.embedding_model, str(getattr(memory, "updated_at", None)))
+        with self._lock:
+            hit = self._entries.get(key)
+            if hit is not None and hit[0] == tag:
+                self._entries.move_to_end(key)
+                return hit[1]
+        vector = _decoded(memory.embedding)
+        limit = self.max_bytes()
+        with self._lock:
+            self._drop(key)
+            if vector.nbytes <= limit:
+                self._entries[key] = (tag, vector)
+                self._bytes += vector.nbytes
+            # A lowered bound applies at the next decode.
+            while self._bytes > limit:
+                _, (_, oldest) = self._entries.popitem(last=False)
+                self._bytes -= oldest.nbytes
+        return vector
+
+    def forget(self, memory_id: Any) -> None:
+        with self._lock:
+            self._drop(str(memory_id))
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            self._bytes = 0
+
+    def _drop(self, key: str) -> None:
+        found = self._entries.pop(key, None)
+        if found is not None:
+            self._bytes -= found[1].nbytes
+
+
+def _decoded(embedding: str) -> np.ndarray:
+    vector = np.asarray(json.loads(embedding), dtype=np.float32)
+    vector.setflags(write=False)
+    return vector
+
+
+EMBEDDINGS = EmbeddingCache()
 
 
 async def embedding_of(
@@ -96,13 +181,13 @@ def similarities(
     indexes, rows = [], []
     for index, memory in enumerate(memories):
         if memory.embedding and memory.embedding_model == embedding_model:
-            vector = json.loads(memory.embedding)
+            vector = EMBEDDINGS.vector(memory)
             if len(vector) == len(query_embedding):
                 indexes.append(index)
                 rows.append(vector)
     if not rows:
         return {}
-    matrix = np.asarray(rows, dtype=np.float64)
+    matrix = np.stack(rows).astype(np.float64)
     query = np.asarray(query_embedding, dtype=np.float64)
     norms = np.linalg.norm(matrix, axis=1) * np.linalg.norm(query)
     dots = matrix @ query
@@ -225,11 +310,23 @@ class MemoryManager(AbstractBLLManager, RouterMixin):
 
     def create(self, **kwargs: Any) -> Any:
         """Memories kept for the requester (ROOT and SYSTEM name the owner)."""
-        return super().create(**each_created(kwargs, owned_by(self.requester.id)))
+        created = super().create(**each_created(kwargs, owned_by(self.requester.id)))
+        for memory in created_records(created):
+            EMBEDDINGS.forget(memory.id)
+        return created
 
     def update(self, id: str, **kwargs: Any) -> Any:
         """Only a memory's label changes; what is remembered does not."""
-        return super().update(id, **{k: v for k, v in kwargs.items() if k == "key"})
+        try:
+            return super().update(id, **{k: v for k, v in kwargs.items() if k == "key"})
+        finally:
+            EMBEDDINGS.forget(id)
+
+    def delete(self, id: str) -> None:
+        try:
+            super().delete(id)
+        finally:
+            EMBEDDINGS.forget(id)
 
     async def keep(
         self,
