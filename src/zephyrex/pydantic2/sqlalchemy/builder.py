@@ -525,6 +525,42 @@ def _ensure_pending_relationship_targets(
         )
 
 
+def _reference_hints(model: Type[Any], holder: Type[Any]) -> Dict[str, Any]:
+    """``get_type_hints(holder)`` while collecting ``model``'s references.
+
+    A hint that does not resolve once dropped the holder's fields without a
+    word, so a reference among them got no foreign key: a missing join or
+    permission path far from the cause. It is now an error naming the
+    model, the class and the reference fields at stake. A class whose
+    annotations declare no reference field loses nothing; that is logged as
+    a warning and skipped.
+    """
+    try:
+        return get_type_hints(holder)
+    except Exception as error:
+        declared = [
+            name
+            for cls in getattr(holder, "__mro__", (holder,))
+            for name in vars(cls).get("__annotations__", {})
+        ]
+        at_stake = sorted({name for name in declared if is_reference_field_name(name)})
+        where = getattr(holder, "__qualname__", repr(holder))
+        if at_stake:
+            raise TypeError(
+                f"{model.__name__}: the type hints of {where} do not resolve "
+                f"({error}), so its reference fields {at_stake} would get no "
+                "foreign key"
+            ) from error
+        logger.warning(
+            "{}: skipping the type hints of {}, which do not resolve ({}); "
+            "it declares no reference field",
+            model.__name__,
+            where,
+            error,
+        )
+        return {}
+
+
 def _process_reference_fields(
     pydantic_model: Type[BaseModel],
     class_dict: Dict[str, Any],
@@ -562,37 +598,34 @@ def _process_reference_fields(
             # foreign key that may not be null. Without this branch only ``.Optional`` references
             # became foreign keys, so ``group_id`` from ``GroupModel.Reference`` was a plain column
             # (16 Worldviews' migration gate, 2026-11-21).
-            try:
-                for field_name, field_type in get_type_hints(base.ID).items():
-                    if field_name not in own_ref_fields and is_reference_field_name(
-                        field_name
-                    ):
-                        all_ref_fields[field_name] = field_type
-            except Exception:
-                pass
+            for field_name, field_type in _reference_hints(
+                pydantic_model, base.ID
+            ).items():
+                if field_name not in own_ref_fields and is_reference_field_name(
+                    field_name
+                ):
+                    all_ref_fields[field_name] = field_type
 
         elif hasattr(base, "__qualname__") and (
             "ReferenceModel.Optional" in base.__qualname__
             or base.__name__.endswith("Optional")
         ):
-            try:
-                ref_fields = get_type_hints(base)
-                for field_name, field_type in ref_fields.items():
-                    if field_name not in own_ref_fields and is_reference_field_name(
-                        field_name
-                    ):
-                        all_ref_fields[field_name] = field_type
-                        all_optional_fields.add(field_name)
-            except Exception:
-                pass
+            ref_fields = _reference_hints(pydantic_model, base)
+            for field_name, field_type in ref_fields.items():
+                if field_name not in own_ref_fields and is_reference_field_name(
+                    field_name
+                ):
+                    all_ref_fields[field_name] = field_type
+                    all_optional_fields.add(field_name)
 
             for parent in getattr(base, "__mro__", ())[1:]:
-                if parent is object:
+                # Only a class that declares a reference itself adds one.
+                if parent is object or not any(
+                    is_reference_field_name(name)
+                    for name in vars(parent).get("__annotations__", {})
+                ):
                     continue
-                try:
-                    parent_fields = get_type_hints(parent)
-                except Exception:
-                    continue
+                parent_fields = _reference_hints(pydantic_model, parent)
 
                 for field_name, field_type in parent_fields.items():
                     if field_name not in own_ref_fields and is_reference_field_name(
@@ -604,19 +637,19 @@ def _process_reference_fields(
         elif hasattr(base, "__qualname__") and base.__qualname__.endswith(
             "ReferenceModel"
         ):
-            try:
-                ref_fields = get_type_hints(base)
-                for field_name, field_type in ref_fields.items():
-                    if field_name not in own_ref_fields and is_reference_field_name(
-                        field_name
-                    ):
-                        all_ref_fields[field_name] = field_type
-                        if hasattr(base, "Optional"):
-                            optional_fields = set(get_type_hints(base.Optional).keys())
-                            if field_name in optional_fields:
-                                all_optional_fields.add(field_name)
-            except Exception:
-                pass
+            ref_fields = _reference_hints(pydantic_model, base)
+            optional_fields = (
+                set(_reference_hints(pydantic_model, base.Optional))
+                if hasattr(base, "Optional")
+                else set()
+            )
+            for field_name, field_type in ref_fields.items():
+                if field_name not in own_ref_fields and is_reference_field_name(
+                    field_name
+                ):
+                    all_ref_fields[field_name] = field_type
+                    if field_name in optional_fields:
+                        all_optional_fields.add(field_name)
 
     reference_configs: List[Dict[str, Any]] = []
 
