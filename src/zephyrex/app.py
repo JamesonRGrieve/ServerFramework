@@ -595,7 +595,7 @@ def build_app(model_registry: ModelRegistry):
             stop_subscription_bus,
         )
 
-        await start_subscription_bus()
+        subscription_bus = await start_subscription_bus()
 
         try:
             yield
@@ -603,7 +603,7 @@ def build_app(model_registry: ModelRegistry):
             for task in background_tasks:
                 task.cancel()
             try:
-                await stop_subscription_bus()
+                await stop_subscription_bus(subscription_bus)
             except Exception as exc:
                 logger.warning("Stopping the GraphQL subscription bus: %s", exc)
             if extension_registry is not None:

@@ -376,3 +376,22 @@ def test_valkey_dropping_costs_events_not_writes(restartable_valkey, monkeypatch
             await stop_subscription_bus()
 
     asyncio.run(main())
+
+
+def test_stopping_one_apps_bus_leaves_anothers_running(no_valkey_configured):
+    """Two apps in one process (test servers): the first one's shutdown
+    closes its own bus, not the one the second started."""
+
+    async def main():
+        first = await start_subscription_bus()
+        second = await start_subscription_bus()
+        assert subscription_bus() is second
+        await stop_subscription_bus(first)
+        assert subscription_bus() is second
+        async with second.subscribe("a") as messages:
+            await second.publish("a", "still here")
+            assert await _next(messages) == "still here"
+        await stop_subscription_bus(second)
+        assert subscription_bus() is not second
+
+    asyncio.run(main())

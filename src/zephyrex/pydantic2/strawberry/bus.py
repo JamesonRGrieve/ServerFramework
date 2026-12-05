@@ -302,10 +302,15 @@ async def start_subscription_bus() -> SubscriptionBus:
     return bus
 
 
-async def stop_subscription_bus() -> None:
-    """Disconnect the worker's bus; the next ``start`` builds a new one."""
+async def stop_subscription_bus(bus: Optional[SubscriptionBus] = None) -> None:
+    """Disconnect ``bus`` (the one a lifespan started; by default the
+    worker's current one). The worker's bus is replaced only when it is that
+    one: a process serving two apps (test servers do) keeps the other's."""
     global _bus
-    bus, _bus = _bus, SubscriptionBus()
+    if bus is None:
+        bus = _bus
+    if _bus is bus:
+        _bus = SubscriptionBus()
     await bus.close()
 
 
