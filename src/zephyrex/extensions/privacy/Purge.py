@@ -13,14 +13,19 @@ in a deleted folder, a payment record that names a deleted account). The
 pointing rows go first: each pass purges what nothing names any more, and
 passes repeat until one purges nothing.
 
+A user under a legal hold (``BLL_Retention``) keeps everything: their account,
+every row naming them as its user or creator, and every row whose foreign keys
+lead to one of those, at any depth (a message in their deleted conversation).
+Once the hold is released, the next pass purges them as any other.
+
 Purging removes rows only. An extension that keeps files beside its rows
 deletes them when the row is deleted, as recordings and media do.
 """
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple, cast
 
-from sqlalchemy import MetaData, Table, and_, delete, exists, not_, select
+from sqlalchemy import MetaData, Table, and_, delete, exists, not_, or_, select, tuple_
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -31,10 +36,17 @@ from zephyrex.logic.AbstractService import AbstractService
 
 PURGE_SETTING = "PRIVACY_PURGE_DELETED_AFTER_DAYS"
 SERVICE_ID = "privacy_purge_deleted"
+DUE_SERVICE_ID = "privacy_due_erasures"
 TICK_SECONDS = 24 * 60 * 60
 # Each pass purges at least one more layer of rows that pointed at each other;
 # no schema nests deeper than this.
 MAX_PASSES = 50
+# The columns that make a row a user's own.
+OWNER_COLUMNS = ("user_id", "created_by_user_id")
+# Values per IN list.
+CHUNK = 500
+
+Kept = Dict[str, Set[Tuple[Any, ...]]]
 
 
 def retention_from_setting() -> Optional[timedelta]:
@@ -73,6 +85,81 @@ def _unreferenced(table: Table, metadata: MetaData) -> List[Any]:
     return conditions
 
 
+def _key(table: Table) -> Any:
+    """``table``'s primary key as one expression (a tuple for a composite one)."""
+    columns = list(table.primary_key.columns)
+    return columns[0] if len(columns) == 1 else tuple_(*columns)
+
+
+def _chunks(values: List[Any]) -> List[List[Any]]:
+    return [values[at : at + CHUNK] for at in range(0, len(values), CHUNK)]
+
+
+def held_rows(
+    metadata: MetaData, session: Session, held: FrozenSet[str], accounts: str
+) -> Kept:
+    """The rows a legal hold keeps, by table name: each held account (in the
+    ``accounts`` table), every row whose user or creator is held, and every
+    row whose foreign keys lead to one of those, followed to the end."""
+    kept: Kept = {}
+    if not held:
+        return kept
+    tables = [table for table in metadata.sorted_tables if table.primary_key.columns]
+    frontier: Kept = {}
+    for table in tables:
+        owned = [table.c[name].in_(held) for name in OWNER_COLUMNS if name in table.c]
+        if table.name == accounts and "id" in table.c:
+            owned.append(table.c.id.in_(held))
+        if owned:
+            keys = list(table.primary_key.columns)
+            rows = {
+                tuple(row) for row in session.execute(select(*keys).where(or_(*owned)))
+            }
+            if rows:
+                frontier[table.name] = rows
+    while frontier:
+        for name, rows in frontier.items():
+            kept.setdefault(name, set()).update(rows)
+        reached: Kept = {}
+        for referrer in tables:
+            for key in referrer.foreign_keys:
+                parent = key.column.table
+                if parent.name not in frontier:
+                    continue
+                values = _referenced(session, parent, key.column, frontier[parent.name])
+                keys = list(referrer.primary_key.columns)
+                for chunk in _chunks(values):
+                    found = {
+                        tuple(row)
+                        for row in session.execute(
+                            select(*keys).where(referrer.c[key.parent.name].in_(chunk))
+                        )
+                    }
+                    new = found - kept.get(referrer.name, set())
+                    if new:
+                        reached.setdefault(referrer.name, set()).update(new)
+        frontier = reached
+    return kept
+
+
+def _referenced(
+    session: Session, table: Table, column: Any, rows: Set[Tuple[Any, ...]]
+) -> List[Any]:
+    """``column``'s values in ``table``'s ``rows`` (given by primary key)."""
+    keys = list(table.primary_key.columns)
+    if keys == [column]:
+        return [row[0] for row in rows]
+    values: List[Any] = []
+    for chunk in _chunks(sorted(rows)):
+        match = _key(table).in_([row[0] if len(row) == 1 else row for row in chunk])
+        values.extend(
+            value
+            for value in session.execute(select(column).where(match)).scalars()
+            if value is not None
+        )
+    return values
+
+
 def _deleted(session: Session, table: Table, where: Any) -> int:
     """Delete ``table``'s rows matching ``where`` in a savepoint, and say how
     many went (IntegrityError, with none gone, when a foreign key keeps one)."""
@@ -82,12 +169,20 @@ def _deleted(session: Session, table: Table, where: Any) -> int:
 
 
 def _purge_table(
-    table: Table, metadata: MetaData, session: Session, cutoff: datetime
+    table: Table,
+    metadata: MetaData,
+    session: Session,
+    cutoff: datetime,
+    keep: Set[Tuple[Any, ...]],
 ) -> int:
     expired = and_(
         table.c.deleted_at.is_not(None),
         table.c.deleted_at < cutoff,
         *_unreferenced(table, metadata),
+        *(
+            not_(_key(table).in_([row[0] if len(row) == 1 else row for row in chunk]))
+            for chunk in _chunks(sorted(keep))
+        ),
     )
     try:
         return _deleted(session, table, expired)
@@ -111,17 +206,24 @@ def _purge_table(
 
 
 def purge_deleted(
-    metadata: MetaData, session: Session, cutoff: datetime
+    metadata: MetaData,
+    session: Session,
+    cutoff: datetime,
+    keep: Optional[Kept] = None,
 ) -> Dict[str, int]:
     """Remove every row deleted before ``cutoff`` (naive UTC, as ``deleted_at``
-    is stored) that nothing points at, and return how many went from each table."""
+    is stored) that nothing points at and ``keep`` (``held_rows``) does not
+    hold, and return how many went from each table."""
+    kept = keep or {}
     tables = [table for table in metadata.sorted_tables if "deleted_at" in table.c]
     purged: Dict[str, int] = {}
     for _ in range(MAX_PASSES):
         progress = 0
         # Referrers before what they refer to, where the schema orders them.
         for table in reversed(tables):
-            count = _purge_table(table, metadata, session, cutoff)
+            count = _purge_table(
+                table, metadata, session, cutoff, kept.get(table.name, set())
+            )
             if count:
                 purged[table.name] = purged.get(table.name, 0) + count
                 progress += count
@@ -154,11 +256,17 @@ class PurgeService(AbstractService):
     def purge(self, now: Optional[datetime] = None) -> Dict[str, int]:
         moment = now or datetime.now(timezone.utc)
         cutoff = moment.astimezone(timezone.utc).replace(tzinfo=None) - self.retention
+        from zephyrex.extensions.privacy.BLL_Retention import held_user_ids
+        from zephyrex.logic.BLL_Auth.user import UserModel
+        from zephyrex.logic.RootAccess import db_for
+
+        held = held_user_ids(self.model_registry)
+        accounts = str(db_for(UserModel, self.model_registry).__tablename__)
+        metadata = self.model_registry.DB.manager.Base.metadata
         session = self.model_registry.DB.session()
         try:
-            return purge_deleted(
-                self.model_registry.DB.manager.Base.metadata, session, cutoff
-            )
+            keep = held_rows(metadata, session, held, accounts)
+            return purge_deleted(metadata, session, cutoff, keep)
         finally:
             session.close()
 
@@ -174,15 +282,59 @@ class PurgeService(AbstractService):
             logger.info("privacy: purged deleted rows %s", purged)
 
 
-def purge_services(model_registry: Any, requester_id: str) -> List[AbstractService]:
-    """The daily purge, when the app turned it on."""
-    retention = retention_from_setting()
-    if retention is None:
-        return []
-    return [
-        PurgeService(
+class ErasureDueService(AbstractService):
+    """Runs, once a day as ROOT, the erasures retention kept back that have
+    fallen due (``BLL_Retention.run_due_erasures``); a failed one is tried
+    again the next day."""
+
+    def __init__(
+        self,
+        requester_id: str,
+        model_registry: Any,
+        interval_seconds: int = TICK_SECONDS,
+        **kwargs: Any,
+    ):
+        super().__init__(
             requester_id=requester_id,
-            model_registry=model_registry,
-            retention=retention,
+            interval_seconds=interval_seconds,
+            service_id=DUE_SERVICE_ID,
+            **kwargs,
         )
+        self.model_registry = model_registry
+
+    def run(self, now: Optional[datetime] = None) -> Dict[str, List[str]]:
+        from zephyrex.extensions.privacy.BLL_Retention import run_due_erasures
+        from zephyrex.extensions.privacy.Erasure import registered_erasers
+
+        return run_due_erasures(self.model_registry, registered_erasers(), now)
+
+    async def update(self) -> None:
+        import asyncio
+
+        try:
+            ran = await asyncio.to_thread(self.run)
+        except Exception as exc:  # the database is away: try again tomorrow
+            logger.warning(
+                "privacy: due erasures failed (%s: %s)", type(exc).__name__, exc
+            )
+            return
+        if ran:
+            logger.info("privacy: ran due erasures %s", ran)
+
+
+def purge_services(model_registry: Any, requester_id: str) -> List[AbstractService]:
+    """The daily purge, when the app turned it on, and the daily run of the
+    erasures retention kept back."""
+    services: List[AbstractService] = [
+        ErasureDueService(requester_id=requester_id, model_registry=model_registry)
     ]
+    retention = retention_from_setting()
+    if retention is not None:
+        services.append(
+            PurgeService(
+                requester_id=requester_id,
+                model_registry=model_registry,
+                retention=retention,
+            )
+        )
+    return services
