@@ -240,14 +240,13 @@ class EXT_DatabaseMemory(AbstractStaticExtension):
         if env_bool("VALKEY_ENTITY_CACHE", default=True):
             # Only these tables: every write to them goes through the BLL,
             # which refreshes the cached row. Any other table is left uncached.
+            # Team, role, permission and session were listed here by singular
+            # names, which match no table (upkeep goes by __tablename__), so
+            # they never cached; they are not listed, so as not to switch on
+            # caching that has never run. The users entry takes SF Logic's
+            # REQUESTER_CACHE_TABLE once that is on main.
             entity_cache = ValkeyEntityCache(client)
             entity_cache.configure_entity("user", ttl=600, index_fields={"email"})
-            entity_cache.configure_entity("team", ttl=600)
-            entity_cache.configure_entity("role", ttl=3600)
-            entity_cache.configure_entity("permission", ttl=3600)
-            entity_cache.configure_entity(
-                "session", ttl=120, index_fields={"session_key"}
-            )
 
             from zephyrex.logic.AbstractLogicManager import set_entity_cache
 

@@ -89,6 +89,20 @@ class TestWireFrameworkBackends:
 
         assert isinstance(mock_set.call_args[0][0], ValkeyEntityCache)
 
+    def test_caches_no_table_it_never_cached(self):
+        """Team, role, permission and session were configured by names no
+        table has, so they never cached: they are not configured at all
+        (by singular or by real name), and nothing else joined them."""
+        client = _make_mock_client()
+        with patch("zephyrex.logic.AbstractLogicManager.set_entity_cache") as mock_set:
+            EXT_DatabaseMemory.wire_framework_backends(client)
+        cache = mock_set.call_args[0][0]
+        for name in ("team", "role", "permission", "session"):
+            assert not cache.caches(name)
+            assert not cache.caches(f"{name}s")
+        # The one entry left awaits SF Logic's REQUESTER_CACHE_TABLE.
+        assert cache._configured == {"user"}
+
     def test_wires_response_cache(self):
         client = _make_mock_client()
         with patch("zephyrex.lib.ResponseCache.set_response_cache") as mock_set:
