@@ -18,6 +18,7 @@ comparison:
 
 from __future__ import annotations
 
+import hashlib
 import io
 from functools import lru_cache
 from typing import List, Sequence, Tuple, Union
@@ -107,15 +108,30 @@ def raw_values(request: AuthPacket, kind: int) -> List[bytes]:
 
 
 def user_password(request: AuthPacket) -> str:
-    """The User-Password in clear (RFC 2865 §5.2)."""
+    """The User-Password in clear (RFC 2865 §5.2), strictly UTF-8.
+
+    pyrad's ``PwDecrypt`` drops octets that are not UTF-8, so a password
+    sent as ``secr\xffet`` would be checked as ``secret``: the password is
+    revealed here instead and one that is not UTF-8 is malformed (the
+    request goes unanswered, as one whose User-Name is not UTF-8 does)."""
     values = raw_values(request, USER_PASSWORD)
     if len(values) != 1:
         raise MalformedPacket("one User-Password is required")
     hidden = values[0]
     if not hidden or len(hidden) % PASSWORD_BLOCK or len(hidden) > MAX_PASSWORD_LENGTH:
         raise MalformedPacket("User-Password is not 16-128 octets in 16-octet blocks")
-    password: str = request.PwDecrypt(hidden)
-    return password
+    revealed = bytearray()
+    previous: bytes = request.authenticator
+    for start in range(0, len(hidden), PASSWORD_BLOCK):
+        block = hidden[start : start + PASSWORD_BLOCK]
+        pad = hashlib.md5(request.secret + previous).digest()
+        revealed += bytes(a ^ b for a, b in zip(block, pad))
+        previous = block
+    try:
+        # RFC 2865 §5.2: the password is padded with nulls to a block.
+        return bytes(revealed).rstrip(b"\x00").decode("utf-8")
+    except UnicodeDecodeError:
+        raise MalformedPacket("User-Password is not UTF-8") from None
 
 
 def user_name(request: AuthPacket) -> str:
