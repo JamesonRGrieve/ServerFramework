@@ -54,6 +54,7 @@ from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import rate_limit
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.RecordTarget import can_edit
 from zephyrex.lib.SecretEncryption import encrypt_secret
 from zephyrex.lib.SessionCookies import accept_cross_site_writes
@@ -799,11 +800,13 @@ class AgentManager(AbstractBLLManager, RouterMixin):
         )
 
         instances = _as(InvocationInstanceManager, self)
-        instance = instances.create(agent_id=agent_id, payload=payload)
+        instance = await call_off_loop(
+            instances.create, agent_id=agent_id, payload=payload
+        )
         await AgentTurnExecutor(
             model_registry=self.model_registry, requester_id=self.requester.id
         ).run(instance.id)
-        return instances.get(id=instance.id)
+        return await call_off_loop(instances.get, id=instance.id)
 
     @custom_route(
         method="POST",
