@@ -8,7 +8,10 @@ that some of their data stays, nor until when. It now answers 200 with
 another account gets the same map from ``UserManager.delete_account``.
 
 A legal hold keeps back every eraser, but a deleted user is never told of a
-hold: a held user's answer is the one an unheld user's would be."""
+hold: a held user's answer is the one an unheld user's would be.
+
+With ``PRIVACY_ERASURE=off`` nothing is erased, so every loaded data eraser
+is answered ``"forever"``, as the erasure report says, never ``{}``."""
 
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List
@@ -150,3 +153,36 @@ class TestDeletionSaysWhatIsRetained(ExtensionServerMixin):
             self._manager(server, caller.id).delete_account(id=other.id)
         assert refused.value.status_code == 403
         assert erased == []
+
+    def test_erasure_off_answers_every_data_eraser_forever(
+        self, server: Any, erased: List[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Off erases nothing and records nothing pending: all of it stays,
+        and the answer says so rather than ``{}``."""
+        monkeypatch.setenv(Retention.MODE_SETTING, "off")
+        monkeypatch.delenv(Retention.RETAIN_SETTING, raising=False)
+        user = create_user(server)
+        retained = self._delete(server, user)["retained"]
+        assert retained.get("privacy") == "forever"
+        assert set(retained.values()) == {"forever"}
+        for signing_out in Erasure.sign_in_erasers():
+            assert signing_out not in retained  # the sign-in records go
+        assert erased == []
+
+    def test_erasure_off_answers_what_the_erasure_report_says(
+        self, server: Any, erased: List[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Both read the same eraser registry: they cannot disagree."""
+        monkeypatch.setenv(Retention.MODE_SETTING, "off")
+        registry = server.app.state.model_registry
+        reported = Erasure.erase_user(create_user(server).id, registry).retained
+        answered = self._delete(server, create_user(server))["retained"]
+        assert answered == reported
+
+    def test_erasure_off_answers_a_held_user_the_same(
+        self, server: Any, erased: List[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(Retention.MODE_SETTING, "off")
+        held, unheld = create_user(server), create_user(server)
+        self._hold(server, held)
+        assert self._delete(server, held) == self._delete(server, unheld)
