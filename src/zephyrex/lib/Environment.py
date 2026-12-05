@@ -433,20 +433,63 @@ def _edit_distance(a: str, b: str) -> int:
     return prev[-1]
 
 
+_NEAR_MISS_DISTANCE = 2
+
+
+def _within_edit_distance(a: str, b: str, limit: int = _NEAR_MISS_DISTANCE) -> bool:
+    """Whether ``a`` and ``b`` are at most ``limit`` edits apart.
+
+    Only the diagonal band ``|i - j| <= limit`` can stay within the limit,
+    and the answer is no as soon as a whole row exceeds it, so a pair costs
+    O(len * limit) at most and usually a row or two."""
+    if abs(len(a) - len(b)) > limit:
+        return False
+    big = limit + 1
+    prev = [j if j <= limit else big for j in range(len(b) + 1)]
+    for i in range(1, len(a) + 1):
+        lo, hi = max(1, i - limit), min(len(b), i + limit)
+        curr = [big] * (len(b) + 1)
+        if i <= limit:
+            curr[0] = i
+        ca = a[i - 1]
+        for j in range(lo, hi + 1):
+            cost = prev[j - 1] + (ca != b[j - 1])
+            if prev[j] + 1 < cost:
+                cost = prev[j] + 1
+            if curr[j - 1] + 1 < cost:
+                cost = curr[j - 1] + 1
+            curr[j] = cost if cost < big else big
+        if min(curr[max(0, lo - 1) : hi + 1]) > limit:
+            return False
+        prev = curr
+    return prev[len(b)] <= limit
+
+
 def _warn_near_miss_env_vars() -> None:
-    """Log warnings for env vars that look like typos of known fields."""
-    known = set(AppSettings.model_fields.keys())
+    """Log warnings for env vars that look like typos of known fields.
+
+    Runs in every process at import, over the whole environment: fields are
+    bucketed by length and compared with a bounded distance, so the cost
+    stays small however large the environment is."""
+    known = set(AppSettings.model_fields)
+    by_length: Dict[int, List[str]] = {}
+    for field_name in sorted(known):
+        by_length.setdefault(len(field_name), []).append(field_name)
     for var in os.environ:
         if var in known or var.startswith("_"):
             continue
-        for field_name in known:
-            if abs(len(var) - len(field_name)) > 3:
-                continue
-            if _edit_distance(var, field_name) <= 2:
+        for length in range(
+            len(var) - _NEAR_MISS_DISTANCE, len(var) + _NEAR_MISS_DISTANCE + 1
+        ):
+            match = next(
+                (f for f in by_length.get(length, ()) if _within_edit_distance(var, f)),
+                None,
+            )
+            if match is not None:
                 _env_logger.warning(
                     "Unrecognized env var %r is similar to %r — possible typo?",
                     var,
-                    field_name,
+                    match,
                 )
                 break
 
