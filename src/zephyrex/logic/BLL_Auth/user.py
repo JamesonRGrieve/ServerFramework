@@ -187,20 +187,7 @@ class UserModel(
     def user_has_admin_access(
         cls, user_id, id, db, db_manager=None, model_registry=None
     ):
-        """
-        Check if user has admin access to a specific record.
-        Admin access requires EDIT permission.
-
-        Args:
-            user_id: The ID of the user requesting access
-            id: The ID of the record to check
-            db: Database session
-            db_manager: Database manager instance (deprecated)
-            model_registry: Model registry instance (preferred)
-
-        Returns:
-            bool: True if admin access is granted, False otherwise
-        """
+        """Whether ``user_id`` may administer record ``id``: EDIT permission."""
         # Get Base from either model_registry or db_manager
         if model_registry:
             Base = model_registry.DB.manager.Base
@@ -248,20 +235,7 @@ class UserModel(
 
     @classmethod
     def user_has_all_access(cls, user_id, id, db, db_manager=None, model_registry=None):
-        """
-        Override user_has_all_access for User model to enforce specific rules for
-        DELETE and SHARE permissions.
-
-        Args:
-            user_id: ID of the requesting user
-            id: ID of the User record
-            db: Database session
-            db_manager: Database manager instance (deprecated)
-            model_registry: Model registry instance (preferred)
-
-        Returns:
-            bool: True if user has all access, False otherwise
-        """
+        """The User model's own rule for DELETE and SHARE on record ``id``."""
         from zephyrex.database.StaticPermissions import (
             PermissionResult,
             PermissionType,

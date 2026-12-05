@@ -1034,20 +1034,8 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
     def validate_fields(
         self, fields: Optional[Union[List[str], str]]
     ) -> Optional[List[str]]:
-        """
-        Validate that requested fields exist in the model.
-        Returns the processed fields list.
-        Raises HTTPException 422 if invalid fields are provided.
-
-        Args:
-            fields: List of field names or CSV string of field names
-
-        Returns:
-            Processed list of valid field names, or None/empty list if no fields provided
-
-        Raises:
-            HTTPException: 422 status if invalid fields are detected
-        """
+        """``fields`` (a list or CSV) as a list of the model's fields; an unknown
+        field is a 422."""
         if not fields:
             return fields  # type: ignore[return-value]
 

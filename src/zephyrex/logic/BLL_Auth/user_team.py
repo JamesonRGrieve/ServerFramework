@@ -84,22 +84,8 @@ class UserTeamModel(
         db_manager=None,
         model_registry=None,
     ):
-        """
-        Custom read access logic for user team records:
-        Users can see user team record if they belong to the team.
-
-        Args:
-            user_id: The ID of the user requesting access
-            team_id: The ID of the team that the user should belong to
-            db: Database session
-            minimum_role: Minimum role required (if applicable)
-            referred: Whether this check is part of a referred access check
-            db_manager: Database manager instance (deprecated)
-            model_registry: Model registry instance (preferred)
-
-        Returns:
-            bool: True if access is granted, False otherwise
-        """
+        """Whether ``user_id`` may read a membership of ``team_id``: they belong
+        to the team."""
         # Get Base from either model_registry or db_manager
         if model_registry:
             Base = model_registry.DB.manager.Base
