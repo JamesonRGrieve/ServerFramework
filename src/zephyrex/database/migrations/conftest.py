@@ -37,7 +37,8 @@ def migration_manager(migration_db_info):
 
     from zephyrex.database.migrations.Migration import MigrationManager
 
-    return MigrationManager(test_mode=True, custom_db_info=migration_db_info)
+    with MigrationManager(test_mode=True, custom_db_info=migration_db_info) as manager:
+        yield manager
 
 
 @pytest.fixture(scope="function")
