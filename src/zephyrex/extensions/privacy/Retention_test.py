@@ -4,7 +4,9 @@ runs when due, ``forever`` never runs, a legal hold stops erasure and purge
 until released, ``PRIVACY_ERASURE=off`` erases no data, settings that do not
 fit fail the boot, and ``retention_for`` can be replaced per user."""
 
+import threading
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any, Dict, FrozenSet, Iterator, List
 
 import pytest
@@ -20,7 +22,6 @@ from sqlalchemy import (
     insert,
     select,
 )
-from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from zephyrex import ExtensionLoadError
@@ -352,21 +353,23 @@ def _held_survive(session: Session) -> None:
 
 
 class TestAHoldPlacedDuringAPurge:
-    """A hold placed after a purge pass read the holds, before it committed:
-    the held user's rows survive, on SQLite and under READ COMMITTED."""
+    """A hold placed while a purge pass runs: the held rows survive, or the
+    placement returns only once the pass has committed; never an accepted
+    hold whose rows a running pass then deletes."""
 
     @pytest.fixture
     def engines(self, tmp_path: Any) -> Iterator[Any]:
         """Two connections to one SQLite file in WAL mode, as the app runs it:
-        the purge's, and another transaction's."""
+        the purge's, and another transaction's (each usable from a thread)."""
         url = f"sqlite:///{tmp_path / 'purge.db'}"
-        purging = create_engine(url)
+        shared = {"check_same_thread": False}
+        purging = create_engine(url, connect_args=shared)
 
         @event.listens_for(purging, "connect")
         def _foreign_keys(connection: Any, _record: Any) -> None:
             connection.execute("PRAGMA foreign_keys=ON")
 
-        other = create_engine(url)
+        other = create_engine(url, connect_args=shared)
         with purging.connect() as connection:
             connection.exec_driver_sql("PRAGMA journal_mode=WAL")
         metadata.create_all(purging)
@@ -376,41 +379,110 @@ class TestAHoldPlacedDuringAPurge:
         purging.dispose()
         other.dispose()
 
-    def test_another_transactions_hold_fails_the_pass_on_sqlite(
+    @staticmethod
+    def _place(engine: Any, user_id: str, commit: bool = True) -> Session:
+        """Place a hold as ``BLL_Retention.place_hold`` does: under the
+        holds lock, in one transaction."""
+        session = Session(engine)
+        Purge.lock_holds(session)
+        session.execute(
+            insert(holds),
+            [
+                {
+                    "id": f"hold-{user_id}",
+                    "user_id": user_id,
+                    "released_at": None,
+                    "deleted_at": None,
+                }
+            ],
+        )
+        if commit:
+            session.commit()
+        return session
+
+    def test_a_placement_waits_for_the_running_pass(
         self, engines: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Another connection commits a hold after the pass read the holds
-        (none) and before its first delete. The pass's snapshot predates the
-        hold, so its first delete fails and nothing is purged; the next run
-        sees the hold and keeps the held user's rows."""
+        """A second thread places a hold while the pass is mid-run. It cannot
+        commit until the pass has: when it returns, the pass that deleted the
+        rows had already committed, before the hold existed."""
         purging, other = engines
+        order: List[str] = []
+        started = threading.Event()
+        done = threading.Event()
+        failed: List[BaseException] = []
+
+        def placement() -> None:
+            started.set()
+            try:
+                self._place(other, "held").close()
+                order.append("hold committed")
+            except BaseException as exc:  # noqa: BLE001
+                failed.append(exc)
+            finally:
+                done.set()
+
         original = Purge._purge_table
-        placed: List[str] = []
+        threads: List[threading.Thread] = []
 
         def hold_placed_meanwhile(table: Table, *args: Any) -> int:
-            if not placed:
-                with Session(other) as elsewhere:
-                    _hold(elsewhere, "held")
-                placed.append("held")
+            if not threads:
+                thread = threading.Thread(target=placement)
+                threads.append(thread)
+                thread.start()
+                started.wait(5)
+                # The pass holds the lock: the placement cannot get through.
+                assert not done.wait(0.5), "a hold was placed inside a running pass"
             return original(table, *args)
 
         monkeypatch.setattr(Purge, "_purge_table", hold_placed_meanwhile)
         with Session(purging) as session:
-            with pytest.raises(OperationalError):
-                Purge.purge_deleted(metadata, session, CUTOFF, accounts="users")
-        assert placed == ["held"]
-        with Session(purging) as session:
-            _held_survive(session)
+            commit = session.commit
+
+            def recorded_commit() -> None:
+                commit()
+                order.append("pass committed")
+
+            monkeypatch.setattr(session, "commit", recorded_commit)
             Purge.purge_deleted(metadata, session, CUTOFF, accounts="users")
+        threads[0].join(10)
+        assert failed == []
+        assert order.index("pass committed") < order.index("hold committed")
+
+    def test_a_pass_waits_for_a_hold_being_placed(self, engines: Any) -> None:
+        """A placement holds the lock, its hold not yet committed, when a pass
+        starts: the pass waits, then sees the hold and keeps the rows."""
+        purging, other = engines
+        placing = self._place(other, "held", commit=False)
+        done = threading.Event()
+        failed: List[BaseException] = []
+
+        def purge() -> None:
+            try:
+                with Session(purging) as session:
+                    Purge.purge_deleted(metadata, session, CUTOFF, accounts="users")
+            except BaseException as exc:  # noqa: BLE001
+                failed.append(exc)
+            finally:
+                done.set()
+
+        thread = threading.Thread(target=purge)
+        thread.start()
+        assert not done.wait(0.5), "a pass ran while a hold was being placed"
+        placing.commit()
+        placing.close()
+        thread.join(10)
+        assert failed == []
+        with Session(purging) as session:
             _held_survive(session)
 
     def test_a_hold_seen_before_commit_undoes_the_pass(
         self, engines: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Under READ COMMITTED (PostgreSQL) the pass does not fail: the read
-        just before it commits sees the new hold. Here that read is made to
-        see it: the pass's deletes are rolled back, and it runs again keeping
-        the held user's rows."""
+        """On a database without the lock, the read just before a pass
+        commits is what catches a hold placed earlier in the pass: here it is
+        made to see one, the pass's deletes are rolled back, and it runs again
+        keeping the held user's rows."""
         purging, _other = engines
         reads: List[FrozenSet[str]] = []
 
@@ -438,6 +510,62 @@ class TestAHoldPlacedDuringAPurge:
             Purge.purge_deleted(metadata, session, CUTOFF, accounts="users")
             assert _ids(session, users) == {"other"}
             assert _ids(session, messages) == set()
+
+
+class TestTheHoldsLock:
+    def test_postgresql_takes_the_advisory_lock(self) -> None:
+        """On PostgreSQL every placement and pass takes one transaction-scoped
+        advisory lock, on the fixed privacy key."""
+        executed: List[Any] = []
+        connection = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+        session = SimpleNamespace(
+            connection=lambda: connection,
+            execute=lambda statement, params=None: executed.append(
+                (str(statement), params)
+            ),
+        )
+        Purge.lock_holds(session)  # type: ignore[arg-type]
+        assert executed == [
+            ("SELECT pg_advisory_xact_lock(:key)", {"key": Purge.HOLDS_LOCK_KEY})
+        ]
+        assert Purge.HOLDS_LOCK_KEY < 2**63
+
+
+class TestTablesTheDatabaseLacks:
+    """The metadata holds every model the process imported; an extension the
+    app never loaded has no table. The purge skips those tables rather than
+    failing on them (``no such table``, the cause of the one failure of
+    test_purge_keeps_a_held_users_rows: a_p_i_keys)."""
+
+    @pytest.fixture
+    def partial(self) -> Iterator[Any]:
+        wider = MetaData()
+        for table in metadata.sorted_tables:
+            table.to_metadata(wider)
+        Table(
+            "absent_things",
+            wider,
+            Column("id", String, primary_key=True),
+            Column("user_id", String, ForeignKey("users.id")),
+            Column("deleted_at", DateTime),
+        )
+        engine = create_engine("sqlite://")
+        metadata.create_all(engine)
+        with Session(engine) as opened:
+            _seed(opened)
+            yield wider, opened
+        engine.dispose()
+
+    def test_a_hold_is_kept_past_an_absent_table(self, partial: Any) -> None:
+        wider, session = partial
+        _hold(session, "held")
+        Purge.purge_deleted(wider, session, CUTOFF, accounts="users")
+        _held_survive(session)
+
+    def test_a_purge_without_holds_runs_past_it(self, partial: Any) -> None:
+        wider, session = partial
+        Purge.purge_deleted(wider, session, CUTOFF, accounts="users")
+        assert _ids(session, users) == {"other"}
 
 
 # -- Deleting accounts ----------------------------------------------------------
@@ -656,8 +784,8 @@ class TestRetentionOnAccountDeletion(ExtensionServerMixin):
         reads: List[FrozenSet[str]] = []
         original = Purge.held_in
 
-        def recorded(metadata: Any, session: Any) -> FrozenSet[str]:
-            held = original(metadata, session)
+        def recorded(metadata: Any, session: Any, *rest: Any) -> FrozenSet[str]:
+            held = original(metadata, session, *rest)
             reads.append(held)
             return held
 

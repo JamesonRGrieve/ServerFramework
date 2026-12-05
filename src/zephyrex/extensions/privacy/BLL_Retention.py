@@ -48,6 +48,7 @@ from zephyrex.logic.AbstractLogicManager import (
 )
 from zephyrex.logic.RootAccess import (
     create_as,
+    db_for,
     live_row,
     live_rows,
     root_delete,
@@ -219,14 +220,50 @@ def place_hold(
 ) -> PrivacyLegalHoldModel:
     """Hold ``user_id``'s data, for ``reason``; one already in place is
     refused (409). The hold stands even when the audit log cannot be written
-    (that is logged): keeping data is the safe side."""
-    if active_hold(model_registry, user_id) is not None:
-        raise HTTPException(
-            status_code=409, detail=f"{user_id} is already under a legal hold"
+    (that is logged): keeping data is the safe side.
+
+    The check and the insert are one transaction under the purge's lock
+    (``Purge.lock_holds``): a purge pass running now finishes first, and
+    this returns only once the hold is committed, so every later pass keeps
+    the user's rows. Two placements at once cannot both pass the check."""
+    import uuid
+
+    from sqlalchemy import select
+
+    from zephyrex.database.AbstractDatabaseEntity import db_to_return_type
+    from zephyrex.extensions.privacy.Purge import lock_holds
+
+    db = db_for(PrivacyLegalHoldModel, model_registry)
+    session = model_registry.DB.session()
+    try:
+        lock_holds(session)
+        placed = session.execute(
+            select(db.id)
+            .where(
+                db.user_id == user_id,
+                db.released_at.is_(None),
+                db.deleted_at.is_(None),
+            )
+            .limit(1)
+        ).first()
+        if placed is not None:
+            raise HTTPException(
+                status_code=409, detail=f"{user_id} is already under a legal hold"
+            )
+        entity = db(
+            id=str(uuid.uuid4()), user_id=user_id, reason=reason, created_by_user_id=by
         )
-    hold = create_as(
-        PrivacyLegalHoldModel, model_registry, by, user_id=user_id, reason=reason
-    )
+        session.add(entity)
+        session.commit()
+        session.refresh(entity)
+        hold: PrivacyLegalHoldModel = db_to_return_type(  # type: ignore[assignment]
+            entity, "dto", PrivacyLegalHoldModel
+        )
+    except BaseException:
+        session.rollback()
+        raise
+    finally:
+        session.close()
     try:
         _audit(model_registry, "legal_hold_placed", user_id, by, reason)
     except Exception:  # noqa: BLE001

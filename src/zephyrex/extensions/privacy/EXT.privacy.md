@@ -90,10 +90,13 @@ those at any depth (a message from someone else in their deleted
 conversation). Released, what fell due meanwhile is erased on the next daily
 pass, and Purge takes their rows again.
 
-Purge reads the holds inside the transaction that deletes, at the start of
-each pass and again just before it commits. A hold placed while a pass runs
-undoes that pass (PostgreSQL), or fails it so nothing is purged until the
-next run (SQLite); either way the next pass keeps the newly held user's rows.
+Placing a hold and a purge pass take the same lock (a transaction-scoped
+advisory lock on PostgreSQL, the single write lock on SQLite), and the pass
+reads the holds inside its own transaction. A hold is therefore either seen
+by a pass and kept, or accepted only once the running pass has committed:
+a `200` for a hold never comes back while a pass is deleting that user's
+rows. On SQLite a placement waits for the pass for at most the connection's
+busy timeout, then fails (no hold, an error) rather than succeed early.
 
 Holds are ROOT's alone (ability `privacy_legal_hold`), each with a reason:
 

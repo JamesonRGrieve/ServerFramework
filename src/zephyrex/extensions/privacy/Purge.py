@@ -18,13 +18,17 @@ every row naming them as its user or creator, and every row whose foreign keys
 lead to one of those, at any depth (a message in their deleted conversation).
 Once the hold is released, the next pass purges them as any other.
 
-Each pass is one transaction. Holds are read inside it, at its start, and read
-again just before it commits: a hold placed while a pass ran (seen there under
-READ COMMITTED) undoes that pass, which then runs again keeping the newly held
-user's rows. On SQLite the pass's first read fixes its snapshot, so a hold
-committed after it makes the pass's first delete fail instead, and nothing is
-purged until the next run, which keeps them. A hold committed after the last
-read is ordered after the purge, as a hold placed once the rows were gone.
+Each pass is one transaction, and it takes the same lock as placing a hold
+(``lock_holds``: an advisory lock on PostgreSQL, the single write lock on
+SQLite) before it reads the holds. A hold is then either committed before
+the pass reads the holds, and kept, or placed only once the pass has
+committed: a ROOT whose hold was accepted never loses rows to a pass that
+was running meanwhile. The holds are read again before each pass commits,
+and one seen there (on a database without the lock) undoes the pass.
+
+Only the tables the database has are purged or followed: the metadata also
+holds the models of extensions the process imported but the app never
+loaded, whose tables do not exist.
 
 Purging removes rows only. An extension that keeps files beside its rows
 deletes them when the row is deleted, as recordings and media do.
@@ -33,7 +37,19 @@ deletes them when the row is deleted, as recordings and media do.
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple, cast
 
-from sqlalchemy import MetaData, Table, and_, delete, exists, not_, or_, select, tuple_
+from sqlalchemy import (
+    MetaData,
+    Table,
+    and_,
+    delete,
+    exists,
+    inspect,
+    not_,
+    or_,
+    select,
+    text,
+    tuple_,
+)
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -55,6 +71,9 @@ OWNER_COLUMNS = ("user_id", "created_by_user_id")
 CHUNK = 500
 # BLL_Retention.PrivacyLegalHoldModel's table, read through the purge's own session.
 HOLDS_TABLE = "privacy_legal_holds"
+# The advisory lock every hold placement and purge pass takes on PostgreSQL
+# ("privacy!" as eight bytes).
+HOLDS_LOCK_KEY = 0x7072697661637921
 
 Kept = Dict[str, Set[Tuple[Any, ...]]]
 
@@ -72,12 +91,21 @@ def retention_from_setting() -> Optional[timedelta]:
     return timedelta(days=int(value))
 
 
-def _unreferenced(table: Table, metadata: MetaData) -> List[Any]:
+def present_tables(metadata: MetaData, session: Session) -> List[Table]:
+    """``metadata``'s tables that this database has, in dependency order.
+    The metadata holds every model the process imported, including those of
+    extensions this app never loaded or migrated: those tables do not exist,
+    and a query naming one fails the whole purge."""
+    names = set(inspect(session.connection()).get_table_names())
+    return [table for table in metadata.sorted_tables if table.name in names]
+
+
+def _unreferenced(table: Table, tables: List[Table]) -> List[Any]:
     """A condition for each foreign key that points at ``table``: no row
     names this one (a row naming itself, as an account its own creator, does
     not count)."""
     conditions: List[Any] = []
-    for referrer in metadata.sorted_tables:
+    for referrer in tables:
         for key in referrer.foreign_keys:
             if key.column.table is not table:
                 continue
@@ -110,11 +138,37 @@ def _in_list(rows: List[Tuple[Any, ...]]) -> List[Any]:
     return [row[0] if len(row) == 1 else row for row in rows]
 
 
-def held_in(metadata: MetaData, session: Session) -> FrozenSet[str]:
+def lock_holds(session: Session) -> None:
+    """Serialize ``session``'s transaction, until it ends, with every other
+    that places a legal hold or runs a purge pass: a hold is then either
+    seen by a pass or placed only once the pass has committed.
+
+    PostgreSQL: a transaction-scoped advisory lock on one fixed key.
+    SQLite: its single write lock, taken up front by ``BEGIN IMMEDIATE``
+    (pysqlite begins no transaction of its own before a write; inside one
+    already open, as a test's rollback scope, the first write takes it).
+    Other databases take no lock: the re-check before each pass commits
+    still catches a hold placed earlier in the pass."""
+    connection = session.connection()
+    name = connection.dialect.name
+    if name == "postgresql":
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(:key)"), {"key": HOLDS_LOCK_KEY}
+        )
+    elif name == "sqlite":
+        raw = connection.connection.dbapi_connection
+        if raw is not None and not getattr(raw, "in_transaction", True):
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def held_in(
+    metadata: MetaData, session: Session, tables: Optional[List[Table]] = None
+) -> FrozenSet[str]:
     """The users a hold is in place on, read through ``session`` (so inside
     its transaction); none when the app has no hold table."""
+    names = {table.name for table in (tables or present_tables(metadata, session))}
     table = metadata.tables.get(HOLDS_TABLE)
-    if table is None:
+    if table is None or table.name not in names:
         return frozenset()
     live = [table.c.released_at.is_(None)]
     if "deleted_at" in table.c:
@@ -126,7 +180,11 @@ def held_in(metadata: MetaData, session: Session) -> FrozenSet[str]:
 
 
 def held_rows(
-    metadata: MetaData, session: Session, held: FrozenSet[str], accounts: str
+    metadata: MetaData,
+    session: Session,
+    held: FrozenSet[str],
+    accounts: str,
+    tables: Optional[List[Table]] = None,
 ) -> Kept:
     """The rows a legal hold keeps, by table name: each held account (in the
     ``accounts`` table), every row whose user or creator is held, and every
@@ -134,9 +192,14 @@ def held_rows(
     kept: Kept = {}
     if not held:
         return kept
-    tables = [table for table in metadata.sorted_tables if table.primary_key.columns]
+    keyed = [
+        table
+        for table in (tables or present_tables(metadata, session))
+        if table.primary_key.columns
+    ]
+    present = {table.name for table in keyed}
     frontier: Kept = {}
-    for table in tables:
+    for table in keyed:
         owned = [table.c[name].in_(held) for name in OWNER_COLUMNS if name in table.c]
         if table.name == accounts and "id" in table.c:
             owned.append(table.c.id.in_(held))
@@ -151,10 +214,10 @@ def held_rows(
         for name, rows in frontier.items():
             kept.setdefault(name, set()).update(rows)
         reached: Kept = {}
-        for referrer in tables:
+        for referrer in keyed:
             for key in referrer.foreign_keys:
                 parent = key.column.table
-                if parent.name not in frontier:
+                if parent.name not in frontier or parent.name not in present:
                     continue
                 values = _referenced(session, parent, key.column, frontier[parent.name])
                 keys = list(referrer.primary_key.columns)
@@ -197,7 +260,7 @@ def _deleted(session: Session, table: Table, where: Any) -> int:
 
 def _purge_table(
     table: Table,
-    metadata: MetaData,
+    tables: List[Table],
     session: Session,
     cutoff: datetime,
     keep: Set[Tuple[Any, ...]],
@@ -205,7 +268,7 @@ def _purge_table(
     expired = and_(
         table.c.deleted_at.is_not(None),
         table.c.deleted_at < cutoff,
-        *_unreferenced(table, metadata),
+        *_unreferenced(table, tables),
         *(not_(_key(table).in_(_in_list(chunk))) for chunk in _chunks(list(keep))),
     )
     try:
@@ -229,19 +292,6 @@ def _purge_table(
     return purged
 
 
-def _begin(session: Session) -> None:
-    """Open the pass's transaction. pysqlite begins none before a SAVEPOINT,
-    so the first savepoint would start one and its release commit it: each
-    table's deletes would commit as they went, and a pass could not be undone.
-    Other databases begin one on the first statement already."""
-    connection = session.connection()
-    if connection.dialect.name != "sqlite":
-        return
-    raw = connection.connection.dbapi_connection
-    if raw is not None and not getattr(raw, "in_transaction", True):
-        connection.exec_driver_sql("BEGIN")
-
-
 def _joined(first: Kept, second: Kept) -> Kept:
     joined: Kept = {name: set(rows) for name, rows in first.items()}
     for name, rows in second.items():
@@ -261,20 +311,20 @@ def purge_deleted(
     went from each table.
 
     ``keep`` is kept as given. With ``accounts`` (the users table's name),
-    each pass also reads the holds through ``session`` and keeps their rows
-    (``held_rows``), then reads them again before committing: a hold placed
-    meanwhile rolls the pass back, and it runs again keeping that user."""
+    each pass takes the holds lock (``lock_holds``), reads the holds through
+    ``session`` and keeps their rows (``held_rows``), then reads them again
+    before committing: a hold seen there (placed earlier in the pass, where
+    no lock serialized it) rolls the pass back, and it runs again."""
     given = keep or {}
-    tables = [table for table in metadata.sorted_tables if "deleted_at" in table.c]
     purged: Dict[str, int] = {}
     for _ in range(MAX_PASSES):
-        # One transaction per pass: the holds below are read inside it (on
-        # SQLite in WAL mode the first read fixes its snapshot, and a hold
-        # committed after it makes the first delete fail: nothing is purged).
-        _begin(session)
-        held = held_in(metadata, session) if accounts else frozenset()
+        # One transaction per pass, serialized with hold placement.
+        lock_holds(session)
+        present = present_tables(metadata, session)
+        tables = [table for table in present if "deleted_at" in table.c]
+        held = held_in(metadata, session, present) if accounts else frozenset()
         kept = (
-            _joined(given, held_rows(metadata, session, held, accounts))
+            _joined(given, held_rows(metadata, session, held, accounts, present))
             if accounts and held
             else given
         )
@@ -282,12 +332,12 @@ def purge_deleted(
         # Referrers before what they refer to, where the schema orders them.
         for table in reversed(tables):
             count = _purge_table(
-                table, metadata, session, cutoff, kept.get(table.name, set())
+                table, present, session, cutoff, kept.get(table.name, set())
             )
             if count:
                 counts[table.name] = count
         if accounts:
-            placed = held_in(metadata, session) - held
+            placed = held_in(metadata, session, present) - held
             if placed:
                 session.rollback()
                 logger.warning(
