@@ -30,7 +30,26 @@ ALLOWED = {
         "defines build_extension_app; every fixture builds it through "
         "extension_app_lifetime, which disposes"
     ),
+    "zephyrex/testing/apps.py": "defines the disposing builders",
+    "zephyrex/testing/fixtures.py": (
+        "its server, mock_server, isolated_server and isolated_extension_server "
+        "fixtures dispose every app they build"
+    ),
+    "zephyrex/testing/factories.py": (
+        "create_test_extension_server is consumer API returning a TestClient; "
+        "the caller disposes its .app (no caller in this repo)"
+    ),
 }
+
+
+def harness_modules() -> List[Path]:
+    """Every module a test can build an app through: test modules,
+    conftests, the Abstract*Test bases and zephyrex.testing."""
+    found = set(_SRC.rglob("*_test.py")) | set(_SRC.rglob("conftest*.py"))
+    found |= set(_SRC.rglob("Abstract*Test.py")) | set(
+        (_SRC / "zephyrex" / "testing").glob("*.py")
+    )
+    return sorted(found)
 
 
 def direct_builds(source: str, name: str) -> List[str]:
@@ -68,8 +87,9 @@ def test_direct_builds_names_each_way_in() -> None:
 
 
 def test_no_test_module_builds_an_app_directly() -> None:
-    modules = sorted(_SRC.rglob("*_test.py")) + sorted(_SRC.rglob("conftest*.py"))
+    modules = harness_modules()
     assert len(modules) > 100
+    assert _SRC / "zephyrex" / "extensions" / "AbstractEXTTest.py" in modules
     found = [
         hit
         for path in modules
