@@ -164,3 +164,99 @@ class TestValkeyResponseCache:
         with caplog.at_level("WARNING"):
             await ValkeyResponseCache(client).invalidate_prefix("/v1/users")
         assert "v1/users" in caplog.text
+
+
+# --- a generation only goes up ---------------------------------------------
+
+
+class _Store:
+    """The commands the cache uses, in memory, with Valkey's semantics."""
+
+    def __init__(self) -> None:
+        self.data: dict = {}
+        self.incrby_calls = 0
+
+    async def get(self, key: str):
+        return self.data.get(key)
+
+    async def set(self, key: str, value, ex=None) -> None:
+        self.data[key] = value
+
+    async def incr(self, key: str) -> int:
+        self.data[key] = int(self.data.get(key) or 0) + 1
+        return int(self.data[key])
+
+    async def incrby(self, key: str, amount: int) -> int:
+        self.incrby_calls += 1
+        self.data[key] = int(self.data.get(key) or 0) + amount
+        return int(self.data[key])
+
+
+GEN = "resp:gen:v1/team"
+
+
+async def _key(cache: ValkeyResponseCache) -> str:
+    return await cache.key_for("GET", "/v1/team", "", "u1")
+
+
+@pytest.mark.asyncio
+async def test_a_decremented_generation_does_not_bring_back_a_retired_entry(
+    caplog,
+):
+    """A Valkey writer who decrements the counter makes a retired
+    generation current again: its entries were written by the cache itself
+    (and are signed), so they would be served stale until their TTL. The
+    cache raises the counter past the highest generation it read instead."""
+    store = _Store()
+    cache = ValkeyResponseCache(store)
+    retired = await _key(cache)
+    await cache.put(retired, 200, '{"stale": true}', {})
+    await cache.invalidate_prefix("/v1/team")
+    assert await _key(cache) != retired
+
+    store.data[GEN] = int(store.data[GEN]) - 1  # rolled back to the retired one
+    with caplog.at_level("WARNING"):
+        now = await _key(cache)
+
+    assert now != retired
+    assert await cache.get(now) is None
+    assert int(store.data[GEN]) > 1
+    assert "went back" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_flushed_counter_is_repaired_and_invalidation_still_works():
+    """After a flush the counter restarts at 0. Refusing the lower value
+    would leave every new bump below the mark and invalidation dead; the
+    counter is raised past the mark, and a later write still retires."""
+    store = _Store()
+    cache = ValkeyResponseCache(store)
+    for _ in range(3):
+        await cache.invalidate_prefix("/v1/team")
+    before_flush = await _key(cache)
+
+    store.data.clear()
+    after_flush = await _key(cache)
+    assert after_flush != before_flush
+    assert int(store.data[GEN]) > 3
+
+    await cache.put(after_flush, 200, '{"n": 1}', {})
+    await cache.invalidate_prefix("/v1/team")
+    retired_again = after_flush
+    assert await _key(cache) != retired_again
+    assert await cache.get(await _key(cache)) is None
+
+
+@pytest.mark.asyncio
+async def test_a_normal_bump_is_read_as_is():
+    """Generations that only go up are used as read: no repair, no extra
+    increments."""
+    store = _Store()
+    cache = ValkeyResponseCache(store)
+    keys = []
+    for _ in range(4):
+        keys.append(await _key(cache))
+        await cache.invalidate_prefix("/v1/team")
+    assert [k.split(":")[2] for k in keys] == ["0", "1", "2", "3"]
+    assert store.incrby_calls == 0
+    assert int(store.data[GEN]) == 4
