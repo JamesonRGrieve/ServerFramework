@@ -19,7 +19,7 @@ Opt-in only: a model without ``Update`` gets no update surface (see
 ``serves_updates``); nothing is derived for it implicitly.
 """
 
-from typing import Annotated, Any, Dict, Iterable, Optional, Tuple, Type
+from typing import Annotated, Any, Dict, Iterable, Optional, Type
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator
 
@@ -63,7 +63,9 @@ def derive_update(
             f"{create.__qualname__} has no field(s) {sorted(unknown)} to exclude"
         )
 
-    fields: Dict[str, Tuple[Any, Any]] = {}
+    # Any: create_model types each definition as a TypeForm, which a runtime
+    # (annotation, FieldInfo) pair cannot be spelled as.
+    fields: Dict[str, Any] = {}
     for field_name, info in create.model_fields.items():
         if field_name in excluded:
             continue
