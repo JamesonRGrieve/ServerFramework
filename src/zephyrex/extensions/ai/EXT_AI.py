@@ -628,12 +628,76 @@ class AbstractAIProvider(AbstractStaticProvider):
         raise cls.unsupported("speech")
 
     @classmethod
+    async def embed_for(
+        cls,
+        instance: ProviderInstanceModel,
+        texts: list[str],
+        requester_id: str | None = None,
+    ) -> dict[str, Any]:
+        """:meth:`embed`, recorded against ``instance`` and the user named
+        by ``requester_id`` (as :meth:`chat` records its tokens)."""
+        return served(instance, await cls.embed(instance, texts), requester_id)
+
+    @classmethod
+    async def image_for(
+        cls,
+        instance: ProviderInstanceModel,
+        prompt: str,
+        size: str,
+        requester_id: str | None = None,
+    ) -> dict[str, Any]:
+        """:meth:`image`, recorded as :meth:`embed_for` records."""
+        return served(instance, await cls.image(instance, prompt, size), requester_id)
+
+    @classmethod
+    async def transcribe_for(
+        cls,
+        instance: ProviderInstanceModel,
+        audio: bytes,
+        filename: str,
+        language: str | None,
+        requester_id: str | None = None,
+    ) -> dict[str, Any]:
+        """:meth:`transcribe`, recorded as :meth:`embed_for` records."""
+        answer = await cls.transcribe(instance, audio, filename, language)
+        return served(instance, answer, requester_id)
+
+    @classmethod
+    async def transcribe_timed_for(
+        cls,
+        instance: ProviderInstanceModel,
+        audio: bytes,
+        filename: str,
+        language: str | None,
+        requester_id: str | None = None,
+    ) -> dict[str, Any]:
+        """:meth:`transcribe_timed`, recorded as :meth:`embed_for` records."""
+        answer = await cls.transcribe_timed(instance, audio, filename, language)
+        return served(instance, answer, requester_id)
+
+    @classmethod
+    async def speak_for(
+        cls,
+        instance: ProviderInstanceModel,
+        text: str,
+        voice: str | None,
+        requester_id: str | None = None,
+    ) -> dict[str, Any]:
+        """:meth:`speak`, recorded as :meth:`embed_for` records."""
+        return served(instance, await cls.speak(instance, text, voice), requester_id)
+
+    @classmethod
     def model(cls, instance: ProviderInstanceModel) -> str:
         return str(cls.setting(instance, "model") or "")
 
     @classmethod
     def services(cls) -> list[str]:
         return ["ai"]
+
+
+# What a call's usage is recorded as: its tokens, and (for a call that has
+# none, made for a user) the request itself.
+USAGE_KEYS = ("input_tokens", "output_tokens", "requests")
 
 
 def record_usage(
@@ -652,7 +716,7 @@ def record_usage(
     usages = ProviderInstanceUsageManager(
         model_registry=registry, requester_id=env("ROOT_ID")
     )
-    for key in ("input_tokens", "output_tokens"):
+    for key in USAGE_KEYS:
         if isinstance(usage.get(key), int) and usage[key] > 0:
             usages.create(
                 provider_instance_id=instance.id,
@@ -660,6 +724,20 @@ def record_usage(
                 value=usage[key],
                 user_id=requester_id,
             )
+
+
+def served(
+    instance: ProviderInstanceModel,
+    answer: dict[str, Any],
+    requester_id: str | None,
+) -> dict[str, Any]:
+    """``answer`` once recorded: the tokens it reports, if any, and, for a
+    call made for a user, one request against ``instance`` and that user
+    (an image or a voice has no tokens, so the request is its cost)."""
+    record_usage(instance, answer.get("usage") or {}, requester_id)
+    if requester_id:
+        record_usage(instance, {"requests": 1}, requester_id)
+    return answer
 
 
 class EXT_AI(AbstractStaticExtension):
@@ -978,15 +1056,18 @@ class EXT_AI(AbstractStaticExtension):
     async def embed(
         cls,
         texts: list[str],
+        requester_id: str | None = None,
         as_user: str | None = None,
         instance_ids: list[str] | None = None,
     ) -> dict[str, Any]:
-        """An embedding vector per text (``as_user`` and ``instance_ids`` as
-        for :meth:`chat`)."""
+        """An embedding vector per text (``requester_id``, ``as_user`` and
+        ``instance_ids`` as for :meth:`chat`: the call is recorded against
+        the user it is made for)."""
         result: dict[str, Any] = await cls.rotate_capable(
             EMBEDDINGS,
-            "embed",
+            "embed_for",
             checked_texts(texts),
+            requester_id or as_user,
             as_user=as_user,
             instance_ids=instance_ids,
         )
@@ -998,18 +1079,20 @@ class EXT_AI(AbstractStaticExtension):
         cls,
         prompt: str,
         size: str = "1024x1024",
+        requester_id: str | None = None,
         as_user: str | None = None,
         instance_ids: list[str] | None = None,
     ) -> dict[str, Any]:
-        """An image for ``prompt`` (``as_user`` and ``instance_ids`` as for
-        :meth:`chat`)."""
+        """An image for ``prompt`` (``requester_id``, ``as_user`` and
+        ``instance_ids`` as for :meth:`embed`)."""
         if not prompt or not prompt.strip():
             raise InvalidInputExternalError("an image needs a prompt")
         result: dict[str, Any] = await cls.rotate_capable(
             IMAGES,
-            "image",
+            "image_for",
             prompt,
             image_size(size),
+            requester_id or as_user,
             as_user=as_user,
             instance_ids=instance_ids,
         )
@@ -1022,10 +1105,22 @@ class EXT_AI(AbstractStaticExtension):
         audio_base64: str,
         filename: str = "audio.mp3",
         language: str | None = None,
+        requester_id: str | None = None,
+        as_user: str | None = None,
+        instance_ids: list[str] | None = None,
     ) -> dict[str, Any]:
-        """The text spoken in the audio (mp3, wav, m4a, ogg, webm, flac)."""
+        """The text spoken in the audio (mp3, wav, m4a, ogg, webm, flac);
+        ``requester_id``, ``as_user`` and ``instance_ids`` as for
+        :meth:`embed`."""
         result: dict[str, Any] = await cls.rotate_capable(
-            TRANSCRIPTION, "transcribe", audio_bytes(audio_base64), filename, language
+            TRANSCRIPTION,
+            "transcribe_for",
+            audio_bytes(audio_base64),
+            filename,
+            language,
+            requester_id or as_user,
+            as_user=as_user,
+            instance_ids=instance_ids,
         )
         return result
 
@@ -1036,15 +1131,23 @@ class EXT_AI(AbstractStaticExtension):
         audio_base64: str,
         filename: str = "audio.mp3",
         language: str | None = None,
+        requester_id: str | None = None,
+        as_user: str | None = None,
+        instance_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         """The text spoken in the audio, in segments with their start and end
-        (seconds): what captions and transcripts are made from."""
+        (seconds): what captions and transcripts are made from.
+        ``requester_id``, ``as_user`` and ``instance_ids`` as for
+        :meth:`embed`."""
         result: dict[str, Any] = await cls.rotate_capable(
             TIMED_TRANSCRIPTION,
-            "transcribe_timed",
+            "transcribe_timed_for",
             audio_bytes(audio_base64),
             filename,
             language,
+            requester_id or as_user,
+            as_user=as_user,
+            instance_ids=instance_ids,
         )
         return result
 
@@ -1054,16 +1157,19 @@ class EXT_AI(AbstractStaticExtension):
         cls,
         text: str,
         voice: str | None = None,
+        requester_id: str | None = None,
         as_user: str | None = None,
         instance_ids: list[str] | None = None,
     ) -> dict[str, Any]:
-        """``text`` as speech: base64 audio and its content type (``as_user``
-        and ``instance_ids`` as for :meth:`chat`)."""
+        """``text`` as speech: base64 audio and its content type
+        (``requester_id``, ``as_user`` and ``instance_ids`` as for
+        :meth:`embed`)."""
         result: dict[str, Any] = await cls.rotate_capable(
             SPEECH,
-            "speak",
+            "speak_for",
             speech_text(text),
             voice,
+            requester_id or as_user,
             as_user=as_user,
             instance_ids=instance_ids,
         )

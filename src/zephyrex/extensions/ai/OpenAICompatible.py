@@ -460,10 +460,15 @@ class OpenAICompatibleProvider(AbstractAIProvider):
                 f"for {len(texts)} texts",
                 provider=cls.name,
             )
+        tokens = (answer.get("usage") or {}).get("prompt_tokens")
         return {
             "embeddings": embeddings,
             "model": str(answer.get("model") or model),
             "dimensions": len(embeddings[0]) if embeddings else 0,
+            "usage": {
+                "input_tokens": tokens if isinstance(tokens, int) else None,
+                "output_tokens": 0,
+            },
         }
 
     @classmethod

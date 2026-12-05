@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Embeddings, images, transcription and speech are recorded against the
+user they are made for, as a chat's tokens are: a call with a
+``requester_id`` (an agent's tool call has one filled in) records its
+tokens, if it reports any, and one request against the instance and that
+user. Before, these abilities took no requester and recorded nothing, so a
+user's calls cost nobody."""
+
+from __future__ import annotations
+
+import base64
+import json
+from typing import Any, List
+
+import pytest
+
+from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
+from zephyrex.extensions.ai.EXT_AI import EXT_AI
+from zephyrex.extensions.ai.PRV_OpenAI import PRV_OpenAI_AI
+from zephyrex.extensions.ai_agents.AbilityInvoker import ability_to_tool_schema
+from zephyrex.lib.Environment import env
+from zephyrex.logic.BLL_Providers import ProviderInstanceUsageManager
+
+JSON = {"Content-Type": "application/json"}
+EMBEDDINGS = {
+    "model": "text-embedding-3-small",
+    "data": [{"index": 0, "embedding": [0.1, 0.2]}],
+    "usage": {"prompt_tokens": 4, "total_tokens": 4},
+}
+AUDIO = base64.b64encode(b"ID3 fake audio").decode()
+
+
+def usage_rows(extension_app: Any, instance: Any) -> List[Any]:
+    rows = ProviderInstanceUsageManager(
+        model_registry=extension_app.state.model_registry,
+        requester_id=env("ROOT_ID"),
+    ).list(provider_instance_id=instance.id)
+    return sorted((r.key, r.value, r.user_id) for r in rows)
+
+
+class TestAttribution(ExtensionServerMixin):
+    extension_class = EXT_AI
+
+    @pytest.fixture
+    def openai(self, local_http_server, provider_instance, rotation_over, monkeypatch):
+        server = local_http_server(
+            {
+                "/v1/embeddings": (200, JSON, json.dumps(EMBEDDINGS).encode()),
+                "/v1/images/generations": (
+                    200,
+                    JSON,
+                    json.dumps({"data": [{"b64_json": "aW1n"}]}).encode(),
+                ),
+                "/v1/audio/transcriptions": (
+                    200,
+                    JSON,
+                    json.dumps({"text": "hello"}).encode(),
+                ),
+                "/v1/audio/speech": (200, {"Content-Type": "audio/mpeg"}, b"mp3"),
+            }
+        )
+        instance = provider_instance(
+            PRV_OpenAI_AI,
+            api_key="sk-test",
+            settings={"base_url": f"{server.base_url}/v1"},
+        )
+        monkeypatch.setattr(EXT_AI, "_root_rotation_cache", rotation_over(instance))
+        return server, instance
+
+    async def test_an_embedding_is_recorded_against_its_user(
+        self, openai, admin_a, extension_app
+    ):
+        _, instance = openai
+        found = await EXT_AI.embed(["a"], requester_id=admin_a.id)
+        assert found["embeddings"] == [[0.1, 0.2]]
+        assert found["usage"] == {"input_tokens": 4, "output_tokens": 0}
+        assert usage_rows(extension_app, instance) == [
+            ("input_tokens", 4, admin_a.id),
+            ("requests", 1, admin_a.id),
+        ]
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda user: EXT_AI.generate_image("a red cube", requester_id=user),
+            lambda user: EXT_AI.transcribe(AUDIO, requester_id=user),
+            lambda user: EXT_AI.speak("hello", requester_id=user),
+        ],
+        ids=["image", "transcription", "speech"],
+    )
+    async def test_a_call_without_tokens_is_one_request_for_its_user(
+        self, openai, admin_a, extension_app, call
+    ):
+        _, instance = openai
+        await call(admin_a.id)
+        assert usage_rows(extension_app, instance) == [("requests", 1, admin_a.id)]
+
+    async def test_a_server_call_records_tokens_but_no_request(
+        self, openai, extension_app
+    ):
+        _, instance = openai
+        await EXT_AI.embed(["a"])
+        assert usage_rows(extension_app, instance) == [("input_tokens", 4, None)]
+
+    async def test_as_user_is_the_user_recorded_without_a_requester(
+        self, openai, admin_a, extension_app, monkeypatch
+    ):
+        """``as_user`` alone names the user, as for chat (here the chain is
+        the operator's system instances, so the root instance is refused)."""
+        from fastapi import HTTPException
+
+        _, instance = openai
+        with pytest.raises(HTTPException):
+            await EXT_AI.transcribe(AUDIO, as_user=admin_a.id)
+        assert usage_rows(extension_app, instance) == []
+
+    @pytest.mark.parametrize(
+        "name",
+        ["embed", "generate_image", "transcribe", "transcribe_timed", "speak"],
+    )
+    def test_an_agent_never_names_whose_call_it_is(self, name):
+        """requester_id is the invoker's to fill; as_user and instance_ids
+        are server-only."""
+        schema = ability_to_tool_schema(name, getattr(EXT_AI, name))
+        properties = schema["function"]["parameters"]["properties"]
+        assert not {"requester_id", "as_user", "instance_ids"} & set(properties)
