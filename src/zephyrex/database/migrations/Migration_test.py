@@ -376,13 +376,12 @@ def test_test_versions_root_routes_extension_revisions_outside_src(
     pre_in_tree = set(in_tree.glob("*.py")) if in_tree.exists() else set()
 
     versions_root = tmp_path / "rev_root"
-    mgr = MigrationManager(
+    with MigrationManager(
         test_mode=True,
         custom_db_info=migration_db_info,
         test_versions_root=versions_root,
-    )
-
-    ok = mgr.create_extension_migration("auth_mfa", "phase5 routing", auto=True)
+    ) as mgr:
+        ok = mgr.create_extension_migration("auth_mfa", "phase5 routing", auto=True)
     assert ok, "create_extension_migration returned False"
 
     routed_dir = versions_root / "auth_mfa" / "versions"
@@ -527,8 +526,8 @@ def test_compute_migration_order_respects_fk_edges(booted_app):
     from zephyrex.database.migrations.Migration import MigrationManager
 
     app, _ = booted_app(extensions="auth_mfa")
-    mgr = MigrationManager(model_registry=app.state.model_registry)
-    order = mgr._compute_migration_order(["auth_mfa"])
+    with MigrationManager(model_registry=app.state.model_registry) as mgr:
+        order = mgr._compute_migration_order(["auth_mfa"])
     assert order == ["auth_mfa"]
 
 
@@ -829,3 +828,41 @@ def test_other_databases_keep_alembics_version_table():
     MigrationManager.widen_version_table(connection, "alembic_version")
     assert connection.statements == []
     assert not connection.committed
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="reads /proc")
+def test_a_closed_migration_manager_leaves_no_database_open(tmp_path, monkeypatch):
+    """MigrationManager disposes the DatabaseManagers it makes: the db_manager
+    property's on close(), a standalone registry's on close(), and the
+    ownership audit's as soon as the audit returns. Each had kept its engines
+    and SQLite files open for the life of the process."""
+    from zephyrex.database.migrations.Migration import MigrationManager
+    from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
+    from zephyrex.testing import leaks
+
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path))
+    prepare_test_registry()
+    info = {
+        "type": "sqlite",
+        "name": "test.audit_ownership.closing",
+        "url": f"sqlite:///{tmp_path}/test.audit_ownership.closing.database.db",
+        "file_path": str(tmp_path / "test.audit_ownership.closing.database.db"),
+    }
+    before = leaks.open_sqlite_files()
+
+    with MigrationManager(test_mode=True, custom_db_info=info) as mgr:
+        assert mgr.table_ownership_rows(["metadata"])
+        # The audit's registry is released when the audit returns.
+        assert mgr._owned_db_managers == []
+        mgr._commit_standalone_registry(["metadata"])
+        assert mgr.db_manager is not None
+        assert len(mgr._owned_db_managers) == 2
+
+    assert mgr._owned_db_managers == []
+    assert mgr._db_manager is None
+    held = {
+        path: count
+        for path, count in leaks.module_leaks(before).items()
+        if str(tmp_path) in path or "test.migration" in os.path.basename(path)
+    }
+    assert held == {}

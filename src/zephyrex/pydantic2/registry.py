@@ -965,6 +965,7 @@ class ModelRegistry:
             # A database migrated before reference columns were indexed gets
             # the indexes now.
             migration_manager.ensure_reference_indexes()
+            migration_manager.close()
 
         # Phase 3.5: external federation (Item 16).
         self._bootstrap_federation()

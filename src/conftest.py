@@ -10,7 +10,11 @@ from typing import Annotated, Any, Dict, List, Tuple, get_args, get_origin, Forw
 # the packaged ones consumer apps load too, so the framework's own suite is
 # what tests them. Loaded after this module runs, so after the environment
 # below is set.
-pytest_plugins = ["conftest_serial", "zephyrex.testing.fixtures"]
+pytest_plugins = [
+    "conftest_serial",
+    "zephyrex.testing.fixtures",
+    "zephyrex.testing.hangguard",
+]
 
 # Test-only crypto material. Set BEFORE any application imports so the
 # ``AppSettings`` model picks them up. PyJWT 2.10+ raises
