@@ -15,6 +15,34 @@ from zephyrex.lib.Logging import logger
 from zephyrex.pydantic2.registry import ModelRegistry, PydanticUtility, obj_to_dict
 from zephyrex.pydantic2.sqlalchemy import DatabaseMixin
 
+
+@pytest.fixture(autouse=True)
+def _fallback_databases_disposed(monkeypatch):
+    """A registry committed without a database manager builds its own
+    (``test.registry_fallback``); nothing disposed it, so its SQLite files
+    stayed open past the module and the descriptor guard failed it. Each
+    one built during a test is disposed when the test ends."""
+    built = []
+    commit = ModelRegistry.commit
+
+    def recording_commit(self, *args, **kwargs):
+        had_one = (
+            kwargs.get("database_manager") is not None
+            or (len(args) > 1 and args[1] is not None)
+            or self.database_manager is not None
+        )
+        try:
+            return commit(self, *args, **kwargs)
+        finally:
+            if not had_one and self.database_manager is not None:
+                built.append(self.database_manager)
+
+    monkeypatch.setattr(ModelRegistry, "commit", recording_commit)
+    yield
+    for manager in built:
+        manager.dispose_all()
+
+
 # Access the utility functions from PydanticUtility
 # Instead of importing functions directly that might not exist as standalone functions
 
