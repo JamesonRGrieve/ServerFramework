@@ -23,14 +23,16 @@ from zephyrex.extensions.local_ai.NativeProbe_test import (
 GGUF = Path(__file__).resolve().parents[1] / "local_ai_gguf"
 
 # pytest in-process in a child, so the child can say afterwards whether
-# anything imported llama.cpp or the GGUF providers.
+# anything imported llama.cpp or the GGUF extension (its conftest, the gate
+# itself, is the one module there that loads).
 COLLECT = """
 import sys
 import pytest
 rc = pytest.main(sys.argv[1:])
 loaded = sorted(
     name for name in sys.modules
-    if name.split(".")[0] == "llama_cpp" or ".local_ai_gguf." in name
+    if name.split(".")[0] == "llama_cpp"
+    or (".local_ai_gguf." in name and not name.endswith(".conftest"))
 )
 print("LOADED:", ",".join(loaded) or "nothing")
 """
