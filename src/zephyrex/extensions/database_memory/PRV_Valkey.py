@@ -27,14 +27,16 @@ from typing import Any, Awaitable, Callable, ClassVar, Dict, List, Optional
 from zephyrex.extensions.database_memory.EXT_DatabaseMemory import (
     AbstractDatabaseMemoryProvider,
 )
-from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
+from zephyrex.extensions.ExternalErrors import (
+    InvalidInputExternalError,
+    PermanentExternalError,
+)
 from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Providers import ROOT_INSTANCE_SCOPE
 
 _logger = logging.getLogger(__name__)
 
 # Where an instance with no URL of its own connects.
-LOCAL_URL = "redis://localhost:6379/0"
 
 
 VALKEY_SCHEMES = ("redis", "rediss")
@@ -144,9 +146,9 @@ class PRV_Valkey(AbstractDatabaseMemoryProvider):
         env var. ``DATABASE_MEMORY_URL`` is the canonical
         protocol-family env name; ``VALKEY_URL`` is honored as a
         provider-specific fallback so deployments that pre-dated the
-        Item 98 rename keep working without a config edit. Falls back
-        to localhost so the development reference workflow works
-        out-of-box."""
+        Item 98 rename keep working without a config edit. With no URL
+        anywhere there is no Valkey: never a default of the server's own
+        localhost."""
         url = getattr(instance, "api_key", None)
         if not cls.reads_environment(instance):
             # A user's or team's instance: its own URL, to a host off the
@@ -159,7 +161,13 @@ class PRV_Valkey(AbstractDatabaseMemoryProvider):
             return _off_the_server_network(str(url))
         if not url:
             url = env("DATABASE_MEMORY_URL") or env("VALKEY_URI") or env("VALKEY_URL")
-        return str(url or LOCAL_URL)
+        if not url:
+            # No URL, no Valkey: never the server's localhost by default.
+            raise PermanentExternalError(
+                "No Valkey is configured: set DATABASE_MEMORY_URL (or "
+                "VALKEY_URI / VALKEY_URL) or give the instance its own URL"
+            )
+        return str(url)
 
     @classmethod
     def connect(cls, instance: Any) -> Any:

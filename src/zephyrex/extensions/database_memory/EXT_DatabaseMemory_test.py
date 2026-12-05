@@ -409,3 +409,39 @@ def test_real_prv_valkey_against_sandbox():
     client = PRV_Valkey.connect(instance)
     assert client is not None
     PRV_Valkey._connections.clear()
+
+
+# ---------------------------------------------------------------------------
+# No URL, no Valkey: no localhost default ahead of VALKEY_URI
+# ---------------------------------------------------------------------------
+
+VALKEY_VARIABLES = ("DATABASE_MEMORY_URL", "VALKEY_URI", "VALKEY_URL")
+
+
+@pytest.mark.parametrize(
+    "declaring", [EXT_DatabaseMemory, AbstractDatabaseMemoryProvider]
+)
+def test_no_valkey_url_is_declared_by_default(declaring):
+    """A declared default for DATABASE_MEMORY_URL (read first) would win
+    over VALKEY_URI once declared defaults are live in env()."""
+    assert not declaring._env["DATABASE_MEMORY_URL"]
+
+
+@pytest.mark.parametrize("instance", [_FakeInstance(api_key=None), None])
+def test_a_deployment_configured_by_valkey_uri_alone_uses_it(monkeypatch, instance):
+    for name in VALKEY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("VALKEY_URI", "redis://valkey.internal:6379/3")
+    stub = instance or ValkeyConnectionStub()
+    assert PRV_Valkey._resolve_url(stub) == "redis://valkey.internal:6379/3"
+
+
+def test_with_no_url_anywhere_there_is_no_valkey(monkeypatch):
+    from zephyrex.extensions.ExternalErrors import PermanentExternalError
+
+    for name in VALKEY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(PermanentExternalError, match="No Valkey is configured"):
+        PRV_Valkey._resolve_url(ValkeyConnectionStub())
+    with pytest.raises(PermanentExternalError):
+        PRV_Valkey.connect(_FakeInstance(api_key=None))

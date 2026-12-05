@@ -70,7 +70,9 @@ class AbstractDatabaseMemoryProvider(AbstractStaticProvider):
     }
 
     _env: ClassVar[Dict[str, Any]] = {
-        "DATABASE_MEMORY_URL": "redis://localhost:6379/0",
+        # No default: no URL means no Valkey (a default here would win over
+        # VALKEY_URI / VALKEY_URL in PRV_Valkey's read order).
+        "DATABASE_MEMORY_URL": "",
         "DATABASE_MEMORY_USERNAME": "",
         "DATABASE_MEMORY_PASSWORD": "",
         "DATABASE_MEMORY_TLS": "false",
@@ -136,7 +138,9 @@ class EXT_DatabaseMemory(AbstractStaticExtension):
     _providers: ClassVar[List[Type]] = []
 
     _env: ClassVar[Dict[str, Any]] = {
-        "DATABASE_MEMORY_URL": "redis://localhost:6379/0",
+        # No default: no URL means no Valkey (a default here would win over
+        # VALKEY_URI / VALKEY_URL in PRV_Valkey's read order).
+        "DATABASE_MEMORY_URL": "",
         "DATABASE_MEMORY_USERNAME": "",
         "DATABASE_MEMORY_PASSWORD": "",
         "DATABASE_MEMORY_TLS": "false",
