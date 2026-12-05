@@ -12,6 +12,7 @@ from typing import Any, Dict
 import pytest
 from pydantic import ValidationError
 
+from zephyrex.lib.Preconditions import entity_etag
 from zephyrex.logic.BLL_Auth.user import UserModel, normalize_language_tag
 from zephyrex.testing.factories import create_user
 
@@ -78,16 +79,26 @@ def _headers(user: Any) -> Dict[str, str]:
     return {"Authorization": f"Bearer {user.jwt}"}
 
 
+def _me(server: Any, user: Any) -> Dict[str, Any]:
+    response = server.get("/v1/user", headers=_headers(user))
+    assert response.status_code == 200, response.text
+    me: Dict[str, Any] = response.json()["user"]
+    return me
+
+
 def _put_language(server: Any, user: Any, language: Any) -> Any:
+    """PUT /v1/user, with the If-Match a profile write requires."""
+    etag = entity_etag(_me(server, user))
+    assert etag is not None
     return server.put(
-        "/v1/user", json={"user": {"language": language}}, headers=_headers(user)
+        "/v1/user",
+        json={"user": {"language": language}},
+        headers={**_headers(user), "If-Match": etag},
     )
 
 
 def _language_of(server: Any, user: Any) -> Any:
-    response = server.get("/v1/user", headers=_headers(user))
-    assert response.status_code == 200, response.text
-    return response.json()["user"]["language"]
+    return _me(server, user)["language"]
 
 
 def test_over_rest_a_tag_is_stored_canonical_a_bad_one_is_422(server) -> None:
