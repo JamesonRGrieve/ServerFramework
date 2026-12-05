@@ -26,6 +26,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
     ability,
 )
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency, PIP_Dependency
+from zephyrex.lib.OffLoop import off_loop
 
 # x509.verification's client verifier and extension policies (45.0).
 CRYPTOGRAPHY_REQUIREMENT = ">=45.0.0"
@@ -71,7 +72,8 @@ class EXT_X509Consumer(AbstractStaticExtension):
 
     @classmethod
     @ability("x509_linked_identities")
-    async def x509_linked_identities(cls, requester_id: str) -> List[Dict[str, Any]]:
+    @off_loop
+    def x509_linked_identities(cls, requester_id: str) -> List[Dict[str, Any]]:
         """The certificate identities that sign in as ``requester_id``."""
         from zephyrex.extensions.x509_consumer.BLL_X509Consumer import (
             UserX509LinkManager,

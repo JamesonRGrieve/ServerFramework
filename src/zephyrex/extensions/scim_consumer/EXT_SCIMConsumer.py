@@ -23,6 +23,7 @@ from zephyrex.extensions.scim_consumer.BLL_SCIMConsumer import (
     ScimProvisioningLogManager,
 )
 from zephyrex.lib.Dependencies import Dependencies
+from zephyrex.lib.OffLoop import off_loop
 
 MAX_LOG_ENTRIES = 500
 
@@ -48,7 +49,8 @@ class EXT_SCIMConsumer(AbstractStaticExtension):
 
     @classmethod
     @ability("list_scim_connections")
-    async def list_scim_connections(cls, requester_id: str) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_scim_connections(cls, requester_id: str) -> List[Dict[str, Any]]:
         """The identity-provider connections the user can see (tokens are
         never shown)."""
         manager: ScimConnectionManager = cls.as_requester(
@@ -58,7 +60,8 @@ class EXT_SCIMConsumer(AbstractStaticExtension):
 
     @classmethod
     @ability("scim_provisioning_log")
-    async def scim_provisioning_log(
+    @off_loop
+    def scim_provisioning_log(
         cls, requester_id: str, connection_id: str, limit: int = 50
     ) -> List[Dict[str, Any]]:
         """A connection's ``limit`` most recent provisioning requests,

@@ -20,7 +20,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import gssapi
 import pytest
@@ -675,3 +675,36 @@ class TestKerberosNegotiate(ExtensionServerMixin):
         right = ChannelBindings(application_data=tls_server_end_point(certificate))
         good = client_token(credentials, bindings=right)
         assert server.get(NEGOTIATE_PATH, headers=good.header).status_code == 200
+
+    def test_the_keytab_read_does_not_hold_the_event_loop(
+        self, server: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Negotiate awaits the GSSAPI accept, so it is a coroutine; its
+        keytab lookup must still run off the loop."""
+        import asyncio
+
+        from fastapi import HTTPException
+
+        slow_seconds = 1.0
+
+        def slow_acceptors(_manager: Any) -> List[Any]:
+            time.sleep(slow_seconds)  # a database that takes its time
+            return []
+
+        monkeypatch.setattr(
+            KerberosPrincipalManager, "trusted_acceptors", slow_acceptors
+        )
+        manager = self.root_links(server)
+
+        async def concurrently() -> Tuple[float, int]:
+            accepting = asyncio.ensure_future(manager.accept(b"token"))
+            started = time.monotonic()
+            await asyncio.sleep(0.05)  # another request's turn on the loop
+            waited = time.monotonic() - started
+            with pytest.raises(HTTPException) as refused:
+                await accepting
+            return waited, refused.value.status_code
+
+        waited, status_code = asyncio.run(concurrently())
+        assert waited < slow_seconds / 2, waited
+        assert status_code == 503

@@ -470,6 +470,71 @@ class TestRADIUSProvider(ExtensionServerMixin):
         removed = verified_reply(request, exchange(raw, port, source=GATED_NAS_HOST))
         assert removed.code == AccessReject
 
+    @staticmethod
+    def _delete_team(model_registry: Any, team_id: str) -> None:
+        from zephyrex.logic.BLL_Auth import TeamModel
+
+        TeamModel.DB(model_registry.DB.manager.Base).delete(
+            requester_id=env("ROOT_ID"), model_registry=model_registry, id=team_id
+        )
+
+    def test_a_deleted_required_team_no_longer_admits(
+        self, server, user, admin_a, model_registry
+    ):
+        """A NAS gated on a team: once the team is deleted its former
+        members are refused, as for a removed membership. The membership
+        rows outlive the team, so the team itself must be checked live."""
+        from zephyrex.extensions.radius_provider.RADIUSAuthenticator import (
+            PAPAuthenticator,
+        )
+
+        team = create_team(server, admin_a.id, name=f"gone {uuid.uuid4().hex[:8]}")
+        add_user_to_team(server, user.id, team.id, env("USER_ROLE_ID"))
+        client = upsert_client(
+            model_registry,
+            "Gated on a doomed team",
+            "192.0.2.71",
+            NAS_SECRET,
+            required_team_id=team.id,
+        )
+        authenticator = PAPAuthenticator(model_registry)
+        assert authenticator.decide(client, user.email, TEST_PASSWORD, "test").accepted
+
+        self._delete_team(model_registry, team.id)
+        refused = authenticator.decide(client, user.email, TEST_PASSWORD, "test")
+        assert refused.accepted is False
+
+    def test_a_deleted_teams_policy_no_longer_applies(
+        self, server, user, admin_a, model_registry
+    ):
+        """A deleted team's VLAN must not follow its former members onto the
+        network; a live team's policy still does."""
+        from zephyrex.extensions.radius_provider.RADIUSAuthenticator import (
+            PAPAuthenticator,
+        )
+
+        policies = RadiusTeamPolicyManager(
+            model_registry=model_registry, requester_id=env("ROOT_ID")
+        )
+        doomed = create_team(server, admin_a.id, name=f"vlan {uuid.uuid4().hex[:8]}")
+        kept = create_team(server, admin_a.id, name=f"kept {uuid.uuid4().hex[:8]}")
+        policies.create(team_id=doomed.id, vlan_id=77, filter_id="doomed", priority=1)
+        policies.create(team_id=kept.id, vlan_id=88, filter_id="kept", priority=5)
+        add_user_to_team(server, user.id, doomed.id, env("USER_ROLE_ID"))
+        add_user_to_team(server, user.id, kept.id, env("USER_ROLE_ID"))
+        client = upsert_client(model_registry, "Open AP", "192.0.2.72", NAS_SECRET)
+        authenticator = PAPAuthenticator(model_registry)
+
+        before = authenticator.decide(client, user.email, TEST_PASSWORD, "test")
+        assert ("Filter-Id", "doomed") in before.attributes
+
+        self._delete_team(model_registry, doomed.id)
+        after = authenticator.decide(client, user.email, TEST_PASSWORD, "test")
+        assert after.accepted is True
+        assert ("Filter-Id", "kept") in after.attributes
+        assert ("Tunnel-Private-Group-Id", "77") not in after.attributes
+        assert ("Filter-Id", "doomed") not in after.attributes
+
     def test_the_most_specific_client_answers(self, port, user, model_registry):
         """127.0.0.0/24 covers the NAS too, but its /32 entry, with its own
         secret, is the one that answers it."""

@@ -11,5 +11,5 @@ author = "ZephyrexTechnologies"
 entry_module = "EXT_LDAPProvider"
 minimum_framework_version = "0.0.0"
 
-pip_dependencies = ["ldap3>=2.9.1", "pyasn1>=0.6.1"]
+pip_dependencies = ["ldap3>=2.9.1", "pyasn1>=0.6.5"]
 system_dependencies = []

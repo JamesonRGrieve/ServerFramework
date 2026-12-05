@@ -22,6 +22,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
     ability,
 )
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
+from zephyrex.lib.OffLoop import off_loop
 
 
 class EXT_ForwardAuthConsumer(AbstractStaticExtension):
@@ -65,9 +66,8 @@ class EXT_ForwardAuthConsumer(AbstractStaticExtension):
 
     @classmethod
     @ability("forward_auth_linked_identities")
-    async def forward_auth_linked_identities(
-        cls, requester_id: str
-    ) -> List[Dict[str, Any]]:
+    @off_loop
+    def forward_auth_linked_identities(cls, requester_id: str) -> List[Dict[str, Any]]:
         """The forward-auth identities that sign in as ``requester_id``."""
         from zephyrex.extensions.forward_auth_consumer.BLL_ForwardAuthConsumer import (
             ForwardAuthIdentityManager,

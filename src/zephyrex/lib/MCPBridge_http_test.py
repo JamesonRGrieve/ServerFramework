@@ -76,10 +76,12 @@ def _rpc(
 def _message(response: Any) -> Dict[str, Any]:
     """The JSON-RPC message of a JSON or a server-sent-events response."""
     if response.headers.get("content-type", "").startswith("application/json"):
-        return response.json()
+        message: Dict[str, Any] = response.json()
+        return message
     for line in response.text.splitlines():
         if line.startswith("data:"):
-            return json.loads(line[len("data:") :].strip())
+            parsed: Dict[str, Any] = json.loads(line[len("data:") :].strip())
+            return parsed
     raise AssertionError(f"no message in {response.text!r}")
 
 

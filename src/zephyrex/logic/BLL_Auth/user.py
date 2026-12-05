@@ -955,6 +955,7 @@ class UserManager(AbstractBLLManager, RouterMixin):
             return
 
         from zephyrex.logic.RequestAuth import remember_session, session_verified
+        from zephyrex.logic.SessionRevocation import session_revoked
 
         # Checked once per request: the JWT middleware and the route's auth
         # dependency both ask (RequestAuth; outside a request, always checked).
@@ -972,7 +973,9 @@ class UserManager(AbstractBLLManager, RouterMixin):
                 cached = _cache_sync_run(
                     cache.get_by_field("session", "session_key", session_key)
                 )
-                if cached is not None:
+                # A cached "valid" counts only for a session not revoked since
+                # (its cache delete may have failed): SessionRevocation.
+                if cached is not None and not session_revoked(session_key):
                     remember_session(session_key)
                     return
             except Exception:

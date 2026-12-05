@@ -739,8 +739,11 @@ class ScimDirectory:
         )
         self._update_link(link["id"], deprovisioned_at=_now())
         if self.connection.delete_on_deprovision:
-            self.users_db.delete(
-                requester_id=self.root_id, model_registry=self.registry, id=user_id
+            # Through the user manager, so the account-deletion event runs:
+            # sessions, API keys, certificates and every other extension's
+            # rows go with the account (a database-layer delete ran none).
+            UserManager(requester_id=self.root_id, model_registry=self.registry).delete(
+                id=user_id
             )
 
     # -- groups -----------------------------------------------------------
