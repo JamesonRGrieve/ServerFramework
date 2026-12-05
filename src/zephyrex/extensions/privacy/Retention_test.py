@@ -32,6 +32,7 @@ from zephyrex.extensions.privacy.EXT_Privacy import EXT_Privacy
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Auth.user import UserCredentialModel
+from zephyrex.logic.RootAccess import db_for
 from zephyrex.testing.factories import create_user, current_if_match
 
 
@@ -795,7 +796,8 @@ class TestRetentionOnAccountDeletion(ExtensionServerMixin):
             model_registry=self._registry(server),
             retention=timedelta(days=30),
         )
-        assert BLL_Retention.PrivacyLegalHoldModel.__tablename__ == Purge.HOLDS_TABLE
+        held_table = db_for(BLL_Retention.PrivacyLegalHoldModel, self._registry(server))
+        assert held_table.__tablename__ == Purge.HOLDS_TABLE
         service.purge()
         assert reads and all(user.id in held for held in reads)
 

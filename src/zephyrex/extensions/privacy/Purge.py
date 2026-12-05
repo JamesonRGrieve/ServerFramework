@@ -173,10 +173,10 @@ def held_in(
     live = [table.c.released_at.is_(None)]
     if "deleted_at" in table.c:
         live.append(table.c.deleted_at.is_(None))
-    return frozenset(
-        str(user_id)
-        for user_id in session.execute(select(table.c.user_id).where(*live)).scalars()
+    found: List[Any] = list(
+        session.execute(select(table.c.user_id).where(*live)).scalars()
     )
+    return frozenset(str(item) for item in found)
 
 
 def held_rows(
