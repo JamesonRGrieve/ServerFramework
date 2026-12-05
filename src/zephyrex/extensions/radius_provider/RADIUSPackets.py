@@ -3,8 +3,9 @@
 read at all, and how a reply is signed.
 
 pyrad encodes and decodes attributes. The two integrity checks that decide
-whether a datagram is answered are done here over the raw bytes, with a
-constant-time comparison:
+whether a datagram is answered are done over the raw bytes (the framing and
+HMAC shared with the client, in ``RADIUSWire``), with a constant-time
+comparison:
 
 * the request's Message-Authenticator (RFC 3579 §3.2), required on every
   Access-Request (the Blast-RADIUS mitigation, CVE-2024-3596); a request
@@ -18,27 +19,29 @@ constant-time comparison:
 from __future__ import annotations
 
 import hashlib
-import hmac
 import io
-import struct
-from dataclasses import dataclass
 from functools import lru_cache
 from typing import List, Sequence, Tuple, Union
 
 from pyrad.dictionary import Dictionary
 from pyrad.packet import AccessAccept, AccessReject, AuthPacket, PacketError
 
-HEADER_LENGTH = 20
-# RFC 2865 §3: the largest packet a RADIUS peer sends or accepts.
-MAX_PACKET_LENGTH = 4096
-AUTHENTICATOR_LENGTH = 16
-ATTRIBUTE_HEADER_LENGTH = 2
+from zephyrex.extensions.RADIUSWire import (
+    HEADER_LENGTH as HEADER_LENGTH,
+    MAX_PACKET_LENGTH as MAX_PACKET_LENGTH,
+    MESSAGE_AUTHENTICATOR as MESSAGE_AUTHENTICATOR,
+    MalformedPacket as MalformedPacket,
+    RawAttribute as RawAttribute,
+    message_authenticators,
+    packet_header as packet_header,
+    raw_attributes as raw_attributes,
+    signed_by,
+)
 
 USER_PASSWORD = 2
 CHAP_PASSWORD = 3
 PROXY_STATE = 33
 EAP_MESSAGE = 79
-MESSAGE_AUTHENTICATOR = 80
 
 # RFC 2865 §5.2: User-Password is 16 to 128 octets, in 16-octet blocks.
 PASSWORD_BLOCK = 16
@@ -77,67 +80,19 @@ ReplyValue = Union[str, int]
 ReplyAttributes = Sequence[Tuple[str, ReplyValue]]
 
 
-class MalformedPacket(ValueError):
-    """A datagram that is not a well-formed RADIUS packet."""
-
-
-@dataclass(frozen=True)
-class RawAttribute:
-    offset: int
-    type: int
-    value: bytes
-
-
 @lru_cache(maxsize=1)
 def dictionary() -> Dictionary:
     return Dictionary(io.StringIO(_DICTIONARY))
-
-
-def packet_header(datagram: bytes) -> Tuple[int, int, bytes, bytes]:
-    """``(code, identifier, authenticator, packet)`` of a datagram, the
-    packet cut to the length its header states (RFC 2865 §3: octets past
-    it are padding)."""
-    if len(datagram) < HEADER_LENGTH:
-        raise MalformedPacket("shorter than a RADIUS header")
-    code, identifier, length = struct.unpack("!BBH", datagram[:4])
-    if not HEADER_LENGTH <= length <= min(len(datagram), MAX_PACKET_LENGTH):
-        raise MalformedPacket("length field disagrees with the datagram")
-    return code, identifier, datagram[4:HEADER_LENGTH], datagram[:length]
-
-
-def raw_attributes(packet: bytes) -> List[RawAttribute]:
-    attributes: List[RawAttribute] = []
-    offset = HEADER_LENGTH
-    while offset < len(packet):
-        if offset + ATTRIBUTE_HEADER_LENGTH > len(packet):
-            raise MalformedPacket("truncated attribute header")
-        kind, length = packet[offset], packet[offset + 1]
-        if length < ATTRIBUTE_HEADER_LENGTH or offset + length > len(packet):
-            raise MalformedPacket("attribute length out of bounds")
-        attributes.append(
-            RawAttribute(
-                offset, kind, packet[offset + ATTRIBUTE_HEADER_LENGTH : offset + length]
-            )
-        )
-        offset += length
-    return attributes
 
 
 def request_is_authentic(packet: bytes, secret: bytes) -> bool:
     """Whether an Access-Request carries exactly one Message-Authenticator
     and it is the HMAC-MD5, under ``secret``, of the packet with that
     attribute's value zeroed."""
-    found = [a for a in raw_attributes(packet) if a.type == MESSAGE_AUTHENTICATOR]
-    if len(found) != 1 or len(found[0].value) != AUTHENTICATOR_LENGTH:
+    found = message_authenticators(packet)
+    if len(found) != 1:
         return False
-    start = found[0].offset + ATTRIBUTE_HEADER_LENGTH
-    zeroed = (
-        packet[:start]
-        + bytes(AUTHENTICATOR_LENGTH)
-        + packet[start + AUTHENTICATOR_LENGTH :]
-    )
-    expected = hmac.new(secret, zeroed, hashlib.md5).digest()
-    return hmac.compare_digest(expected, found[0].value)
+    return signed_by(secret, packet, packet[4:HEADER_LENGTH], found[0])
 
 
 def decode_request(packet: bytes, secret: bytes) -> AuthPacket:
@@ -153,15 +108,30 @@ def raw_values(request: AuthPacket, kind: int) -> List[bytes]:
 
 
 def user_password(request: AuthPacket) -> str:
-    """The User-Password in clear (RFC 2865 §5.2)."""
+    """The User-Password in clear (RFC 2865 §5.2), strictly UTF-8.
+
+    pyrad's ``PwDecrypt`` drops octets that are not UTF-8, so a password
+    sent as ``secr\xffet`` would be checked as ``secret``: the password is
+    revealed here instead and one that is not UTF-8 is malformed (the
+    request goes unanswered, as one whose User-Name is not UTF-8 does)."""
     values = raw_values(request, USER_PASSWORD)
     if len(values) != 1:
         raise MalformedPacket("one User-Password is required")
     hidden = values[0]
     if not hidden or len(hidden) % PASSWORD_BLOCK or len(hidden) > MAX_PASSWORD_LENGTH:
         raise MalformedPacket("User-Password is not 16-128 octets in 16-octet blocks")
-    password: str = request.PwDecrypt(hidden)
-    return password
+    revealed = bytearray()
+    previous: bytes = request.authenticator
+    for start in range(0, len(hidden), PASSWORD_BLOCK):
+        block = hidden[start : start + PASSWORD_BLOCK]
+        pad = hashlib.md5(request.secret + previous).digest()
+        revealed += bytes(a ^ b for a, b in zip(block, pad))
+        previous = block
+    try:
+        # RFC 2865 §5.2: the password is padded with nulls to a block.
+        return bytes(revealed).rstrip(b"\x00").decode("utf-8")
+    except UnicodeDecodeError:
+        raise MalformedPacket("User-Password is not UTF-8") from None
 
 
 def user_name(request: AuthPacket) -> str:

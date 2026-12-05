@@ -36,6 +36,7 @@ from zephyrex.extensions.entitlements.Plans import (
     PLANS,
     PRODUCTS,
     Plan,
+    Product,
     best,
     plan_bought_by,
     plan_bought_with,
@@ -44,6 +45,7 @@ from zephyrex.extensions.entitlements.Plans import (
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -556,7 +558,36 @@ class EntitlementSeatManager(AbstractBLLManager, RouterMixin):
         expose_in=(ExposeIn.REST,),
     )
     async def purchase_route(self, body: PurchaseRequest) -> PurchaseResult:
+        """Vet the purchase and record it on a worker thread; only the
+        payment, which awaits its provider, runs on the loop."""
         buyer = str(self.requester.id)
+        product: Product = await call_off_loop(self._vetted, buyer, body)
+        try:
+            from zephyrex.extensions.payment.EXT_Payment import EXT_Payment
+        except ImportError as missing:
+            raise HTTPException(
+                status_code=SERVICE_UNAVAILABLE,
+                detail="Payments are not available here",
+            ) from missing
+        payment = await EXT_Payment.payment_create(
+            requester_id=buyer,
+            amount=str(Decimal(product.amount) * body.quantity),
+            currency=product.currency,
+            payment_method_id=body.payment_method_id,
+            description=(
+                product.description
+                if body.quantity == 1
+                else f"{product.description} x {body.quantity}"
+            ),
+            product_id=product.id,
+        )
+        result: PurchaseResult = await call_off_loop(
+            self._recorded, buyer, body, product, payment
+        )
+        return result
+
+    def _vetted(self, buyer: str, body: PurchaseRequest) -> Product:
+        """The product ``body`` buys, once the purchase may go ahead."""
         product = PRODUCTS.get(body.product_id)
         if product is None:
             raise HTTPException(status_code=NOT_FOUND, detail="No such product")
@@ -586,25 +617,16 @@ class EntitlementSeatManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=CONFLICT, detail="Your plan already includes this"
             )
-        try:
-            from zephyrex.extensions.payment.EXT_Payment import EXT_Payment
-        except ImportError as missing:
-            raise HTTPException(
-                status_code=SERVICE_UNAVAILABLE,
-                detail="Payments are not available here",
-            ) from missing
-        payment = await EXT_Payment.payment_create(
-            requester_id=buyer,
-            amount=str(Decimal(product.amount) * body.quantity),
-            currency=product.currency,
-            payment_method_id=body.payment_method_id,
-            description=(
-                product.description
-                if body.quantity == 1
-                else f"{product.description} x {body.quantity}"
-            ),
-            product_id=product.id,
-        )
+        return product
+
+    def _recorded(
+        self,
+        buyer: str,
+        body: PurchaseRequest,
+        product: Product,
+        payment: Dict[str, Any],
+    ) -> PurchaseResult:
+        """The purchase recorded, and the buyer's entitlement after it."""
         EntitlementPurchaseManager(
             model_registry=self.model_registry, requester_id=_root()
         ).create(

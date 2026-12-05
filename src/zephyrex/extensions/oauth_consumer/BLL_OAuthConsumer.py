@@ -59,6 +59,7 @@ from pydantic import BaseModel as RouteModel
 from pydantic import Field
 from sqlalchemy import delete, update
 
+from zephyrex.extensions.IdentityLink import register_identity_link
 from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
     InvalidInputExternalError,
@@ -70,13 +71,13 @@ from zephyrex.extensions.oauth_consumer.IdentityProvider import (
     Identity,
     TokenSet,
 )
-from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.lib import Environment
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.SecretEncryption import decrypt_secret, encrypt_secret
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -637,9 +638,11 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
         link_user_id: Optional[str],
     ) -> Tuple[OAuthAuthorizeResponse, str]:
         """Record a pending sign-in; the authorization URL and state, and
-        the browser-binding secret for its cookie."""
-        configured = resolve_provider(self.model_registry, key)
-        redirect_uri = self._redirect_uri(configured, key, requested_redirect)
+        the browser-binding secret for its cookie. The provider's
+        endpoints are awaited on the loop; the database work runs off it."""
+        configured, redirect_uri = await call_off_loop(
+            self._resolved, key, requested_redirect
+        )
         endpoints = await upstream(configured.provider.endpoints(configured.instance))
         state = secrets.token_urlsafe(_SECRET_BYTES)
         binding = secrets.token_urlsafe(_SECRET_BYTES)
@@ -653,6 +656,37 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
             nonce=nonce,
             code_verifier=verifier,
         )
+        await call_off_loop(
+            self._record_pending,
+            configured,
+            redirect_uri,
+            state,
+            binding,
+            verifier,
+            nonce,
+            link_user_id,
+        )
+        return OAuthAuthorizeResponse(authorize_url=authorize_url, state=state), binding
+
+    def _resolved(
+        self, key: str, requested_redirect: Optional[str]
+    ) -> Tuple[ConfiguredProvider, str]:
+        """The configured provider ``key`` names and the redirect URI."""
+        configured = resolve_provider(self.model_registry, key)
+        return configured, self._redirect_uri(configured, key, requested_redirect)
+
+    def _record_pending(
+        self,
+        configured: ConfiguredProvider,
+        redirect_uri: str,
+        state: str,
+        binding: str,
+        verifier: str,
+        nonce: str,
+        link_user_id: Optional[str],
+    ) -> None:
+        """Store a pending sign-in (hashed state and binding), dropping
+        lapsed ones."""
         self._purge_lapsed()
         self._StateDB.create(
             requester_id=env("ROOT_ID"),
@@ -668,7 +702,6 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
             link_user_id=link_user_id,
             expires_at=_now() + timedelta(seconds=STATE_TTL_SECONDS),
         )
-        return OAuthAuthorizeResponse(authorize_url=authorize_url, state=state), binding
 
     async def finish(
         self,
@@ -678,19 +711,11 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
     ) -> Tuple[ConfiguredProvider, Identity, TokenSet]:
         """Spend the state, check it was issued for this provider, redirect
         URI, browser and purpose, and exchange the code with its verifier:
-        the account the provider vouched for."""
-        pending = self._claim(body.state)
-        configured = resolve_provider(self.model_registry, body.provider)
-        redirect_uri = self._redirect_uri(configured, body.provider, body.redirect_uri)
-        if (
-            pending is None
-            or ensure_utc(pending.expires_at) <= _now()
-            or pending.provider_instance_id != str(configured.instance.id)
-            or pending.redirect_uri != redirect_uri
-            or pending.link_user_id != link_user_id
-            or not _same_digest(pending.binding_hash, binding)
-        ):
-            raise HTTPException(status_code=400, detail=_INVALID_STATE)
+        the account the provider vouched for. The state is spent and
+        checked off the loop; the provider is awaited on it."""
+        pending, configured, redirect_uri = await call_off_loop(
+            self._claimed, body, binding, link_user_id
+        )
         provider, instance = configured.provider, configured.instance
         endpoints = await upstream(provider.endpoints(instance))
         self._check_issuer(endpoints, body.iss)
@@ -707,6 +732,29 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
             provider.identity(instance, endpoints, tokens, pending.nonce)
         )
         return configured, identity, tokens
+
+    def _claimed(
+        self,
+        body: OAuthCallbackRequest,
+        binding: Optional[str],
+        link_user_id: Optional[str],
+    ) -> Tuple[Any, ConfiguredProvider, str]:
+        """The pending sign-in ``body.state`` names, spent, once it was
+        issued for this provider, redirect URI, browser and purpose; the
+        provider and redirect URI."""
+        pending = self._claim(body.state)
+        configured = resolve_provider(self.model_registry, body.provider)
+        redirect_uri = self._redirect_uri(configured, body.provider, body.redirect_uri)
+        if (
+            pending is None
+            or ensure_utc(pending.expires_at) <= _now()
+            or pending.provider_instance_id != str(configured.instance.id)
+            or pending.redirect_uri != redirect_uri
+            or pending.link_user_id != link_user_id
+            or not _same_digest(pending.binding_hash, binding)
+        ):
+            raise HTTPException(status_code=400, detail=_INVALID_STATE)
+        return pending, configured, redirect_uri
 
     @staticmethod
     def _check_issuer(endpoints: Endpoints, iss: Optional[str]) -> None:
@@ -964,8 +1012,9 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
         configured, identity, tokens = await self.finish(
             body, request.cookies.get(BINDING_COOKIE), None
         )
-        user_id, new_user = self.sign_in_user(configured, identity, tokens)
-        signed_in = self.session_for(user_id, new_user)
+        signed_in: OAuthCallbackResponse = await call_off_loop(
+            self._session_after, configured, identity, tokens
+        )
         response.delete_cookie(BINDING_COOKIE, **_binding_cookie_scope(request))
         if signed_in.token is not None:
             issue_browser_session(response, signed_in.token)
@@ -1016,16 +1065,25 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
         configured, identity, tokens = await self.finish(
             body, request.cookies.get(BINDING_COOKIE), user_id
         )
-        linked = self.link_identity(configured, identity, tokens, user_id)
+        linked = await call_off_loop(
+            self.link_identity, configured, identity, tokens, user_id
+        )
         response.delete_cookie(BINDING_COOKIE, **_binding_cookie_scope(request))
         return OAuthIdentityView.of(linked)
 
+    def _session_after(
+        self, configured: ConfiguredProvider, identity: Identity, tokens: TokenSet
+    ) -> OAuthCallbackResponse:
+        """The account ``identity`` signs in as, and its session."""
+        user_id, new_user = self.sign_in_user(configured, identity, tokens)
+        return self.session_for(user_id, new_user)
 
-async def current_access_token(
+
+def _identity_and_provider(
     manager: OAuthIdentityManager, identity_id: str
-) -> OAuthAccessToken:
-    """A current access token for an identity the manager's requester can
-    see: the stored one, refreshed with the refresh token once it lapsed."""
+) -> Tuple[OAuthIdentityModel, ConfiguredProvider]:
+    """The identity the manager's requester can see, and its provider while
+    it is still configured (409 otherwise)."""
     identity: OAuthIdentityModel = manager.get(id=identity_id)
     configured = next(
         (
@@ -1039,6 +1097,18 @@ async def current_access_token(
         raise HTTPException(
             status_code=409, detail="The identity's provider is no longer configured"
         )
+    return identity, configured
+
+
+async def current_access_token(
+    manager: OAuthIdentityManager, identity_id: str
+) -> OAuthAccessToken:
+    """A current access token for an identity the manager's requester can
+    see: the stored one, refreshed with the refresh token once it lapsed.
+    The provider is awaited on the loop; the reads and the write run off it."""
+    identity, configured = await call_off_loop(
+        _identity_and_provider, manager, identity_id
+    )
     stored = decrypt_secret(identity.access_token) if identity.access_token else None
     expires_at = (
         ensure_utc(identity.token_expires_at) if identity.token_expires_at else None
@@ -1065,9 +1135,13 @@ async def current_access_token(
     }
     if tokens.refresh_token is not None:
         fields["refresh_token"] = encrypt_secret(tokens.refresh_token)
-    OAuthIdentityManager(
-        requester_id=env("ROOT_ID"), model_registry=manager.model_registry
-    ).update(id=identity_id, **fields)
+    await call_off_loop(
+        OAuthIdentityManager(
+            requester_id=env("ROOT_ID"), model_registry=manager.model_registry
+        ).update,
+        id=identity_id,
+        **fields,
+    )
     return OAuthAccessToken(
         access_token=tokens.access_token,
         expires_at=tokens.expires_at,
@@ -1112,85 +1186,15 @@ PasswordlessGrantRegistry.register(GRANT_TYPE, oauth_consumer_grant_validator)
 
 
 # ---------------------------------------------------------------------------
-# Merge participation
+# Deletion and merge (IdentityLink)
 # ---------------------------------------------------------------------------
 
-
-def _merge_handler(ctx: Any) -> None:
-    """Move the merged-away user's identities to the surviving user. An
-    identity both hold (the same provider account) stays the survivor's;
-    the other copy is removed."""
-    root_id = env("ROOT_ID")
-    IdentityDB = OAuthIdentityModel.DB(ctx.model_registry.DB.manager.Base)
-
-    def identities_of(user_id: str) -> List[OAuthIdentityModel]:
-        rows: List[OAuthIdentityModel] = IdentityDB.list(
-            requester_id=root_id,
-            model_registry=ctx.model_registry,
-            filters=[IdentityDB.user_id == user_id, IdentityDB.deleted_at.is_(None)],
-            return_type="dto",
-            override_dto=OAuthIdentityModel,
-        )
-        return rows or []
-
-    kept = {
-        (row.provider_instance_id, row.subject)
-        for row in identities_of(ctx.initiating_user_id)
-    }
-    for row in identities_of(ctx.target_user_id):
-        if (row.provider_instance_id, row.subject) in kept:
-            IdentityDB.delete(
-                requester_id=root_id, model_registry=ctx.model_registry, id=row.id
-            )
-        else:
-            IdentityDB.update(
-                requester_id=root_id,
-                model_registry=ctx.model_registry,
-                id=row.id,
-                new_properties={"user_id": ctx.initiating_user_id},
-            )
-
-
-def erase_oauth_identities(user_id: str, model_registry: Any) -> None:
-    """A deleted account's provider accounts are unlinked: each identity's
-    tokens are wiped, then the identity is deleted, so no copy that could
-    reach the provider is kept even in the deleted row. Registered with the
-    privacy extension's erasers; safe to run twice."""
-    root_id = env("ROOT_ID")
-    IdentityDB = OAuthIdentityModel.DB(model_registry.DB.manager.Base)
-    rows: List[OAuthIdentityModel] = (
-        IdentityDB.list(
-            requester_id=root_id,
-            model_registry=model_registry,
-            filters=[IdentityDB.user_id == user_id, IdentityDB.deleted_at.is_(None)],
-            return_type="dto",
-            override_dto=OAuthIdentityModel,
-        )
-        or []
-    )
-    for row in rows:
-        IdentityDB.update(
-            requester_id=root_id,
-            model_registry=model_registry,
-            id=row.id,
-            new_properties={
-                "access_token": None,
-                "refresh_token": None,
-                "token_expires_at": None,
-            },
-        )
-        IdentityDB.delete(
-            requester_id=root_id, model_registry=model_registry, id=row.id
-        )
-
-
-register_eraser("oauth_consumer", erase_oauth_identities)
-
-
-def register_merge_participation() -> None:
-    """Join account merges when the auth_merge extension is installed."""
-    try:
-        from zephyrex.extensions.auth_merge.BLL_Auth_Merge import make_merge_registrar
-    except ImportError:
-        return
-    make_merge_registrar("oauth_consumer", _merge_handler)()
+# A deleted account's identities are deleted with its tokens wiped, so no
+# copy that could reach the provider is kept even in the deleted rows; a
+# merge moves them to the survivor (one the survivor holds is dropped).
+OAUTH_IDENTITY_LINKS = register_identity_link(
+    "oauth_consumer",
+    OAuthIdentityModel,
+    key=("provider_instance_id", "subject"),
+    secrets=("access_token", "refresh_token", "token_expires_at"),
+)

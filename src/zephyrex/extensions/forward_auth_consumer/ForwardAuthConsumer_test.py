@@ -707,6 +707,23 @@ class TestForwardAuthSignIn(ExtensionServerMixin):
         response = server.get(LOGIN_PATH, headers=browser(authelia.login("sybil")))
         assert response.status_code == 403
 
+    def test_a_deleted_account_cannot_sign_in(self, server, authelia, service, set_env):
+        """A deleted account's link still names it; sign-in refuses it."""
+        set_env("REGISTRATION_MODE", "closed")
+        user = create_user(server, email=generate_test_email("fa_deleted"))
+        self.root_links(server).create(
+            user_id=user.id,
+            provider_instance_id=str(service.id),
+            identity=name("mallory"),
+        )
+        registry = server.app.state.model_registry
+        UserModel.DB(registry.DB.manager.Base).delete(
+            requester_id=env("ROOT_ID"), model_registry=registry, id=user.id
+        )
+        response = server.get(LOGIN_PATH, headers=browser(authelia.login("mallory")))
+        # As a disabled account: the code does not tell deleted from disabled.
+        assert response.status_code == 403
+
     def test_a_user_cannot_claim_an_identity(self, server, service, user_b):
         """Claiming another's identity would take over their sign-in."""
         claim = server.post(

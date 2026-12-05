@@ -363,8 +363,6 @@ question = recovery_manager.create(
     answer="fluffy"  # Automatically hashed
 )
 
-# Verify answer
-is_correct = recovery_manager.verify_answer(question_id, "fluffy")
 ```
 
 ## Authentication Flow

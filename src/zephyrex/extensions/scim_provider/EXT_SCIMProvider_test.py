@@ -736,3 +736,92 @@ class TestGroupsAndScope(Live):
         assert remote(provider, a)["displayName"] == "Ada Lovelace"
         assert not provider.by_name("Groups", team.name)
         assert len(provider.resources["Users"]) == 7
+
+
+class TestVisibilityOffTheLoop(ExtensionServerMixin):
+    """The push and reconcile abilities await the target over HTTP, so they
+    are coroutines; the check that the requester can see the target must
+    still run off the loop."""
+
+    extension_class = EXT_SCIMProvider
+
+    @pytest.mark.parametrize("ability", ["push_scim_target", "reconcile_scim_target"])
+    def test_the_visibility_check_does_not_hold_the_loop(
+        self, server, monkeypatch, ability
+    ):
+        import asyncio
+        import time
+
+        from fastapi import HTTPException
+
+        slow_seconds = 1.0
+
+        def slow_visible(requester_id: str, target: str) -> Any:
+            time.sleep(slow_seconds)  # a target read that takes its time
+            raise HTTPException(status_code=404, detail="Not found")
+
+        monkeypatch.setattr(EXT_SCIMProvider, "_visible_target", slow_visible)
+
+        async def concurrently() -> Any:
+            running = asyncio.ensure_future(
+                getattr(EXT_SCIMProvider, ability)(
+                    requester_id=str(uuid.uuid4()), target="nowhere"
+                )
+            )
+            started = time.monotonic()
+            await asyncio.sleep(0.05)  # another request's turn on the loop
+            waited = time.monotonic() - started
+            with pytest.raises(HTTPException) as refused:
+                await running
+            return waited, refused.value.status_code
+
+        waited, status_code = asyncio.run(concurrently())
+        assert waited < slow_seconds / 2, waited
+        assert status_code == 404
+
+
+class TestHookPushes:
+    """A hook's push goes to the worker only while the app runs, and its
+    failure stays in the log: the worker thread can outlive an app that
+    never stopped (an explicit push starts it), and a push queued then ran
+    behind every later test's back."""
+
+    class _Worker:
+        def __init__(self) -> None:
+            self.running = True
+            self.submitted: List[str] = []
+
+        def submit(self, target: str, job: Any) -> Any:
+            from concurrent.futures import Future
+
+            self.submitted.append(target)
+            return Future()
+
+    def test_no_push_is_queued_without_a_running_app(self, monkeypatch):
+        import asyncio
+
+        worker = self._Worker()
+        monkeypatch.setattr(EXT_SCIMProvider, "_worker", worker)
+        monkeypatch.setattr(EXT_SCIMProvider, "_app_loop", None)
+        EXT_SCIMProvider.schedule(None, ["before-the-app"])
+        assert worker.submitted == []  # the worker runs, the app does not
+
+        loop = asyncio.new_event_loop()
+        monkeypatch.setattr(EXT_SCIMProvider, "_app_loop", loop)
+        EXT_SCIMProvider.schedule(None, ["while-it-runs"])
+        assert worker.submitted == ["while-it-runs"]
+
+        loop.close()  # an app whose loop ended without on_stop
+        EXT_SCIMProvider.schedule(None, ["after-it-ended"])
+        assert worker.submitted == ["while-it-runs"]
+
+    def test_a_failed_hook_push_is_logged_not_raised(self, monkeypatch):
+        import asyncio
+
+        from zephyrex.extensions.scim_provider import SCIMSync as sync_module
+
+        def unreachable(registry: Any, target: str) -> Any:
+            raise InvalidInputExternalError("refused by the SSRF guard")
+
+        monkeypatch.setattr(sync_module, "target_instance", unreachable)
+        assert asyncio.run(EXT_SCIMProvider._scheduled(None, "gone")) is None

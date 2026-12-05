@@ -29,6 +29,7 @@ from fastapi import HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from zephyrex.extensions.IdentityLink import register_authenticator
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
@@ -626,3 +627,13 @@ device_pairing_grant_validator = make_user_id_grant_validator(
 )
 
 PasswordlessGrantRegistry.register("device_pairing", device_pairing_grant_validator)
+
+
+# Pairings a deleted account approved go with it (none then signs a device
+# in as it); a merge drops the absorbed account's.
+register_authenticator(
+    "auth_device_pairing",
+    DevicePairingRequestModel,
+    secrets=("code_fingerprint",),
+    user_column="approver_user_id",
+)

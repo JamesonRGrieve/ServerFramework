@@ -45,7 +45,7 @@ from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib import Environment
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
-from zephyrex.extensions.IdentityLink import sign_in_answer
+from zephyrex.extensions.IdentityLink import register_identity_link, sign_in_answer
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractLogicManager import (
@@ -387,3 +387,8 @@ class KerberosPrincipalManager(AbstractBLLManager, RouterMixin):
         return KerberosLoginResponse(
             principal=accepted.principal, user_id=str(user["id"]), **answer
         )
+
+
+# A deleted account's Kerberos principals are deleted with it; a merge moves them to the
+# surviving account (one it already holds is dropped).
+register_identity_link("kerberos_consumer", KerberosPrincipalModel, key=("principal",))

@@ -11,7 +11,7 @@ import socket
 import subprocess
 import uuid
 from pathlib import Path
-from typing import Any, Iterator, Optional, Tuple
+from typing import Any, Iterator, Optional, Tuple, Union
 
 import pytest
 
@@ -61,7 +61,7 @@ AUTH_LOCKOUT_THRESHOLD = 5
 
 def access_request(
     user_name: str,
-    password: str,
+    password: Union[str, bytes],
     secret: str,
     *,
     message_authenticator: bool = True,
@@ -348,6 +348,17 @@ class TestRADIUSProvider(ExtensionServerMixin):
         request, raw = access_request(user.email, TEST_PASSWORD, NAS_SECRET)
         assert verified_reply(request, exchange(raw, port)).code == AccessReject
 
+    def test_a_password_that_is_not_utf8_is_dropped_not_cleaned(
+        self, port, user, model_registry
+    ):
+        """pyrad drops octets that are not UTF-8, so the password with one
+        such octet inserted was checked as the real one and accepted. Now
+        the request is malformed: unanswered, and no sign-in is tried."""
+        sent = TEST_PASSWORD[:8].encode() + b"\xff" + TEST_PASSWORD[8:].encode()
+        _, raw = access_request(user.email, sent, NAS_SECRET)
+        assert exchange(raw, port, timeout=SILENCE_SECONDS) is None
+        assert failed_logins(model_registry, user.id) == 0
+
     def test_unknown_user_is_rejected(self, port):
         request, raw = access_request("nobody@example.com", "whatever", NAS_SECRET)
         assert verified_reply(request, exchange(raw, port)).code == AccessReject
@@ -616,6 +627,16 @@ class TestWireFormat:
         doubled = doubled[:2] + len(doubled).to_bytes(2, "big") + doubled[4:]
         assert wire.request_is_authentic(raw, NAS_SECRET.encode())
         assert not wire.request_is_authentic(doubled, NAS_SECRET.encode())
+
+    def test_a_password_that_is_not_utf8_is_malformed_never_cleaned(self):
+        request, _ = access_request("bob", b"secr\xffet", NAS_SECRET)
+        with pytest.raises(wire.MalformedPacket) as refused:
+            wire.user_password(request)
+        assert "secr" not in str(refused.value)  # the reason, never the bytes
+        clean, _ = access_request("bob", "secret", NAS_SECRET)
+        assert wire.user_password(clean) == "secret"
+        longer, _ = access_request("bob", "ünïcödé-" * 4, NAS_SECRET)
+        assert wire.user_password(longer) == "ünïcödé-" * 4
 
     def test_a_password_not_in_blocks_is_malformed(self):
         request, _ = access_request("bob", "pw", NAS_SECRET)

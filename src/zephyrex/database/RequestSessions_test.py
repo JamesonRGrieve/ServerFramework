@@ -16,6 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from zephyrex.database.RequestSessions import (
     RequestSessionScope,
     register_request_session,
+    session_scope,
 )
 from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 
@@ -222,3 +223,73 @@ def test_a_worker_thread_of_an_outliving_task_is_its_task_s():
     assert seen["own_closed"]
     assert seen["open_after_request"]
     assert not seen["turn"].in_transaction()
+
+
+def _open_session(engine) -> Session:
+    session = Session(engine)
+    register_request_session(session)
+    session.execute(text("select 1"))  # begins a transaction
+    return session
+
+
+def test_a_job_scope_closes_a_session_it_left_in_a_transaction():
+    engine = create_engine("sqlite://")
+    with session_scope():
+        session = _open_session(engine)
+        assert session.in_transaction()
+    assert not session.in_transaction()
+
+
+def test_nested_scopes_do_not_close_each_other_s_sessions():
+    engine = create_engine("sqlite://")
+    with session_scope():
+        outer = _open_session(engine)
+        with session_scope():
+            inner = _open_session(engine)
+        assert not inner.in_transaction()
+        assert outer.in_transaction()  # the inner scope left it alone
+    assert not outer.in_transaction()
+
+
+def test_a_fresh_context_never_joins_a_request_s_scope():
+    import contextvars
+
+    engine = create_engine("sqlite://")
+    detached: list[Session] = []
+
+    async def app(scope, receive, send):
+        detached.append(contextvars.Context().run(_open_session, engine))
+
+    _serve(app)
+
+    # The request's end did not close it: it was never in the request's list.
+    assert detached[0].in_transaction()
+    detached[0].close()
+
+
+def test_a_request_that_raises_still_closes_its_sessions():
+    import pytest
+
+    engine = create_engine("sqlite://")
+    opened: list[Session] = []
+
+    async def app(scope, receive, send):
+        opened.append(_open_session(engine))
+        raise RuntimeError("the endpoint failed")
+
+    with pytest.raises(RuntimeError):
+        _serve(app)
+    assert not opened[0].in_transaction()
+
+
+def test_a_job_scope_in_a_task_closes_on_its_loop():
+    engine = create_engine("sqlite://")
+    opened: list[Session] = []
+
+    async def job() -> None:
+        with session_scope():
+            opened.append(_open_session(engine))
+            await asyncio.sleep(0)
+
+    asyncio.run(job())
+    assert not opened[0].in_transaction()
