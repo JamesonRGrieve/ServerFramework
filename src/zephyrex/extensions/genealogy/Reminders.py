@@ -13,7 +13,6 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import (
     Any,
-    Callable,
     Dict,
     Iterable,
     List,
@@ -23,7 +22,7 @@ from typing import (
     Tuple,
 )
 
-from zephyrex.lib.Environment import env
+from zephyrex.logic.RootAccess import live_rows, root_id
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.AbstractService import AbstractService
 
@@ -118,23 +117,6 @@ def _as_date(value: Any) -> Optional[date]:
         return None
 
 
-def _rows(
-    model: Any, model_registry: Any, conditions: Callable[[Any], list]
-) -> List[Any]:
-    """``model``'s live rows matching ``conditions(db)``, read as ROOT."""
-    db = model.DB(model_registry.DB.manager.Base)
-    return (
-        db.list(
-            requester_id=env("ROOT_ID"),
-            model_registry=model_registry,
-            filters=[*conditions(db), db.deleted_at.is_(None)],
-            return_type="dto",
-            override_dto=model,
-        )
-        or []
-    )
-
-
 def occasions_for_all(model_registry: Any, today: date) -> Dict[str, List[Occasion]]:
     """Every account's occasions, by account: the birthdays in its tree (not
     its own), and the anniversaries of its own current partnerships."""
@@ -146,7 +128,7 @@ def occasions_for_all(model_registry: Any, today: date) -> Dict[str, List[Occasi
 
     # Every live person in one read: names, birthdays and self persons all
     # come from it.
-    everyone = _rows(PersonModel, model_registry, lambda db: [])
+    everyone = live_rows(PersonModel, model_registry)
     found: Dict[str, List[Occasion]] = {}
     names: Dict[str, str] = {person.id: person.name or "Someone" for person in everyone}
     for person in everyone:
@@ -165,10 +147,10 @@ def occasions_for_all(model_registry: Any, today: date) -> Dict[str, List[Occasi
         if person.linked_user_id is not None
         and person.linked_user_id == person.created_by_user_id
     }
-    ties = _rows(
+    ties = live_rows(
         RelationshipModel,
         model_registry,
-        lambda db: [
+        where=lambda db: [
             db.kind == PARTNERSHIP,
             db.valid_from.isnot(None),
             db.valid_to.is_(None),
@@ -195,7 +177,7 @@ def send_reminders(model_registry: Any, today: date) -> int:
         notify,
     )
 
-    root = env("ROOT_ID")
+    root = root_id()
     notifications = NotificationModel.DB(model_registry.DB.manager.Base)
     pending = [
         (owner, found)
