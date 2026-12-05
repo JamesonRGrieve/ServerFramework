@@ -57,7 +57,7 @@ uncaught exceptions to the configured backend.
 import re
 import sys
 from abc import ABC, abstractmethod
-from typing import Any, Mapping, TextIO
+from typing import Any, Dict, Mapping, TextIO
 from zoneinfo import ZoneInfo
 
 from loguru import logger as _loguru_logger
@@ -176,6 +176,18 @@ def _redaction_patcher(record):
     record["message"] = _scrub_string(record.get("message", ""))
 
 
+# Level name -> number, filled as levels are first used (custom ones too).
+_LEVEL_NUMBERS: Dict[str, int] = {
+    "TRACE": 5,
+    "DEBUG": 10,
+    "INFO": 20,
+    "SUCCESS": 25,
+    "WARNING": 30,
+    "ERROR": 40,
+    "CRITICAL": 50,
+}
+
+
 class StdlibCompatibleLogger:
     """The framework logger: loguru, plus the stdlib calling conventions the
     Python standard prescribes.
@@ -195,7 +207,25 @@ class StdlibCompatibleLogger:
     def __init__(self, inner: Any) -> None:
         self._inner = inner
 
+    def _enabled(self, level: Any) -> bool:
+        """Whether any handler takes ``level``: below loguru's lowest handler
+        level the record is dropped anyway, so nothing is formatted (a
+        ``logger.debug("…%s", row)`` at INFO cost a full ``%`` render and an
+        ``opt()`` per call on the hot paths)."""
+        core = getattr(self._inner, "_core", None)
+        if core is None:
+            return True
+        number = level if isinstance(level, int) else _LEVEL_NUMBERS.get(level)
+        if number is None:
+            try:
+                number = _LEVEL_NUMBERS[level] = self._inner.level(level).no
+            except (TypeError, ValueError):
+                return True  # loguru reports an unknown level itself
+        return bool(number >= core.min_level)
+
     def _emit(self, level: Any, message: Any, args: tuple, kwargs: dict) -> None:
+        if not self._enabled(level):
+            return
         exc_info = kwargs.pop("exc_info", None)
         target = self._inner.opt(depth=self._WRAPPER_DEPTH, exception=exc_info or None)
         if args and isinstance(message, str) and "%" in message:

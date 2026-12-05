@@ -232,7 +232,7 @@ class AgentTurnExecutor:
         acting = agent.user_id or self.requester_id
         allowed = tool_names(self._as(AgentAbilityManager, acting).grants(agent.id))
         invoker = AbilityInvoker(
-            model_registry=self.model_registry, requester_id=acting
+            model_registry=self.model_registry, requester_id=acting, agent_id=agent.id
         )
         activities = self._as(ActivityManager, acting)
         root = activities.create(
@@ -498,8 +498,11 @@ class AgentTurnExecutor:
         performed = turn.self_ability(tool)
         if performed is not None:
             return ability_to_tool_schema(tool, SELF_ABILITY_SIGNATURES[performed])
-        method = turn.invoker.resolve(turn.allowed[tool])
-        return None if method is None else ability_to_tool_schema(tool, method)
+        grant = turn.allowed[tool]
+        method = turn.invoker.resolve(grant)
+        if method is None or not turn.invoker.grant_permits(grant, method):
+            return None
+        return ability_to_tool_schema(tool, method)
 
     def _remember_searched_abilities(
         self, turn: TurnContext, matches: List[Dict[str, Any]]
@@ -536,39 +539,44 @@ class AgentTurnExecutor:
         base = "\n\n".join(
             self._as(AgentContextPromptManager, acting).contents(agent.id)
         )
+        invocation = self._invocation_context(instance, acting)
+        recent = self._recent_activity(agent, acting)
         substitutions: Dict[str, Any] = {
             "CURRENT_TIME": datetime.now(timezone.utc).isoformat(),
-            "INVOCATION_CONTEXT": self._invocation_context(instance, acting),
-            "RECENT_ACTIVITY": self._recent_activity(agent, acting),
+            "INVOCATION_CONTEXT": invocation,
+            "RECENT_ACTIVITY": recent,
             "AGENT_MEMORY": self._agent_memory(agent, acting),
             "ADDITIONAL_CONTEXT": instance.payload or "",
         }
-        substitutions.update(self._sentience_substitutions(agent, instance, acting))
+        substitutions.update(
+            self._sentience_substitutions(agent, instance, acting, invocation, recent)
+        )
         return self._inject(base or DEFAULT_THINKING_TURN_PROMPT, substitutions)
 
     def _sentience_substitutions(
-        self, agent: Any, instance: Any, acting: str
+        self,
+        agent: Any,
+        instance: Any,
+        acting: str,
+        invocation: Optional[str] = None,
+        recent: Optional[str] = None,
     ) -> Dict[str, Any]:
         """The {{PLACEHOLDER}}s of the sentience-style prompt: timing,
-        continuity and memory, from the agent's real turns."""
-        ordered = sorted(
-            self._as(InvocationInstanceManager, acting).list(agent_id=agent.id),
-            key=lambda i: i.created_at or datetime.min,
-        )
-        prior = None
-        for turn in ordered:
-            if turn.id == instance.id:
-                break
-            prior = turn
+        continuity and memory, from the agent's real turns. Each is a bounded
+        query: a turn's prompt costs the same however many turns came
+        before it. ``invocation`` and ``recent`` are passed in when the
+        caller has already worked them out, else worked out here."""
+        if invocation is None:
+            invocation = self._invocation_context(instance, acting)
+        if recent is None:
+            recent = self._recent_activity(agent, acting)
+        turns = self._as(InvocationInstanceManager, acting)
+        prior = self._turn_before(turns, agent.id, instance)
         previous_thought = ""
         if prior is not None:
-            roots = [
-                a
-                for a in self._as(ActivityManager, acting).list(
-                    invocation_instance_id=prior.id
-                )
-                if a.parent_id is None
-            ]
+            roots = self._as(ActivityManager, acting).list(
+                invocation_instance_id=prior.id, parent_id=None, limit=1
+            )
             previous_thought = roots[0].body if roots else ""
         short_term = self._short_term(acting).as_dict(agent.id)
         visible_memory = {
@@ -577,7 +585,7 @@ class AgentTurnExecutor:
             if not key.startswith(RESERVED_MEMORY_PREFIX)
         }
         return {
-            "ITERATIONS": len(ordered),
+            "ITERATIONS": turns.count(agent_id=agent.id),
             "TIMEZONE": "UTC",
             "START_TIME": datetime.now(timezone.utc).isoformat(),
             "PREVIOUS_START_TIME": (prior.started_at if prior else None) or "",
@@ -587,15 +595,26 @@ class AgentTurnExecutor:
             "IN_CONTEXT_ABILITIES": short_term.get(SEARCHED_ABILITIES_KEY, "[]"),
             "SHORT_TERM_MEMORIES": json.dumps(visible_memory),
             "SENSORY_INPUTS": json.dumps(
-                {
-                    "invocation": self._invocation_context(instance, acting),
-                    "message": instance.payload or "",
-                }
+                {"invocation": invocation, "message": instance.payload or ""}
             ),
             "ABILITY_RESULTS": "[]",
             "PREVIOUS_THOUGHT": previous_thought,
-            "PREVIOUS_THOUGHTS": self._recent_activity(agent, acting),
+            "PREVIOUS_THOUGHTS": recent,
         }
+
+    @staticmethod
+    def _turn_before(turns: Any, agent_id: str, instance: Any) -> Any:
+        """The agent's turn made last before ``instance``, or None."""
+        if instance.created_at is None:
+            return None
+        found = turns.list(
+            agent_id=agent_id,
+            filters=[turns.DB.created_at < instance.created_at],
+            sort_by="created_at",
+            sort_order="desc",
+            limit=1,
+        )
+        return found[0] if found else None
 
     def _in_band_tool_instructions(self, turn: TurnContext) -> str:
         """For in-band mode: how to call a tool, and which may be called."""
@@ -658,11 +677,12 @@ class AgentTurnExecutor:
 
     def _recent_activity(self, agent: Any, acting: str) -> str:
         """The outcomes of the agent's last few turns."""
-        recent = sorted(
-            self._as(InvocationInstanceManager, acting).list(agent_id=agent.id),
-            key=lambda i: i.created_at or datetime.min,
-            reverse=True,
-        )[:RECENT_TURNS]
+        recent = self._as(InvocationInstanceManager, acting).list(
+            agent_id=agent.id,
+            sort_by="created_at",
+            sort_order="desc",
+            limit=RECENT_TURNS,
+        )
         if not recent:
             return "none yet"
         return "; ".join(f"{turn.status} turn" for turn in recent)
@@ -956,9 +976,8 @@ async def fire_turn(
     finished (succeeded or failed). HTTPException when the turn cannot be
     made (the agent is gone, or its owner may no longer run it)."""
     root = env("ROOT_ID")
-    agent = AgentManager(requester_id=root, model_registry=model_registry).get(
-        id=agent_id
-    )
+    # A deleted agent is gone (404), even to the monitor, which acts as ROOT.
+    agent = AgentManager.trusted(model_registry).get(id=agent_id)
     owner = agent.user_id or root
     instances = InvocationInstanceManager(
         requester_id=owner, model_registry=model_registry
