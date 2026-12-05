@@ -1065,18 +1065,19 @@ class EXT_AI(AbstractStaticExtension):
     async def embed(
         cls,
         texts: list[str],
-        requester_id: str | None = None,
+        requester_id: str,
         as_user: str | None = None,
         instance_ids: list[str] | None = None,
     ) -> dict[str, Any]:
-        """An embedding vector per text (``requester_id``, ``as_user`` and
-        ``instance_ids`` as for :meth:`chat`: the call is recorded against
-        the user it is made for)."""
+        """An embedding vector per text, recorded against ``requester_id``,
+        the user it is made for (``as_user`` and ``instance_ids`` as for
+        :meth:`chat`). The requester is required: an embedding made for
+        nobody was recorded against nobody."""
         result: dict[str, Any] = await cls.rotate_capable(
             EMBEDDINGS,
             "embed_for",
             checked_texts(texts),
-            requester_id or as_user,
+            requester_id,
             as_user=as_user,
             instance_ids=instance_ids,
         )
