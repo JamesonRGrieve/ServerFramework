@@ -778,3 +778,50 @@ class TestVisibilityOffTheLoop(ExtensionServerMixin):
         waited, status_code = asyncio.run(concurrently())
         assert waited < slow_seconds / 2, waited
         assert status_code == 404
+
+
+class TestHookPushes:
+    """A hook's push goes to the worker only while the app runs, and its
+    failure stays in the log: the worker thread can outlive an app that
+    never stopped (an explicit push starts it), and a push queued then ran
+    behind every later test's back."""
+
+    class _Worker:
+        def __init__(self) -> None:
+            self.running = True
+            self.submitted: List[str] = []
+
+        def submit(self, target: str, job: Any) -> Any:
+            from concurrent.futures import Future
+
+            self.submitted.append(target)
+            return Future()
+
+    def test_no_push_is_queued_without_a_running_app(self, monkeypatch):
+        import asyncio
+
+        worker = self._Worker()
+        monkeypatch.setattr(EXT_SCIMProvider, "_worker", worker)
+        monkeypatch.setattr(EXT_SCIMProvider, "_app_loop", None)
+        EXT_SCIMProvider.schedule(None, ["before-the-app"])
+        assert worker.submitted == []  # the worker runs, the app does not
+
+        loop = asyncio.new_event_loop()
+        monkeypatch.setattr(EXT_SCIMProvider, "_app_loop", loop)
+        EXT_SCIMProvider.schedule(None, ["while-it-runs"])
+        assert worker.submitted == ["while-it-runs"]
+
+        loop.close()  # an app whose loop ended without on_stop
+        EXT_SCIMProvider.schedule(None, ["after-it-ended"])
+        assert worker.submitted == ["while-it-runs"]
+
+    def test_a_failed_hook_push_is_logged_not_raised(self, monkeypatch):
+        import asyncio
+
+        from zephyrex.extensions.scim_provider import SCIMSync as sync_module
+
+        def unreachable(registry: Any, target: str) -> Any:
+            raise InvalidInputExternalError("refused by the SSRF guard")
+
+        monkeypatch.setattr(sync_module, "target_instance", unreachable)
+        assert asyncio.run(EXT_SCIMProvider._scheduled(None, "gone")) is None

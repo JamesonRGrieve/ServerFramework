@@ -18,8 +18,9 @@ the target's ids for those users (``SCIMSync``). The complementary
 """
 
 import asyncio
+import functools
 from concurrent.futures import Future
-from typing import Any, ClassVar, Dict, List, Set
+from typing import Any, ClassVar, Dict, List, Optional, Set
 
 from fastapi import HTTPException
 
@@ -29,6 +30,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.extensions.scim_provider.SCIMWorker import QueueFull, SCIMWorker
 from zephyrex.lib.Dependencies import Dependencies
+from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import ProviderInstanceManager
 from zephyrex.lib.OffLoop import call_off_loop, off_loop
 
@@ -52,14 +54,28 @@ class EXT_SCIMProvider(AbstractStaticExtension):
     _worker: ClassVar[SCIMWorker] = SCIMWorker()
     # Hook-started pushes in flight (tests wait on them).
     _pushes: ClassVar[Set["Future[Any]"]] = set()
+    # The app's event loop while the app runs: hooks schedule pushes only
+    # then. The worker thread can outlive an app that never stopped (an
+    # explicit push starts it), so its being alive is not the test.
+    _app_loop: ClassVar[Optional[asyncio.AbstractEventLoop]] = None
 
     @classmethod
     def on_start(cls) -> None:
+        try:
+            cls._app_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            cls._app_loop = None
         cls._worker.start()
 
     @classmethod
     def on_stop(cls) -> None:
+        cls._app_loop = None
         cls._worker.stop()
+
+    @classmethod
+    def _app_running(cls) -> bool:
+        loop = cls._app_loop
+        return loop is not None and not loop.is_closed()
 
     @classmethod
     async def _on_worker(cls, target_id: str, job: Any) -> Dict[str, Any]:
@@ -107,15 +123,15 @@ class EXT_SCIMProvider(AbstractStaticExtension):
     @classmethod
     def schedule(cls, registry: Any, targets: List[str]) -> None:
         """Queue a push of each target (their ids) on the worker, without
-        waiting. Without a running worker (no app), or past its queue, the
+        waiting. Without a running app, or past the worker's queue, the
         flags wait for the next push or reconcile."""
-        if not cls._worker.running:
+        if not cls._app_running():
             return
         for target in targets:
             try:
                 future = cls._worker.submit(
                     str(target),
-                    lambda target=target: cls._scheduled(registry, str(target)),
+                    functools.partial(cls._scheduled, registry, str(target)),
                 )
             except (QueueFull, RuntimeError):
                 continue  # logged and counted; the links stay flagged
@@ -123,12 +139,18 @@ class EXT_SCIMProvider(AbstractStaticExtension):
             future.add_done_callback(cls._pushes.discard)
 
     @staticmethod
-    async def _scheduled(registry: Any, target_id: str) -> Dict[str, Any]:
+    async def _scheduled(registry: Any, target_id: str) -> Optional[Dict[str, Any]]:
+        """A hook's push: a failure is logged, never raised, and the target's
+        links stay flagged for the next push or reconcile."""
         from zephyrex.extensions.scim_provider.SCIMSync import target_instance
 
-        return await EXT_SCIMProvider._run(
-            registry, target_instance(registry, target_id), "drain"
-        )
+        try:
+            return await EXT_SCIMProvider._run(
+                registry, target_instance(registry, target_id), "drain"
+            )
+        except Exception:
+            logger.exception("SCIM push to %s failed; it stays pending", target_id)
+            return None
 
     @classmethod
     def _visible_target(cls, requester_id: str, target: str) -> Any:
