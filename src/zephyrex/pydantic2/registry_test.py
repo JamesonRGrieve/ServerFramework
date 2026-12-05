@@ -16,29 +16,20 @@ from zephyrex.pydantic2.registry import ModelRegistry, PydanticUtility, obj_to_d
 from zephyrex.pydantic2.sqlalchemy import DatabaseMixin
 
 
-@pytest.fixture(autouse=True)
-def _fallback_databases_disposed(monkeypatch):
-    """A registry committed without a database manager builds its own
-    (``test.registry_fallback``); nothing disposed it, so its SQLite files
-    stayed open past the module and the descriptor guard failed it. Each
-    one built during a test is disposed when the test ends."""
+@pytest.fixture
+def database_manager():
+    """A database manager for a registry to commit against, built and
+    disposed per call: commit() takes one, it no longer builds its own."""
+    from zephyrex.database.DatabaseManager import DatabaseManager
+
     built = []
-    commit = ModelRegistry.commit
 
-    def recording_commit(self, *args, **kwargs):
-        had_one = (
-            kwargs.get("database_manager") is not None
-            or (len(args) > 1 and args[1] is not None)
-            or self.database_manager is not None
-        )
-        try:
-            return commit(self, *args, **kwargs)
-        finally:
-            if not had_one and self.database_manager is not None:
-                built.append(self.database_manager)
+    def make(name: str = "registry") -> DatabaseManager:
+        manager = DatabaseManager(f"test.{name}")
+        built.append(manager)
+        return manager
 
-    monkeypatch.setattr(ModelRegistry, "commit", recording_commit)
-    yield
+    yield make
     for manager in built:
         manager.dispose_all()
 
@@ -1179,7 +1170,7 @@ class TestModelRegistry:
         metadata = registry.model_metadata.get(TestModel, {})
         assert metadata.get("table_comment") == "Test table"
 
-    def test_bind_db_functionality(self):
+    def test_bind_db_functionality(self, database_manager):
         """Test that the ModelRegistry properly uses the new .DB(declarative_base) functionality."""
         registry = ModelRegistry()
 
@@ -1191,7 +1182,7 @@ class TestModelRegistry:
         registry.bind(TestModel)
 
         # Commit the registry - this should trigger the .DB(declarative_base) calls
-        registry.commit()
+        registry.commit(database_manager=database_manager())
 
         # Verify the registry has a declarative base
         assert registry.declarative_base is not None
@@ -1214,7 +1205,7 @@ class TestModelRegistry:
             registry.declarative_base._pydantic_models[registry_key] == sqlalchemy_model
         )
 
-    def test_model_registry_commit_process(self):
+    def test_model_registry_commit_process(self, database_manager):
         """Test the complete ModelRegistry commit process."""
         from zephyrex.pydantic2.sqlalchemy import DatabaseMixin
 
@@ -1238,7 +1229,7 @@ class TestModelRegistry:
         # this MUST succeed -- the old `except Exception: pytest.skip` swallowed
         # a genuine regression in commit / get_sqlalchemy_model (the core
         # contract this test exists to guard) as a silent green skip.
-        registry.commit()
+        registry.commit(database_manager=database_manager())
 
         # After commit, should be locked
         assert registry.is_committed()
@@ -1248,7 +1239,7 @@ class TestModelRegistry:
         assert sql_model is not None
         assert hasattr(sql_model, "__tablename__")
 
-    def test_model_registry_isolation(self):
+    def test_model_registry_isolation(self, database_manager):
         """Test that ModelRegistry instances are properly isolated."""
         from zephyrex.pydantic2.sqlalchemy import DatabaseMixin
 
@@ -1271,10 +1262,11 @@ class TestModelRegistry:
         assert registry2.is_model_bound(Model2)
         assert not registry2.is_model_bound(Model1)
 
-        # Commit both registries -- SQLite fallback, so both MUST succeed. A
-        # skip here would have masked a real isolation/commit regression.
-        registry1.commit()
-        registry2.commit()
+        # Commit both registries, each on its own SQLite database, so both
+        # MUST succeed. A skip here would have masked a real isolation/commit
+        # regression.
+        registry1.commit(database_manager=database_manager("registry_one"))
+        registry2.commit(database_manager=database_manager("registry_two"))
 
         # Verify each registry only has its own models
         assert registry1.get_sqlalchemy_model(Model1) is not None
@@ -1620,3 +1612,15 @@ def test_db_proxy_is_built_once_per_attached_manager():
     registry.database_manager = second_manager
     assert registry.DB is not proxy
     assert registry.DB.manager is second_manager
+
+
+def test_commit_needs_a_database_manager():
+    """commit() built a DatabaseManager("test.registry_fallback") when given
+    none and nothing disposed it: every such commit left a SQLite database
+    open for the life of the process. Production always passes one; without
+    one, commit now refuses, naming what it needs, and opens nothing."""
+    registry = ModelRegistry()
+    with pytest.raises(ValueError, match="database manager"):
+        registry.commit()
+    assert registry.database_manager is None
+    assert not registry._locked
