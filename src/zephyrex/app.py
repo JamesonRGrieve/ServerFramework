@@ -1291,6 +1291,7 @@ def build_app(model_registry: ModelRegistry):
     if env("GQL").strip().lower() == "true":
         if model_registry.gql:
             from starlette.requests import HTTPConnection
+            from starlette.requests import Request as StarletteRequest
             from strawberry.fastapi import GraphQLRouter
             from strawberry.subscriptions import GRAPHQL_TRANSPORT_WS_PROTOCOL
 
@@ -1349,7 +1350,13 @@ def build_app(model_registry: ModelRegistry):
                             user = UserManager.auth(
                                 model_registry=model_registry,
                                 authorization=auth_header,
-                                request=request,
+                                # A websocket is not a Request (no method or
+                                # body); auth reads one only for HTTP.
+                                request=(
+                                    request
+                                    if isinstance(request, StarletteRequest)
+                                    else None
+                                ),
                             )
                             if user and user.id:
                                 context["requester_id"] = user.id
