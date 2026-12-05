@@ -2427,7 +2427,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             users = UserModel.DB(self.model_registry.DB.manager.Base)
         except Exception:  # noqa: BLE001 - a minimal registry has no users table
             return False
-        return getattr(self.DB, "__tablename__", None) == users.__tablename__
+        return bool(getattr(self.DB, "__tablename__", None) == users.__tablename__)
 
     def batch_delete(self, ids: List[str]) -> None:
         """Delete multiple entities in a batch.
