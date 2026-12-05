@@ -107,7 +107,10 @@ class GraphQLTestMixin:
             entity_name = stringcase.camelcase(entity_name)
 
         if plural:
-            return inflection.plural(entity_name)
+            # inflect's plural is untyped where its stubs are missing:
+            # a typed local keeps this a str on every venv.
+            plural_name: str = inflection.plural(entity_name)
+            return plural_name
         return entity_name
 
     def _get_mutation_name(self, operation: str) -> str:

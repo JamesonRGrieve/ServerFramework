@@ -98,12 +98,10 @@ class _Authenticators(ExtensionServerMixin):
     fields: Dict[str, Any] = {}
 
     def _kinds(self) -> List[IdentityLinkKind]:
-        kinds = [
-            kind
-            for kind in IDENTITY_LINKS.values()
-            if kind.extension == self.extension_class.name
-        ]
-        assert kinds, f"{self.extension_class.name} registers nothing"
+        assert self.extension_class is not None
+        name = self.extension_class.name
+        kinds = [kind for kind in IDENTITY_LINKS.values() if kind.extension == name]
+        assert kinds, f"{name} registers nothing"
         assert all(kind.merge_mode == DROP for kind in kinds)
         return kinds
 
