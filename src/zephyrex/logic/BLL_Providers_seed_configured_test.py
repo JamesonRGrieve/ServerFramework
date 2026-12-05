@@ -65,3 +65,8 @@ def test_with_nothing_set_nothing_is_seeded(names):
 def test_a_variable_the_operator_set_configures_it(names, monkeypatch):
     monkeypatch.setenv(names["unset_port"], "2525")
     assert seeded(names) == {root_instance_name("probe_unset")}
+
+
+def test_a_blank_value_does_not_configure_it(names, monkeypatch):
+    monkeypatch.setenv(names["unset_key"], "   ")
+    assert seeded(names) == set()
