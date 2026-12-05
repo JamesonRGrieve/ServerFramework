@@ -343,3 +343,82 @@ def test_publishers_and_subscriptions_share_the_channel():
     from zephyrex.pydantic2.strawberry.manager import _event_channel_base
 
     assert _event_channel_base(_RowManager) == "_rowmanager"
+
+
+# --- liveness: credentials re-checked while subscribed -----------------------
+
+
+def test_a_subscription_ends_once_its_credentials_stop_resolving(monkeypatch):
+    from graphql import GraphQLError
+
+    live = {"u1": True}
+    monkeypatch.setattr(
+        GraphQLManager,
+        "_requester_from_credentials",
+        lambda self, authorization, api_key, request: (
+            "u1" if authorization == "Bearer t" and live["u1"] else None
+        ),
+    )
+    context = {
+        "requester_id": "u1",
+        "request": SimpleNamespace(headers={"authorization": "Bearer t"}),
+    }
+
+    async def body(graphql):
+        stream = _resolver(graphql, "created")(info=_info(context))
+        first = asyncio.ensure_future(stream.__anext__())
+        for _ in range(100):
+            if graphql.broadcast.subscribed("_rowmanager_created"):
+                break
+            await asyncio.sleep(0.01)
+        publish = graphql._publish_mutation_event
+        await publish("_rowmanager", "created", "create", result=ROWS["seen"])
+        delivered = json.loads(await asyncio.wait_for(first, timeout=10))
+
+        live["u1"] = False  # the session is revoked, the user deactivated
+        await publish("_rowmanager", "created", "create", result=ROWS["seen"])
+        with pytest.raises(GraphQLError, match="no longer valid"):
+            await asyncio.wait_for(stream.__anext__(), timeout=10)
+        return delivered
+
+    assert _run(body)["data"]["id"] == "seen"
+
+
+def test_credentials_from_connection_init_are_rechecked_too(monkeypatch):
+    graphql = _graphql()
+    monkeypatch.setattr(
+        GraphQLManager,
+        "_requester_from_credentials",
+        lambda self, authorization, api_key, request: (
+            "u1" if authorization == "Bearer t" else None
+        ),
+    )
+    by_payload = {"connection_params": {"Authorization": "Bearer t"}}
+    assert graphql._still_authenticated(_info(by_payload), "u1")
+    assert not graphql._still_authenticated(_info(by_payload), "u2")
+    assert not graphql._still_authenticated(_info({"requester_id": "u1"}), "u1")
+
+
+def test_a_logged_out_token_no_longer_resolves(server):
+    from zephyrex.testing.factories import create_user
+
+    graphql = GraphQLManager(server.app.state.model_registry)
+    user = create_user(server)
+    bearer = f"Bearer {user.jwt}"
+    assert graphql._requester_from_credentials(bearer, None, None) == user.id
+
+    server.post("/v1/user/logout", headers={"Authorization": bearer})
+    assert graphql._requester_from_credentials(bearer, None, None) is None
+
+
+def test_a_deleted_users_token_no_longer_resolves(server):
+    from zephyrex.testing.factories import create_user
+
+    graphql = GraphQLManager(server.app.state.model_registry)
+    user = create_user(server)
+    bearer = f"Bearer {user.jwt}"
+    assert graphql._requester_from_credentials(bearer, None, None) == user.id
+
+    deleted = server.delete("/v1/user", headers={"Authorization": bearer})
+    assert deleted.status_code in (200, 204), deleted.text
+    assert graphql._requester_from_credentials(bearer, None, None) is None

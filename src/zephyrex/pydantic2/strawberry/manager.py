@@ -1879,7 +1879,7 @@ class GraphQLManager(ErrorHandlerMixin):
         async def resolver(info: Info) -> AsyncGenerator[str, None]:
             # Before subscribing: an unauthenticated request gets an error,
             # not a stream.
-            manager, _ = self._authenticated_manager(manager_class, info)
+            manager, requester_id = self._authenticated_manager(manager_class, info)
             channel = f"{_event_channel_base(manager_class)}_{action}"
             async with self.broadcast.subscribe(channel) as messages:
                 async for message in messages:
@@ -1889,10 +1889,50 @@ class GraphQLManager(ErrorHandlerMixin):
                     seen = await call_off_loop(
                         self._event_as_seen_by, manager, action, entity_id
                     )
-                    if seen is not None:
-                        yield json.dumps(seen)
+                    if seen is None:
+                        continue
+                    # The requester was resolved once, when it subscribed: a
+                    # session revoked or an account deactivated since must
+                    # not keep receiving what that user id may read.
+                    live = await call_off_loop(
+                        self._still_authenticated, info, requester_id
+                    )
+                    if not live:
+                        raise GraphQLError(
+                            "Unable to authenticate user for GraphQL "
+                            "subscription - the credentials are no longer valid"
+                        )
+                    yield json.dumps(seen)
 
         self._subscription_fields[field_name] = strawberry.subscription(resolver)
+
+    def _still_authenticated(self, info: Info, requester_id: str) -> bool:
+        """Whether the credentials a subscription connected with still name
+        ``requester_id``: re-checked as at connect (an API key, else the
+        auth provider, which refuses invalid and revoked sessions and
+        inactive or deleted users), from the upgrade's headers or else the
+        connection_init payload. Not the context's cached requester."""
+        ctx = getattr(info, "context", None)
+        if not isinstance(ctx, dict):
+            return False
+        resolved: Optional[str] = None
+        request = ctx.get("request")
+        headers = getattr(request, "headers", None)
+        if headers is not None and (
+            headers.get("authorization") or headers.get("x-api-key")
+        ):
+            resolved = self._requester_from_credentials(
+                headers.get("authorization"), headers.get("x-api-key"), None
+            )
+        else:
+            params = ctx.get("connection_params")
+            if isinstance(params, dict):
+                resolved = self._requester_from_credentials(
+                    _credential(params, "Authorization"),
+                    _credential(params, "X-API-Key"),
+                    None,
+                )
+        return resolved is not None and str(resolved) == str(requester_id)
 
     def _event_as_seen_by(
         self, manager: Any, action: str, entity_id: str
