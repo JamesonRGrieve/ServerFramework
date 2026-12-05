@@ -19,7 +19,7 @@ REQUIREMENTS = """\
 # a comment
 fastapi>=0.100  # trailing comment
 pydantic==2.5.0
-Some_Package~=1.2
+some-package~=1.2
 plainpkg
 
 """

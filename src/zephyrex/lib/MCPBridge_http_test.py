@@ -152,11 +152,11 @@ def test_other_origins_are_refused(client, origin):
     assert response.status_code == 403
 
 
-@pytest.mark.parametrize(
-    "origin", [f"https://{ALLOWED}", f"https://{HOST}", "http://localhost:3000"]
-)
-def test_the_servers_own_origins_are_allowed(client, origin):
-    assert _rpc(client, "initialize", INITIALIZE, origin=origin)["result"]
+def test_a_same_origin_request_is_allowed(client):
+    """Cross-origin POSTs are refused before MCP by the framework's own
+    cross-site check; the transport's origin allowlist is pinned in
+    TestTransportSecurity."""
+    assert _rpc(client, "initialize", INITIALIZE, origin=f"https://{HOST}")["result"]
 
 
 class TestTransportSecurity:
@@ -188,6 +188,22 @@ class TestTransportSecurity:
 
     def test_a_wildcard_domain_list_turns_the_check_off(self):
         assert not self._settings(ALLOWED_DOMAINS="*").enable_dns_rebinding_protection
+
+    def test_origins_allowed(self):
+        s = self._settings(
+            SERVER_URI="https://api.example.com",
+            ALLOWED_DOMAINS="app.example.com",
+            APP_CORS_ALLOWED_ORIGINS="https://web.example.com",
+        )
+        for origin in (
+            "https://api.example.com",
+            "https://app.example.com",
+            "https://web.example.com",
+            "http://localhost:*",
+        ):
+            assert origin in s.allowed_origins
+        assert "http://api.example.com" not in s.allowed_origins
+        assert "https://evil.example.net" not in s.allowed_origins
 
     def test_a_wildcard_cors_origin_is_not_copied(self):
         s = self._settings(APP_CORS_ALLOWED_ORIGINS="*, https://x.example/")
