@@ -72,21 +72,32 @@ import logging
 import threading
 from abc import ABC, abstractmethod
 from collections import defaultdict, deque
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from contextlib import contextmanager
-from typing import Optional, TypeVar
+from typing import Any, Optional, TypeVar
 
 from pydantic import BaseModel
 
 _logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
+_E = TypeVar("_E")
 
 # How many of its most recent publishes an ``InMemoryEventBus`` keeps for
 # inspection. The bus is the process default, so an unbounded record would grow
 # with every event a long-running server publishes.
 PUBLISHED_HISTORY_SIZE = 1000
 EventHandler = Callable[[BaseModel], Awaitable[None] | None]
+
+
+def _without(entries: list[_E], matches: Callable[[_E], bool], once: bool) -> list[_E]:
+    """``entries`` less every match, or (``once``) less the last match only."""
+    if not once:
+        return [entry for entry in entries if not matches(entry)]
+    for index in range(len(entries) - 1, -1, -1):
+        if matches(entries[index]):
+            return entries[:index] + entries[index + 1 :]
+    return list(entries)
 
 
 class AbstractEventBus(ABC):
@@ -114,16 +125,25 @@ class AbstractEventBus(ABC):
         """``handler`` gets no more ``event_class`` events: every registration
         of it goes. Whether it had one; a second call is a no-op."""
 
+    def _unsubscribe_one(
+        self, event_class: type[BaseModel], handler: EventHandler
+    ) -> bool:
+        """Remove the most recent registration of ``handler`` only, so a block
+        or a follower that added one leaves any other registration in place.
+        A bus without its own falls back to removing them all."""
+        return self.unsubscribe(event_class, handler)
+
     @contextmanager
     def subscription(
         self, event_class: type[BaseModel], handler: EventHandler
     ) -> Iterator[None]:
-        """``handler`` subscribed for the length of the block."""
+        """``handler`` subscribed for the length of the block; leaving it
+        removes that registration only."""
         self.subscribe(event_class, handler)
         try:
             yield
         finally:
-            self.unsubscribe(event_class, handler)
+            self._unsubscribe_one(event_class, handler)
 
     @abstractmethod
     async def close(self) -> None: ...
@@ -138,7 +158,10 @@ class InMemoryEventBus(AbstractEventBus):
     """
 
     def __init__(self) -> None:
-        self._subscribers: dict[str, list[EventHandler]] = defaultdict(list)
+        # Each list is replaced, never changed in place, under the lock:
+        # publish iterates whichever list it read.
+        self._subscribers: dict[str, list[EventHandler]] = {}
+        self._lock = threading.Lock()
         self._published_events: deque[BaseModel] = deque(maxlen=PUBLISHED_HISTORY_SIZE)
         self._closed = False
 
@@ -147,28 +170,46 @@ class InMemoryEventBus(AbstractEventBus):
             raise RuntimeError("Event bus is closed; cannot publish")
         self._published_events.append(event)
         key = f"{event.__class__.__module__}.{event.__class__.__name__}"
-        for handler in list(self._subscribers.get(key, [])):
+        for handler in self._subscribers.get(key, ()):
             result = handler(event)
             if hasattr(result, "__await__"):
                 await result  # type: ignore[misc]
 
     def subscribe(self, event_class: type[BaseModel], handler: EventHandler) -> None:
         key = f"{event_class.__module__}.{event_class.__name__}"
-        self._subscribers[key].append(handler)
+        with self._lock:
+            self._subscribers[key] = [*self._subscribers.get(key, ()), handler]
 
     def unsubscribe(self, event_class: type[BaseModel], handler: EventHandler) -> bool:
+        return self._remove(event_class, handler, once=False)
+
+    def _unsubscribe_one(
+        self, event_class: type[BaseModel], handler: EventHandler
+    ) -> bool:
+        return self._remove(event_class, handler, once=True)
+
+    def _remove(
+        self, event_class: type[BaseModel], handler: EventHandler, *, once: bool
+    ) -> bool:
         key = f"{event_class.__module__}.{event_class.__name__}"
-        handlers = self._subscribers.get(key, [])
-        kept = [registered for registered in handlers if registered != handler]
-        if kept:
-            self._subscribers[key] = kept
-        else:
-            self._subscribers.pop(key, None)
+        with self._lock:
+            handlers = self._subscribers.get(key, [])
+            kept = _without(handlers, lambda registered: registered == handler, once)
+            if kept:
+                self._subscribers[key] = kept
+            else:
+                self._subscribers.pop(key, None)
         return len(kept) != len(handlers)
 
     async def close(self) -> None:
+        self.close_now()
+
+    def close_now(self) -> None:
+        """``close`` without the await, which an in-memory bus never needs:
+        for a synchronous caller that swaps it out."""
         self._closed = True
-        self._subscribers.clear()
+        with self._lock:
+            self._subscribers.clear()
 
     @property
     def published_events(self) -> list[BaseModel]:
@@ -297,14 +338,23 @@ class _BrokerEventBus(AbstractEventBus):
         self._dlq_topic = dlq_topic
         # Map topic key → list of (event_class, handler) so dispatch can
         # decode the bytes back into the right Pydantic class on receive.
-        self._handlers: dict[str, list[tuple]] = defaultdict(list)
+        # Lists are replaced, never changed in place, under the lock.
+        self._handlers: dict[str, list[tuple]] = {}
+        self._lock = threading.Lock()
+        # Topics wired (or being wired) on the transport, and topics a
+        # subscribe made with no running loop: those wire on the next
+        # subscribe or publish that runs on one.
         self._subscribed_topics: set = set()
+        self._unwired: dict[str, bool] = {}
+        self._wiring: set[asyncio.Task] = set()
 
     @staticmethod
     def _topic_for(event_class: type[BaseModel]) -> str:
         return f"{event_class.__module__}.{event_class.__name__}"
 
     async def publish(self, event: BaseModel) -> None:
+        if self._unwired:
+            await self._wire_unwired()
         topic = self._topic_for(event.__class__)
         payload = json.dumps(event.model_dump()).encode("utf-8")
         if is_broadcast(event.__class__):
@@ -314,46 +364,88 @@ class _BrokerEventBus(AbstractEventBus):
 
     def subscribe(self, event_class: type[BaseModel], handler: EventHandler) -> None:
         topic = self._topic_for(event_class)
-        self._handlers[topic].append((event_class, handler))
-        if topic not in self._subscribed_topics:
-            self._subscribed_topics.add(topic)
-            # Subscription on the transport is async; schedule it on the
-            # current loop. If no loop is running yet (sync caller), skip
-            # the registration — call subscribe again from within an
-            # async context to wire the topic up.
+        with self._lock:
+            self._handlers[topic] = [
+                *self._handlers.get(topic, ()),
+                (event_class, handler),
+            ]
+            if topic not in self._subscribed_topics:
+                self._unwired.setdefault(topic, is_broadcast(event_class))
+        # Wiring on the transport is async: it runs on the running loop. A
+        # caller with none (a swap at import or in a sync test) leaves the
+        # topic unwired until a subscribe or publish runs on one; a throwaway
+        # loop would start the transport's consumer where nothing serves it.
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        for wire in self._take_unwired():
+            task = loop.create_task(wire)
+            self._wiring.add(task)
+            task.add_done_callback(self._wired)
+
+    def _take_unwired(self) -> list[Coroutine[Any, Any, None]]:
+        """Claim every unwired topic, marking it subscribed, so it is wired once."""
+        with self._lock:
+            unwired, self._unwired = self._unwired, {}
+            self._subscribed_topics.update(unwired)
+        return [
+            self._wire_subscription(topic, broadcast)
+            for topic, broadcast in unwired.items()
+        ]
+
+    async def _wire_unwired(self) -> None:
+        for wire in self._take_unwired():
             try:
-                loop = asyncio.get_event_loop()
-                wire = self._wire_subscription(topic, is_broadcast(event_class))
-                if loop.is_running():
-                    loop.create_task(wire)
-                else:
-                    loop.run_until_complete(wire)
-            except RuntimeError:
-                # No event loop available; subscription is deferred.
-                pass
+                await wire
+            except Exception as exc:  # noqa: BLE001
+                _logger.error("Event bus could not wire a topic: %s", exc)
+
+    def _wired(self, task: asyncio.Task) -> None:
+        self._wiring.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            _logger.error("Event bus could not wire a topic: %s", task.exception())
 
     def unsubscribe(self, event_class: type[BaseModel], handler: EventHandler) -> bool:
         """The topic stays wired on the transport (it has no unsubscribe);
         with no handlers left, its dispatch delivers to no one."""
+        return self._remove(event_class, handler, once=False)
+
+    def _unsubscribe_one(
+        self, event_class: type[BaseModel], handler: EventHandler
+    ) -> bool:
+        return self._remove(event_class, handler, once=True)
+
+    def _remove(
+        self, event_class: type[BaseModel], handler: EventHandler, *, once: bool
+    ) -> bool:
         topic = self._topic_for(event_class)
-        entries = self._handlers.get(topic, [])
-        kept = [entry for entry in entries if entry[1] != handler]
-        if kept:
-            self._handlers[topic] = kept
-        else:
-            self._handlers.pop(topic, None)
+        with self._lock:
+            entries = self._handlers.get(topic, [])
+            kept = _without(entries, lambda entry: entry[1] == handler, once)
+            if kept:
+                self._handlers[topic] = kept
+            else:
+                self._handlers.pop(topic, None)
         return len(kept) != len(entries)
 
     async def _wire_subscription(self, topic: str, broadcast: bool = False) -> None:
         dispatch = self._dispatch_factory(topic)
-        if broadcast:
-            await self._transport.subscribe_broadcast(topic, dispatch)
-        else:
-            await self._transport.subscribe(topic, dispatch)
+        try:
+            if broadcast:
+                await self._transport.subscribe_broadcast(topic, dispatch)
+            else:
+                await self._transport.subscribe(topic, dispatch)
+        except Exception:
+            # Not wired: the next subscribe or publish on a loop tries again.
+            with self._lock:
+                self._subscribed_topics.discard(topic)
+                self._unwired.setdefault(topic, broadcast)
+            raise
 
     def _dispatch_factory(self, topic: str) -> Callable[[bytes], Awaitable[None]]:
         async def _dispatch(payload: bytes) -> None:
-            for event_class, handler in list(self._handlers.get(topic, [])):
+            for event_class, handler in self._handlers.get(topic, ()):
                 try:
                     event = event_class.model_validate_json(payload)
                 except Exception as exc:  # noqa: BLE001
@@ -378,9 +470,13 @@ class _BrokerEventBus(AbstractEventBus):
         return _dispatch
 
     async def close(self) -> None:
+        for task in list(self._wiring):
+            task.cancel()
         await self._transport.close()
-        self._handlers.clear()
-        self._subscribed_topics.clear()
+        with self._lock:
+            self._handlers.clear()
+            self._subscribed_topics.clear()
+            self._unwired.clear()
 
 
 class KafkaEventBus(_BrokerEventBus):
@@ -451,7 +547,7 @@ class Following:
 
     def _move_to(self, bus: Optional[AbstractEventBus]) -> None:
         if self.bus is not None:
-            self.bus.unsubscribe(self.event_class, self.handler)
+            self.bus._unsubscribe_one(self.event_class, self.handler)
         if bus is not None:
             bus.subscribe(self.event_class, self.handler)
         self.bus = bus
@@ -483,16 +579,22 @@ def follow(event_class: type[BaseModel], handler: EventHandler) -> Following:
     return following
 
 
-def set_event_bus(bus: AbstractEventBus) -> None:
+def set_event_bus(bus: AbstractEventBus) -> AbstractEventBus:
     """Make ``bus`` the active bus, moving every :func:`follow` subscription
-    onto it."""
+    onto it, and return the bus it replaced.
+
+    The caller owns the replaced bus and should close it. Until then a broker
+    bus's transport consumer keeps it alive, delivering to no one (its
+    followers have left)."""
     global _active_bus
     with _followers_lock:
-        if bus is _active_bus:
-            return
+        replaced = _active_bus
+        if bus is replaced:
+            return replaced
         _active_bus = bus
         for following in list(_followers):
             following._move_to(bus)
+    return replaced
 
 
 def get_event_bus() -> AbstractEventBus:
