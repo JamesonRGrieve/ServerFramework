@@ -114,3 +114,28 @@ class TestValkeyRateLimitCounter:
         asyncio.run(_driver())
 
         client.delete.assert_awaited_once_with("rl:user:1")
+
+    @pytest.mark.asyncio
+    async def test_aincr_counts_on_the_calling_loop(self):
+        client = _make_mock_client()
+        client.evalsha = AsyncMock(return_value=6)
+        counter = ValkeyRateLimitCounter(client, key_prefix="rl:")
+
+        assert await counter.aincr("user:1", 60) == 6
+        client.evalsha.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_aincr_is_bounded(self, monkeypatch):
+        from zephyrex.extensions.database_memory import ValkeyRateLimitCounter as mod
+
+        monkeypatch.setattr(mod, "INCR_TIMEOUT_SECONDS", 0.05)
+        client = _make_mock_client()
+
+        async def stalled(*args, **kwargs):
+            await asyncio.sleep(5)
+
+        client.evalsha = stalled
+        counter = ValkeyRateLimitCounter(client, key_prefix="rl:")
+
+        with pytest.raises(TimeoutError):
+            await counter.aincr("user:1", 60)

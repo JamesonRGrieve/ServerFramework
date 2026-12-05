@@ -32,6 +32,7 @@ from typing import Any
 from urllib.parse import parse_qsl
 from xml.etree.ElementTree import Element, indent, tostring
 
+import anyio
 import tomli_w
 import yaml
 from defusedxml.ElementTree import fromstring as xml_fromstring
@@ -39,6 +40,11 @@ from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from toon_format import decode as toon_decode
 from toon_format import encode as toon_encode
+from zephyrex.lib.InboundSecurity import (
+    configured_max_body_bytes,
+    request_body_cap,
+    send_body_too_large,
+)
 from zephyrex.lib.RoutePath import route_path
 
 # ---------------------------------------------------------------------------
@@ -103,6 +109,15 @@ def skip_negotiation(path_pattern: str) -> None:
 # A browser's EventSource sends ``Accept: text/event-stream``. The route answers with
 # the stream or a JSON refusal itself; negotiating it would refuse every stream (406).
 EVENT_STREAM = "text/event-stream"
+
+
+def _is_the_openapi_document(scope: Scope) -> bool:
+    """Whether the request is for the app's own OpenAPI document. Its path
+    ends in ``.json``, and the suffix rewrite turned ``/openapi.json`` into
+    ``/openapi``, which no route serves: the document answered 404 in every
+    environment, EXPOSE_DOCS or not."""
+    openapi_url = getattr(scope.get("app"), "openapi_url", None)
+    return bool(openapi_url) and route_path(scope) == openapi_url
 
 
 def asks_for_a_stream(scope: Scope) -> bool:
@@ -176,7 +191,7 @@ def deserialize(body: str | bytes, fmt: str) -> Any:
     if fmt == "toon":
         return toon_decode(body)
     if fmt == "yaml":
-        return yaml.safe_load(body)
+        return yaml.load(body, Loader=_NoAliasLoader)  # noqa: S506 (safe, no aliases)
     if fmt == "toml":
         return tomllib.loads(body)
     if fmt == "xml":
@@ -184,6 +199,24 @@ def deserialize(body: str | bytes, fmt: str) -> Any:
     if fmt == "form":
         return _form_to_dict(body)
     raise ValueError(f"Unsupported deserialization format: {fmt}")
+
+
+class _NoAliasLoader(yaml.SafeLoader):
+    """``yaml.SafeLoader`` that refuses anchors' aliases (and so merge keys).
+
+    An alias is a reference, so a few hundred bytes of nested aliases parse
+    to a small graph that expands exponentially once re-encoded as JSON. A
+    request body has no use for them."""
+
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        if self.check_event(yaml.AliasEvent):
+            raise yaml.composer.ComposerError(
+                None,
+                None,
+                "YAML aliases are not accepted",
+                self.peek_event().start_mark,
+            )
+        return super().compose_node(parent, index)
 
 
 def _form_to_dict(body: str) -> dict[str, str]:
@@ -392,6 +425,54 @@ def strip_format_suffix(path: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _transcode_to_json(raw_body: bytes, fmt: str) -> bytes:
+    """A request body in ``fmt`` re-encoded as JSON."""
+    return json.dumps(deserialize(raw_body, fmt)).encode("utf-8")
+
+
+def _transcode_from_json(body: bytes, fmt: str) -> tuple[bytes, str] | None:
+    """A JSON response body re-serialized as ``fmt``, with its media type,
+    or None when the body is not JSON."""
+    try:
+        data = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    serialized, mime = serialize(data, fmt)
+    return serialized.encode("utf-8"), mime
+
+
+async def _read_capped_body(scope: Scope, receive: Receive, send: Send) -> bytes | None:
+    """The whole request body, or None once a response has been sent (a 413
+    for a body past the request's cap) or the client has gone."""
+    cap = request_body_cap(scope, configured_max_body_bytes())
+    parts: list[bytes] = []
+    received = 0
+    while True:
+        message = await receive()
+        if message["type"] != "http.request":
+            return None  # disconnected, or refused by an outer body cap
+        chunk = message.get("body", b"")
+        received += len(chunk)
+        if cap is not None and received > cap:
+            await send_body_too_large(send)
+            return None
+        parts.append(chunk)
+        if not message.get("more_body", False):
+            return b"".join(parts)
+
+
+def _replay(body: bytes) -> Receive:
+    """A ``receive`` that hands over ``body`` once, then an empty end."""
+    sent = False
+
+    async def _receive() -> Message:
+        nonlocal sent
+        chunk, sent = (b"" if sent else body), True
+        return {"type": "http.request", "body": chunk, "more_body": False}
+
+    return _receive
+
+
 class ContentNegotiationMiddleware:
     """Pure ASGI middleware for multi-format content negotiation.
 
@@ -418,6 +499,7 @@ class ContentNegotiationMiddleware:
                 pattern.fullmatch(route_path(scope)) for pattern in _PASS_THROUGH_PATHS
             )
             or asks_for_a_stream(scope)
+            or _is_the_openapi_document(scope)
         ):
             await self.app(scope, receive, send)
             return
@@ -479,18 +561,19 @@ class ContentNegotiationMiddleware:
             and req_fmt != "json"
             and method in ("POST", "PUT", "PATCH")
         ):
-            # Consume the full body from the original ``receive``.
-            body_parts: list[bytes] = []
-            while True:
-                msg = await receive()
-                body_parts.append(msg.get("body", b""))
-                if not msg.get("more_body", False):
-                    break
-            raw_body = b"".join(body_parts)
+            # Read the whole body, but never past the request's body cap: a
+            # body sent without a length is refused as soon as it passes it.
+            raw_body = await _read_capped_body(scope, receive, send)
+            if raw_body is None:
+                return
 
+            json_body = b""
             if raw_body:
                 try:
-                    parsed = deserialize(raw_body, req_fmt)
+                    # Parsing and re-encoding is CPU work: off the loop.
+                    json_body = await anyio.to_thread.run_sync(
+                        _transcode_to_json, raw_body, req_fmt
+                    )
                 except Exception:
                     response = Response(
                         content=json.dumps(
@@ -502,33 +585,21 @@ class ContentNegotiationMiddleware:
                     await response(scope, receive, send)
                     return
 
-                json_body = json.dumps(parsed).encode("utf-8")
-
-                # Replace the receive callable so downstream reads JSON.
-                _body_sent = False
-
-                async def _json_receive() -> Message:
-                    nonlocal _body_sent
-                    if not _body_sent:
-                        _body_sent = True
-                        return {
-                            "type": "http.request",
-                            "body": json_body,
-                            "more_body": False,
-                        }
-                    # Subsequent reads return empty.
-                    return {"type": "http.request", "body": b"", "more_body": False}
-
-                receive = _json_receive
-
                 # Patch Content-Type header to application/json.
-                new_headers: list[tuple[bytes, bytes]] = []
-                for k, v in headers_raw:
-                    if k.lower() == b"content-type":
-                        new_headers.append((k, MIME_JSON.encode("latin-1")))
-                    else:
-                        new_headers.append((k, v))
-                scope["headers"] = new_headers
+                scope["headers"] = [
+                    (
+                        k,
+                        (
+                            MIME_JSON.encode("latin-1")
+                            if k.lower() == b"content-type"
+                            else v
+                        ),
+                    )
+                    for k, v in headers_raw
+                ]
+
+            # The body is read: downstream reads it (as JSON) from here.
+            receive = _replay(json_body)
 
         # --- response body transcoding -------------------------------------
         if resp_fmt == "json":
@@ -562,19 +633,14 @@ class ContentNegotiationMiddleware:
                 return
 
             try:
-                data = json.loads(body)
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                # Not JSON -- pass through untouched.
-                await real_send(initial_message)
-                await real_send(
-                    {"type": "http.response.body", "body": body, "more_body": False}
+                # Re-serializing is CPU work: off the loop.
+                transcoded = await anyio.to_thread.run_sync(
+                    _transcode_from_json, body, resp_fmt
                 )
-                return
-
-            try:
-                serialized, mime = serialize(data, resp_fmt)
             except Exception:
-                # Serialization failure -- fall back to original JSON.
+                transcoded = None
+            if transcoded is None:
+                # Not JSON, or the format cannot hold it: the original body.
                 await real_send(initial_message)
                 await real_send(
                     {"type": "http.response.body", "body": body, "more_body": False}
@@ -582,9 +648,9 @@ class ContentNegotiationMiddleware:
                 return
 
             # Rewrite headers with new Content-Type and Content-Length.
+            encoded_body, mime = transcoded
             orig_headers = initial_message.get("headers", [])
             new_resp_headers: list[tuple[bytes, bytes]] = []
-            encoded_body = serialized.encode("utf-8")
             for k, v in orig_headers:
                 key_lower = k.lower() if isinstance(k, bytes) else k.encode().lower()
                 if key_lower in (b"content-type", b"content-length"):
