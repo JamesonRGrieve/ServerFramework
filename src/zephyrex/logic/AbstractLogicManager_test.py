@@ -1073,6 +1073,37 @@ class TestAbstractLogicManager:
         other.register_search_transformer("only_other", lambda value: [])
         assert "only_other" not in self.base_manager.search_transformers
 
+    @pytest.mark.parametrize(
+        "operator, value",
+        [
+            ("contains", "50%_o"),
+            ("contains", "%"),
+            ("contains", "_"),
+            ("startswith", "esc-50%_"),
+            ("endswith", "%_off"),
+        ],
+    )
+    def test_comparison_patterns_take_percent_and_underscore_literally(
+        self, operator, value
+    ):
+        """A client's ``%`` and ``_`` in contains/startswith/endswith match
+        only themselves, as like/ilike's already did; they were LIKE
+        wildcards, so ``50%_o`` matched every ``50...o`` name."""
+        from zephyrex.logic.AbstractLogicManager import FieldComparison
+
+        tag = uuid.uuid4().hex[:6]
+        for name in ("esc-50%_off", "esc-50Xoff", "esc-50 off"):
+            self.base_manager.create(name=f"{name}", description=tag)
+        found = self.base_manager.search(
+            filters=[
+                FieldComparison(
+                    AbstractDbBaseEntityTestModel, "description", "eq", tag
+                ),
+                FieldComparison(AbstractDbBaseEntityTestModel, "name", operator, value),
+            ]
+        )
+        assert [row.name for row in found] == ["esc-50%_off"]
+
     def test_search_filter_building(self):
         """Multiple field operators are ANDed and applied correctly to real rows.
 

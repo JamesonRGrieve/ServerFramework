@@ -2043,12 +2043,16 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                 return column.like(_escape_like(value), escape="\\")
             if operator == "ilike":
                 return column.ilike(_escape_like(value), escape="\\")
+            # A client's % and _ are literal text, as for like/ilike; a
+            # non-string value (JSON/ARRAY containment) is not a pattern.
             if operator == "contains":
+                if isinstance(value, str):
+                    return column.contains(value, autoescape=True)
                 return column.contains(value)
             if operator == "startswith":
-                return column.startswith(value)
+                return column.startswith(value, autoescape=isinstance(value, str))
             if operator == "endswith":
-                return column.endswith(value)
+                return column.endswith(value, autoescape=isinstance(value, str))
             if operator == "is":
                 return column.is_(value)
             if operator == "isnot":
