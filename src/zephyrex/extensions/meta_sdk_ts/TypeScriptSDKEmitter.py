@@ -86,6 +86,10 @@ export class HttpClient {{
 """
 
 
+# How long the formatter may take over the emitted files.
+FORMATTER_TIMEOUT_SECONDS = 120
+
+
 def _class_name(resource: ResourceDescriptor) -> str:
     return f"{stringcase.pascalcase(resource.name)}SDK"
 
@@ -201,11 +205,16 @@ def _format_typescript_sources(files: List[Path]) -> None:
     if formatter is None:
         return
     binary, args = formatter
-    subprocess.run(
-        [binary, *args, *[str(f) for f in files]],
-        check=False,
-        capture_output=True,
-    )
+    # Best-effort, and bounded: a formatter that hangs leaves the files as emitted.
+    try:
+        subprocess.run(
+            [binary, *args, *[str(f) for f in files]],
+            check=False,
+            capture_output=True,
+            timeout=FORMATTER_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return
 
 
 def generate_typescript_sdk(*, model_registry: Any) -> None:

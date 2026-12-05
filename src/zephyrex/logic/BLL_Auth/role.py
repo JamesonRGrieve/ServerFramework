@@ -194,7 +194,12 @@ class RoleManager(AbstractBLLManager, RouterMixin):
         self.register_search_transformer("is_system", self._transform_is_system_search)
 
     def _transform_is_system_search(self, value):
-        """Transform is_system search to filter system roles (team_id is NULL)"""
+        """``is_system``: system roles (team_id is NULL), or with ``{"eq": False}``
+        team roles. A search key reaches here as a dict (``{"eq": True}``)."""
+        if isinstance(value, dict):
+            value = value.get("eq")
+            if value is None:
+                return None
         if value:
             return [RoleModel.DB(self.model_registry.DB.manager.Base).team_id == None]
         return [RoleModel.DB(self.model_registry.DB.manager.Base).team_id != None]

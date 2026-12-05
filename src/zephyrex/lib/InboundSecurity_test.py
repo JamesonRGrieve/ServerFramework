@@ -1254,27 +1254,63 @@ class TestPaginationCursorSigning:
 
 
 class TestDummyBcryptTiming:
-    """Login path burns bcrypt time for nonexistent users."""
+    """Sign-in for an unknown user spends a real bcrypt check, on the dummy
+    hash, so it takes as long as a wrong password for a real one.
 
-    def test_nonexistent_user_not_instant(self, server):
-        import time
+    The check is observed, not timed: the suite runs bcrypt at its lowest
+    cost, and a request's own overhead would hide a missing check anyway.
+    """
 
-        t0 = time.monotonic()
-        response = server.post(
+    @staticmethod
+    def _authorize(server, identity: bytes):
+        import base64
+
+        return server.post(
             "/v1/user/authorize",
-            headers={
-                "Authorization": "Basic "
-                + __import__("base64")
-                .b64encode(b"definitely-not-a-real-user-xyz@example.com:wrongpass")
-                .decode()
-            },
+            headers={"Authorization": "Basic " + base64.b64encode(identity).decode()},
         )
-        elapsed = time.monotonic() - t0
+
+    @staticmethod
+    def _record_checks(monkeypatch) -> list:
+        import bcrypt
+
+        checked: list = []
+        real_checkpw = bcrypt.checkpw
+
+        def recording_checkpw(password, hashed):
+            checked.append(hashed)
+            return real_checkpw(password, hashed)
+
+        monkeypatch.setattr(bcrypt, "checkpw", recording_checkpw)
+        return checked
+
+    def test_nonexistent_user_checks_the_dummy_hash(self, server, monkeypatch):
+        from zephyrex.logic.BLL_Auth._shared import _DUMMY_BCRYPT_HASH
+
+        checked = self._record_checks(monkeypatch)
+        response = self._authorize(
+            server, b"definitely-not-a-real-user-xyz@example.com:wrongpass"
+        )
         assert response.status_code == 401
-        assert elapsed > 0.01, (
-            f"Nonexistent user login returned in {elapsed*1000:.0f}ms — "
-            "should burn bcrypt time to prevent enumeration"
-        )
+        assert checked == [_DUMMY_BCRYPT_HASH]
+
+    def test_wrong_password_checks_the_user_hash(self, server, monkeypatch):
+        from zephyrex.logic.BLL_Auth._shared import _DUMMY_BCRYPT_HASH
+        from zephyrex.testing.factories import create_user
+
+        user = create_user(server)
+        checked = self._record_checks(monkeypatch)
+        response = self._authorize(server, f"{user.email}:wrongpass1".encode())
+        assert response.status_code == 401
+        assert checked, "a wrong password was refused without a bcrypt check"
+        assert _DUMMY_BCRYPT_HASH not in checked
+
+    def test_dummy_hash_costs_what_a_user_hash_costs(self):
+        """Same cost parameter, so the same time: the dummy is made with the
+        rounds every password is hashed with."""
+        from zephyrex.logic.BLL_Auth._shared import _BCRYPT_ROUNDS, _DUMMY_BCRYPT_HASH
+
+        assert _DUMMY_BCRYPT_HASH.startswith(b"$2b$%02d$" % _BCRYPT_ROUNDS)
 
 
 class TestEmailUpdateValidation:

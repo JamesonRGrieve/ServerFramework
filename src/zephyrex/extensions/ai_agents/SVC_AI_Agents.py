@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, List, Optional
 from croniter import croniter
 from fastapi import HTTPException
 
+from zephyrex.database.AbstractDatabaseEntity import live_reads
 from zephyrex.extensions.ai_agents.AgentTurnExecutor import (
     AgentTurnExecutor,
     fire_turn,
@@ -80,12 +81,19 @@ class InvocationMonitorService(AbstractService):
     async def update(self) -> None:
         """Fire every due trigger this worker owns, most urgent first."""
         now = datetime.now(timezone.utc)
+        triggers = self._triggers()
+        # The monitor reads as ROOT, whose reads otherwise include deleted
+        # triggers; an event trigger is never polled, so it is left out in
+        # the query.
+        with live_reads():
+            polled = triggers.list(
+                enabled=True,
+                filters=[triggers.DB.invocation_type.in_(POLLED_TYPES)],
+            )
         due = [
             trigger
-            for trigger in self._triggers().list(enabled=True)
-            if trigger.invocation_type in POLLED_TYPES
-            and self._owns(trigger.id)
-            and self._is_due(trigger, now)
+            for trigger in polled
+            if self._owns(trigger.id) and self._is_due(trigger, now)
         ]
         for trigger in due_triggers_first(due, now):
             try:
