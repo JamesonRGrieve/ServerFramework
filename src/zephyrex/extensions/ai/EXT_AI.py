@@ -302,6 +302,20 @@ def arguments_text(arguments: Any) -> str:
     return arguments if isinstance(arguments, str) else json.dumps(arguments or {})
 
 
+def model_ids(answer: Any) -> list[str] | None:
+    """The model names in a model list (the OpenAI and Anthropic shape,
+    ``{"data": [{"id"}]}``; Gemini's ``models/`` prefix dropped), or None
+    when the answer isn't one."""
+    listed = answer.get("data") if isinstance(answer, Mapping) else None
+    if not isinstance(listed, list):
+        return None
+    return [
+        model["id"].removeprefix("models/")
+        for model in listed
+        if isinstance(model, Mapping) and isinstance(model.get("id"), str)
+    ]
+
+
 class AbstractAIProvider(AbstractStaticProvider):
     """An AI model API; each instance is one account or server. A provider
     declares the abilities it offers (``chat``, ``embeddings``,
@@ -566,6 +580,11 @@ class AbstractAIProvider(AbstractStaticProvider):
         return None
 
     @classmethod
+    async def list_models(cls, instance: ProviderInstanceModel) -> list[str]:
+        """The models ``instance``'s server offers, by name."""
+        raise cls.unsupported("a model list")
+
+    @classmethod
     async def embed(
         cls, instance: ProviderInstanceModel, texts: list[str]
     ) -> dict[str, Any]:
@@ -655,6 +674,7 @@ class EXT_AI(AbstractStaticExtension):
     dependencies: ClassVar[Dependencies] = Dependencies([])
     _abilities: ClassVar[set[str]] = {
         "list_ai_models",
+        "list_instance_models",
         "count_tokens",
         "chat",
         "chat_stream",
@@ -675,6 +695,24 @@ class EXT_AI(AbstractStaticExtension):
     async def list_ai_models(cls) -> list[dict[str, Any]]:
         """The configured model instances: id, name and provider."""
         return cls.instances_of()
+
+    @classmethod
+    @ability("list_instance_models")
+    async def list_instance_models(
+        cls, instance_id: str, as_user: str | None = None
+    ) -> list[str]:
+        """The models one instance's server offers (its own model list),
+        by name. ``as_user`` asks for an instance that user may use, as
+        :meth:`chat`'s ``instance_ids``; one they may not is a 404."""
+        if not isinstance(instance_id, str) or not instance_id.strip():
+            raise InvalidInputExternalError("instance_id names an instance")
+        result: list[str] = await cls.rotate_among(
+            [provider.name for provider in cls.providers],
+            "list_models",
+            as_user=as_user,
+            instance_ids=[instance_id],
+        )
+        return result
 
     @classmethod
     @ability("count_tokens")

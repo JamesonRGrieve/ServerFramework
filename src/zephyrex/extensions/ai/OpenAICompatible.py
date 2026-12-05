@@ -15,6 +15,7 @@ from zephyrex.extensions.ai.EXT_AI import (
     arguments_text,
     chat_answer,
     completion_answer,
+    model_ids,
     sse_data,
 )
 from zephyrex.extensions.ai.Tokenize import (
@@ -318,6 +319,19 @@ class OpenAICompatibleProvider(AbstractAIProvider):
             body["temperature"] = temperature
         body.update(cls.request_params(instance, params))
         return body
+
+    @classmethod
+    async def list_models(cls, instance: ProviderInstanceModel) -> list[str]:
+        """GET ``/models``: the ids of its model list."""
+        answer = await cls.http().get(
+            f"{cls.base(instance)}/models", headers=cls.auth_headers(instance)
+        )
+        ids = model_ids(answer)
+        if ids is None:
+            raise PermanentExternalError(
+                f"{cls.friendly_name} answered no model list", provider=cls.name
+            )
+        return ids
 
     @classmethod
     async def count_tokens(
