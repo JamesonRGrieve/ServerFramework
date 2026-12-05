@@ -92,4 +92,19 @@ def test_owners_follow_a_held_object_to_the_module_global():
     from zephyrex.testing.leaks import owners
 
     chains = owners(_GLOBAL_HOLDER["held"])
-    assert any(chain.endswith(f"module {__name__}") for chain in chains), chains
+    assert any(
+        chain.endswith(f"module {__name__}.'_GLOBAL_HOLDER'") for chain in chains
+    ), chains
+    assert "dict['held']" in " ".join(chains)
+
+
+def test_owners_never_name_a_module_for_an_unrelated_object():
+    """sys.modules also holds non-modules (typing.re) whose __dict__ is a new
+    object on each access: their dicts' ids were reused by later objects,
+    which the walk then called "module typing.re"."""
+    from zephyrex.testing.leaks import owners
+
+    held = [_Held()]
+    chains = owners(held[0])
+    assert not any("typing.re" in chain for chain in chains), chains
+    assert not any("typing.io" in chain for chain in chains), chains
