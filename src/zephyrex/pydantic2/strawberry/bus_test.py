@@ -36,10 +36,25 @@ needs_valkey = pytest.mark.skipif(
 URL_NAMES = ("DATABASE_MEMORY_URL", "VALKEY_URI", "VALKEY_URL")
 
 
+def _configure(monkeypatch, name: str, value: str) -> None:
+    """Set ``name`` where ``env()`` reads it: the settings object for a
+    declared field (VALKEY_URI), else the process environment."""
+    from zephyrex.lib.Environment import settings
+
+    monkeypatch.setenv(name, value)
+    if hasattr(settings, name):
+        monkeypatch.setattr(settings, name, value)
+
+
+def _configure_only(monkeypatch, **values: str) -> None:
+    """Exactly these of the three URL names set, the others empty."""
+    for name in URL_NAMES:
+        _configure(monkeypatch, name, values.get(name, ""))
+
+
 @pytest.fixture
 def no_valkey_configured(monkeypatch):
-    for name in URL_NAMES:
-        monkeypatch.setenv(name, "")
+    _configure_only(monkeypatch)
 
 
 async def _next(messages, timeout: float = 5.0) -> str:
@@ -58,14 +73,13 @@ async def _nothing_more(messages, wait: float = 0.5) -> bool:
 
 
 def test_the_url_follows_the_database_memory_resolution(monkeypatch):
-    for name in URL_NAMES:
-        monkeypatch.setenv(name, "")
+    _configure_only(monkeypatch)
     assert configured_valkey_url() is None
-    monkeypatch.setenv("VALKEY_URL", "redis://c:6379/0")
+    _configure(monkeypatch, "VALKEY_URL", "redis://c:6379/0")
     assert configured_valkey_url() == "redis://c:6379/0"
-    monkeypatch.setenv("VALKEY_URI", "redis://b:6379/0")
+    _configure(monkeypatch, "VALKEY_URI", "redis://b:6379/0")
     assert configured_valkey_url() == "redis://b:6379/0"
-    monkeypatch.setenv("DATABASE_MEMORY_URL", "redis://a:6379/0")
+    _configure(monkeypatch, "DATABASE_MEMORY_URL", "redis://a:6379/0")
     assert configured_valkey_url() == "redis://a:6379/0"
 
 
@@ -144,7 +158,7 @@ class _Recorder:
 
 def test_an_unreachable_valkey_falls_back_without_failing(monkeypatch):
     dead = f"redis://user:s3cret@127.0.0.1:{_free_port()}/0"
-    monkeypatch.setenv("DATABASE_MEMORY_URL", dead)
+    _configure_only(monkeypatch, DATABASE_MEMORY_URL=dead)
     recorder = _Recorder()
     monkeypatch.setattr(bus_module, "logger", recorder)
     logged = recorder.errors
@@ -213,9 +227,7 @@ def test_an_event_from_one_worker_reaches_a_subscriber_on_another(valkey_url):
 
 @needs_valkey
 def test_the_lifespan_bus_uses_valkey_and_leaves_no_connection(valkey_url, monkeypatch):
-    for name in URL_NAMES:
-        monkeypatch.setenv(name, "")
-    monkeypatch.setenv("VALKEY_URL", valkey_url)
+    _configure_only(monkeypatch, VALKEY_URL=valkey_url)
 
     async def main():
         idle = await _client_count(valkey_url)
@@ -319,9 +331,7 @@ def test_valkey_dropping_costs_events_not_writes(restartable_valkey, monkeypatch
         _graphql,
     )
 
-    for name in URL_NAMES:
-        monkeypatch.setenv(name, "")
-    monkeypatch.setenv("VALKEY_URL", restartable_valkey.url)
+    _configure_only(monkeypatch, VALKEY_URL=restartable_valkey.url)
     recorder = _Recorder()
     monkeypatch.setattr(bus_module, "logger", recorder)
     warnings: List[str] = []

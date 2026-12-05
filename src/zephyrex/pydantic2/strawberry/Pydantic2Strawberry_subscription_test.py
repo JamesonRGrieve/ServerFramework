@@ -233,8 +233,26 @@ def _info(context: Dict[str, Any]) -> Any:
     return SimpleNamespace(context=context)
 
 
+# A subscriber that connected with a bearer token still naming "u1": each
+# delivery re-checks the credentials (c6fe8800), so a context with a cached
+# requester and no credentials is refused.
+LIVE_CONTEXT = {
+    "requester_id": "u1",
+    "request": SimpleNamespace(headers={"authorization": "Bearer t"}),
+}
+
+
+def _live(graphql: GraphQLManager) -> GraphQLManager:
+    graphql._requester_from_credentials = (  # type: ignore[method-assign]
+        lambda authorization, api_key, request: (
+            "u1" if authorization == "Bearer t" else None
+        )
+    )
+    return graphql
+
+
 async def _first_event(graphql, action, publish) -> Dict[str, Any]:
-    stream = _resolver(graphql, action)(info=_info({"requester_id": "u1"}))
+    stream = _resolver(_live(graphql), action)(info=_info(dict(LIVE_CONTEXT)))
     pending = asyncio.ensure_future(stream.__anext__())
     channel = f"_rowmanager_{action}"
     for _ in range(100):
@@ -412,13 +430,15 @@ def test_a_logged_out_token_no_longer_resolves(server):
 
 
 def test_a_deleted_users_token_no_longer_resolves(server):
-    from zephyrex.testing.factories import create_user
+    from zephyrex.testing.factories import create_user, current_if_match
 
     graphql = GraphQLManager(server.app.state.model_registry)
     user = create_user(server)
     bearer = f"Bearer {user.jwt}"
     assert graphql._requester_from_credentials(bearer, None, None) == user.id
 
-    deleted = server.delete("/v1/user", headers={"Authorization": bearer})
+    headers = {"Authorization": bearer}
+    current = current_if_match(server, "/v1/user", headers)
+    deleted = server.delete("/v1/user", headers={**headers, **current})
     assert deleted.status_code in (200, 204), deleted.text
     assert graphql._requester_from_credentials(bearer, None, None) is None
