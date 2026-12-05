@@ -247,37 +247,6 @@ def _root_audit_read(requester_id: str) -> bool:
     return _audit_reads.get() and is_root_id(requester_id)
 
 
-def _visible_tombstone(
-    db, db_manager, db_cls, requester_id: str, joins, options, filters, kwargs
-) -> Any:
-    """The soft-deleted row a ``get`` missed, if the requester could view it
-    were it live (deleted rows included in the VIEW filter's own reads), so
-    ``get`` answers 410/451 to them and 404 to anyone else: a deleted row's
-    existence is told only to those who could see it."""
-    from zephyrex.database.StaticPermissions import (
-        PermissionType,
-        generate_permission_filter,
-    )
-
-    perm_filter = generate_permission_filter(
-        requester_id,
-        db_cls,
-        db,
-        db_manager.Base,
-        PermissionType.VIEW,
-        db_manager=db_manager,
-        include_deleted=True,
-    )
-    conditions = [*filters, db_cls.deleted_at.isnot(None)]
-    if perm_filter is not None:
-        conditions.append(perm_filter)
-    return (
-        build_query(db, db_cls, joins, options, conditions, **kwargs)
-        .execution_options(include_deleted=True)
-        .first()
-    )
-
-
 def _apply_soft_delete_filter(
     db_cls, requester_id: str, filters: list, include_deleted: bool = False
 ) -> list:
@@ -1369,8 +1338,7 @@ class BaseMixin:
         ``include`` loaded under the same rule (``load_visible_includes``).
 
         A soft-deleted record is returned only with ``include_deleted=True``
-        (or to ROOT inside ``audit_reads``); otherwise a requester who could
-        view it gets 410 (451 when privacy-erased), and anyone else 404."""
+        (or to ROOT inside ``audit_reads``); otherwise it is 404, to everyone."""
         # Extract db and db_manager from kwargs (injected by decorator)
         db = kwargs.pop("db")
         db_manager = kwargs.pop("db_manager")
@@ -1387,7 +1355,6 @@ class BaseMixin:
         # Get the SQLAlchemy model
         db_cls = cls
 
-        caller_filters = filters
         filters = _apply_soft_delete_filter(
             db_cls, requester_id, filters, include_deleted
         )
@@ -1435,16 +1402,7 @@ class BaseMixin:
             if allow_nonexistent:
                 return None  # type: ignore[return-value]
             if hasattr(db_cls, "deleted_at"):
-                tombstone = _visible_tombstone(
-                    db,
-                    db_manager,
-                    db_cls,
-                    requester_id,
-                    joins,
-                    options,
-                    caller_filters,
-                    kwargs,
-                )
+                tombstone = build_query(db, db_cls, **kwargs).first()
                 if (
                     tombstone is not None
                     and getattr(tombstone, "deleted_at", None) is not None
