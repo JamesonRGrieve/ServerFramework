@@ -12,6 +12,7 @@ from typing import ClassVar, List, Optional, Type
 import bcrypt
 from pydantic import Field
 
+from zephyrex.extensions.IdentityLink import register_authenticator
 from zephyrex.pydantic2.registry import BaseModel
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
 from zephyrex.logic.AbstractLogicManager import (
@@ -129,38 +130,13 @@ UserRecoveryQuestionModel.Manager = UserRecoveryQuestionManager
 # ---------------------------------------------------------------------------
 
 
-def _merge_handler(ctx) -> None:
-    """Delete the target user's recovery questions.
-
-    Recovery answers are personal: migrating them onto the surviving
-    account would mean the initiating user could pass recovery checks for
-    secrets that were originally answered by the target user. The
-    initiating user's own recovery questions stay; this only clears the
-    target's set."""
-    from zephyrex.lib.Environment import env as _env
-
-    QDB = UserRecoveryQuestionModel.DB(ctx.model_registry.DB.manager.Base)
-    rows = (
-        QDB.list(
-            requester_id=_env("ROOT_ID"),
-            model_registry=ctx.model_registry,
-            filters=[QDB.user_id == ctx.target_user_id],
-            return_type="dto",
-            override_dto=UserRecoveryQuestionModel,
-        )
-        or []
-    )
-    for row in rows:
-        QDB.delete(
-            requester_id=_env("ROOT_ID"),
-            model_registry=ctx.model_registry,
-            id=row.id,
-        )
+# Recovery answers are personal: a deleted account's go with it (answers
+# wiped), and a merge drops the absorbed account's rather than let the
+# survivor pass recovery with answers someone else gave.
+RECOVERY_ANSWERS = register_authenticator(
+    "auth_recovery_questions", UserRecoveryQuestionModel, secrets=("answer",)
+)
 
 
 def register_merge_participation() -> None:
-    try:
-        from zephyrex.extensions.auth_merge.BLL_Auth_Merge import make_merge_registrar
-    except ImportError:
-        return
-    make_merge_registrar("auth_recovery_questions", _merge_handler)()
+    RECOVERY_ANSWERS.join_merges()

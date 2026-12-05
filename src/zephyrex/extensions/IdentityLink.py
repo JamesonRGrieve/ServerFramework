@@ -23,6 +23,10 @@ used to carry its own copy of these reads; they live here:
   secrets wiped first); on a merge they move to the surviving account,
   except one the survivor already holds (the same external identity),
   which is dropped.
+- :func:`register_authenticator`: the same for what proves an account
+  (passkeys, MFA secrets and recovery codes, recovery answers, sign-in and
+  pairing tokens), except that a merge drops the absorbed account's: one
+  person's factor never starts proving another's account.
 """
 
 from datetime import datetime, timezone
@@ -137,22 +141,43 @@ def live_team_ids(model_registry: Any, user_id: Any) -> FrozenSet[str]:
 # ----- identity links: deletion and merge ------------------------------------
 
 
+REHOME = "rehome"
+DROP = "drop"
+
+# A child table of a kind's rows: (model, its column naming the parent row,
+# its secret columns). Its rows go when their parent does.
+Dependent = Tuple[Type[Any], str, Sequence[str]]
+
+
 class IdentityLinkKind:
-    """One extension's links: ``model`` (a ``UserModel.Reference``) whose
-    ``key`` columns name the external identity, and the ``secrets`` columns
-    wiped before a link is deleted."""
+    """One extension's rows that belong to an account: ``model``, whose
+    ``user_column`` names the account and whose ``key`` columns name the
+    external identity; the ``secrets`` columns wiped before a row is
+    deleted; on a merge, ``REHOME`` (moved to the survivor) or ``DROP``
+    (deleted); and ``dependents``, child rows that go with each row."""
 
     def __init__(
         self,
         extension: str,
         model: Type[Any],
-        key: Sequence[str],
+        key: Sequence[str] = (),
         secrets: Sequence[str] = (),
+        *,
+        merge: str = REHOME,
+        user_column: str = "user_id",
+        dependents: Sequence[Dependent] = (),
     ) -> None:
+        if merge not in (REHOME, DROP):
+            raise ValueError(f"merge is {REHOME!r} or {DROP!r}, not {merge!r}")
+        if merge == REHOME and not key:
+            raise ValueError("a re-homed link names its external identity (key)")
         self.extension = extension
         self.model = model
         self.key = tuple(key)
         self.secrets = tuple(secrets)
+        self.merge_mode = merge
+        self.user_column = user_column
+        self.dependents = tuple(dependents)
 
     def _db(self, model_registry: Any) -> Any:
         return self.model.DB(model_registry.DB.manager.Base)
@@ -166,11 +191,34 @@ class IdentityLinkKind:
         rows: Optional[List[Any]] = DB.list(
             requester_id=env("ROOT_ID"),
             model_registry=model_registry,
-            filters=[DB.user_id == str(user_id), DB.deleted_at.is_(None)],
+            filters=[
+                getattr(DB, self.user_column) == str(user_id),
+                DB.deleted_at.is_(None),
+            ],
             return_type="dto",
             override_dto=self.model,
         )
         return rows or []
+
+    def _delete(self, model_registry: Any, link: Any) -> None:
+        """``link`` deleted, its secrets wiped first; its dependents too."""
+        for child, parent_column, child_secrets in self.dependents:
+            ChildDB = child.DB(model_registry.DB.manager.Base)
+            rows: Optional[List[Any]] = ChildDB.list(
+                requester_id=env("ROOT_ID"),
+                model_registry=model_registry,
+                filters=[
+                    getattr(ChildDB, parent_column) == str(link.id),
+                    ChildDB.deleted_at.is_(None),
+                ],
+                return_type="dto",
+                override_dto=child,
+            )
+            for row in rows or []:
+                _wipe_and_delete(ChildDB, model_registry, row.id, child_secrets)
+        _wipe_and_delete(
+            self._db(model_registry), model_registry, link.id, self.secrets
+        )
 
     def identity_of(self, link: Any) -> Tuple[Any, ...]:
         return tuple(getattr(link, column) for column in self.key)
@@ -181,18 +229,8 @@ class IdentityLinkKind:
         row. Safe to run twice."""
         if not self.loaded(model_registry):
             return
-        DB = self._db(model_registry)
         for link in self.links_of(model_registry, user_id):
-            if self.secrets:
-                DB.update(
-                    requester_id=env("ROOT_ID"),
-                    model_registry=model_registry,
-                    id=link.id,
-                    new_properties={column: None for column in self.secrets},
-                )
-            DB.delete(
-                requester_id=env("ROOT_ID"), model_registry=model_registry, id=link.id
-            )
+            self._delete(model_registry, link)
 
     def join_merges(self) -> None:
         """Register this kind's merge handler with ``auth_merge`` when it is
@@ -207,27 +245,44 @@ class IdentityLinkKind:
 
     def merge(self, ctx: Any) -> None:
         """The absorbed account's links move to the surviving account; one
-        whose external identity the survivor already holds is dropped."""
+        whose external identity the survivor already holds is dropped. A
+        ``DROP`` kind's are all deleted."""
         registry = ctx.model_registry
         DB = self._db(registry)
+        if self.merge_mode == DROP:
+            for link in self.links_of(registry, ctx.target_user_id):
+                self._delete(registry, link)
+            return
         held = {
             self.identity_of(link)
             for link in self.links_of(registry, ctx.initiating_user_id)
         }
         for link in self.links_of(registry, ctx.target_user_id):
             if self.identity_of(link) in held:
-                DB.delete(
-                    requester_id=env("ROOT_ID"), model_registry=registry, id=link.id
-                )
+                self._delete(registry, link)
             else:
                 DB.update(
                     requester_id=env("ROOT_ID"),
                     model_registry=registry,
                     id=link.id,
-                    new_properties={"user_id": str(ctx.initiating_user_id)},
+                    new_properties={self.user_column: str(ctx.initiating_user_id)},
                 )
 
 
+def _wipe_and_delete(
+    DB: Any, model_registry: Any, row_id: Any, secrets: Sequence[str]
+) -> None:
+    if secrets:
+        DB.update(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            id=row_id,
+            new_properties={column: None for column in secrets},
+        )
+    DB.delete(requester_id=env("ROOT_ID"), model_registry=model_registry, id=row_id)
+
+
+# Keyed by extension, or extension:model for a second kind of one extension.
 IDENTITY_LINKS: Dict[str, IdentityLinkKind] = {}
 
 
@@ -241,15 +296,51 @@ def register_identity_link(
     they are deleted with their account (the account-deletion event) and
     re-homed by a merge (with ``auth_merge``). Registering again replaces
     the declaration. Call it at import, beside the model."""
-    kind = IdentityLinkKind(extension, model, key, secrets)
-    IDENTITY_LINKS[extension] = kind
+    return _register(IdentityLinkKind(extension, model, key, secrets))
+
+
+def register_authenticator(
+    extension: str,
+    model: Type[Any],
+    secrets: Sequence[str] = (),
+    *,
+    user_column: str = "user_id",
+    dependents: Sequence[Dependent] = (),
+) -> IdentityLinkKind:
+    """Declare rows that prove ``extension``'s accounts (a passkey, an MFA
+    secret, a recovery answer, a pending sign-in token): deleted with their
+    account, and with the absorbed account on a merge (never moved to the
+    survivor)."""
+    return _register(
+        IdentityLinkKind(
+            extension,
+            model,
+            secrets=secrets,
+            merge=DROP,
+            user_column=user_column,
+            dependents=dependents,
+        )
+    )
+
+
+def _register(kind: IdentityLinkKind) -> IdentityLinkKind:
+    name = kind.extension
+    existing = IDENTITY_LINKS.get(name)
+    # By name, not identity: a reloaded module re-registers, never doubles.
+    if existing is not None and existing.model.__name__ != kind.model.__name__:
+        name = f"{kind.extension}:{kind.model.__name__}"
+    IDENTITY_LINKS[name] = kind
     kind.join_merges()
     return kind
 
 
 def _merge_links_of(extension: str) -> Any:
+    """The extension's merge handler: every kind it registered."""
+
     def merge(ctx: Any) -> None:
-        IDENTITY_LINKS[extension].merge(ctx)
+        for kind in list(IDENTITY_LINKS.values()):
+            if kind.extension == extension:
+                kind.merge(ctx)
 
     merge.__qualname__ = f"merge_identity_links[{extension}]"
     return merge
