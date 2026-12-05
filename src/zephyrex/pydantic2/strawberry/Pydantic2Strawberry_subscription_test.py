@@ -13,8 +13,7 @@ Credentials come from the upgrade's headers or, for browsers, which cannot
 set websocket headers, from the connection_init payload; never from the
 query string. The end-to-end cases go through the app's websocket; the
 delivery cases
-run the resolver against a connected in-process bus (the app does not
-connect one yet, so its subscriptions deliver nothing).
+run the resolver against an in-process bus (bus_test covers Valkey).
 """
 
 import asyncio
@@ -239,7 +238,7 @@ async def _first_event(graphql, action, publish) -> Dict[str, Any]:
     pending = asyncio.ensure_future(stream.__anext__())
     channel = f"_rowmanager_{action}"
     for _ in range(100):
-        if graphql.broadcast._subscribers.get(channel):
+        if graphql.broadcast.subscribed(channel):
             break
         await asyncio.sleep(0.01)
     await publish()
@@ -250,13 +249,18 @@ async def _first_event(graphql, action, publish) -> Dict[str, Any]:
 
 
 def _run(body):
+    """Run ``body`` with a fresh in-process bus as the worker's."""
+    from zephyrex.pydantic2.strawberry import bus as bus_module
+
     async def main():
+        previous, bus_module._bus = bus_module._bus, bus_module.SubscriptionBus()
         graphql = _graphql()
         await graphql.broadcast.connect()
         try:
             return await body(graphql)
         finally:
-            await graphql.broadcast.disconnect()
+            await graphql.broadcast.close()
+            bus_module._bus = previous
 
     return asyncio.run(main())
 
@@ -266,7 +270,7 @@ def test_without_a_requester_nothing_is_subscribed():
         stream = _resolver(graphql, "created")(info=_info({}))
         with pytest.raises(Exception, match="authenticate"):
             await stream.__anext__()
-        assert not graphql.broadcast._subscribers
+        assert not graphql.broadcast.subscribed("_rowmanager_created")
 
     _run(body)
 
@@ -310,9 +314,7 @@ def test_a_deletion_is_delivered_only_when_the_subscriber_could_read_the_row():
 def test_an_unreadable_event_is_skipped():
     async def body(graphql):
         async def publish():
-            await graphql.broadcast.publish(
-                channel="_rowmanager_created", message="not json"
-            )
+            await graphql.broadcast.publish("_rowmanager_created", "not json")
             await graphql._publish_mutation_event(
                 "_rowmanager", "created", "create", result=ROWS["seen"]
             )
@@ -327,12 +329,12 @@ def test_an_event_carries_the_id_only():
     # included; as model_dump() its datetime also failed json.dumps, and the
     # swallowed error meant no created or updated event was ever published.
     async def body(graphql):
-        async with graphql.broadcast.subscribe(channel="x_created") as subscriber:
+        async with graphql.broadcast.subscribe("x_created") as messages:
             await graphql._publish_mutation_event(
                 "x", "created", "create", result=ROWS["seen"]
             )
-            event = await asyncio.wait_for(subscriber.get(), timeout=10)
-            return json.loads(event.message)
+            message = await asyncio.wait_for(messages.__anext__(), timeout=10)
+            return json.loads(message)
 
     assert _run(body) == {"action": "created", "id": "seen"}
 

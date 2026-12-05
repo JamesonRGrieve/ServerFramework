@@ -28,7 +28,6 @@ from typing import (
 
 import strawberry
 import stringcase
-from broadcaster import Broadcast
 from graphql import GraphQLError
 from pydantic import BaseModel
 from strawberry.types import Info
@@ -40,6 +39,7 @@ from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.Preconditions import PreconditionError, expect_versions
 from zephyrex.lib.TypeUnions import unwrap_optional
 from zephyrex.pydantic2.fastapi.types import AuthType, RouterMixin, RouteType
+from zephyrex.pydantic2.strawberry.bus import SubscriptionBus, subscription_bus
 from zephyrex.pydantic2.manager_contract import (
     ManagerContract,
     SelfScopedManagerContract,
@@ -283,7 +283,6 @@ class GraphQLManager(ErrorHandlerMixin):
             raise ValueError("ModelRegistry instance is required")
 
         self.model_registry = model_registry
-        self.broadcast = Broadcast("memory://")
         self._contributions: GraphQLContributionRegistry = (
             contribution_registry or gql_contribution_registry()
         )
@@ -1618,6 +1617,12 @@ class GraphQLManager(ErrorHandlerMixin):
         """
         return any("register" in vars(base) for base in manager_class.__mro__)
 
+    @property
+    def broadcast(self) -> "SubscriptionBus":
+        """The worker's subscription bus (Valkey, or in-process), read on
+        each use: the app's lifespan replaces it when it starts and stops."""
+        return subscription_bus()
+
     def _authenticated_manager(
         self, manager_class: Type[ManagerContract], info: Info
     ) -> Tuple[ManagerContract, str]:
@@ -1671,10 +1676,7 @@ class GraphQLManager(ErrorHandlerMixin):
                     else getattr(result, "id", None)
                 )
             body: Dict[str, Any] = {"action": action, "id": entity_id}
-            await self.broadcast.publish(
-                channel=f"{channel_base}_{action}",
-                message=json.dumps(body),
-            )
+            await self.broadcast.publish(f"{channel_base}_{action}", json.dumps(body))
         except Exception as e:
             logger.log("SQL", f"Failed to broadcast {verb} event: {e}")
 
@@ -1879,9 +1881,8 @@ class GraphQLManager(ErrorHandlerMixin):
             # not a stream.
             manager, _ = self._authenticated_manager(manager_class, info)
             channel = f"{_event_channel_base(manager_class)}_{action}"
-            async with self.broadcast.subscribe(channel=channel) as subscriber:
-                async for event in subscriber:  # type: ignore[union-attr]
-                    message = event.message  # type: ignore[union-attr]
+            async with self.broadcast.subscribe(channel) as messages:
+                async for message in messages:
                     entity_id = _event_entity_id(message)
                     if entity_id is None:
                         continue
