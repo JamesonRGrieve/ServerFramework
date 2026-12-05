@@ -50,6 +50,8 @@ REVIEWED: FrozenSet[str] = frozenset(
         "kerberos_consumer KerberosPrincipalManager.negotiate_route",
         "x509_consumer UserX509LinkManager.login_route",
         "x509_provider X509AuthorityManager.generate_route",
+        "saml_consumer SamlIdentityProviderManager.import_route",
+        "saml_consumer SamlIdentityProviderManager.refresh_route",
     }
 )
 
@@ -62,11 +64,6 @@ PENDING: FrozenSet[str] = frozenset(
         "oauth_consumer OAuthConsumerManager.callback_route",
         "oauth_consumer OAuthConsumerManager.link_authorize_route",
         "oauth_consumer OAuthConsumerManager.link_callback_route",
-        "saml_consumer SamlIdentityProviderManager.sp_metadata_route",
-        "saml_consumer SamlIdentityProviderManager.login_route",
-        "saml_consumer SamlIdentityProviderManager.acs_route",
-        "saml_consumer SamlIdentityProviderManager.import_route",
-        "saml_consumer SamlIdentityProviderManager.refresh_route",
         "saml_provider SamlIdPEndpointsManager.metadata_route",
         "saml_provider SamlIdPEndpointsManager.sso_redirect_route",
         "saml_provider SamlIdPEndpointsManager.sso_post_route",

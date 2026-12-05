@@ -28,7 +28,6 @@ email with a pending invitation, ``closed`` makes none. An account made
 for an IdP whose emails are not vouched for carries no email.
 """
 
-import asyncio
 import hashlib
 import os
 import re
@@ -70,6 +69,7 @@ from zephyrex.lib.InboundSecurity import (
     rate_limit,
 )
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.ProviderHTTPClient import ClientPolicy, ProviderHTTPClient
 from zephyrex.lib.SecretEncryption import decrypt_secret, encrypt_secret
 from zephyrex.lib.ContentNegotiation import accept_form_bodies
@@ -637,14 +637,12 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
     def _root_db(self, model: Any) -> Any:
         return model.DB(self.model_registry.DB.manager.Base)
 
-    async def begin_login(
-        self, idp_id: str, return_to: Optional[str]
-    ) -> RedirectResponse:
+    def begin_login(self, idp_id: str, return_to: Optional[str]) -> RedirectResponse:
         idp = self.enabled(idp_id)
         destination = safe_return_to(return_to)
         sp = self.service_provider(idp)
         try:
-            request = await asyncio.to_thread(sp.authn_request)
+            request = sp.authn_request()
         except InvalidInputExternalError as exc:
             logger.warning(
                 "saml_consumer: %s cannot send an AuthnRequest: %s", idp_id, exc
@@ -711,7 +709,7 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
                 "replayed", f"{spent_key} was already used"
             ) from exc
 
-    async def complete_login(
+    def complete_login(
         self,
         idp_id: str,
         saml_response: str,
@@ -722,8 +720,7 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
         sp = self.service_provider(idp)
         outstanding = self._outstanding(str(idp.id), browser_key)
         try:
-            identity = await asyncio.to_thread(
-                sp.validate,
+            identity = sp.validate(
                 saml_response,
                 outstanding.request_id if outstanding else None,
             )
@@ -828,9 +825,9 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
         response_class=Response,
         summary="This SP's SAML metadata, for the IdP",
     )
-    async def sp_metadata_route(self, idp_id: str) -> Response:
+    def sp_metadata_route(self, idp_id: str) -> Response:
         sp = self.service_provider(self.enabled(idp_id))
-        xml = await asyncio.to_thread(sp.metadata_xml)
+        xml = sp.metadata_xml()
         return Response(content=xml, media_type=METADATA_MEDIA_TYPE)
 
     @custom_route(
@@ -842,10 +839,10 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
         summary="Sign in through the IdP: redirects the browser there",
     )
     @rate_limit(SIGN_IN_RATE_LIMIT, scope="ip")
-    async def login_route(
+    def login_route(
         self, idp_id: str, return_to: Optional[str] = None
     ) -> RedirectResponse:
-        return await self.begin_login(idp_id, return_to)
+        return self.begin_login(idp_id, return_to)
 
     @custom_route(
         method="POST",
@@ -857,10 +854,10 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
         summary="Assertion Consumer Service: the IdP posts its response here",
     )
     @rate_limit(SIGN_IN_RATE_LIMIT, scope="ip")
-    async def acs_route(
+    def acs_route(
         self, idp_id: str, body: SAMLPostBinding, request: Request
     ) -> RedirectResponse:
-        return await self.complete_login(
+        return self.complete_login(
             idp_id,
             body.SAMLResponse,
             body.RelayState,
@@ -879,7 +876,7 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
     async def import_route(
         self, body: IdentityProviderImport
     ) -> IdentityProviderSummary:
-        self._require_server_side()
+        await call_off_loop(self._require_server_side)
         if bool(body.metadata_url) == bool(body.metadata_xml):
             raise HTTPException(
                 status_code=400, detail="Give one of metadata_url or metadata_xml"
@@ -887,8 +884,13 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
         fields = body.model_dump()
         if body.metadata_url:
             fields["metadata_xml"] = await self.fetch_metadata(body.metadata_url)
-        created = self.create(**{k: v for k, v in fields.items() if v is not None})
-        return self.summary(self.stored(str(created.id)))
+        created = await call_off_loop(
+            self.create, **{k: v for k, v in fields.items() if v is not None}
+        )
+        summary: IdentityProviderSummary = await call_off_loop(
+            self._summary_of, str(created.id)
+        )
+        return summary
 
     @custom_route(
         method="POST",
@@ -902,11 +904,18 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
     async def refresh_route(
         self, idp_id: str, body: MetadataRefresh
     ) -> IdentityProviderSummary:
-        self._require_server_side()
-        idp = self.stored(idp_id)
+        await call_off_loop(self._require_server_side)
+        idp = await call_off_loop(self.stored, idp_id)
         if not idp.metadata_url:
             raise HTTPException(status_code=400, detail="This IdP has no metadata_url")
-        self.update(idp_id, metadata_xml=await self.fetch_metadata(idp.metadata_url))
+        metadata_xml = await self.fetch_metadata(idp.metadata_url)
+        await call_off_loop(self.update, idp_id, metadata_xml=metadata_xml)
+        refreshed: IdentityProviderSummary = await call_off_loop(
+            self._summary_of, idp_id
+        )
+        return refreshed
+
+    def _summary_of(self, idp_id: str) -> IdentityProviderSummary:
         return self.summary(self.stored(idp_id))
 
 
