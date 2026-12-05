@@ -95,15 +95,63 @@ def holders(leaked: Dict[str, int]) -> List[str]:
         return []
     names = {os.path.basename(path).split("-")[0] for path in leaked}
     found = []
-    for engine in [o for o in gc.get_objects() if isinstance(o, Engine)]:
+    engines = [o for o in gc.get_objects() if isinstance(o, Engine)]
+    for engine in engines:
         database = os.path.basename(str(engine.url.database or ""))
         if database in names:
             found.append(f"  engine {database} pool: {engine.pool.status()}")
+            found.extend(
+                f"    held by {owner}" for owner in owners(engine, ignore=[engines])
+            )
     found.append(
         "  threads: "
         + ", ".join(sorted(_thread_label(t) for t in threading.enumerate()))
     )
     return found
+
+
+def owners(obj: object, depth: int = 3, ignore: Iterable[object] = ()) -> List[str]:
+    """Who keeps ``obj`` alive, ``depth`` referrers up: each chain ends at a
+    module's globals, a class's attributes, or the last object reached. A
+    disposed app's engine reached from a module global is used again by
+    whatever reads that global."""
+    import inspect
+    import sys
+
+    modules = {
+        id(m.__dict__): name
+        for name, m in list(sys.modules.items())
+        if getattr(m, "__dict__", None) is not None
+    }
+    chains: List[str] = []
+    # This walk's own lists, and the caller's, refer to what it walks.
+    ours: set = {id(chains), *(id(o) for o in ignore)}
+
+    def label(ref: object) -> str:
+        if id(ref) in modules:
+            return f"module {modules[id(ref)]}"
+        return type(ref).__qualname__
+
+    def walk(target: object, path: List[str], level: int) -> None:
+        ours.add(id(path))
+        refs = [
+            r
+            for r in gc.get_referrers(target)
+            if not inspect.isframe(r) and id(r) not in ours
+        ]
+        ours.add(id(refs))
+        if not refs or level == depth:
+            chains.append(" <- ".join(path))
+            return
+        for ref in refs[:3]:
+            step = label(ref)
+            if id(ref) in modules or isinstance(ref, type):
+                chains.append(" <- ".join(path + [step]))
+            elif len(chains) < 8:
+                walk(ref, path + [step], level + 1)
+
+    walk(obj, [type(obj).__qualname__], 0)
+    return chains[:8]
 
 
 def _thread_label(thread: threading.Thread) -> str:
