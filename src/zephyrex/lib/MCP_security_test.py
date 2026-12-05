@@ -17,11 +17,11 @@ os.environ.setdefault("SEED_DATA", "false")
 
 
 @pytest.fixture(scope="module")
-def mcp_app(tmp_path_factory):
+def mcp_app(request, tmp_path_factory):
     """An MCP-enabled app. MCP and the DB location are enabled only for this
     module: setting them process-wide (at import, i.e. during collection) made
     every app in every worker boot with MCP mounted."""
-    from zephyrex.app import instance
+    from zephyrex.testing.apps import build_for
     from zephyrex.lib.Environment import refresh_settings
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
@@ -33,7 +33,9 @@ def mcp_app(tmp_path_factory):
         env_patch.setenv("MCP", "true")
         refresh_settings()
         prepare_test_registry()
-        app = instance(extensions="", db_prefix=f"mcp.sec.{worker}.{os.getpid()}")
+        app = build_for(
+            request, extensions="", db_prefix=f"mcp.sec.{worker}.{os.getpid()}"
+        )
         assert hasattr(app.state, "mcp"), "MCP failed to mount"
     refresh_settings()
     yield app

@@ -72,11 +72,13 @@ def build_extension_app(
     )
 
 
-def extension_app_lifetime(request: pytest.FixtureRequest) -> Iterator[Any]:
+def extension_app_lifetime(
+    request: pytest.FixtureRequest, *, with_companions: bool = False
+) -> Iterator[Any]:
     """Build the module's extension app, and dispose it when the module is done."""
     from zephyrex.testing.fixtures import dispose_test_app
 
-    app = build_extension_app(request)
+    app = build_extension_app(request, with_companions=with_companions)
     yield app
     dispose_test_app(app)
 

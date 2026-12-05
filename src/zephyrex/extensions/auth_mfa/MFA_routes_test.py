@@ -13,14 +13,14 @@ os.environ.setdefault("JWT_SECRET", "test-jwt-secret-32-bytes-or-more-aaaaaa")
 os.environ.setdefault("DATABASE_TYPE", "sqlite")
 
 
-def _boot():
+def _boot(request):
     from zephyrex.lib.Environment import refresh_settings
     from zephyrex.testing.fixtures import prepare_test_registry
 
     prepare_test_registry()
     refresh_settings()
     worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
-    from zephyrex.app import instance
+    from zephyrex.testing.apps import build_for
 
     companions = (
         "metadata",
@@ -30,7 +30,8 @@ def _boot():
         "auth_session",
         "acl_rbac",
     )
-    return instance(
+    return build_for(
+        request,
         db_prefix=f"test.mfaroutes.{worker}",
         extensions=",".join(["auth_mfa", *companions]),
     )
@@ -44,8 +45,8 @@ _MFA_ACTION_PATHS = {
 
 
 class TestMFAActionRoutesMount:
-    def test_action_routes_are_registered(self):
-        app = _boot()
+    def test_action_routes_are_registered(self, request):
+        app = _boot(request)
         # Assert against the generated manager router (deterministic) — the model
         # is linked to its manager so the registry builds the router, and the
         # custom_routes appear in it.
@@ -55,10 +56,10 @@ class TestMFAActionRoutesMount:
         missing = _MFA_ACTION_PATHS - paths
         assert not missing, f"MFA action routes not in generated router: {missing}"
 
-    def test_verify_endpoint_is_reachable_and_guarded(self):
+    def test_verify_endpoint_is_reachable_and_guarded(self, request):
         from fastapi.testclient import TestClient
 
-        client = TestClient(_boot())
+        client = TestClient(_boot(request))
         # No auth -> rejected because the route EXISTS and is JWT-guarded, not a
         # generic route-missing 404.
         r = client.post("/v1/user/mfa/some-method-id/verify", json={"code": "000000"})
