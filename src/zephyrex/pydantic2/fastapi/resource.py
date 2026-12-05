@@ -24,11 +24,40 @@ from .query import get_request_info
 if TYPE_CHECKING:
     from zephyrex.pydantic2.manager_contract import ManagerContract as ManagerContract
 
+# The requester a request's auth dependency resolved, kept on that request's
+# own state as ``(authorization, registry id, user)``: the manager factory
+# resolves the same requester, and before this it called the auth provider a
+# second time (a second users read) on every authenticated route.
+_AUTHENTICATED = "zephyrex_authenticated"
+
+
+def _authenticate(
+    holder: Optional[Request],
+    model_registry: Any,
+    authorization: str,
+    request: Any,
+) -> Any:
+    """``get_auth_provider().auth``, once per request and credential."""
+    from zephyrex.lib.AuthProvider import get_auth_provider
+
+    state = holder.state if holder is not None else None
+    if state is not None:
+        memo = getattr(state, _AUTHENTICATED, None)
+        if memo is not None and memo[:2] == (authorization, id(model_registry)):
+            return memo[2]
+    user = get_auth_provider().auth(
+        model_registry=model_registry,
+        authorization=authorization,
+        request=request,
+    )
+    if state is not None and user is not None:
+        setattr(state, _AUTHENTICATED, (authorization, id(model_registry), user))
+    return user
+
 
 def get_auth_dependency(auth_type: AuthType) -> Optional[Any]:
     """Get the authentication dependency based on auth_type."""
     if auth_type == AuthType.JWT:
-        from zephyrex.lib.AuthProvider import get_auth_provider
 
         def jwt_auth(
             request: Request,
@@ -41,17 +70,11 @@ def get_auth_dependency(auth_type: AuthType) -> Optional[Any]:
 
             # Support both JWT and API key for JWT endpoints
             if x_api_key:
-                return get_auth_provider().auth(
-                    model_registry=model_registry,
-                    authorization=f"Bearer {x_api_key}",
-                    request=request,
+                return _authenticate(
+                    request, model_registry, f"Bearer {x_api_key}", request
                 )
             elif authorization:
-                return get_auth_provider().auth(
-                    model_registry=model_registry,
-                    authorization=authorization,
-                    request=request,
-                )
+                return _authenticate(request, model_registry, authorization, request)
 
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -67,8 +90,6 @@ def get_auth_dependency(auth_type: AuthType) -> Optional[Any]:
             authorization: str = Header(None),
             x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
         ):
-            from zephyrex.lib.AuthProvider import get_auth_provider
-
             if x_api_key:
                 # API key provided - authenticate with it
                 model_registry = (
@@ -76,10 +97,8 @@ def get_auth_dependency(auth_type: AuthType) -> Optional[Any]:
                     if request
                     else None
                 )
-                return get_auth_provider().auth(
-                    model_registry=model_registry,
-                    authorization=f"Bearer {x_api_key}",
-                    request=request,
+                return _authenticate(
+                    request, model_registry, f"Bearer {x_api_key}", request
                 )
             elif authorization:
                 # JWT provided but API key required - forbidden
@@ -556,10 +575,19 @@ def create_manager_factory(
             return request
         return None
 
-    def factory_function(request: Any = Depends(get_request_info)) -> Any:
-        """Factory function to get manager instance."""
-        from zephyrex.lib.AuthProvider import get_auth_provider
+    def factory_function(
+        request: Any = Depends(get_request_info),
+        http_request: Request = None,  # type: ignore[assignment]
+    ) -> Any:
+        """Factory function to get manager instance.
 
+        ``http_request`` is the live request (FastAPI injects it): the
+        requester its auth dependency resolved is reused from its state."""
+        holder: Optional[Request] = None
+        if isinstance(http_request, Request):
+            holder = http_request
+        elif isinstance(request, Request):
+            holder = request
         request_info = _prepare_request_info(request)
         requester_id: Optional[str] = None
 
@@ -583,10 +611,8 @@ def create_manager_factory(
                     f"Bearer {api_key}" if api_key else None
                 )
                 if auth_header:
-                    user = get_auth_provider().auth(
-                        model_registry=model_registry,
-                        authorization=auth_header,
-                        request=request_info,
+                    user = _authenticate(
+                        holder, model_registry, auth_header, request_info
                     )
                     if user and hasattr(user, "id"):
                         requester_id = user.id
