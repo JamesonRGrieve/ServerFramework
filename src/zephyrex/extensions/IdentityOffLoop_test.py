@@ -44,6 +44,7 @@ SECTION = (
 # the loop.
 REVIEWED: FrozenSet[str] = frozenset(
     {
+        "entitlements EntitlementSeatManager.purchase_route",
         "proxy_auth_provider ProxyAuthManager.get_route",
         "proxy_auth_provider ProxyAuthManager.delete_route",
         "forward_auth_consumer ForwardAuthIdentityManager.login_route",
@@ -59,7 +60,6 @@ REVIEWED: FrozenSet[str] = frozenset(
 # else their synchronous calls through ``call_off_loop``.
 PENDING: FrozenSet[str] = frozenset(
     {
-        "entitlements EntitlementSeatManager.purchase_route",
         "oauth_consumer OAuthConsumerManager.authorize_route",
         "oauth_consumer OAuthConsumerManager.callback_route",
         "oauth_consumer OAuthConsumerManager.link_authorize_route",
