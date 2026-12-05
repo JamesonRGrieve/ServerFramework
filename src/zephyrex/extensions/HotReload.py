@@ -201,10 +201,12 @@ def _run_migrations_for(diff: RegistryDiff) -> None:
     except Exception as e:  # pragma: no cover -- defensive
         logger.warning(f"MigrationManager unavailable, skipping migrations: {e}")
         return
-    mgr = MigrationManager()
     targets = list(diff.added) + [n for n, _, _ in diff.changed_version]
-    for name in targets:
-        try:
-            mgr.run_extension_migration(name, "upgrade", target="head")
-        except Exception as e:
-            logger.warning(f"Migration upgrade for {name} failed: {e}", exc_info=True)
+    with MigrationManager() as mgr:
+        for name in targets:
+            try:
+                mgr.run_extension_migration(name, "upgrade", target="head")
+            except Exception as e:
+                logger.warning(
+                    f"Migration upgrade for {name} failed: {e}", exc_info=True
+                )

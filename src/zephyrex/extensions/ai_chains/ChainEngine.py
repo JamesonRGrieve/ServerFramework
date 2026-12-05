@@ -50,6 +50,7 @@ from zephyrex.extensions.ai_chains.BLL_AI_Chains import (
     PENDING,
     RUNNING,
     SUCCEEDED,
+    CANCEL_SIGNALS,
     ChainCancelledError,
     ChainDefinitionError,
     ChainError,
@@ -66,6 +67,7 @@ from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptManager, variabl
 from zephyrex.extensions.ExternalErrors import BaseExternalError
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.SafeExpression import ExpressionError, evaluate
 from zephyrex.logic.BLL_Extensions import AbilityManager, ExtensionManager
 
@@ -75,7 +77,9 @@ from zephyrex.logic.BLL_Extensions import AbilityManager, ExtensionManager
 ChatTransport = Callable[[List[Dict[str, Any]], str], Awaitable[Dict[str, Any]]]
 
 # How often a running step looks for a request to stop.
-CANCEL_POLL_SECONDS = 0.5
+# A cancel asked for in this process wakes the run at once (CANCEL_SIGNALS);
+# one asked for in another worker is read this often while a step runs.
+CANCEL_FALLBACK_POLL_SECONDS = 5.0
 TRUNCATED_INPUT_PREVIEW = 1_000
 
 
@@ -156,7 +160,28 @@ class ChainEngine:
         """Execute the run and return a summary. A run that fails or is
         cancelled is recorded on its row (status, error, error_kind) and
         returned, never raised. A run executes once: one no longer pending
-        is refused (409)."""
+        is refused (409). Every read and write of the run's records runs off
+        the event loop."""
+        state: RunState = await call_off_loop(self._start, run_id)
+        try:
+            await call_off_loop(self._load_steps, state)
+            await self._execute(state)
+        except ChainError as stopped:
+            return await self._finished(state, stopped)
+        except Exception:  # the task-runner boundary: record, never propagate
+            logger.exception("Chain run %s failed", state.run.id)
+            failure = ChainError("internal error")
+            return await self._finished(state, failure)
+        return await self._finished(state, None)
+
+    async def _finished(
+        self, state: RunState, stopped: Optional[ChainError]
+    ) -> Dict[str, Any]:
+        summary: Dict[str, Any] = await call_off_loop(self._finish, state, stopped)
+        return summary
+
+    def _start(self, run_id: str) -> RunState:
+        """The run, refused unless pending, marked running."""
         run = self._as(ChainRunManager, self.requester_id).get(id=run_id)
         if run.status != PENDING:
             raise HTTPException(
@@ -166,7 +191,7 @@ class ChainEngine:
         acting = chain.user_id or self.requester_id
         lifecycle = self._bookkeeping(ChainRunManager)
         lifecycle.update(run.id, status=RUNNING, started_at=_now())
-        state = RunState(
+        return RunState(
             run=run,
             chain=chain,
             acting=acting,
@@ -175,16 +200,6 @@ class ChainEngine:
             variables=dict(run.inputs or {}),
             deadline=time.monotonic() + chain.timeout_seconds,
         )
-        try:
-            self._load_steps(state)
-            await self._execute(state)
-        except ChainError as stopped:
-            return self._finish(state, stopped)
-        except Exception:  # the task-runner boundary: record, never propagate
-            logger.exception("Chain run %s failed", run.id)
-            failure = ChainError("internal error")
-            return self._finish(state, failure)
-        return self._finish(state, None)
 
     def _finish(self, state: RunState, stopped: Optional[ChainError]) -> Dict[str, Any]:
         status = SUCCEEDED
@@ -243,8 +258,12 @@ class ChainEngine:
                     )
         state.steps = steps
 
+    def _cancel_requested(self, state: RunState) -> bool:
+        run = self._bookkeeping(ChainRunManager).get(id=state.run.id)
+        return bool(run.cancel_requested)
+
     def _check_cancelled(self, state: RunState) -> None:
-        if self._bookkeeping(ChainRunManager).get(id=state.run.id).cancel_requested:
+        if self._cancel_requested(state):
             raise ChainCancelledError("cancelled")
 
     def _remaining(self, state: RunState) -> float:
@@ -258,7 +277,7 @@ class ChainEngine:
     async def _execute(self, state: RunState) -> None:
         position = 0
         while position < len(state.steps):
-            self._check_cancelled(state)
+            await call_off_loop(self._check_cancelled, state)
             if state.executed >= state.chain.max_steps:
                 raise ChainLimitError(
                     f"the run reached its limit of {state.chain.max_steps} steps"
@@ -269,11 +288,15 @@ class ChainEngine:
             started, clock = _now(), time.monotonic()
             try:
                 outcome = await self._await_step(state, step, remaining)
-                self._keep(state, step, outcome)
+                await call_off_loop(self._keep, state, step, outcome)
             except ChainError as failed:
-                self._record(state, step, started, clock, None, failed)
+                await call_off_loop(
+                    self._record, state, step, started, clock, None, failed
+                )
                 raise
-            self._record(state, step, started, clock, outcome, None)
+            await call_off_loop(
+                self._record, state, step, started, clock, outcome, None
+            )
             position = self._next(state, step, position, outcome)
 
     async def _await_step(self, state: RunState, step: Any, remaining: float) -> Any:
@@ -300,9 +323,19 @@ class ChainEngine:
         )
 
     async def _watch_for_cancel(self, state: RunState) -> None:
-        runs = self._bookkeeping(ChainRunManager)
-        while not runs.get(id=state.run.id).cancel_requested:
-            await asyncio.sleep(CANCEL_POLL_SECONDS)
+        """Returns once the run is asked to stop: at once for a cancel
+        asked for in this process, else at the next fallback read (off the
+        loop) for one asked for in another worker."""
+        signal = CANCEL_SIGNALS.register(state.run.id)
+        try:
+            while not await call_off_loop(self._cancel_requested, state):
+                try:
+                    await asyncio.wait_for(signal.wait(), CANCEL_FALLBACK_POLL_SECONDS)
+                except asyncio.TimeoutError:
+                    continue
+                return
+        finally:
+            CANCEL_SIGNALS.unregister(state.run.id, signal)
 
     async def _perform(self, state: RunState, step: Any) -> StepOutcome:
         try:
@@ -332,6 +365,16 @@ class ChainEngine:
     async def _prompt(self, state: RunState, step: Any) -> StepOutcome:
         """The prompt, read as the owner and filled from the run's variables
         of the same names, then the step's arguments; its answer's text."""
+        built: Dict[str, Any] = await call_off_loop(self._built_prompt, state, step)
+        messages = [{"role": "user", "content": built["text"]}]
+        answer = await self.chat(messages, state.acting)
+        content = answer.get("message", {}).get("content") or ""
+        return StepOutcome(
+            input={"prompt_id": step.prompt_id, "text": built["text"]},
+            output=content,
+        )
+
+    def _built_prompt(self, state: RunState, step: Any) -> Dict[str, Any]:
         prompts = self._as(PromptManager, state.acting)
         prompt = prompts.get(id=step.prompt_id)
         wanted = set(variables_in(prompt.content))
@@ -347,13 +390,8 @@ class ChainEngine:
                 f"step {step.name!r}: the prompt's "
                 f"{', '.join(built['missing'])} have no value"
             )
-        messages = [{"role": "user", "content": built["text"]}]
-        answer = await self.chat(messages, state.acting)
-        content = answer.get("message", {}).get("content") or ""
-        return StepOutcome(
-            input={"prompt_id": step.prompt_id, "text": built["text"]},
-            output=content,
-        )
+        result: Dict[str, Any] = built
+        return result
 
     def _grant(self, state: RunState, step: Any) -> AbilityGrant:
         """The step's ability as a grant the invoker runs, read as the
@@ -374,7 +412,7 @@ class ChainEngine:
 
     async def _ability(self, state: RunState, step: Any) -> StepOutcome:
         """The ability called with the step's arguments, as the owner."""
-        grant = self._grant(state, step)
+        grant: AbilityGrant = await call_off_loop(self._grant, state, step)
         arguments = self._arguments(state, step)
         invoker = AbilityInvoker(
             model_registry=self.model_registry,
