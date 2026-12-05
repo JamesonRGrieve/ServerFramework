@@ -12,7 +12,8 @@ each module, so the module that leaks is the one that fails.
 
 import gc
 import os
-from typing import Dict, Iterable, Optional
+import threading
+from typing import Dict, Iterable, List, Optional
 
 _SQLITE_SUFFIXES = (
     ".db",
@@ -85,6 +86,26 @@ def module_leaks(before: Optional[Dict[str, int]]) -> Dict[str, int]:
     return left_open(before, after, keep)
 
 
+def holders(leaked: Dict[str, int]) -> List[str]:
+    """The live SQLAlchemy engines on the leaked files, with their pools'
+    state, and the threads running: what still holds them."""
+    try:
+        from sqlalchemy.engine import Engine
+    except ImportError:  # pragma: no cover
+        return []
+    names = {os.path.basename(path).split("-")[0] for path in leaked}
+    found = []
+    for engine in [o for o in gc.get_objects() if isinstance(o, Engine)]:
+        database = os.path.basename(str(engine.url.database or ""))
+        if database in names:
+            found.append(f"  engine {database} pool: {engine.pool.status()}")
+    found.append(
+        "  threads: "
+        + ", ".join(sorted(thread.name for thread in threading.enumerate()))
+    )
+    return found
+
+
 def describe(leaked: Dict[str, int]) -> str:
     total = sum(leaked.values())
     lines = [f"  {count} on {path}" for path, count in sorted(leaked.items())]
@@ -92,5 +113,6 @@ def describe(leaked: Dict[str, int]) -> str:
         f"this module left {total} SQLite descriptors open: an app or engine "
         "it built was not disposed. Build apps through zephyrex.testing.apps "
         "(built_app, build_for, boot_alone) or dispose them with "
-        "zephyrex.testing.fixtures.dispose_test_app.\n" + "\n".join(lines)
+        "zephyrex.testing.fixtures.dispose_test_app.\n"
+        + "\n".join(lines + holders(leaked))
     )

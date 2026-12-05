@@ -62,3 +62,4 @@ def test_the_message_names_each_file() -> None:
     text = leaks.describe({"/w/b.db": 2, "/w/a.db": 1})
     assert "left 3 SQLite descriptors open" in text
     assert text.index("1 on /w/a.db") < text.index("2 on /w/b.db")
+    assert "threads: " in text
