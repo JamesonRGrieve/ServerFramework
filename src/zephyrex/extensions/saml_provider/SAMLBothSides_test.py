@@ -12,6 +12,7 @@ from typing import List, Set
 
 import pytest
 
+from fastapi.routing import iter_route_contexts
 from zephyrex.extensions.saml_consumer.BLL_SAMLConsumer import ROUTE_PREFIX
 from zephyrex.extensions.saml_consumer.EXT_SAMLConsumer import EXT_SAMLConsumer
 from zephyrex.extensions.saml_provider.BLL_SAMLProvider import METADATA_PATH, PREFIX
@@ -34,7 +35,11 @@ def paths() -> Set[str]:
     names += [c for c in CORE_COMPANION_EXTENSIONS if c not in names]
     worker = os.environ.get("PYTEST_XDIST_WORKER", "")
     app = instance(db_prefix=f"test.saml_both.{worker}", extensions=",".join(names))
-    return {getattr(route, "path", "") for route in app.routes}
+    # Routers sit in nested mounts: walk them, not the top level alone.
+    return {
+        getattr(context.route, "path", "")
+        for context in iter_route_contexts(app.routes)
+    }
 
 
 def test_the_service_provider_keeps_its_routes(paths: Set[str]) -> None:

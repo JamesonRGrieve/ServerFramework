@@ -693,9 +693,10 @@ class X509AuthorityManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=503, detail="CA key generation timed out"
             ) from None
-        return await call_off_loop(
+        stored: AuthorityView = await call_off_loop(
             Authorities(self.model_registry).store, body.name, authority
         )
+        return stored
 
     @custom_route(
         method="POST",

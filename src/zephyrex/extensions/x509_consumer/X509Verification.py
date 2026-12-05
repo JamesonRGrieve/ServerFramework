@@ -680,7 +680,9 @@ class RevocationChecker:
             if crl is None:
                 logger.warning("x509_consumer: %s is not a CRL", url)
                 continue
-            status = await call_off_loop(crl_status, crl, certificate, issuer, now)
+            status: RevocationStatus = await call_off_loop(
+                crl_status, crl, certificate, issuer, now
+            )
             if status is not RevocationStatus.UNKNOWN:
                 return status
             logger.warning("x509_consumer: CRL %s is not usable", url)
