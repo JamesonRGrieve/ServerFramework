@@ -56,12 +56,14 @@ from zephyrex.extensions.ai.Decide import (
     read_answers,
 )
 from zephyrex.extensions.ExternalErrors import (
+    BaseExternalError,
     InvalidInputExternalError,
     PermanentExternalError,
     TransientExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies
 from zephyrex.lib.Environment import env
+from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 AI_REQUEST_TIMEOUT_SECONDS = 120.0
@@ -1079,6 +1081,22 @@ class EXT_AI(AbstractStaticExtension):
             instance_ids=instance_ids,
         )
         return result
+
+    @classmethod
+    async def embed_or_none(
+        cls, texts: list[str], requester_id: str
+    ) -> tuple[list[list[float]] | None, str | None]:
+        """An embedding vector per text and the model that made them, made
+        for ``requester_id`` and recorded against them; ``(None, None)``
+        when no instance could embed them, with one warning saying why.
+        For a caller that carries on without embeddings (a memory kept and
+        recalled by its words) rather than failing."""
+        try:
+            found = await cls.embed(texts, requester_id=requester_id)
+        except (HTTPException, BaseExternalError) as exc:
+            logger.warning("No embedding for {}: {}", requester_id, exc)
+            return None, None
+        return found.get("embeddings") or None, found.get("model")
 
     @classmethod
     @ability("generate_image")
