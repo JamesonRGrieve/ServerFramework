@@ -96,8 +96,8 @@ class TestThirdPartyAPIConsumption:
 class TestRouteInventory:
     @pytest.fixture(scope="class")
     @classmethod
-    def app(cls, tmp_path_factory):
-        from zephyrex.app import instance
+    def app(cls, request, tmp_path_factory):
+        from zephyrex.testing.apps import build_for
         from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
         tmp = tmp_path_factory.mktemp("inventory")
@@ -106,7 +106,9 @@ class TestRouteInventory:
             env_patch.setenv("DATABASE_NAME", f"inventory_{os.getpid()}")
             env_patch.setenv("DATABASE_PATH", str(tmp))
             prepare_test_registry()
-            app = instance(extensions="", db_prefix=f"inv.{worker}.{os.getpid()}")
+            app = build_for(
+                request, extensions="", db_prefix=f"inv.{worker}.{os.getpid()}"
+            )
         yield app
 
     @pytest.mark.security
@@ -835,7 +837,7 @@ class TestUnicodeAdvanced:
         """Bidirectional control characters must not appear in security identifiers."""
         response = server.post(
             "/v1/team",
-            json={"team": {"name": "‮edoc‬"}},
+            json={"team": {"name": "\u202eedoc\u202c"}},
             headers={"Authorization": f"Bearer {admin_a.jwt}"},
         )
         assert response.status_code != 500

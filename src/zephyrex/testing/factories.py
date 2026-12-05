@@ -12,7 +12,7 @@ import uuid
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, Mapping, Optional
 
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 from starlette.testclient import TestClient
 
 from zephyrex.lib.Environment import env
@@ -167,7 +167,7 @@ def current_if_match(
 
 
 def create_team(server, user_id, name="Test Team", parent_id=None):
-    faker = Faker()
+    faker = lazy_faker()
     model_registry = getattr(server.app.state, "model_registry", None)
     if model_registry is None:
         raise RuntimeError("model_registry not found in server app state")

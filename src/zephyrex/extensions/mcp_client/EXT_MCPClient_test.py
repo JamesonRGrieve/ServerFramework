@@ -5,17 +5,20 @@ called and read; a tool's failure reported in its result; refusals,
 missing servers and refused tokens typed; loopback refused until allowed
 egress; and a server reached through its instance by name and no other."""
 
+import asyncio
+import ipaddress
 import socket
 import sys
 import threading
 import time
 import uuid
-from typing import Any, Awaitable, Callable, Dict, Iterator, Optional
+from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional
 
 import pytest
 import uvicorn
 from fastapi import HTTPException
 from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
 
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
@@ -38,18 +41,19 @@ from zephyrex.extensions.mcp_client.PRV_Stdio import (
 from zephyrex.extensions.mcp_client.PRV_StreamableHTTP import (
     PRV_StreamableHTTP_MCPClient,
 )
+from zephyrex.lib import ProviderHTTPClient as guard
 from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Auth import UserModel
 from zephyrex.logic.BLL_Providers import ProviderInstanceManager
 from zephyrex.testing.factories import provider_instance_as
-from zephyrex.extensions.conftest import build_extension_app
+from zephyrex.extensions.conftest import extension_app_lifetime
 
 
 @pytest.fixture(scope="module")
-def extension_app(request: pytest.FixtureRequest) -> Any:
+def extension_app(request: pytest.FixtureRequest) -> Iterator[Any]:
     """This extension's app with the auth companions: tests here look provider
     instances up as a user, which the permission query needs them for."""
-    return build_extension_app(request, with_companions=True)
+    yield from extension_app_lifetime(request, with_companions=True)
 
 
 TOKEN = "test-bearer-token"
@@ -122,7 +126,15 @@ def mcp_hosts() -> Iterator[Dict[str, str]]:
     """Two real MCP servers on loopback: one open, one wanting ``TOKEN``."""
     servers, hosts = [], {}
     for label, wrap in (("open", None), ("token", TOKEN)):
-        app = build_server().streamable_http_app()
+        # The server's own rebinding protection takes the loopback and the
+        # name the pinned-connect test reaches it by.
+        app = build_server().streamable_http_app(
+            transport_security=TransportSecuritySettings(
+                enable_dns_rebinding_protection=True,
+                allowed_hosts=["127.0.0.1:*", "pinned.test:*"],
+                allowed_origins=[],
+            )
+        )
         port = free_port()
         server = uvicorn.Server(
             uvicorn.Config(
@@ -284,6 +296,72 @@ class TestStreamableHTTP:
             InvalidInputExternalError, PRV_StreamableHTTP_MCPClient.tools(server)
         )
         assert "SSRF" in str(error)
+
+    @staticmethod
+    def resolving(monkeypatch, name: str, checked: str, connected: str) -> None:
+        """``name`` answers ``checked`` to a blocking lookup (the guard's
+        old check) and ``connected`` to the event loop's (the connect's):
+        a rebinding name, deterministically. TEST-NET-3 counts as public."""
+        real_sync, real_loop = socket.getaddrinfo, asyncio.BaseEventLoop.getaddrinfo
+
+        def answer(address: str, port: Any) -> List[Any]:
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, int(port)))]
+
+        def sync_lookup(host: Any, port: Any, *a: Any, **k: Any) -> Any:
+            if host == name:
+                return answer(checked, port)
+            return real_sync(host, port, *a, **k)
+
+        async def loop_lookup(loop: Any, host: Any, port: Any, *a: Any, **k: Any):
+            if host == name:
+                return answer(connected, port)
+            return await real_loop(loop, host, port, *a, **k)
+
+        monkeypatch.setattr(socket, "getaddrinfo", sync_lookup)
+        monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", loop_lookup)
+        monkeypatch.setattr(
+            guard,
+            "_BLOCKED_V4_NETWORKS",
+            tuple(
+                net
+                for net in guard._BLOCKED_V4_NETWORKS
+                if net != ipaddress.IPv4Network("203.0.113.0/24")
+            ),
+        )
+
+    async def test_a_rebinding_name_never_reaches_loopback(
+        self, mcp_hosts, http_server, monkeypatch
+    ):
+        """Public to the check, loopback to the connect: refused at
+        connect, where the address is checked."""
+        monkeypatch.delenv("EGRESS_ALLOWED_HOSTS", raising=False)
+        self.resolving(monkeypatch, "rebind.test", "203.0.113.7", "127.0.0.1")
+        port = mcp_hosts["open"].rsplit(":", 1)[1]
+        server = http_server(f"http://rebind.test:{port}/mcp")
+        error = await raises(
+            InvalidInputExternalError, PRV_StreamableHTTP_MCPClient.tools(server)
+        )
+        assert "SSRF" in str(error)
+
+    async def test_a_name_connects_to_the_address_it_was_checked_at(
+        self, mcp_hosts, http_server, monkeypatch
+    ):
+        """The pinned connect reaches the server at the checked address,
+        the request still naming the host."""
+        monkeypatch.delenv("EGRESS_ALLOWED_HOSTS", raising=False)
+        self.resolving(monkeypatch, "pinned.test", "127.0.0.1", "127.0.0.1")
+        monkeypatch.setattr(
+            guard,
+            "_BLOCKED_V4_NETWORKS",
+            tuple(
+                net
+                for net in guard._BLOCKED_V4_NETWORKS
+                if net != ipaddress.IPv4Network("127.0.0.0/8")
+            ),
+        )
+        port = mcp_hosts["open"].rsplit(":", 1)[1]
+        server = http_server(f"http://pinned.test:{port}/mcp")
+        assert await PRV_StreamableHTTP_MCPClient.tools(server)
 
     async def test_no_endpoint(self, http_server):
         await raises(

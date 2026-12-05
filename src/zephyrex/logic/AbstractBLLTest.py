@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import re
+import uuid
 from typing import Any, Dict, List, Optional, Tuple, Type
 
 import pytest
@@ -9,11 +10,9 @@ from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.TypeUnions import is_optional as is_optional_annotation
 from zephyrex.lib.TypeUnions import non_none_args
-from zephyrex.lib.Scalability import (
-    ScalabilityProfile,
-    ScalingMetric,
-    assert_scaling_within_bounds,
-)
+from zephyrex.lib.Scalability import ScalabilityProfile, ScalingMetric
+from zephyrex.testing.factories import create_team, create_user, generate_test_email
+from zephyrex.testing.scalability import assert_list_scaling
 from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 
 
@@ -1587,41 +1586,44 @@ class AbstractBLLTest(AbstractTest):
         ),
     )
     def test_scalability_list_n_factor(
-        self, admin_a, team_a, server, model_registry, metric: ScalingMetric
+        self, server, model_registry, metric: ScalingMetric
     ):
         """Big-O assertion: manager.list() must stay within the configured
         exponent for time, query count, and peak memory as the BLL surface
         scales out. Catches accidental N+1 in resolver chains, hook-storm
-        regressions, and per-entity fan-out."""
-        if metric not in self.scalability_profile.metrics:
-            pytest.skip(f"metric {metric.value} not enabled in scalability_profile")
+        regressions, and per-entity fan-out.
 
+        Rows are seeded by a user of the probe's own, admin of a team of its
+        own, and the fit is against the rows list() returns."""
         self.server = server
         self.model_registry = model_registry
-        seeded = {"count": 0}
+        prober = create_user(server, email=generate_test_email("scalability"))
+        team = create_team(server, prober.id, name=f"Scalability {uuid.uuid4().hex}")
 
-        def setup(target_n: int) -> None:
-            while seeded["count"] < target_n:
-                self._create(
-                    admin_a.id,
-                    team_a.id,
-                    key=f"scalability_seed_{seeded['count']}",
-                    server=server,
-                    model_registry=model_registry,
-                )
-                seeded["count"] += 1
-
-        requester = self._effective_requester(admin_a.id)
-
-        def operation(_n: int) -> None:
-            manager = self.class_under_test(
-                requester_id=requester,
-                target_team_id=team_a.id,
+        def seed(index: int) -> None:
+            self._create(
+                prober.id,
+                team.id,
+                key=f"scalability_seed_{index}",
+                server=server,
                 model_registry=model_registry,
             )
-            manager.list()
 
-        engine = model_registry.database_manager.engine
-        assert_scaling_within_bounds(
-            operation, self.scalability_profile, metric, engine=engine, setup=setup
+        requester = self._effective_requester(prober.id)
+
+        def list_rows() -> List[Any]:
+            manager = self.class_under_test(
+                requester_id=requester,
+                target_team_id=team.id,
+                model_registry=model_registry,
+            )
+            return list(manager.list())
+
+        assert_list_scaling(
+            metric,
+            self.scalability_profile,
+            seed=seed,
+            listed=lambda: len(list_rows()),
+            list_rows=list_rows,
+            engine=model_registry.database_manager.engine,
         )

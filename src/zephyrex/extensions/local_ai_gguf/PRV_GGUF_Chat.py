@@ -5,7 +5,7 @@ carries, which llama.cpp renders sandboxed) and raw text completion."""
 from typing import Any, ClassVar, Dict, List, Optional, Set
 
 from zephyrex.extensions.ai.EXT_AI import CHAT, chat_answer
-from zephyrex.extensions.local_ai.LocalAI import TEXT_COMPLETION, completion_answer
+from zephyrex.extensions.ai.EXT_AI import TEXT_COMPLETION, completion_answer
 from zephyrex.extensions.local_ai_gguf.GGUF import (
     AbstractGGUFProvider,
     library_failure,
@@ -67,6 +67,7 @@ class PRV_GGUF_Chat(AbstractGGUFProvider):
         prompt: str,
         max_tokens: Optional[int],
         temperature: Optional[float],
+        params: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         arguments, seconds = cls.generation(instance, max_tokens, temperature)
         model = cls.model(instance)

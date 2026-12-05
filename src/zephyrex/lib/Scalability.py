@@ -168,13 +168,23 @@ def evaluate_scaling(
 
 @contextmanager
 def measure_time() -> Iterator[Callable[[], float]]:
-    gc.collect()
+    """Wall-clock seconds of the block, with garbage collection held off.
+
+    A collection triggered inside the block would be timed as the
+    operation's own. Holding it off keeps it out without paying for a full
+    collection before every sample, which on a test worker's heap (every app
+    built so far) costs far more than the operations measured.
+    """
+    was_enabled = gc.isenabled()
+    gc.disable()
     elapsed = [0.0]
     start = time.perf_counter()
     try:
         yield lambda: elapsed[0]
     finally:
         elapsed[0] = time.perf_counter() - start
+        if was_enabled:
+            gc.enable()
 
 
 @contextmanager
@@ -224,15 +234,12 @@ class QueryCounter:
         return self._count
 
 
-def collect_samples(
-    operation: Callable[[int], None],
+def _validate_probe(
     n_values: List[int],
     metric: ScalingMetric,
     repetitions: int,
-    engine: Optional[Engine] = None,
-    setup: Optional[Callable[[int], None]] = None,
-    teardown: Optional[Callable[[int], None]] = None,
-) -> List[MeasurementSample]:
+    engine: Optional[Engine],
+) -> None:
     if repetitions < 1:
         raise ValueError("repetitions must be >= 1")
     if len(n_values) < 2:
@@ -242,29 +249,86 @@ def collect_samples(
     if metric == ScalingMetric.QUERY_COUNT and engine is None:
         raise ValueError("query_count metric requires a SQLAlchemy engine")
 
-    samples: List[MeasurementSample] = []
-    for n in n_values:
-        if setup is not None:
-            setup(n)
-        runs: List[float] = []
-        for _ in range(repetitions):
-            if metric == ScalingMetric.TIME:
-                with measure_time() as get_value:
-                    operation(n)
-                runs.append(get_value())
-            elif metric == ScalingMetric.MEMORY:
-                with measure_memory() as get_value:
-                    operation(n)
-                runs.append(float(get_value()))
-            else:
-                with QueryCounter(engine) as counter:  # type: ignore[arg-type]
-                    operation(n)
-                runs.append(float(counter.count))
-        if teardown is not None:
-            teardown(n)
-        value = min(runs) if metric == ScalingMetric.TIME else statistics.median(runs)
-        samples.append(MeasurementSample(n=n, metric=metric, value=value))
-    return samples
+
+def _sample_at(
+    operation: Callable[[int], None],
+    n: int,
+    metric: ScalingMetric,
+    repetitions: int,
+    engine: Optional[Engine],
+    setup: Optional[Callable[[int], None]],
+    teardown: Optional[Callable[[int], None]],
+    size: Optional[Callable[[], int]],
+) -> MeasurementSample:
+    if setup is not None:
+        setup(n)
+    # The input the operation really sees: rows other work left behind, or a
+    # page cap, make it differ from the n asked for.
+    actual = size() if size is not None else n
+    runs: List[float] = []
+    for _ in range(repetitions):
+        if metric == ScalingMetric.TIME:
+            with measure_time() as get_value:
+                operation(n)
+            runs.append(get_value())
+        elif metric == ScalingMetric.MEMORY:
+            with measure_memory() as get_value:
+                operation(n)
+            runs.append(float(get_value()))
+        else:
+            with QueryCounter(engine) as counter:  # type: ignore[arg-type]
+                operation(n)
+            runs.append(float(counter.count))
+    if teardown is not None:
+        teardown(n)
+    value = min(runs) if metric == ScalingMetric.TIME else statistics.median(runs)
+    return MeasurementSample(n=actual, metric=metric, value=value)
+
+
+def collect_samples(
+    operation: Callable[[int], None],
+    n_values: List[int],
+    metric: ScalingMetric,
+    repetitions: int,
+    engine: Optional[Engine] = None,
+    setup: Optional[Callable[[int], None]] = None,
+    teardown: Optional[Callable[[int], None]] = None,
+    size: Optional[Callable[[], int]] = None,
+) -> List[MeasurementSample]:
+    """Measure ``operation`` at each n. With ``size``, each sample is placed
+    at the input size ``size()`` reports after setup, not at n."""
+    _validate_probe(n_values, metric, repetitions, engine)
+    return [
+        _sample_at(operation, n, metric, repetitions, engine, setup, teardown, size)
+        for n in n_values
+    ]
+
+
+# A fit needs inputs that differ by at least this factor to read an exponent.
+MIN_PROBE_RANGE = 3.0
+# How far a narrow probe may grow the seeded n (geometrically) to widen it.
+MAX_PROBE_N = 200
+
+
+def probe_range(samples: List[MeasurementSample]) -> float:
+    """Largest input size over the smallest; 0 when an input was empty."""
+    sizes = [s.n for s in samples]
+    smallest = min(sizes)
+    return max(sizes) / smallest if smallest > 0 else 0.0
+
+
+class ProbeRangeTooNarrow(Exception):
+    """The inputs the operation saw were too alike to fit an exponent: rows it
+    did not seed (visible to everyone) dwarf the rows it did. A limit of the
+    probe, not a finding about the code, and never a pass."""
+
+    def __init__(self, samples: List[MeasurementSample]):
+        self.samples = samples
+        sizes = sorted({s.n for s in samples})
+        super().__init__(
+            f"probe range too narrow: base {sizes[0]} rows, inputs {sizes} "
+            f"span {probe_range(samples):.2f}x (need {MIN_PROBE_RANGE}x)"
+        )
 
 
 @dataclass(frozen=True)
@@ -305,7 +369,16 @@ def assert_scaling_within_bounds(
     engine: Optional[Engine] = None,
     setup: Optional[Callable[[int], None]] = None,
     teardown: Optional[Callable[[int], None]] = None,
+    size: Optional[Callable[[], int]] = None,
 ) -> ScalingResult:
+    """Measure ``operation`` across the profile's n values and assert the
+    fitted exponent stays within the metric's threshold.
+
+    With ``size``, the fit is against the input sizes the operation really
+    saw. If they span less than ``MIN_PROBE_RANGE``, n doubles (up to
+    ``MAX_PROBE_N``) until they do; if they still don't, it raises
+    ``ProbeRangeTooNarrow`` rather than pass on a flat probe.
+    """
     samples = collect_samples(
         operation,
         profile.n_values,
@@ -314,7 +387,26 @@ def assert_scaling_within_bounds(
         engine,
         setup=setup,
         teardown=teardown,
+        size=size,
     )
+    if size is not None:
+        n = max(profile.n_values)
+        while probe_range(samples) < MIN_PROBE_RANGE and n * 2 <= MAX_PROBE_N:
+            n *= 2
+            samples.append(
+                _sample_at(
+                    operation,
+                    n,
+                    metric,
+                    profile.repetitions,
+                    engine,
+                    setup,
+                    teardown,
+                    size,
+                )
+            )
+        if probe_range(samples) < MIN_PROBE_RANGE:
+            raise ProbeRangeTooNarrow(samples)
     result = evaluate_scaling(samples, profile.threshold_for(metric))
     if not result.passed:
         raise AssertionError(result.assertion_message())

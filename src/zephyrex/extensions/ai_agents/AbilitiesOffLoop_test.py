@@ -29,6 +29,7 @@ from zephyrex.extensions.ai_prompts.EXT_AI_Prompts import EXT_AI_Prompts
 from zephyrex.extensions.ai_tuning.EXT_AI_Tuning import EXT_AI_Tuning
 from zephyrex.extensions.local_ai import EXT_Local_AI as local_ai_module
 from zephyrex.extensions.local_ai.EXT_Local_AI import EXT_Local_AI
+from zephyrex.extensions.local_ai.LocalAI import AbstractLocalAIExtension
 
 EXTENSIONS = Path(__file__).resolve().parents[1]
 SECTION = (
@@ -65,6 +66,7 @@ CONVERTED = {
     EXT_AI_Prompts: ("list_prompts", "get_prompt", "build_prompt", "save_prompt"),
     EXT_AI_Tuning: ("validate_tuning_dataset", "list_tuning_jobs", "get_tuning_job"),
     EXT_Local_AI: ("loaded_models",),
+    AbstractLocalAIExtension: ("list_local_models",),
 }
 
 

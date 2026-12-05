@@ -17,8 +17,8 @@ os.environ.setdefault("JWT_SECRET", "test-jwt-secret-32-bytes-or-more-aaaaaa")
 
 
 @pytest.fixture(scope="module")
-def app(tmp_path_factory):
-    from zephyrex.app import instance
+def app(request, tmp_path_factory):
+    from zephyrex.testing.apps import build_for
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
     tmp = tmp_path_factory.mktemp("action_only")
@@ -29,7 +29,8 @@ def app(tmp_path_factory):
         env_patch.setenv("DATABASE_NAME", f"action_only_{worker}_{os.getpid()}")
         env_patch.setenv("DATABASE_PATH", str(tmp))
         prepare_test_registry()
-        app = instance(
+        app = build_for(
+            request,
             extensions="auth_magic_link,auth_device_pairing",
             db_prefix=f"action_only.{worker}.{os.getpid()}",
         )

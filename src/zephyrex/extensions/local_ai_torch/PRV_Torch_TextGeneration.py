@@ -10,13 +10,15 @@ from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-from zephyrex.extensions.ai.EXT_AI import CHAT, chat_answer, flatten_messages
-from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
-from zephyrex.extensions.local_ai.LocalAI import (
+from zephyrex.extensions.ai.EXT_AI import (
+    CHAT,
     TEXT_COMPLETION,
-    checked_temperature,
+    chat_answer,
     completion_answer,
+    flatten_messages,
 )
+from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
+from zephyrex.extensions.local_ai.LocalAI import checked_temperature
 from zephyrex.extensions.local_ai_torch.Torch import PRETRAINED, AbstractTorchProvider
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
@@ -165,6 +167,7 @@ class PRV_Torch_TextGeneration(AbstractTorchProvider):
         prompt: str,
         max_tokens: Optional[int],
         temperature: Optional[float],
+        params: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         limit, chosen, seconds = cls.bounds(instance, max_tokens, temperature)
         model = cls.model(instance)

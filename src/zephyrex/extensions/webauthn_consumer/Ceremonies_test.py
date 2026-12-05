@@ -52,13 +52,14 @@ CREDENTIALS = "/v1/webauthn/credential"
 
 
 @pytest.fixture(scope="module")
-def server() -> Iterator[TestClient]:
-    from zephyrex.app import instance
+def server(request) -> Iterator[TestClient]:
+    from zephyrex.testing.apps import build_for
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
     prepare_test_registry()
     worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
-    app = instance(
+    app = build_for(
+        request,
         db_prefix=f"test.webauthn_consumer.{worker}",
         extensions=",".join(
             ["webauthn_consumer", "auth_mfa", *CORE_COMPANION_EXTENSIONS]

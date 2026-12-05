@@ -1,7 +1,7 @@
 from datetime import datetime
 
 import pytest
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 from fastapi import HTTPException
 
 from zephyrex.AbstractTest import ParentEntity
@@ -15,7 +15,7 @@ from zephyrex.extensions.auth_mfa.EXT_Auth_MFA import EXT_Auth_MFA
 from zephyrex.logic.AbstractBLLTest import AbstractBLLTest
 
 # Initialize faker
-faker = Faker()
+faker = lazy_faker()
 
 
 class TestMultifactorMethodManager(AbstractBLLTest, ExtensionServerMixin):

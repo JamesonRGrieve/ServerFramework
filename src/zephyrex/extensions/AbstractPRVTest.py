@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Set, Type, TypeVar
 
 import pytest
 import stringcase
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 
 from pydantic import ConfigDict, Field
 
@@ -95,7 +95,7 @@ class GraphQLTestMixin:
     """Simplified mixin for GraphQL testing of external API models."""
 
     graphql_config: GraphQLTestConfig = GraphQLTestConfig()
-    faker = Faker()
+    faker = lazy_faker()
 
     def _get_graphql_entity_name(self, plural: bool = False) -> str:
         """Get the GraphQL field name for the external entity."""

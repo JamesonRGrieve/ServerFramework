@@ -21,10 +21,12 @@ from zephyrex.extensions.ai.EXT_AI import (
     EXTRA_BODY_SETTING,
     AbstractAIProvider,
     chat_answer,
+    model_ids,
     sse_data,
 )
 from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
+    PermanentExternalError,
     TransientExternalError,
 )
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
@@ -249,6 +251,19 @@ class PRV_Anthropic_AI(AbstractAIProvider):
             f"{base}/messages", json=body, headers=cls.headers(instance)
         )
         return anthropic_answer(answer, model)
+
+    @classmethod
+    async def list_models(cls, instance: ProviderInstanceModel) -> List[str]:
+        """GET ``/models``: the ids of Anthropic's model list."""
+        base = str(cls.setting(instance, "base_url")).rstrip("/")
+        ids = model_ids(
+            await cls.http().get(f"{base}/models", headers=cls.headers(instance))
+        )
+        if ids is None:
+            raise PermanentExternalError(
+                "Anthropic answered no model list", provider=cls.name
+            )
+        return ids
 
     @classmethod
     def headers(cls, instance: ProviderInstanceModel) -> Dict[str, str]:

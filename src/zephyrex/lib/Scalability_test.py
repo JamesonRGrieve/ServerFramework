@@ -162,6 +162,36 @@ class TestMeasureTime:
             inside = get_elapsed()
         assert inside == 0.0
 
+    def test_holds_off_collection_without_collecting(self, monkeypatch):
+        import gc
+
+        collections = []
+        monkeypatch.setattr(gc, "collect", lambda *args: collections.append(args))
+        assert gc.isenabled()
+        with measure_time():
+            assert not gc.isenabled()
+        assert gc.isenabled()
+        assert collections == []
+
+    def test_restores_collection_after_an_error(self):
+        import gc
+
+        with pytest.raises(RuntimeError):
+            with measure_time():
+                raise RuntimeError("operation failed")
+        assert gc.isenabled()
+
+    def test_leaves_collection_off_if_it_was_off(self):
+        import gc
+
+        gc.disable()
+        try:
+            with measure_time():
+                pass
+            assert not gc.isenabled()
+        finally:
+            gc.enable()
+
 
 class TestMeasureMemory:
     def test_captures_peak_allocation(self):
@@ -344,6 +374,99 @@ class TestAssertScalingWithinBounds:
         )
         with pytest.raises(AssertionError, match="scaling regressed"):
             assert_scaling_within_bounds(quadratic, profile, ScalingMetric.TIME)
+
+
+class RowsProbe:
+    """A list operation over rows: ``rows`` starts with the ones other work
+    left behind; the probe seeds up to n of its own, and the operation's cost
+    is quadratic in all the rows it sees."""
+
+    # Bytes per row-pair: enough that the quadratic term dominates the peak.
+    BYTES_PER_PAIR = 2000
+
+    def __init__(self, unseeded_rows: int):
+        self.rows = ["other"] * unseeded_rows
+        self.seeded = 0
+
+    def setup(self, n: int) -> None:
+        while self.seeded < n:
+            self.rows.append("seeded")
+            self.seeded += 1
+
+    def size(self) -> int:
+        return len(self.rows)
+
+    def quadratic(self, _n: int) -> None:
+        bytearray(len(self.rows) ** 2 * self.BYTES_PER_PAIR)
+
+    def linear(self, _n: int) -> None:
+        bytearray(len(self.rows) * self.BYTES_PER_PAIR)
+
+
+PROBE = ScalabilityProfile(
+    n_values=[3, 8, 20], metrics=[ScalingMetric.MEMORY], repetitions=1
+)
+
+
+class TestProbeOverReturnedRows:
+    def test_samples_sit_at_the_size_the_operation_sees(self):
+        probe = RowsProbe(unseeded_rows=150)
+        samples = collect_samples(
+            probe.linear,
+            [3, 8, 20],
+            ScalingMetric.MEMORY,
+            1,
+            setup=probe.setup,
+            size=probe.size,
+        )
+        assert [s.n for s in samples] == [153, 158, 170]
+
+    def test_quadratic_over_its_own_rows_fails(self):
+        probe = RowsProbe(unseeded_rows=0)
+        with pytest.raises(AssertionError, match="scaling regressed"):
+            assert_scaling_within_bounds(
+                probe.quadratic,
+                PROBE,
+                ScalingMetric.MEMORY,
+                setup=probe.setup,
+                size=probe.size,
+            )
+
+    def test_quadratic_behind_unseeded_rows_is_never_a_pass(self):
+        """150 rows the probe didn't seed: n=3..20 moves the input 153..170,
+        flat enough that the quadratic would fit as constant. The probe grows
+        n and, still too narrow, refuses instead of passing."""
+        from zephyrex.lib.Scalability import MAX_PROBE_N, ProbeRangeTooNarrow
+
+        probe = RowsProbe(unseeded_rows=150)
+        with pytest.raises(ProbeRangeTooNarrow, match="base 153 rows"):
+            assert_scaling_within_bounds(
+                probe.quadratic,
+                PROBE,
+                ScalingMetric.MEMORY,
+                setup=probe.setup,
+                size=probe.size,
+            )
+        assert probe.seeded == 160 <= MAX_PROBE_N
+
+    def test_a_narrow_probe_grows_until_it_can_fit(self):
+        probe = RowsProbe(unseeded_rows=10)
+        result = assert_scaling_within_bounds(
+            probe.linear,
+            PROBE,
+            ScalingMetric.MEMORY,
+            setup=probe.setup,
+            size=probe.size,
+        )
+        assert [s.n for s in result.samples] == [13, 18, 30, 50]
+        assert result.passed
+
+    def test_without_size_samples_sit_at_n(self):
+        probe = RowsProbe(unseeded_rows=150)
+        samples = collect_samples(
+            probe.linear, [3, 8], ScalingMetric.MEMORY, 1, setup=probe.setup
+        )
+        assert [s.n for s in samples] == [3, 8]
 
 
 class TestProfile:
