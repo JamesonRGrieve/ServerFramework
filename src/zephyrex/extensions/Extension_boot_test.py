@@ -5,14 +5,14 @@ define. Extensions without migrations used to boot with none of their tables
 boot alone at all; nothing noticed because nothing booted them individually."""
 
 import os
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 import pytest
 from sqlalchemy import inspect as sa_inspect
 
 from zephyrex.testing import fixtures
+from zephyrex.testing.apps import boot, boot_alone
 
 EXTENSIONS_DIR = Path(__file__).resolve().parent
 BUNDLED_EXTENSIONS = sorted(
@@ -22,43 +22,6 @@ BUNDLED_EXTENSIONS = sorted(
         if not path.name.endswith("_test.py")
     }
 )
-
-
-def boot(
-    extension: str, tmp_path: Path, prefix: str, *, migrated_only: bool = False
-) -> Any:
-    """An app with only ``extension``, its databases under ``tmp_path``."""
-    from zephyrex.app import instance
-    from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
-
-    tmp_path.mkdir(parents=True, exist_ok=True)
-    with pytest.MonkeyPatch.context() as env_patch:
-        env_patch.setenv("DATABASE_PATH", str(tmp_path))
-        if migrated_only:
-            env_patch.setattr(
-                "zephyrex.database.migrations.Migration."
-                "UNMIGRATED_ALLOWED_ENVIRONMENTS",
-                frozenset(),
-            )
-        prepare_test_registry()
-        return instance(db_prefix=f"test.{prefix}.{extension}", extensions=extension)
-
-
-@contextmanager
-def boot_alone(
-    extension: str, tmp_path: Path, prefix: str, *, migrated_only: bool = False
-) -> Iterator[Any]:
-    """Boot an app with only ``extension`` and yield its database manager.
-
-    The app is disposed on the way out, failed assertion or not: each holds
-    its SQLite files and pooled connections, and a run boots two per bundled
-    extension. Left open they ran a worker out of file descriptors (EMFILE),
-    failing every test after them on it."""
-    app = boot(extension, tmp_path, prefix, migrated_only=migrated_only)
-    try:
-        yield app.state.model_registry.DB.manager
-    finally:
-        fixtures.dispose_test_app(app)
 
 
 def test_a_booted_app_is_disposed_even_when_its_check_fails(tmp_path, monkeypatch):
