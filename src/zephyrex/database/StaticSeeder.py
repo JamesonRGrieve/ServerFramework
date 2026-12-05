@@ -350,9 +350,12 @@ def _seed_items(
             if _has_classmethod(model_class, "exists"):
 
                 if check_field:
+                    # A soft-deleted row exists too: reseeding must not
+                    # duplicate a row someone deleted.
                     exists = db_call(model_class, "exists")(
                         env("ROOT_ID"),
                         model_registry,
+                        include_deleted=True,
                         **{check_field: item[check_field]},
                     )
             else:

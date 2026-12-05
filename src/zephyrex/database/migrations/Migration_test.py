@@ -43,10 +43,6 @@ def booted_app(request, tmp_path, monkeypatch):
     Side effects: monkeypatches DATABASE_PATH/TYPE/NAME so the DB file lives
     under tmp_path. Clears registry cache before each invocation.
     """
-    src_path = Path(__file__).resolve().parent.parent.parent
-    if str(src_path) not in sys.path:
-        sys.path.insert(0, str(src_path))
-
     worker_id = os.environ.get("PYTEST_XDIST_WORKER", "main")
 
     def _boot(extensions: str = ""):

@@ -33,6 +33,7 @@ from sqlalchemy import (
     inspect,
     or_,
     select,
+    update,
 )
 from sqlalchemy.orm import (
     ORMExecuteState,
@@ -244,37 +245,6 @@ def _root_audit_read(requester_id: str) -> bool:
     from zephyrex.database.StaticPermissions import is_root_id
 
     return _audit_reads.get() and is_root_id(requester_id)
-
-
-def _visible_tombstone(
-    db, db_manager, db_cls, requester_id: str, joins, options, filters, kwargs
-) -> Any:
-    """The soft-deleted row a ``get`` missed, if the requester could view it
-    were it live (deleted rows included in the VIEW filter's own reads), so
-    ``get`` answers 410/451 to them and 404 to anyone else: a deleted row's
-    existence is told only to those who could see it."""
-    from zephyrex.database.StaticPermissions import (
-        PermissionType,
-        generate_permission_filter,
-    )
-
-    perm_filter = generate_permission_filter(
-        requester_id,
-        db_cls,
-        db,
-        db_manager.Base,
-        PermissionType.VIEW,
-        db_manager=db_manager,
-        include_deleted=True,
-    )
-    conditions = [*filters, db_cls.deleted_at.isnot(None)]
-    if perm_filter is not None:
-        conditions.append(perm_filter)
-    return (
-        build_query(db, db_cls, joins, options, conditions, **kwargs)
-        .execution_options(include_deleted=True)
-        .first()
-    )
 
 
 def _apply_soft_delete_filter(
@@ -1368,8 +1338,7 @@ class BaseMixin:
         ``include`` loaded under the same rule (``load_visible_includes``).
 
         A soft-deleted record is returned only with ``include_deleted=True``
-        (or to ROOT inside ``audit_reads``); otherwise a requester who could
-        view it gets 410 (451 when privacy-erased), and anyone else 404."""
+        (or to ROOT inside ``audit_reads``); otherwise it is 404, to everyone."""
         # Extract db and db_manager from kwargs (injected by decorator)
         db = kwargs.pop("db")
         db_manager = kwargs.pop("db_manager")
@@ -1386,7 +1355,6 @@ class BaseMixin:
         # Get the SQLAlchemy model
         db_cls = cls
 
-        caller_filters = filters
         filters = _apply_soft_delete_filter(
             db_cls, requester_id, filters, include_deleted
         )
@@ -1434,16 +1402,7 @@ class BaseMixin:
             if allow_nonexistent:
                 return None  # type: ignore[return-value]
             if hasattr(db_cls, "deleted_at"):
-                tombstone = _visible_tombstone(
-                    db,
-                    db_manager,
-                    db_cls,
-                    requester_id,
-                    joins,
-                    options,
-                    caller_filters,
-                    kwargs,
-                )
+                tombstone = build_query(db, db_cls, **kwargs).first()
                 if (
                     tombstone is not None
                     and getattr(tombstone, "deleted_at", None) is not None
@@ -2093,9 +2052,21 @@ class UpdateMixin(SoftDeleteMixin):
             values["deleted_at"] = datetime.now(timezone.utc)
         if hasattr(cls, "deleted_by_user_id"):
             values["deleted_by_user_id"] = requester_id
-        deleted = (
-            db.query(cls).filter(*conditions).update(values, synchronize_session=False)
+        statement = (
+            update(cls)
+            .where(*conditions)
+            .values(values)
+            .execution_options(synchronize_session=False)
         )
+        # Count by RETURNING where the dialect has it: the DELETE filter's
+        # team-hierarchy CTEs render as ``WITH RECURSIVE ... UPDATE``, which
+        # Python 3.11's sqlite3 does not recognise as DML, so its rowcount
+        # is -1.
+        if db.get_bind().dialect.update_returning:
+            key = cls.__mapper__.primary_key[0]  # type: ignore[attr-defined]
+            deleted = len(db.execute(statement.returning(key)).all())
+        else:
+            deleted = db.execute(statement).rowcount
         db.commit()
         return int(deleted)
 

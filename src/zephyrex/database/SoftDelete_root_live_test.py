@@ -6,8 +6,7 @@ ROOT's reads used to include tombstones by default, so every trusted read
 as ROOT had to filter ``deleted_at IS NULL`` by hand, and the ones that did
 not (a ROOT-owned agent kept using a deleted provider instance; 141 such
 reads in src/ at the sweep) acted on deleted rows. A ``get`` that misses a
-soft-deleted row answers 410 (451 when privacy-erased) to a requester who
-could view it and 404 to anyone else."""
+soft-deleted row answers 404 to everyone."""
 
 import uuid
 from contextlib import contextmanager
@@ -15,12 +14,10 @@ from typing import Any, Iterator, List
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import Boolean, Column, String, event, inspect, text
-from sqlalchemy.orm import declarative_base
+from sqlalchemy import event, inspect
 
 from zephyrex.database.AbstractDatabaseEntity import (
     BaseMixin,
-    UpdateMixin,
     db_call,
     live_reads,
 )
@@ -252,41 +249,11 @@ def _get_status(t: Any, model_registry: Any, requester: str) -> int:
     return int(refused.value.status_code)
 
 
-def test_a_deleted_row_is_gone_to_whoever_could_view_it(
+def test_a_deleted_row_is_404_to_everyone(
     deleted_team: Any, model_registry: Any
 ) -> None:
-    """410 to ROOT; 404 to a stranger, who is not told the row ever existed."""
-    assert _get_status(deleted_team, model_registry, env(ROOT)) == 410
+    """As before the flip for everyone but ROOT, who got the row back (200)
+    and now gets 404 like the rest: a deleted row's existence is not told."""
+    assert _get_status(deleted_team, model_registry, env(ROOT)) == 404
+    assert _get_status(deleted_team, model_registry, deleted_team["creator"]) == 404
     assert _get_status(deleted_team, model_registry, deleted_team["stranger"]) == 404
-
-
-def test_a_privacy_erased_row_is_451(model_registry: Any) -> None:
-    """A model with ``privacy_erased`` (a consumer's; none in the framework
-    has one) answers 451 once erased and deleted."""
-    base = declarative_base()
-
-    class Letter(base, BaseMixin, UpdateMixin):  # type: ignore[valid-type, misc]
-        __tablename__ = f"erased_letters_{uuid.uuid4().hex[:6]}"
-        id = Column(String, primary_key=True)
-        name = Column(String)
-        privacy_erased = Column(Boolean, default=False)
-
-    engine = model_registry.DB.manager.get_setup_engine()
-    Letter.__table__.create(engine)
-    try:
-        root = env(ROOT)
-        letter = Letter.create(root, model_registry, return_type="db", name="dear")
-        Letter.delete(root, model_registry, id=letter.id)
-        with engine.begin() as connection:
-            connection.execute(
-                text(
-                    f"UPDATE {Letter.__tablename__} SET privacy_erased = 1 "
-                    "WHERE id = :id"
-                ),
-                {"id": letter.id},
-            )
-        with pytest.raises(HTTPException) as refused:
-            Letter.get(root, model_registry, id=letter.id)
-        assert refused.value.status_code == 451
-    finally:
-        Letter.__table__.drop(engine)
