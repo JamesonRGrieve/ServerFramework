@@ -259,6 +259,11 @@ class EXT_DatabaseMemory(AbstractStaticExtension):
         set_response_cache(ValkeyResponseCache(client))
         _wire_logger.info("Valkey: response cache wired")
 
+        from zephyrex.lib.DetachedStreams import set_detached_streams_client
+
+        set_detached_streams_client(client)
+        _wire_logger.info("Valkey: detached streams wired")
+
         from zephyrex.logic.EventBus import (
             InMemoryEventBus,
             RedisStreamsEventBus,
