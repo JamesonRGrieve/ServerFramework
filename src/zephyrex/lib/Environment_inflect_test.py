@@ -83,7 +83,21 @@ def test_the_detector_sees_real_instrumentation():
     assert _instrumented(sample)
 
 
-def test_typeguard_is_left_as_it_was():
+def _run_script(tmp_path: Path, code: str) -> "subprocess.CompletedProcess[str]":
+    """Run ``code`` as a script file: typeguard instruments from source, and
+    a ``python -c`` program has none (it would decline to check at all)."""
+    script = tmp_path / "zx_inflect_probe.py"
+    script.write_text(code, encoding="utf-8")
+    return subprocess.run(
+        [sys.executable, str(script)],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        cwd=tmp_path,
+    )
+
+
+def test_typeguard_is_left_as_it_was(tmp_path):
     """A fresh process: the decorator is the original after the import, and
     still type-checks."""
     pytest.importorskip("typeguard")
@@ -102,14 +116,12 @@ def test_typeguard_is_left_as_it_was():
         "except typeguard.TypeCheckError:\n"
         "    print('checked')\n"
     ) % str(SRC)
-    result = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, timeout=600
-    )
+    result = _run_script(tmp_path, code)
     assert result.returncode == 0, result.stderr[-2000:]
     assert result.stdout.strip().endswith("checked")
 
 
-def test_an_inflect_imported_earlier_is_used_as_it_is():
+def test_an_inflect_imported_earlier_is_used_as_it_is(tmp_path):
     code = (
         "import sys; sys.path.insert(0, %r)\n"
         "import inflect\n"
@@ -117,10 +129,9 @@ def test_an_inflect_imported_earlier_is_used_as_it_is():
         "assert E.engine is inflect.engine\n"
         "print('ok')\n"
     ) % str(SRC)
-    result = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, timeout=600
-    )
+    result = _run_script(tmp_path, code)
     assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.strip().endswith("ok")
 
 
 def test_every_manager_name_is_unchanged():
