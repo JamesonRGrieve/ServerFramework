@@ -2943,12 +2943,10 @@ def _root_link_order(provider_class: Any) -> Tuple[bool, float, str]:
     rotation: by its declared ``priority`` (lower first) when it has one,
     then by provider name. Never the database's row order."""
     priority = getattr(provider_class, "priority", None)
-    declared = isinstance(priority, (int, float)) and not isinstance(priority, bool)
-    return (
-        not declared,
-        float(priority) if declared else 0.0,
-        _resolve_provider_name(provider_class, warn_missing=False) or "",
-    )
+    name = _resolve_provider_name(provider_class, warn_missing=False) or ""
+    if isinstance(priority, (int, float)) and not isinstance(priority, bool):
+        return (False, float(priority), name)
+    return (True, 0.0, name)
 
 
 def _rotation_has_links(model_registry: Any, rotation_name: str) -> bool:
@@ -2980,14 +2978,14 @@ def _rotation_has_links(model_registry: Any, rotation_name: str) -> bool:
         session.close()
 
 
-def _root_rotation_links(
-    model_registry: Any, ext_name: str, providers: List[Any]
+def root_rotation_seed_links(
+    ext_name: str, providers: List[Any]
 ) -> List[Dict[str, Any]]:
-    """Seed links of ``ext_name``'s root rotation: each configured
-    provider's root instance, chained (each link's parent the one before)
-    in :func:`_root_link_order`, so the rotation tries them in the same
-    order on every seed. A rotation that already holds links is left as
-    it is."""
+    """The links a fresh ``ext_name`` root rotation is seeded with: each
+    configured provider's root instance (any of its variables set, or
+    usable on its defaults), chained (each link's parent the one before)
+    in :func:`_root_link_order`, each with the id :func:`_root_link_id`
+    gives it. Reads no database."""
     configured = []
     for prv_class in providers:
         try:
@@ -2995,23 +2993,15 @@ def _root_rotation_links(
             has_required_vars = any(
                 (env(name) or "").strip() for name in required_env_vars
             )
-            if not has_required_vars and not getattr(
-                prv_class, "usable_with_defaults", False
-            ):
-                continue
-            configured.append(prv_class)
+            if has_required_vars or getattr(prv_class, "usable_with_defaults", False):
+                configured.append(prv_class)
         except Exception as e:
             logger.error(
                 f"Error reading the configuration of {prv_class.__name__}: {e}"
             )
-    if not configured:
-        return []
     rotation_name = root_rotation_name(ext_name)
-    if _rotation_has_links(model_registry, rotation_name):
-        return []
     links: List[Dict[str, Any]] = []
     parent_id: Optional[str] = None
-    names = []
     for prv_class in sorted(configured, key=_root_link_order):
         provider_name = _resolve_provider_name(prv_class, warn_missing=True)
         instance_name = root_instance_name(provider_name)
@@ -3025,8 +3015,22 @@ def _root_rotation_links(
             }
         )
         parent_id = link_id
-        names.append(provider_name)
-    logger.info(f"Seeding {rotation_name} in the order {' -> '.join(names)}")
+    return links
+
+
+def _root_rotation_links(
+    model_registry: Any, ext_name: str, providers: List[Any]
+) -> List[Dict[str, Any]]:
+    """:func:`root_rotation_seed_links`, unless the rotation already holds
+    links: an existing rotation keeps the order it has (the operator's,
+    or an earlier seed's), and a restart adds nothing to it."""
+    links = root_rotation_seed_links(ext_name, providers)
+    if not links or _rotation_has_links(model_registry, root_rotation_name(ext_name)):
+        return []
+    logger.info(
+        f"Seeding {root_rotation_name(ext_name)} in the order "
+        + " -> ".join(link["_provider_instance_name"] for link in links)
+    )
     return links
 
 
