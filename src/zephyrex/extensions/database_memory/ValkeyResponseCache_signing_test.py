@@ -7,12 +7,13 @@ query and a user id, and the API would serve it to that user as its own
 answer. Every entry is now signed under its key (zephyrex.lib.SignedValues,
 context ``zephyrex-response-cache``); one that does not verify (unsigned,
 altered, or moved from another key) is a miss, so the route answers and its
-fresh response is cached over the planted one."""
+fresh response is cached over the planted one. The end-to-end planted-entry
+test is ValkeyResponseCache_planted_test, which needs nothing from this
+change and so also runs on a tree without signing."""
 
 from __future__ import annotations
 
 import json
-from typing import Any, List
 
 import pytest
 
@@ -29,23 +30,6 @@ FORGED = {
     "headers": {},
     "etag": '"forged"',
 }
-
-valkey = harness.valkey
-
-
-def cached_keys(store: Any) -> List[str]:
-    return [k for k in store.store if k.startswith("resp:") and ":gen:" not in k]
-
-
-def test_a_planted_unsigned_response_is_never_served(valkey):
-    client = harness._client(valkey)
-    assert harness._read(client).json() == {"served": 1}
-    (key,) = cached_keys(valkey)
-    valkey.store[key] = json.dumps(FORGED).encode()
-
-    assert harness._read(client).json() == {"served": 2}
-    # The route's own answer was cached over the planted entry.
-    assert harness._read(client).json() == {"served": 2}
 
 
 async def test_an_altered_entry_is_a_miss():
