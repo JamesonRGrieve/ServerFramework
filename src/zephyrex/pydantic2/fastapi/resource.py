@@ -24,11 +24,40 @@ from .query import get_request_info
 if TYPE_CHECKING:
     from zephyrex.pydantic2.manager_contract import ManagerContract as ManagerContract
 
+# The requester a request's auth dependency resolved, kept on that request's
+# own state as ``(authorization, registry id, user)``: the manager factory
+# resolves the same requester, and before this it called the auth provider a
+# second time (a second users read) on every authenticated route.
+_AUTHENTICATED = "zephyrex_authenticated"
+
+
+def _authenticate(
+    holder: Optional[Request],
+    model_registry: Any,
+    authorization: str,
+    request: Any,
+) -> Any:
+    """``get_auth_provider().auth``, once per request and credential."""
+    from zephyrex.lib.AuthProvider import get_auth_provider
+
+    state = holder.state if holder is not None else None
+    if state is not None:
+        memo = getattr(state, _AUTHENTICATED, None)
+        if memo is not None and memo[:2] == (authorization, id(model_registry)):
+            return memo[2]
+    user = get_auth_provider().auth(
+        model_registry=model_registry,
+        authorization=authorization,
+        request=request,
+    )
+    if state is not None and user is not None:
+        setattr(state, _AUTHENTICATED, (authorization, id(model_registry), user))
+    return user
+
 
 def get_auth_dependency(auth_type: AuthType) -> Optional[Any]:
     """Get the authentication dependency based on auth_type."""
     if auth_type == AuthType.JWT:
-        from zephyrex.lib.AuthProvider import get_auth_provider
 
         def jwt_auth(
             request: Request,
@@ -41,17 +70,11 @@ def get_auth_dependency(auth_type: AuthType) -> Optional[Any]:
 
             # Support both JWT and API key for JWT endpoints
             if x_api_key:
-                return get_auth_provider().auth(
-                    model_registry=model_registry,
-                    authorization=f"Bearer {x_api_key}",
-                    request=request,
+                return _authenticate(
+                    request, model_registry, f"Bearer {x_api_key}", request
                 )
             elif authorization:
-                return get_auth_provider().auth(
-                    model_registry=model_registry,
-                    authorization=authorization,
-                    request=request,
-                )
+                return _authenticate(request, model_registry, authorization, request)
 
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -67,8 +90,6 @@ def get_auth_dependency(auth_type: AuthType) -> Optional[Any]:
             authorization: str = Header(None),
             x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
         ):
-            from zephyrex.lib.AuthProvider import get_auth_provider
-
             if x_api_key:
                 # API key provided - authenticate with it
                 model_registry = (
@@ -76,10 +97,8 @@ def get_auth_dependency(auth_type: AuthType) -> Optional[Any]:
                     if request
                     else None
                 )
-                return get_auth_provider().auth(
-                    model_registry=model_registry,
-                    authorization=f"Bearer {x_api_key}",
-                    request=request,
+                return _authenticate(
+                    request, model_registry, f"Bearer {x_api_key}", request
                 )
             elif authorization:
                 # JWT provided but API key required - forbidden
@@ -200,30 +219,78 @@ def serialize_for_response(
 
 
 def _resolve_has_permission(manager: Any) -> Optional[Callable[[str], bool]]:
-    """Best-effort resolver for the ``has_permission`` callable on a manager.
-
-    The framework's mainline User model doesn't currently expose
-    ``has_permission`` directly; extension and future versions wire it via
-    ``manager.requester.has_permission``. Return ``None`` so the caller
-    no-ops the ACL when the manager has no policy to enforce — this keeps
-    framework-internal callers (system-key audit jobs) functioning.
-    """
+    """The field-permission check for the manager's requester
+    (``FieldACL.permission_check_for``), which fails closed: a manager
+    without a requester (a public route) holds no restricted field. ``None``
+    only without a manager at all."""
     if manager is None:
         return None
-    requester = getattr(manager, "requester", None)
+    from zephyrex.lib.FieldACL import permission_check_for
+
+    requester = getattr(manager, "optional_requester", None)
     if requester is None:
-        return None
-    fn = getattr(requester, "has_permission", None)
-    if not callable(fn):
-        return None
+        requester = getattr(manager, "requester", None)
+    return permission_check_for(requester)
 
-    def _check(name: str) -> bool:
-        try:
-            return bool(fn(name))
-        except Exception:  # pragma: no cover - defensive
-            return False
 
-    return _check
+def _field_acl_applies(manager: Any, model_cls: Optional[Type[BaseModel]]) -> bool:
+    """Whether field ACL can change what ``model_cls`` responses carry."""
+    from zephyrex.lib.FieldACL import collect_restricted_fields
+
+    return (
+        manager is not None
+        and model_cls is not None
+        and bool(collect_restricted_fields(model_cls))
+    )
+
+
+# (bound model, include key) -> the included object's model. Bound models
+# belong to one committed registry, so the answer never changes.
+_INCLUDED_MODELS: Dict[Tuple[Type[BaseModel], str], Optional[Type[BaseModel]]] = {}
+
+
+def _included_model_finder(
+    model_cls: Type[BaseModel], model_registry: Any
+) -> Callable[[str], Optional[Type[BaseModel]]]:
+    """``key -> model`` for the objects an include attaches to a
+    ``model_cls`` payload: a ``user``/``*_user`` include, a reverse
+    relationship, or a field typed as another model."""
+
+    def find(key: str) -> Optional[Type[BaseModel]]:
+        memo_key = (model_cls, key)
+        if memo_key not in _INCLUDED_MODELS:
+            _INCLUDED_MODELS[memo_key] = _included_model(model_cls, key, model_registry)
+        return _INCLUDED_MODELS[memo_key]
+
+    return find
+
+
+def _included_model(
+    model_cls: Type[BaseModel], key: str, model_registry: Any
+) -> Optional[Type[BaseModel]]:
+    if key == "user" or key.endswith("_user"):
+        from zephyrex.logic.BLL_Auth import UserModel
+
+        return UserModel
+    from zephyrex.pydantic2.fastapi.query import inverse_relations
+
+    relation = inverse_relations(model_cls, model_registry).get(key)
+    if relation is not None:
+        return relation[0]
+    field = model_cls.model_fields.get(key)
+    return _model_in_annotation(field.annotation) if field else None
+
+
+def _model_in_annotation(annotation: Any) -> Optional[Type[BaseModel]]:
+    """The model a field's annotation holds (``TeamModel``,
+    ``Optional[TeamModel]``, ``List[TeamModel]``), or None."""
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return annotation
+    for arg in getattr(annotation, "__args__", ()) or ():
+        found = _model_in_annotation(arg)
+        if found is not None:
+            return found
+    return None
 
 
 def apply_field_acl_to_payload(
@@ -266,6 +333,9 @@ def apply_field_acl_to_payload(
         sentinel_mode=mode,
         cache=cache,
         requester_id=requester_id,
+        related_model=_included_model_finder(
+            model_cls, getattr(manager, "model_registry", None)
+        ),
     )
 
 
@@ -505,10 +575,19 @@ def create_manager_factory(
             return request
         return None
 
-    def factory_function(request: Any = Depends(get_request_info)) -> Any:
-        """Factory function to get manager instance."""
-        from zephyrex.lib.AuthProvider import get_auth_provider
+    def factory_function(
+        request: Any = Depends(get_request_info),
+        http_request: Request = None,  # type: ignore[assignment]
+    ) -> Any:
+        """Factory function to get manager instance.
 
+        ``http_request`` is the live request (FastAPI injects it): the
+        requester its auth dependency resolved is reused from its state."""
+        holder: Optional[Request] = None
+        if isinstance(http_request, Request):
+            holder = http_request
+        elif isinstance(request, Request):
+            holder = request
         request_info = _prepare_request_info(request)
         requester_id: Optional[str] = None
 
@@ -532,10 +611,8 @@ def create_manager_factory(
                     f"Bearer {api_key}" if api_key else None
                 )
                 if auth_header:
-                    user = get_auth_provider().auth(
-                        model_registry=model_registry,
-                        authorization=auth_header,
-                        request=request_info,
+                    user = _authenticate(
+                        holder, model_registry, auth_header, request_info
                     )
                     if user and hasattr(user, "id"):
                         requester_id = user.id

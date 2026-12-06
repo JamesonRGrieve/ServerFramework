@@ -15,6 +15,13 @@ When Valkey is unavailable, the decorator is a transparent pass-through.
 Module-level accessor:
     ``set_response_cache(cache)`` / ``get_response_cache()``
     wired by ``EXT_DatabaseMemory.wire_framework_backends()``
+
+A successful write (POST, PUT, PATCH, DELETE answered below 400) retires
+everything cached under its resource before the client sees the answer
+(``ResponseCacheInvalidationMiddleware``). When that fails twice, the
+failure is logged as a warning and this process serves the resource from
+its source, not the cache, until any response cached before the write has
+expired: a failed invalidation never keeps serving the pre-write response.
 """
 
 from __future__ import annotations
@@ -22,11 +29,100 @@ from __future__ import annotations
 import functools
 import json
 import logging
-from typing import Any, Callable, Optional
+import time
+from typing import Any, Callable, Dict, Optional
+
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from zephyrex.lib.RoutePath import route_path
 
 _logger = logging.getLogger(__name__)
 
 _response_cache: Any = None
+
+# Attempts at invalidating a resource after a write before its cache fails
+# closed.
+INVALIDATE_ATTEMPTS = 2
+# The longest TTL any cached route uses: a response cached before a failed
+# invalidation is gone after it.
+_longest_ttl = 60
+# Resource -> monotonic time until which this process bypasses its cache.
+_bypass_until: Dict[str, float] = {}
+
+_MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def cache_resource(path: str) -> str:
+    """The resource a path's cached responses belong to: its first two
+    segments (``v1/team`` for ``/v1/team``, ``/v1/team/123`` and
+    ``/v1/team/123/user``). A write anywhere under it retires them all."""
+    return "/".join([part for part in path.strip("/").split("/") if part][:2])
+
+
+def cache_bypassed(resource: str) -> bool:
+    """Whether reads of ``resource`` go to the source, because a write's
+    invalidation of it failed."""
+    until = _bypass_until.get(resource)
+    if until is None:
+        return False
+    if time.monotonic() >= until:
+        _bypass_until.pop(resource, None)
+        return False
+    return True
+
+
+async def invalidate_after_write(path: str) -> bool:
+    """Retire the responses cached under ``path``'s resource. Tried
+    ``INVALIDATE_ATTEMPTS`` times; on the last failure the resource is
+    served from the source in this process until the longest cache TTL has
+    passed, and a warning names it. Whether the invalidation succeeded."""
+    cache = get_response_cache()
+    if cache is None:
+        return True
+    resource = cache_resource(path)
+    failure: Optional[BaseException] = None
+    for _ in range(INVALIDATE_ATTEMPTS):
+        try:
+            await cache.invalidate_prefix(path, raise_errors=True)
+            return True
+        except Exception as exc:
+            failure = exc
+    _bypass_until[resource] = time.monotonic() + _longest_ttl
+    _logger.warning(
+        "Response cache invalidation of %s failed %d times (%s): serving it "
+        "from the source for %ds",
+        resource,
+        INVALIDATE_ATTEMPTS,
+        failure,
+        _longest_ttl,
+    )
+    return False
+
+
+class ResponseCacheInvalidationMiddleware:
+    """Pure ASGI: a successful write retires its resource's cached responses
+    before the answer starts, so the client's next read can't see the
+    pre-write response."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] != "http"
+            or scope.get("method") not in _MUTATING_METHODS
+            or get_response_cache() is None
+        ):
+            await self.app(scope, receive, send)
+            return
+        path = route_path(scope)
+
+        async def send_after_invalidating(message: Message) -> None:
+            if message["type"] == "http.response.start" and message["status"] < 400:
+                await invalidate_after_write(path)
+            await send(message)
+
+        await self.app(scope, receive, send_after_invalidating)
 
 
 def set_response_cache(cache: Any) -> None:
@@ -51,6 +147,9 @@ def cached_response(
         vary_on_user: If True, cache is per-requester (default for
             authenticated endpoints). False for public endpoints.
     """
+
+    global _longest_ttl
+    _longest_ttl = max(_longest_ttl, ttl)
 
     def decorator(func: Callable) -> Callable:
         @functools.wraps(func)
@@ -85,9 +184,22 @@ def cached_response(
                 ValkeyResponseCache,
             )
 
-            key = ValkeyResponseCache.cache_key(
-                request.method, request.url.path, sorted_query, requester_id
-            )
+            path = route_path(request.scope)
+            if cache_bypassed(cache_resource(path)):
+                return await func(*args, **kwargs)
+            try:
+                key_for = getattr(cache, "key_for", None)
+                if key_for is not None:
+                    key = await key_for(
+                        request.method, path, sorted_query, requester_id
+                    )
+                else:
+                    key = ValkeyResponseCache.cache_key(
+                        request.method, path, sorted_query, requester_id
+                    )
+            except Exception as exc:
+                _logger.warning("Response cache unreadable, serving %s: %s", path, exc)
+                return await func(*args, **kwargs)
 
             try:
                 cached = await cache.get(key)

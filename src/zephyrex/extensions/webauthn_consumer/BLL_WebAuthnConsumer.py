@@ -189,7 +189,9 @@ class WebAuthnCeremonyModel(
     ceremony: str = Field(..., description="registration, sign_in or second_factor")
     challenge: str = Field(..., description="Base64url challenge")
     binding: Optional[str] = Field(
-        None, description="SHA-256 of the session or MFA token it is bound to"
+        None,
+        description="SHA-256 of the session or MFA token it is bound to",
+        exclude=True,
     )
     expires_at: datetime = Field(..., description="When it stops being redeemable")
     used_at: Optional[datetime] = Field(None, description="When it was spent")

@@ -230,7 +230,49 @@ def _apply_field_projection_to_entity(
     return {key: value for key, value in entity.items() if key in allowed_keys}
 
 
+def _per_committed_registry(
+    model_registry: Optional[Any], kind: str, model_class: Any, compute: Any
+) -> Any:
+    """``compute()``, remembered on a committed registry for ``model_class``:
+    what a registry's bound models imply never changes while it stays
+    committed, so it is worked out once rather than on every request.
+
+    A registry can be unlocked (a model bound late) and committed again;
+    every commit builds a new GraphQL schema, so the memo belongs to the
+    schema object it was filled under and is dropped when that changes."""
+    is_committed = getattr(model_registry, "is_committed", None)
+    if not callable(is_committed) or not is_committed():
+        return compute()
+    schema = getattr(model_registry, "gql", None)
+    try:
+        held = model_registry.__dict__.get("_query_memo")
+        if held is None or held[0] is not schema:
+            held = (schema, {})
+            model_registry.__dict__["_query_memo"] = held
+    except AttributeError:
+        return compute()
+    memo: Dict[Any, Any] = held[1]
+    key = (kind, model_class)
+    if key not in memo:
+        memo[key] = compute()
+    return memo[key]
+
+
 def _get_valid_includes_for_model(
+    model_class: Type[BaseModel], model_registry: Optional[Any] = None
+) -> Set[str]:
+    """The include names ``model_class`` accepts (see
+    ``_valid_includes_for_model``), worked out once per committed registry.
+    Read-only: callers must not change the set."""
+    return _per_committed_registry(  # type: ignore[no-any-return]
+        model_registry,
+        "valid_includes",
+        model_class,
+        lambda: frozenset(_valid_includes_for_model(model_class, model_registry)),
+    )
+
+
+def _valid_includes_for_model(
     model_class: Type[BaseModel], model_registry: Optional[Any] = None
 ) -> Set[str]:
     """
@@ -301,7 +343,8 @@ def inverse_relations(
     model_class: Type[BaseModel], model_registry: Optional[Any]
 ) -> Dict[str, Tuple[Type[BaseModel], str, bool]]:
     """Reverse relationships of ``model_class``: include name ->
-    ``(child model, foreign-key field on the child, is_collection)``.
+    ``(child model, foreign-key field on the child, is_collection)``, worked
+    out once per committed registry. Read-only: callers must not change it.
 
     A bound model with a ``<model>_id`` field points at ``model_class``, so
     ``InviteeModel.invitation_id`` makes ``invitees`` (a collection) and
@@ -310,6 +353,17 @@ def inverse_relations(
     """
     if model_registry is None or not hasattr(model_registry, "bound_models"):
         return {}
+    return _per_committed_registry(  # type: ignore[no-any-return]
+        model_registry,
+        "inverse_relations",
+        model_class,
+        lambda: _inverse_relations(model_class, model_registry),
+    )
+
+
+def _inverse_relations(
+    model_class: Type[BaseModel], model_registry: Any
+) -> Dict[str, Tuple[Type[BaseModel], str, bool]]:
     fk_field = f"{stringcase.snakecase(model_class.__name__.removesuffix('Model'))}_id"
     relations: Dict[str, Tuple[Type[BaseModel], str, bool]] = {}
     for bound_model in model_registry.bound_models:
