@@ -122,6 +122,27 @@ def _bound_reference_target(
     return None
 
 
+def _declared_reference_target(
+    pydantic_model: Type[BaseModel], entity_name: str
+) -> Optional[Type[BaseModel]]:
+    """The model a reference names itself: ``ShelfModel.Reference`` adds
+    ``shelf_id`` beside ``shelf: Optional[ShelfModel]``, so the target is
+    known before (or without) the registry binding it. A bare ``*_id`` field
+    (``created_by_user_id``) declares none."""
+    field = getattr(pydantic_model, "model_fields", {}).get(entity_name)
+    if field is None:
+        return None
+    pending = [field.annotation]
+    while pending:
+        hint = pending.pop()
+        if isinstance(hint, type):
+            if issubclass(hint, BaseModel):
+                return hint
+            continue
+        pending.extend(get_args(hint))
+    return None
+
+
 def get_relationship_target(entity_class_name: str) -> str:
     """
     Get the appropriate target string for a relationship.
@@ -672,7 +693,9 @@ def _process_reference_fields(
         entity_class_name_with_model = reference_target_model_name(name)
         is_optional = name in all_optional_fields
 
-        entity_class = _bound_reference_target(entity_name, targets)
+        entity_class = _bound_reference_target(
+            entity_name, targets
+        ) or _declared_reference_target(pydantic_model, entity_name)
 
         if name in existing_columns:
             logger.debug(
