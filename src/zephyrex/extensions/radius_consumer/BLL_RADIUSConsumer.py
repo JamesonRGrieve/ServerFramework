@@ -324,7 +324,9 @@ class RadiusChallengeModel(
     """An Access-Challenge awaiting its answer: the RADIUS State, kept here
     and never sent to the browser, behind a hashed opaque token."""
 
-    token_hash: str = Field(..., description="SHA-256 of the challenge token")
+    token_hash: str = Field(
+        ..., description="SHA-256 of the challenge token", exclude=True
+    )
     host_index: int = Field(..., description="Which host asked (its index)")
     username: str = Field(..., description="Who is signing in")
     state_hex: str = Field(..., description="The RADIUS State to send back")

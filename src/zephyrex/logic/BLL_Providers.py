@@ -42,7 +42,7 @@ def _validate_name_min_length(instance, entity_label: str = "Name"):
 
 from zephyrex.database.DatabaseManager import DatabaseManager
 from zephyrex.lib.CustomRoute import custom_route
-from zephyrex.lib.Environment import env
+from zephyrex.lib.Environment import env, env_is_set
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Metrics import get_metrics_backend
 from zephyrex.pydantic2.registry import BaseModel
@@ -607,7 +607,8 @@ def root_provider_status(
                     RootProviderSetting(
                         key=key,
                         secret=secret,
-                        set=bool(value and value.strip()),
+                        # Set by the deployment; a declared default is not.
+                        set=env_is_set(key),
                         value=None if secret else value,
                     )
                 )
@@ -2990,17 +2991,15 @@ def root_rotation_seed_links(
     ext_name: str, providers: List[Any]
 ) -> List[Dict[str, Any]]:
     """The links a fresh ``ext_name`` root rotation is seeded with: each
-    configured provider's root instance (any of its variables set, or
-    usable on its defaults), chained (each link's parent the one before)
+    configured provider's root instance (any of its variables set by the
+    operator, or usable on its defaults), chained (each link's parent the one before)
     in :func:`_root_link_order`, each with the id :func:`_root_link_id`
     gives it. Reads no database."""
     configured = []
     for prv_class in providers:
         try:
             required_env_vars = getattr(prv_class, "_env", {}) or {}
-            has_required_vars = any(
-                (env(name) or "").strip() for name in required_env_vars
-            )
+            has_required_vars = any(env_is_set(name) for name in required_env_vars)
             if has_required_vars or getattr(prv_class, "usable_with_defaults", False):
                 configured.append(prv_class)
         except Exception as e:

@@ -438,6 +438,26 @@ def generate_routers_from_model_registry(model_registry) -> Dict[str, APIRouter]
         Dict mapping manager names to their routers, ordered by prefix length (longest first)
     """
     routers: Dict[str, APIRouter] = {}
+    owners: Dict[str, type] = {}
+
+    def add(manager_class: Type[RouterMixin]) -> None:
+        """Build ``manager_class``'s router under its name. A second manager
+        class with the same name would silently replace the first's whole
+        REST surface, so it fails the build instead."""
+        name = manager_class.__name__
+        owner = owners.get(name)
+        if owner is manager_class:
+            return
+        if owner is not None:
+            raise TypeError(
+                f"Two managers are named {name}: {owner.__module__}.{owner.__qualname__}"
+                f" and {manager_class.__module__}.{manager_class.__qualname__}."
+                " Routers are keyed by manager name, so one would replace the"
+                " other's routes: rename one of them."
+            )
+        owners[name] = manager_class
+        routers[name] = manager_class.Router(model_registry)
+        logger.info(f"Generated router for {name}")
 
     if hasattr(model_registry, "bound_models"):
         models = model_registry.bound_models
@@ -458,15 +478,13 @@ def generate_routers_from_model_registry(model_registry) -> Dict[str, APIRouter]
         # Check if model has a Manager attribute
         if hasattr(model_class, "Manager") and model_class.Manager:
             manager_class: Type["ManagerContract"] = model_class.Manager
-            manager_name: str = manager_class.__name__
 
             # REST exposure is opt-in: only RouterMixin managers get routes.
             # A manager without it is internal (InviteeManager is reached
             # through its invitation, not as /v1/invitee). A router that fails
             # to build fails the app build rather than vanishing from the API.
             if issubclass(manager_class, RouterMixin):
-                routers[manager_name] = manager_class.Router(model_registry)
-                logger.info(f"Generated router for {manager_name}")
+                add(manager_class)
         else:
             logger.debug(f"Model {model_name} does not have a Manager attribute")
 
@@ -475,15 +493,13 @@ def generate_routers_from_model_registry(model_registry) -> Dict[str, APIRouter]
     action_manager: Type[RouterMixin]
     for action_manager in model_registry.action_managers():
         require_custom_routes_only(action_manager)
-        routers[action_manager.__name__] = action_manager.Router(model_registry)
-        logger.info(f"Generated router for {action_manager.__name__}")
+        add(action_manager)
 
     # Table-less models (an upstream's records) are served by their own
     # managers' routes, which reach the upstream live.
     external_manager: Type[RouterMixin]
     for external_manager in getattr(model_registry, "external_managers", list)():
-        routers[external_manager.__name__] = external_manager.Router(model_registry)
-        logger.info(f"Generated router for {external_manager.__name__}")
+        add(external_manager)
 
     # Sort routers by prefix length (longest first) to ensure more specific routes
     # are registered before less specific ones in FastAPI.

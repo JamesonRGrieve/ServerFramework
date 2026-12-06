@@ -47,7 +47,8 @@ from zephyrex.extensions.auth_magic_link.EXT_Auth_MagicLink import (
     EXT_Auth_MagicLink,
 )
 from zephyrex.lib.Environment import env
-from zephyrex.logic.BLL_Auth import InvalidGrantError, SessionModel
+from zephyrex.extensions.auth_session.BLL_Session import SessionModel
+from zephyrex.logic.BLL_Auth import InvalidGrantError
 from zephyrex.testing.factories import create_team, create_user
 
 

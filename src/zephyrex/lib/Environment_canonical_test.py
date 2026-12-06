@@ -286,6 +286,48 @@ def test_the_app_refuses_to_boot_without_a_cors_allowlist(production_app, aliase
         production_app(aliases)
 
 
+# Staging is held to production's gates: it is reachable and carries
+# production's secrets (the gates once asked only is_production()).
+STAGING_ALIASES = [
+    pytest.param({"ENVIRONMENT": "staging"}, id="ENVIRONMENT=staging"),
+    pytest.param(
+        {"ENVIRONMENT": "local", "APP_ENV": "staging"},
+        id="ENVIRONMENT=local,APP_ENV=staging",
+    ),
+]
+PRODUCTION_LIKE_ALIASES = [*PRODUCTION_ALIASES, *STAGING_ALIASES]
+
+
+@pytest.mark.parametrize("aliases", PRODUCTION_LIKE_ALIASES)
+def test_docs_and_openapi_are_not_served(production_app, aliases):
+    from fastapi.testclient import TestClient
+
+    app = production_app(aliases, cors="https://app.example.com")
+    client = TestClient(app)
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert client.get(path).status_code == 404, (aliases, path)
+
+
+@pytest.mark.parametrize("aliases", STAGING_ALIASES)
+def test_staging_has_no_wildcard_cors_fallback(production_app, aliases):
+    with pytest.raises((ValueError, RuntimeError), match="CORS"):
+        production_app(aliases)
+
+
+@pytest.mark.parametrize("aliases", STAGING_ALIASES)
+def test_staging_refuses_an_explicit_wildcard_origin(production_app, aliases):
+    with pytest.raises((ValueError, RuntimeError), match="CORS"):
+        production_app(aliases, cors="*")
+
+
+def test_expose_docs_still_opts_staging_in(production_app, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("EXPOSE_DOCS", "true")
+    app = production_app({"ENVIRONMENT": "staging"}, cors="https://app.example.com")
+    assert TestClient(app).get("/openapi.json").status_code == 200
+
+
 @pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="reads /proc")
 def test_a_refused_boot_leaves_no_database_open(production_app):
     """instance() disposes the database of a boot that raises: the CORS
