@@ -126,4 +126,7 @@ def test_owners_skip_the_objects_own_cycle():
     engine = Engine()
     engine.cache = Cache(alert=engine.alert)
     chains = owners(engine)
-    assert not any("Cache <- dict" in chain for chain in chains), chains
+    # The walk stops at the cache instead of going on through the engine's
+    # own attribute dict (dict['cache']) and back to the engine.
+    assert not any("dict['cache']" in chain for chain in chains), chains
+    assert any(chain.endswith("(no outside holder)") for chain in chains), chains

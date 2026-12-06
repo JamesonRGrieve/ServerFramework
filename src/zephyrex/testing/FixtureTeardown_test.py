@@ -151,11 +151,12 @@ def test_a_disposed_app_is_no_longer_the_attached_registry(
     disposed: List[str] = []
     older = _bound_registry(disposed, "older")
     newer = _bound_registry(disposed, "newer")
+    older_app, newer_app = older.app, newer.app
     assert ModelRegistry.attached() is newer
 
-    dispose_test_app(older.app)  # not the attached one: newer stays
+    dispose_test_app(older_app)  # not the attached one: newer stays
     assert ModelRegistry.attached() is newer
 
-    dispose_test_app(newer.app)
+    dispose_test_app(newer_app)
     assert ModelRegistry.attached() is None
     assert disposed == ["older", "newer"]
