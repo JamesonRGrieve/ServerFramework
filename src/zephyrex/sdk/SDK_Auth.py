@@ -961,6 +961,15 @@ class RecoveryQuestionSDK(AbstractSDKHandler):
         question_data.update(kwargs)
         return cast(Dict[str, Any], self.recovery_questions.create(question_data))
 
+    def list_recovery_questions(
+        self, offset: int = 0, limit: int = 100
+    ) -> Dict[str, Any]:
+        """The requester's own recovery questions (id, question, created_at,
+        updated_at; never the answer)."""
+        return cast(
+            Dict[str, Any], self.recovery_questions.list(offset=offset, limit=limit)
+        )
+
     def get_recovery_question(self, question_id: str) -> Dict[str, Any]:
         """Get recovery question by ID."""
         return cast(Dict[str, Any], self.recovery_questions.get(question_id))

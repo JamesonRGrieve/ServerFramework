@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The wiki extension: its providers' configuration and safety, and real
-calls to Wikipedia, Fandom and Kanka (Kanka only with sandbox credentials;
-the public wikis xfail when the network is unreachable)."""
+"""The wiki extension: its providers' configuration and safety, and reads
+from Wikipedia and Fandom against stand-ins (for real with
+ZEPHYREX_TEST_LIVE=1) and from Kanka with sandbox credentials."""
 
 import httpx
 import pytest
@@ -20,17 +20,78 @@ from zephyrex.extensions.wiki.EXT_Wiki import (
 from zephyrex.extensions.wiki.PRV_Fandom import PRV_Fandom_Wiki
 from zephyrex.extensions.wiki.PRV_Kanka import PRV_Kanka_Wiki
 from zephyrex.extensions.wiki.PRV_Wikipedia import PRV_Wikipedia_Wiki
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    live,
+    stand_in,
+)
+
+ADA = (
+    "Augusta Ada King, Countess of Lovelace, was an English mathematician and"
+    " writer, chiefly known for her work on Charles Babbage's proposed"
+    " mechanical general-purpose computer, the Analytical Engine.\n\n"
+    "She was the first to recognise that the machine had applications beyond"
+    " pure calculation."
+)
 
 
-def _online() -> bool:
-    try:
-        httpx.head("https://en.wikipedia.org", timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
+def wikipedia(request: httpx.Request) -> httpx.Response:
+    """en.wikipedia.org's api.php for the queries the provider makes."""
+    asked = request.url.params
+    if asked.get("list") == "search":
+        found = [
+            {
+                "title": "Ada Lovelace",
+                "pageid": 974,
+                "snippet": "English mathematician",
+            },
+            {"title": "Lovelace (film)", "pageid": 3504, "snippet": "2013 film"},
+            {"title": "Ada Lovelace Day", "pageid": 2178, "snippet": "observance"},
+            {"title": "Lovelace Medal", "pageid": 7781, "snippet": "award"},
+        ]
+        return httpx.Response(
+            200, json={"query": {"search": found[: int(asked.get("srlimit", 10))]}}
+        )
+    if asked.get("titles") != "Ada Lovelace":
+        missing = {"-1": {"ns": 0, "title": asked.get("titles"), "missing": ""}}
+        return httpx.Response(200, json={"query": {"pages": missing}})
+    page = {"pageid": 974, "ns": 0, "title": "Ada Lovelace"}
+    if "exintro" in asked:
+        page["extract"] = ADA.split("\n\n")[0]
+    else:
+        page["extract"] = ADA
+        page["fullurl"] = "https://en.wikipedia.org/wiki/Ada_Lovelace"
+    return httpx.Response(200, json={"query": {"pages": {"974": page}}})
 
 
-online = pytest.mark.xfail(not _online(), reason="Wikipedia is unreachable")
+def fandom(request: httpx.Request) -> httpx.Response:
+    """harrypotter.fandom.com's api.php: OpenSearch, and parse."""
+    asked = request.url.params
+    if asked.get("action") == "opensearch":
+        titles = ["Hermione Granger", "Hermione Granger's wand"][
+            : int(asked.get("limit", 10))
+        ]
+        site = "https://harrypotter.fandom.com/wiki/"
+        return httpx.Response(
+            200,
+            json=[
+                asked["search"],
+                titles,
+                ["" for _ in titles],
+                [site + title.replace(" ", "_") for title in titles],
+            ],
+        )
+    return httpx.Response(
+        200,
+        json={
+            "parse": {
+                "title": asked.get("page"),
+                "pageid": 1520,
+                "displaytitle": f"<span class=\"mw-page-title-main\">{asked.get('page')}</span>",
+                "text": '<div class="mw-parser-output"><aside><b>Hermione</b></aside>'
+                "<p>Hermione Jean Granger was an English Muggle-born witch.</p></div>",
+            }
+        },
+    )
 
 
 class TestExtension:
@@ -111,8 +172,7 @@ class TestConfiguration:
             await PRV_Kanka_Wiki.search(instance, "  ")
 
 
-@online
-class TestWikipediaLive:
+class WikipediaReads:
     async def test_search(self, provider_instance):
         results = await PRV_Wikipedia_Wiki.search(
             provider_instance(PRV_Wikipedia_Wiki), "Ada Lovelace", limit=3
@@ -139,8 +199,7 @@ class TestWikipediaLive:
         assert article["content"] == "" and article["pageid"] == ""
 
 
-@online
-class TestFandomLive:
+class FandomReads:
     async def test_search_and_article(self, provider_instance):
         instance = provider_instance(
             PRV_Fandom_Wiki, settings={"wiki_domain": "harrypotter"}
@@ -149,6 +208,28 @@ class TestFandomLive:
         assert results and "Hermione" in results[0]["title"]
         article = await PRV_Fandom_Wiki.get_article(instance, results[0]["title"])
         assert article["content"] and "<" not in article["content"][:200]
+
+
+class TestWikipedia(WikipediaReads):
+    @pytest.fixture(autouse=True)
+    def _wikipedia(self, stand_in):
+        stand_in.on("en.wikipedia.org", wikipedia)
+
+
+@live("https://en.wikipedia.org")
+class TestWikipediaLive(WikipediaReads):
+    pass
+
+
+class TestFandom(FandomReads):
+    @pytest.fixture(autouse=True)
+    def _fandom(self, stand_in):
+        stand_in.on("harrypotter.fandom.com", fandom)
+
+
+@live("https://harrypotter.fandom.com")
+class TestFandomLive(FandomReads):
+    pass
 
 
 @pytest.mark.external_api(provider="kanka")

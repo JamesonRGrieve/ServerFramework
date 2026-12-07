@@ -19,14 +19,10 @@ from zephyrex.extensions.wearable.EXT_Wearable import (
     trend,
 )
 from zephyrex.extensions.wearable.PRV_FitBit import PRV_FitBit_Wearable
-
-
-def _online(url: str) -> bool:
-    try:
-        httpx.head(url, timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    live,
+    stand_in,
+)
 
 
 class TestInputs:
@@ -81,10 +77,29 @@ class TestFitbit:
                 provider_instance(PRV_FitBit_Wearable)
             )
 
-    @pytest.mark.xfail(
-        not _online("https://api.fitbit.com"), reason="Fitbit unreachable"
-    )
-    async def test_a_refused_token_is_an_auth_error(self, provider_instance):
+    async def test_a_refused_token_is_an_auth_error(self, provider_instance, stand_in):
+        stand_in.on(
+            "api.fitbit.com",
+            httpx.Response(
+                401,
+                json={
+                    "errors": [
+                        {
+                            "errorType": "invalid_token",
+                            "message": "Access token invalid: not-a-real-token.",
+                        }
+                    ],
+                    "success": False,
+                },
+            ),
+        )
+        instance = provider_instance(PRV_FitBit_Wearable, api_key="not-a-real-token")
+        with pytest.raises(AuthExternalError):
+            await PRV_FitBit_Wearable.get_devices(instance)
+        assert stand_in.to("api.fitbit.com")
+
+    @live("https://api.fitbit.com")
+    async def test_a_refused_token_is_an_auth_error_for_real(self, provider_instance):
         instance = provider_instance(PRV_FitBit_Wearable, api_key="not-a-real-token")
         with pytest.raises(AuthExternalError):
             await PRV_FitBit_Wearable.get_devices(instance)

@@ -9,9 +9,11 @@ did both: every collection sent a request to every host it named, a 503
 passed the probe and then failed the test, and offline nothing was
 tested at all.
 
-``stand_in`` answers every request an httpx client sends during the test
-(each provider's ``http()`` client and any library built on httpx) from
-routes the test declares; a request no route answers fails the test.
+``stand_in`` answers every request an httpx, httpx2, requests or botocore
+transport sends during the test (each provider's ``http()`` client and the
+SDKs built on those) from routes the test declares; a request no route
+answers fails the test. A client whose own transport class overrides the
+send method, or another stack (aiohttp), bypasses it.
 ``live(url)`` marks a test that calls ``url`` for real: skipped, without
 touching the network, unless ``ZEPHYREX_TEST_LIVE=1``."""
 
@@ -20,7 +22,17 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Iterator, List, Sequence, Tuple, Union
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 import httpx
 import pytest
@@ -73,10 +85,15 @@ def for_real(refusals: Sequence[Refusal]) -> List[Any]:
     ]
 
 
+def _under(name: str, host: str) -> bool:
+    """``name`` is ``host`` or one of its subdomains."""
+    return name == host or name.endswith(f".{host}")
+
+
 class StandIn:
     """The upstreams of one test. ``on(host, answer, path=...)`` answers
-    requests to ``host`` whose path starts with ``path`` (the longest
-    match wins); ``seen`` holds every request sent."""
+    requests to ``host`` or its subdomains whose path starts with ``path``
+    (the longest match wins); ``seen`` holds every request sent."""
 
     def __init__(self) -> None:
         self.routes: List[Tuple[str, str, Answer]] = []
@@ -95,14 +112,14 @@ class StandIn:
         return self.on(refusal.host, lambda _request: refusal.response())
 
     def to(self, host: str) -> List[httpx.Request]:
-        return [request for request in self.seen if request.url.host == host]
+        return [request for request in self.seen if _under(request.url.host, host)]
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         self.seen.append(request)
         found = [
             (len(path), answer)
             for host, path, answer in self.routes
-            if request.url.host == host and request.url.path.startswith(path)
+            if _under(request.url.host, host) and request.url.path.startswith(path)
         ]
         if not found:
             where = f"{request.method} {request.url.host}{request.url.path}"
@@ -137,39 +154,151 @@ def carries(request: httpx.Request, secret: str) -> bool:
     return secret in str(request.url) or secret.encode() in request.content
 
 
+def _as_httpx(method: str, url: str, headers: Any, body: Any) -> httpx.Request:
+    """Another library's request as an httpx one, for ``StandIn.answer``."""
+    if body is not None and not isinstance(body, (bytes, str)):
+        body = body.read()
+    if isinstance(body, str):
+        body = body.encode()
+    return httpx.Request(method, str(url), headers=list(headers.items()), content=body)
+
+
 def _stand_in_for_httpx2(monkeypatch: pytest.MonkeyPatch, server: StandIn) -> None:
-    """httpx2 (the httpx fork solana-py sends with) answered by ``server``
-    too: its request recorded as an httpx one, the answer copied back."""
+    """httpx2 (the httpx fork solana-py sends with), async and sync: the
+    request recorded as an httpx one, the answer copied back."""
     try:
         import httpx2  # type: ignore[import-not-found,unused-ignore]
     except ImportError:
         return
 
-    async def handle_async(_transport: Any, request: Any) -> Any:
-        body = await request.aread()
-        answer = server.answer(
-            httpx.Request(
-                request.method,
-                str(request.url),
-                headers=list(request.headers.items()),
-                content=body,
+    def answer(request: Any, body: bytes) -> Any:
+        try:
+            found = server.answer(
+                _as_httpx(request.method, request.url, request.headers, body)
             )
-        )
+        except httpx.ConnectError as exc:
+            raise httpx2.ConnectError(str(exc), request=request) from exc
         return httpx2.Response(
-            answer.status_code,
-            headers=list(answer.headers.items()),
-            content=answer.content,
+            found.status_code,
+            headers=list(found.headers.items()),
+            content=found.content,
         )
 
+    async def handle_async(_transport: Any, request: Any) -> Any:
+        return answer(request, await request.aread())
+
+    def handle(_transport: Any, request: Any) -> Any:
+        return answer(request, request.read())
+
     monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", handle_async)
+    monkeypatch.setattr(httpx2.HTTPTransport, "handle_request", handle)
+
+
+def _stand_in_for_requests(monkeypatch: pytest.MonkeyPatch, server: StandIn) -> None:
+    """requests (the Dropbox and Twilio SDKs send with it)."""
+    try:
+        import requests
+        from requests.adapters import HTTPAdapter
+        from requests.structures import CaseInsensitiveDict
+    except ImportError:
+        return
+
+    def send(_adapter: Any, request: Any, **_kwargs: Any) -> Any:
+        try:
+            found = server.answer(
+                _as_httpx(request.method, request.url, request.headers, request.body)
+            )
+        except httpx.ConnectError as exc:
+            raise requests.ConnectionError(str(exc), request=request) from exc
+        response = requests.Response()
+        response.status_code = found.status_code
+        response.headers = CaseInsensitiveDict(found.headers.items())
+        response._content = found.content
+        response.url = request.url
+        response.request = request
+        response.reason = found.reason_phrase
+        return response
+
+    monkeypatch.setattr(HTTPAdapter, "send", send)
+
+
+class _Stream:
+    """A botocore response body: what ``AWSResponse.content`` reads."""
+
+    def __init__(self, content: bytes) -> None:
+        self._content = content
+
+    def stream(self, *_args: Any, **_kwargs: Any) -> Iterator[bytes]:
+        yield self._content
+
+
+def _stand_in_for_botocore(monkeypatch: pytest.MonkeyPatch, server: StandIn) -> None:
+    """botocore (boto3: S3, SNS)."""
+    try:
+        from botocore.awsrequest import AWSResponse
+        from botocore.exceptions import EndpointConnectionError
+        from botocore.httpsession import URLLib3Session
+    except ImportError:
+        return
+
+    def send(_session: Any, request: Any) -> Any:
+        try:
+            found = server.answer(
+                _as_httpx(request.method, request.url, request.headers, request.body)
+            )
+        except httpx.ConnectError as exc:
+            raise EndpointConnectionError(endpoint_url=request.url) from exc
+        return AWSResponse(
+            request.url, found.status_code, dict(found.headers), _Stream(found.content)
+        )
+
+    monkeypatch.setattr(URLLib3Session, "send", send)
+
+
+def _close(pooled: Any, loop: Any) -> None:
+    """Close a pooled async client, on its own loop when that loop can
+    still run; best effort, since a closed loop's sockets may be gone."""
+    import asyncio
+
+    try:
+        if loop is not None and not loop.is_closed() and not loop.is_running():
+            loop.run_until_complete(pooled.aclose())
+        elif loop is None or loop.is_closed():
+            asyncio.run(pooled.aclose())
+        else:  # its loop runs elsewhere (a test server's thread): close it there
+            asyncio.run_coroutine_threadsafe(pooled.aclose(), loop)
+    except Exception:  # noqa: BLE001 - closing is best effort
+        pass
+
+
+def close_pools() -> None:
+    """Close and drop the provider HTTP clients pooled so far: a client an
+    earlier test pooled keeps its connections (and a ResourceWarning until
+    collected), and it would not pass the stand-in's patched transports
+    any differently."""
+    from zephyrex.lib import ProviderHTTPClient as client
+
+    for sync_client in list(client._shared_sync_clients.values()):
+        sync_client.close()
+    client._shared_sync_clients.clear()
+    pools: List[Tuple[Any, Dict[Any, Any]]] = [(None, client._shared_unbound_clients)]
+    pools += list(client._shared_clients.items())
+    for loop, pool in pools:
+        for pooled in list(pool.values()):
+            _close(pooled, loop)
+        pool.clear()
+    client._shared_clients.clear()
 
 
 @pytest.fixture
 def stand_in(monkeypatch: pytest.MonkeyPatch) -> Iterator[StandIn]:
-    """Every request an httpx transport would send goes to a ``StandIn``;
-    the test fails if one went unanswered."""
-    from zephyrex.lib import ProviderHTTPClient as client
+    """Every request an httpx, httpx2, requests or botocore transport would
+    send goes to a ``StandIn``; the test fails if one went unanswered.
 
+    Not covered: a client with its own transport class overriding
+    ``handle_request``/``handle_async_request`` (or ``send``), and other
+    stacks (aiohttp: web3, the Azure SDK). Stand in for those at the
+    library's own request method."""
     server = StandIn()
 
     async def handle_async(_transport: Any, request: httpx.Request) -> httpx.Response:
@@ -180,22 +309,18 @@ def stand_in(monkeypatch: pytest.MonkeyPatch) -> Iterator[StandIn]:
         request.read()
         return server.answer(request)
 
-    def clear_pools() -> None:
-        # A client pooled by an earlier test keeps its connections.
-        client._shared_clients.clear()
-        client._shared_unbound_clients.clear()
-        client._shared_sync_clients.clear()
-
     # Without a proxy the provider client checks addresses at connect, which
     # never happens here; through one it would look the host up first.
     for name in ("http_proxy", "https_proxy", "all_proxy"):
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(name.upper(), raising=False)
-    clear_pools()
+    close_pools()
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async)
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
     _stand_in_for_httpx2(monkeypatch, server)
+    _stand_in_for_requests(monkeypatch, server)
+    _stand_in_for_botocore(monkeypatch, server)
     yield server
-    clear_pools()
+    close_pools()
     if server.unanswered:
         pytest.fail(f"requests no stand-in answered: {server.unanswered}")
