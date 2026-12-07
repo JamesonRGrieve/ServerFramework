@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""PyTorch models, run for real on the CPU: tiny public models downloaded
-once into the shared cache (xfail when they are not cached and Hugging
-Face is unreachable), checked against their SHA-256 and pinned commit.
+"""PyTorch models, run for real on the CPU: tiny public models in the
+shared cache, checked against their SHA-256 and pinned commit. Where they
+are not cached yet, downloading them is a live call (``live``: skipped
+unless ZEPHYREX_TEST_LIVE=1); every other test runs offline.
 
 - trl-internal-testing/tiny-Qwen2ForCausalLM-2.5 (5 MB of random
   weights, a real tokenizer and chat template): chat and completion.
@@ -21,7 +22,6 @@ import pickle
 import struct
 from pathlib import Path
 
-import httpx
 import numpy as np
 import pytest
 
@@ -52,6 +52,7 @@ from zephyrex.extensions.local_ai_torch.PRV_Torch_TextGeneration import (
 )
 from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Providers import ProviderInstanceUsageManager
+from zephyrex.testing.network import live
 
 QWEN = {
     "repo": "trl-internal-testing/tiny-Qwen2ForCausalLM-2.5",
@@ -123,18 +124,15 @@ def cached(model) -> bool:
     return all(spec.local_path(root, f, "test").is_file() for f in spec.files)
 
 
-def online() -> bool:
-    try:
-        httpx.head("https://huggingface.co", timeout=10)
-        return True
-    except httpx.HTTPError:
-        return False
+def all_cached() -> bool:
+    return all(cached(m) for m in (QWEN, MINILM, WHISPER)) and holds(
+        models_root() / "test-audio" / "jfk.wav", JFK_SHA256
+    )
 
 
-needs_models = pytest.mark.xfail(
-    not all(cached(m) for m in (QWEN, MINILM, WHISPER)) and not online(),
-    reason="the test models are not cached and huggingface.co is unreachable",
-)
+def needs_models(tests):
+    """Run from the cache; a download from huggingface.co is a live call."""
+    return tests if all_cached() else live("https://huggingface.co")(tests)
 
 
 def cosine(a, b):
