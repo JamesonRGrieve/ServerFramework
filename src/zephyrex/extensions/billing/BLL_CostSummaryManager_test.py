@@ -252,6 +252,66 @@ class TestCostSummaryRoutes(ExtensionServerMixin):
         assert found.status_code == 200, found.text
         assert _ids(_rows(found.json())) == {month}
 
+    def test_period_filters_by_neq_and_in(
+        self, server: Any, model_registry: Any, admin_a: Any, team_a: Any, key: str
+    ) -> None:
+        day = self._seed(model_registry, team_a.id, key, period="day")
+        week = self._seed(model_registry, team_a.id, key, period="week")
+        month = self._seed(model_registry, team_a.id, key, period="month")
+
+        assert self._listed(server, admin_a, key, period__neq="month") == {day, week}
+        assert self._listed(server, admin_a, key, period__in="day,week") == {day, week}
+        assert self._listed(server, admin_a, key, period__in="year") == frozenset()
+        # A word outside the four periods matches nothing rather than all.
+        assert self._listed(server, admin_a, key, period__eq="fortnight") == frozenset()
+
+        found = server.post(
+            f"{ROUTE}/search",
+            json={
+                "cost_summary": {"period": {"eq": "week"}, "period_key": {"eq": key}}
+            },
+            headers=_auth(admin_a),
+        )
+        assert found.status_code == 200, found.text
+        assert _ids(_rows(found.json())) == {week}
+
+    def test_period_refuses_a_text_operator(
+        self, server: Any, admin_a: Any, key: str
+    ) -> None:
+        # A text match on one of four words is refused, not quietly ignored
+        # (which would list every period).
+        response = server.get(
+            ROUTE,
+            headers=_auth(admin_a),
+            params={"period_key": key, "period__inc": "mon"},
+        )
+        assert response.status_code == 422, response.text
+        assert "period" in response.text
+
+        searched = server.post(
+            f"{ROUTE}/search",
+            json={"cost_summary": {"period": {"sw": "w"}, "period_key": {"eq": key}}},
+            headers=_auth(admin_a),
+        )
+        assert searched.status_code == 422, searched.text
+
+    def test_the_manager_filters_period_as_a_value_or_a_dict(
+        self, model_registry: Any, team_a: Any, key: str
+    ) -> None:
+        day = self._seed(model_registry, team_a.id, key, period="day")
+        month = self._seed(model_registry, team_a.id, key, period="month")
+        root = self._as(model_registry, env("ROOT_ID"))
+
+        assert _ids(root.list(period_key=key, period={"eq": "day"})) == {day}
+        assert root.count(period_key=key, period={"eq": "month"}) == 1
+        assert _ids(root.list(period_key=key, period={"in": "day,month"})) == {
+            day,
+            month,
+        }
+        with pytest.raises(HTTPException) as refused:
+            root.list(period_key=key, period={"sw": "d"})
+        assert refused.value.status_code == 422
+
     def test_a_filter_cannot_widen_the_scope(
         self, server: Any, model_registry: Any, admin_a: Any, team_b: Any, key: str
     ) -> None:
