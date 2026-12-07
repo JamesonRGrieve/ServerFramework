@@ -83,6 +83,7 @@ npm install zephyrex          # Client
 - Extension tests follow `EXT.Test.md` and `PRV.Test.md` patterns
 - Migrations per-extension, ordered by `MigrationOrdering.py`
 - Blocking/non-blocking hooks via `hook_bll` (Items 21/22/41)
+- A test that walks the app's routes takes them from `iter_route_contexts` (use `context.path` for the full path): `app.routes` holds the included routers, not their routes, so a walk over it reaches nothing and passes vacuously. Every walk asserts it reached named routes
 - A lookup run as ROOT (`requester_id=env("ROOT_ID")`) skips soft-deleted rows like any other requester; pass `include_deleted=True` only where a tombstone is genuinely wanted (admin listings, retention, restore). An existing hand-written `db.deleted_at.is_(None)` filter stays correct
 
 ## License

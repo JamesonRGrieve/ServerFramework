@@ -33,6 +33,9 @@ class RateLimitPolicyModel(
         "Rate limiting policies for API endpoints and resources"
     )
     is_system_entity: ClassVar[bool] = True
+    # Every user may view the rows SYSTEM writes (StaticPermissions.
+    # shared_when_system): a catalog, not anyone's data.
+    shared_when_system: ClassVar[bool] = True
     seed_creator_id: ClassVar[str] = env("SYSTEM_ID")
 
     class Create(BaseModel, NameMixinModel):

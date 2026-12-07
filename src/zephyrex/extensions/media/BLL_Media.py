@@ -36,6 +36,7 @@ from zephyrex.extensions.ExternalErrors import (
 )
 from zephyrex.extensions.media.EXT_Media import MEDIA_KINDS, EXT_Media
 from zephyrex.extensions.privacy.Erasure import register_eraser
+from zephyrex.extensions.privacy.Export import register_exporter
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.logic.RootAccess import (
     create_as,
@@ -686,7 +687,38 @@ def erase_watch_lists(user_id: str, model_registry: Any) -> None:
         root_delete(model, model_registry, where=conditions)
 
 
+def export_watch_lists(user_id: str, model_registry: Any) -> Dict[str, Any]:
+    """A user's watch lists with their titles and members, the lists they
+    are on, and their wants: what erasing them would remove."""
+    lists = live_rows(
+        WatchListModel,
+        model_registry,
+        where=lambda db: [db.created_by_user_id == user_id],
+    )
+    owned = [w.id for w in lists]
+    return {
+        "watch_lists": lists,
+        "titles": live_rows(
+            WatchListTitleModel,
+            model_registry,
+            where=lambda db: [db.list_id.in_(owned)],
+        ),
+        "members": live_rows(
+            WatchListMemberModel,
+            model_registry,
+            where=lambda db: [(db.list_id.in_(owned)) | (db.user_id == user_id)],
+        ),
+        "wants": live_rows(
+            WatchListWantModel,
+            model_registry,
+            where=lambda db: [db.created_by_user_id == user_id],
+        ),
+    }
+
+
 register_eraser("media", erase_watch_lists)
+register_exporter("media", export_watch_lists)
+
 
 ALL_MODELS: List[type] = [
     WatchListModel,
