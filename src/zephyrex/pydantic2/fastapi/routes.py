@@ -35,6 +35,7 @@ from zephyrex.lib.Environment import inflection, plural_noun
 from zephyrex.lib.InboundSecurity import carry_rate_limit
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop, runs_on_loop
+from zephyrex.lib.WriteOnly import refuse_write_only
 from zephyrex.lib.Preconditions import (
     IF_MATCH_HEADER,
     VERSION_FIELDS,
@@ -1106,6 +1107,11 @@ def _build_list_route(
                     list(search_params.keys()),
                     "filter",
                 )
+            # A write-only field is never queried: a filter or sort on one
+            # answers through the rows it returns (lib/WriteOnly).
+            refuse_write_only(target_model, search_params, "filter")
+            refuse_write_only(target_model, [sort_by_param or ""], "sort_by")
+            refuse_write_only(target_model, fields_param or [], "projection")
 
             page_param = getattr(query_params, "page", None)
             page_size_param = getattr(query_params, "page_size", None) or getattr(
@@ -1951,6 +1957,10 @@ def _build_search_route(
                 validate_field_acl_query(
                     manager, target_model, list(search_data.keys()), "filter"
                 )
+            if isinstance(search_data, dict):
+                refuse_write_only(target_model, search_data, "filter")
+            refuse_write_only(target_model, [actual_sort_by or ""], "sort_by")
+            refuse_write_only(target_model, actual_fields or [], "projection")
 
             _search_offset = actual_offset
             _search_limit = actual_limit

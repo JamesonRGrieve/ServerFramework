@@ -239,8 +239,9 @@ class SessionModel(
             Field(None)
         )
 
+    # No write-only field (session_key) is searchable: matches would read
+    # it out (lib/WriteOnly).
     class Search(ApplicationModel.Search, UserModel.Reference.ID.Search):
-        session_key: Optional[StringSearchModel] = None
         is_active: Optional[bool] = None
         revoked: Optional[bool] = None
         expires_at: Optional[DateSearchModel] = None

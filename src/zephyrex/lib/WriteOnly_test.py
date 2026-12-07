@@ -1,0 +1,319 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""No client query names a write-only field (``Field(exclude=True)``).
+
+Regression: a REST LIST took ``?<field>__sw=``, ``__eq``, ``__inc``... and
+``sort_by=`` on any model field, write-only ones included. No response
+carries the value, but the rows a filter returns answer it, so a stored
+hash, digest or ciphertext was read out a prefix at a time (16 requests a
+hex character), and a sort ordered rows by it. GraphQL never had the hole
+(its types and filter inputs leave write-only fields out).
+
+Now a filter, sort or projection on a write-only field is a 422 at the
+REST LIST and POST /search routes and, for filters and sorts, in the
+manager (``build_search_filters`` and the shared query), whatever reached
+it. No ``Search`` model declares one. Plain equality lookups by the server
+itself still work.
+
+The LIST case runs over every LIST route the app mounts whose model has a
+write-only field, with every extension that declares one loaded."""
+
+import importlib
+import os
+import tomllib
+import uuid
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Type, get_args
+
+import pytest
+from fastapi import HTTPException
+from fastapi.routing import APIRoute
+
+from zephyrex.lib.Environment import env
+from zephyrex.lib.WriteOnly import refuse_write_only, write_only_fields
+
+EXTENSIONS_DIR = Path(__file__).resolve().parent.parent / "extensions"
+
+# (module, model): every entity model with a write-only field.
+WRITE_ONLY_MODELS: List[Tuple[str, str]] = [
+    ("zephyrex.logic.BLL_Auth.user", "UserCredentialModel"),
+    ("zephyrex.logic.BLL_Providers", "ProviderInstanceModel"),
+    ("zephyrex.extensions.ai_agents.BLL_AI_Agents", "InvocationTriggerModel"),
+    ("zephyrex.extensions.auth_api_keys.BLL_Auth_APIKeys", "APIKeyModel"),
+    (
+        "zephyrex.extensions.auth_device_pairing.BLL_Auth_DevicePairing",
+        "DevicePairingRequestModel",
+    ),
+    ("zephyrex.extensions.auth_mfa.BLL_Auth_MFA", "MultifactorMethodModel"),
+    ("zephyrex.extensions.auth_mfa.BLL_Auth_MFA", "MultifactorRecoveryCodeModel"),
+    (
+        "zephyrex.extensions.auth_recovery_questions.BLL_Recovery_Questions",
+        "UserRecoveryQuestionModel",
+    ),
+    ("zephyrex.extensions.auth_session.BLL_Session", "SessionModel"),
+    ("zephyrex.extensions.calendar.BLL_Calendar", "CalendarAccountModel"),
+    ("zephyrex.extensions.ldap_consumer.BLL_LDAPConsumer", "LdapDirectoryModel"),
+    ("zephyrex.extensions.ldap_provider.BLL_LDAPProvider", "LdapServiceAccountModel"),
+    ("zephyrex.extensions.oauth_consumer.BLL_OAuthConsumer", "OAuthIdentityModel"),
+    ("zephyrex.extensions.oauth_consumer.BLL_OAuthConsumer", "OAuthLoginStateModel"),
+    ("zephyrex.extensions.oauth_provider.BLL_OAuthProvider", "OauthClientModel"),
+    (
+        "zephyrex.extensions.oauth_provider.BLL_OAuthProvider",
+        "OauthAuthorizationCodeModel",
+    ),
+    ("zephyrex.extensions.oauth_provider.BLL_OAuthProvider", "OauthTokenModel"),
+    ("zephyrex.extensions.oauth_provider.BLL_OAuthProvider", "OauthSigningKeyModel"),
+    ("zephyrex.extensions.radius_consumer.BLL_RADIUSConsumer", "RadiusServerModel"),
+    (
+        "zephyrex.extensions.radius_consumer.BLL_RADIUSConsumer",
+        "RadiusChallengeModel",
+    ),
+    ("zephyrex.extensions.radius_provider.BLL_RADIUSProvider", "RadiusClientModel"),
+    (
+        "zephyrex.extensions.saml_consumer.BLL_SAMLConsumer",
+        "SamlIdentityProviderModel",
+    ),
+    ("zephyrex.extensions.saml_consumer.BLL_SAMLConsumer", "SamlAuthnRequestModel"),
+    ("zephyrex.extensions.scim_consumer.BLL_SCIMConsumer", "ScimConnectionModel"),
+    (
+        "zephyrex.extensions.webauthn_consumer.BLL_WebAuthnConsumer",
+        "WebAuthnCeremonyModel",
+    ),
+    ("zephyrex.extensions.webhooks.BLL_WebhookDelivery", "WebhookSubscriptionModel"),
+]
+
+# Extensions loaded for the live cases: every one declaring a model above.
+LOADED = sorted(
+    {
+        module.split(".")[2]
+        for module, _ in WRITE_ONLY_MODELS
+        if module.startswith("zephyrex.extensions.")
+    }
+)
+
+# LIST routes the live case must reach (it proves it is not vacuous).
+EXPECTED_LISTS = {
+    "UserRecoveryQuestionModel",
+    "SessionModel",
+    "APIKeyModel",
+    "WebhookSubscriptionModel",
+}
+
+
+def _model(module: str, name: str) -> Any:
+    return getattr(importlib.import_module(module), name)
+
+
+def _ids() -> List[str]:
+    return [name for _, name in WRITE_ONLY_MODELS]
+
+
+# -- The rule ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("module,name", WRITE_ONLY_MODELS, ids=_ids())
+def test_each_model_has_write_only_fields(module: str, name: str) -> None:
+    assert write_only_fields(_model(module, name))
+
+
+@pytest.mark.parametrize("module,name", WRITE_ONLY_MODELS, ids=_ids())
+def test_no_search_model_declares_a_write_only_field(module: str, name: str) -> None:
+    """POST /search takes the model's ``Search`` body: none may name a
+    write-only field (``SessionModel.Search`` named ``session_key``)."""
+    model = _model(module, name)
+    search = getattr(model, "Search", None)
+    declared = set(getattr(search, "model_fields", {}) or {})
+    assert not declared & write_only_fields(model)
+
+
+def test_refuse_write_only_names_the_fields() -> None:
+    model = _model(*WRITE_ONLY_MODELS[0])
+    with pytest.raises(HTTPException) as refused:
+        refuse_write_only(model, ["password_hash", "id"], "filter")
+    assert refused.value.status_code == 422
+    assert refused.value.detail["invalid_fields"] == ["password_hash"]
+    refuse_write_only(model, ["id", "user_id"], "filter")  # readable: allowed
+    refuse_write_only(None, ["anything"], "filter")
+
+
+# -- Live: every LIST route, the manager, POST /search ---------------------------
+
+
+def _with_dependencies(names: List[str]) -> List[str]:
+    """``names`` and the extensions they need (not optional), from their
+    manifests."""
+    ordered: List[str] = []
+
+    def add(name: str) -> None:
+        if name in ordered:
+            return
+        ordered.append(name)
+        manifest = EXTENSIONS_DIR / name / "manifest.toml"
+        if not manifest.exists():
+            return
+        data = tomllib.loads(manifest.read_text())
+        for dep in data.get("extension_dependencies", []):
+            if not dep.get("optional", False):
+                add(dep["name"])
+
+    for name in names:
+        add(name)
+    return ordered
+
+
+@pytest.fixture(scope="module")
+def wide(request: Any) -> Iterator[Any]:
+    from fastapi.testclient import TestClient
+
+    from conftest import CORE_COMPANION_EXTENSIONS
+    from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
+    from zephyrex.testing.apps import build_for
+
+    prepare_test_registry()
+    names = _with_dependencies(LOADED)
+    names += [c for c in CORE_COMPANION_EXTENSIONS if c not in names]
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "")
+    app = build_for(
+        request, db_prefix=f"test.writeonly.{worker}", extensions=",".join(names)
+    )
+    yield TestClient(app)
+
+
+def _registry(wide: Any) -> Any:
+    return wide.app.state.model_registry
+
+
+def _root(wide: Any) -> Dict[str, str]:
+    from zephyrex.logic.BLL_Auth import UserManager
+
+    token = UserManager.generate_jwt_token(
+        user_id=env("ROOT_ID"),
+        email="root@example.com",
+        model_registry=_registry(wide),
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _listed_model(route: APIRoute) -> Optional[Type[Any]]:
+    """The model a generic LIST route answers, from its response model."""
+    plural = route.response_model
+    for info in getattr(plural, "model_fields", {}).values():
+        for arg in get_args(info.annotation) or ():
+            inner = get_args(arg) or (arg,)
+            for candidate in inner:
+                if getattr(candidate, "model_fields", None):
+                    return candidate  # type: ignore[no-any-return]
+    return None
+
+
+def _write_only_lists(wide: Any) -> List[Tuple[str, Type[Any], str]]:
+    found = []
+    for route in wide.app.routes:
+        if not isinstance(route, APIRoute) or "GET" not in route.methods:
+            continue
+        if route.endpoint.__name__ != "list_resources":
+            continue
+        model = _listed_model(route)
+        for field in sorted(write_only_fields(model)):
+            found.append((route.path, model, field))
+    return found
+
+
+def _concrete(path: str) -> str:
+    """``path`` with each ``{param}`` filled in (the refusal comes first)."""
+    while "{" in path:
+        start, end = path.index("{"), path.index("}")
+        path = path[:start] + str(uuid.uuid4()) + path[end + 1 :]
+    return path
+
+
+@pytest.mark.security
+def test_no_list_route_filters_sorts_or_projects_a_write_only_field(wide) -> None:
+    lists = _write_only_lists(wide)
+    reached = {model.__name__ for _, model, _ in lists}
+    assert EXPECTED_LISTS <= reached, sorted(reached)
+
+    headers = _root(wide)
+    allowed: List[str] = []
+    for path, model, field in lists:
+        url = _concrete(path)
+        for params in (
+            {f"{field}__sw": "a"},
+            {f"{field}__eq": "a"},
+            {f"{field}__inc": "a"},
+            {f"{field}__gt": "a"},
+            {"sort_by": field},
+            {"fields": field},
+        ):
+            response = wide.get(url, params=params, headers=headers)
+            detail = response.json().get("detail") if response.content else None
+            if response.status_code != 422 or not (
+                isinstance(detail, dict) and field in detail.get("invalid_fields", [])
+            ):
+                allowed.append(
+                    f"{model.__name__} {path} {params} -> {response.status_code}"
+                )
+    assert allowed == []
+
+
+def _manager(wide: Any, module: str, name: str) -> Any:
+    model = _model(module, name)
+    manager_class = model.Manager
+    return manager_class(requester_id=env("ROOT_ID"), model_registry=_registry(wide))
+
+
+@pytest.mark.security
+@pytest.mark.parametrize("module,name", WRITE_ONLY_MODELS, ids=_ids())
+def test_the_manager_refuses_a_criterion_or_sort_on_a_write_only_field(
+    wide, module: str, name: str
+) -> None:
+    """Every path through the manager: a LIST's filters, a POST /search
+    body's criteria (``search``), a page total (``count``), and a sort."""
+    if getattr(_model(module, name), "Manager", None) is None:
+        pytest.skip(f"{name} has no manager")
+    manager = _manager(wide, module, name)
+    for field in sorted(write_only_fields(_model(module, name))):
+        for call in (
+            lambda: manager.list(**{field: {"sw": "a"}}),
+            lambda: manager.search(**{field: {"eq": "a"}}),
+            lambda: manager.count(**{field: {"inc": "a"}}),
+            lambda: manager.list(sort_by=field),
+        ):
+            with pytest.raises(HTTPException) as refused:
+                call()
+            assert refused.value.status_code == 422, (name, field)
+            assert field in refused.value.detail["invalid_fields"]
+
+
+@pytest.mark.security
+def test_the_server_s_own_equality_lookup_still_works(wide) -> None:
+    """Plain equality, as the server looks a key up by its hash."""
+    manager = _manager(
+        wide, "zephyrex.extensions.auth_api_keys.BLL_Auth_APIKeys", "APIKeyModel"
+    )
+    assert manager.list(key_hash="no-such-hash") == []
+
+
+@pytest.mark.security
+def test_a_search_body_naming_a_write_only_field_is_refused(wide) -> None:
+    """POST /search: the body's criteria reach the manager's filters."""
+    headers = _root(wide)
+    reached = 0
+    for route in wide.app.routes:
+        if not isinstance(route, APIRoute) or "POST" not in route.methods:
+            continue
+        if not route.path.endswith("/search"):
+            continue
+        if route.endpoint.__name__ != "search_resources":
+            continue
+        model = _listed_model(route)
+        for field in sorted(write_only_fields(model)):
+            reached += 1
+            body_key = route.path.rstrip("/").split("/")[-2].replace("-", "_")
+            response = wide.post(
+                _concrete(route.path),
+                json={body_key: {field: {"sw": "a"}}},
+                headers=headers,
+            )
+            assert response.status_code in (400, 422), (route.path, response.text)
+    if reached == 0:
+        pytest.skip("no mounted /search route serves a write-only model")
