@@ -1019,6 +1019,9 @@ def _build_list_route(
                 "sort_by",
                 "sort_order",
                 "cursor",
+                # The route's own parameter (include_deleted.py): never a
+                # filter, even on a model with a field of that name.
+                "include_deleted",
             }
 
             _FILTER_OPS = {
