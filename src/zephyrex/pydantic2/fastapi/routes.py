@@ -1,6 +1,7 @@
 import inspect
 import json
 from datetime import date, datetime
+from decimal import Decimal
 from enum import Enum
 from typing import (
     TYPE_CHECKING,
@@ -292,9 +293,12 @@ def _refuse_oversized_batch(count: int) -> None:
 
 def _plain_filter_value(value: Any) -> Any:
     """A parsed ``?<field>=`` value as the database compares it: an enum by
-    its value, a UUID, Decimal or date as the string a String column holds.
-    A datetime stays one (its column is a DateTime); str, int, float and
-    bool are unchanged."""
+    its value, a UUID or date as the string a String column holds. A Decimal
+    goes as an ``eq`` criterion, which the manager compares as a number
+    (``1.50`` finds a stored ``1.5``). A datetime stays one (its column is a
+    DateTime); str, int, float and bool are unchanged."""
+    if isinstance(value, Decimal):
+        return {"eq": str(value)}
     if isinstance(value, Enum):
         return value.value
     if isinstance(value, (str, int, float, datetime)):

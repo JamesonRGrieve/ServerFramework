@@ -8,6 +8,7 @@ from abc import ABC
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import (
     Any,
     Callable,
@@ -32,7 +33,7 @@ from typing import (
 
 from fastapi import HTTPException
 from pydantic import BaseModel, TypeAdapter, ValidationError
-from sqlalchemy import and_, func, or_
+from sqlalchemy import Numeric, String, and_, cast, func, literal, or_
 from sqlalchemy.orm import Session
 
 from zephyrex.database.AbstractDatabaseEntity import (
@@ -115,6 +116,47 @@ def _in_values(raw: Any, numeric: bool, boolean: bool) -> List[Any]:
                         ) from exc
         values.append(item)
     return values
+
+
+_DECIMAL_OPS: Dict[str, Callable[[Any, Any], Any]] = {
+    "eq": lambda a, b: a == b,
+    "neq": lambda a, b: a != b,
+    "lt": lambda a, b: a < b,
+    "gt": lambda a, b: a > b,
+    "lteq": lambda a, b: a <= b,
+    "gteq": lambda a, b: a >= b,
+}
+
+
+def decimal_conditions(field: Any, value: Dict[str, Any]) -> List[Any]:
+    """Numeric comparisons on a Decimal field, whatever column holds it.
+
+    A Decimal field is a String column (TYPE_MAPPING has no Decimal), so a
+    text comparison would miss ``1.50`` against a stored ``1.5``. Both sides
+    are cast to NUMERIC, the value bound as its string (no driver binds a
+    Decimal the same way). A value that is not a number is a 422."""
+    conditions = []
+    for op, compare in _DECIMAL_OPS.items():
+        raw = value.get(op)
+        if raw is None:
+            continue
+        try:
+            number = Decimal(str(raw).strip())
+        except InvalidOperation as exc:
+            raise HTTPException(
+                status_code=422, detail=f"'{op}' value {raw!r} is not a number"
+            ) from exc
+        if not number.is_finite():
+            raise HTTPException(
+                status_code=422, detail=f"'{op}' value {raw!r} is not a number"
+            )
+        conditions.append(
+            compare(
+                cast(field, Numeric),
+                cast(literal(str(number), String), Numeric),
+            )
+        )
+    return conditions
 
 
 def _escape_like(v: object) -> str:
@@ -682,6 +724,16 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
 
         return string_fields, numeric_fields, date_fields, boolean_fields
 
+    def _decimal_fields(self) -> FrozenSet[str]:
+        """The model's Decimal fields (Optional of one too)."""
+        hints = _cached_type_hints(self.model_registry.apply(self.Model))
+        found = set()
+        for name, hint in hints.items():
+            members = non_none_args(hint) if is_union(hint) else [hint]
+            if len(members) == 1 and members[0] is Decimal:
+                found.add(name)
+        return frozenset(found)
+
     def build_search_filters(
         self,
         search_params: Dict[str, Any],
@@ -713,6 +765,13 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                 continue
 
             field = getattr(self.DB, field_name)
+
+            # A Decimal compares as a number, not as the text its column holds.
+            if isinstance(value, dict) and field_name in self._decimal_fields():
+                conditions = decimal_conditions(field, value)
+                if conditions:
+                    filters.append(and_(*conditions))
+                    continue
 
             # ``in``, on any field: one of the listed values (``?id__in=a,b``).
             if isinstance(value, dict) and value.get("in") is not None:

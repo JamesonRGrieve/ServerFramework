@@ -120,10 +120,13 @@ class TestRotaPlainFilters(ExtensionServerMixin):
         ]
         assert self._ids(server, rotas, {}) == sorted([rotas["first"], rotas["second"]])
 
-    def test_a_bad_date_is_a_422(self, server, rotas):
+    @pytest.mark.parametrize("given", ["not-a-date", "2026-6-1", "2026-06-1"])
+    def test_a_date_not_in_iso_form_is_a_422(self, server, rotas, given):
+        """The parser takes only YYYY-MM-DD, the form the column holds, so a
+        date without leading zeros is refused rather than missing the row."""
         response = server.get(
             "/v1/rota",
-            params={"starts_on": "not-a-date"},
+            params={"starts_on": given},
             headers=self._headers(rotas["owner"]),
         )
         assert response.status_code == 422, response.text
