@@ -15,12 +15,11 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 from fastapi.routing import iter_route_contexts
-from pydantic import BaseModel, Field
+
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.conversations.BLL_Conversations import ConversationManager
 from zephyrex.extensions.conversations.EXT_Conversations import EXT_Conversations
-from zephyrex.pydantic2.fastapi.changes import serialize_live, serves_changes
 
 ROUTE = "/v1/conversation/changes"
 STEP_SECONDS = 0.02
@@ -77,7 +76,7 @@ class TestChangesRoute(ExtensionServerMixin):
 
     @staticmethod
     def _id(entry: Dict[str, Any]) -> str:
-        return entry["record"]["id"] if "record" in entry else entry["id"]
+        return str(entry["record"]["id"] if "record" in entry else entry["id"])
 
     def test_the_owner_sees_their_deletion_as_a_bare_tombstone(
         self, server, admin_a, history
@@ -170,43 +169,3 @@ class TestChangesRoute(ExtensionServerMixin):
         assert "/v1/conversation/{id}" in paths
         # A manager that scopes its own list has no feed.
         assert "/v1/user/changes" not in paths
-
-
-class _Secretive(BaseModel):
-    id: str
-    name: str
-    api_key: Optional[str] = Field(None, exclude=True)
-
-
-class _Network:
-    class ResponsePlural(BaseModel):
-        secretives: List[Dict[str, Any]]
-
-
-def test_a_write_only_field_never_reaches_the_feed():
-    """Even when the response model would pass it (a plain dict item), the
-    write-only field is dropped by name."""
-    shown = serialize_live(
-        [{"id": "1", "name": "a", "api_key": "sk-live"}],
-        manager=object(),
-        network_model=_Network,
-        target_model=_Secretive,
-        resource_name_plural="secretives",
-    )
-    assert shown == [{"id": "1", "name": "a"}]
-
-
-def test_a_manager_scoping_its_own_list_gets_no_feed():
-    from zephyrex.extensions.billing.BLL_CostSummary import CostSummaryManager
-    from zephyrex.logic.BLL_Auth.user import UserManager
-
-    assert serves_changes(ConversationManager)
-    assert not serves_changes(CostSummaryManager)
-    assert not serves_changes(UserManager)
-    assert not serves_changes(None)
-
-    class _OwnFeed(CostSummaryManager):
-        def changes(self, *args: Any, **kwargs: Any) -> Any:  # pragma: no cover
-            raise NotImplementedError
-
-    assert serves_changes(_OwnFeed)

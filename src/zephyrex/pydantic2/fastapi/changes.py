@@ -14,6 +14,7 @@ the user directory) would be bypassed by the generic VIEW read, so it gets
 no feed unless it defines its own ``changes``.
 """
 
+import inspect
 from datetime import date, datetime
 from typing import Any, Callable, Dict, List, Optional
 
@@ -28,6 +29,13 @@ CHANGES_PATH = "/changes"
 CHANGES_PARAMS = frozenset({"since", "after", "limit"})
 
 
+def _own(method: Any) -> Any:
+    """The method under any hook wrapper (``wrap_method_with_hooks`` keeps
+    the raw one as ``__wrapped__``): a wrapped inherited ``list`` is still
+    the generic one."""
+    return inspect.unwrap(method) if callable(method) else method
+
+
 def serves_changes(manager_class: Any) -> bool:
     """Whether the generic feed reads what this manager's LIST reads: its
     ``list`` is the generic one, or it answers ``changes`` itself."""
@@ -35,9 +43,9 @@ def serves_changes(manager_class: Any) -> bool:
 
     if manager_class is None or not hasattr(manager_class, "changes"):
         return False
-    if getattr(manager_class, "changes") is not AbstractBLLManager.changes:
+    if _own(manager_class.changes) is not _own(AbstractBLLManager.changes):
         return True
-    return getattr(manager_class, "list", None) is AbstractBLLManager.list
+    return _own(getattr(manager_class, "list", None)) is _own(AbstractBLLManager.list)
 
 
 def _since(value: Optional[str]) -> Optional[datetime]:
@@ -89,7 +97,10 @@ def serialize_live(
         for item in serialized
         if isinstance(item, dict)
     ]
-    return apply_field_acl_to_payload(shown, manager, target_model)
+    acl_shown: List[Dict[str, Any]] = apply_field_acl_to_payload(
+        shown, manager, target_model
+    )
+    return acl_shown
 
 
 def build_changes_route(
