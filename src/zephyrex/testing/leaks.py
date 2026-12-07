@@ -13,7 +13,7 @@ each module, so the module that leaks is the one that fails.
 import gc
 import os
 import threading
-from typing import Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 _SQLITE_SUFFIXES = (
     ".db",
@@ -110,26 +110,41 @@ def holders(leaked: Dict[str, int]) -> List[str]:
     return found
 
 
-def owners(obj: object, depth: int = 3, ignore: Iterable[object] = ()) -> List[str]:
-    """Who keeps ``obj`` alive, ``depth`` referrers up: each chain ends at a
-    module's globals, a class's attributes, or the last object reached. A
-    disposed app's engine reached from a module global is used again by
-    whatever reads that global."""
+def owners(obj: object, depth: int = 5, ignore: Iterable[object] = ()) -> List[str]:
+    """Who keeps ``obj`` alive, up to ``depth`` referrers up: each chain ends
+    at a module's globals, a class, or the last object reached, and names the
+    attribute or key at each dict on the way. A disposed app's engine
+    reached from a module global is used again by whatever reads it."""
     import inspect
     import sys
+    import types
 
-    modules = {
-        id(m.__dict__): name
+    # Real modules only, their dicts held for the walk: an id is only
+    # unique while its object lives. sys.modules also holds objects such as
+    # typing.re whose __dict__ is made fresh on each access; the id of that
+    # temporary was reused by later objects, which were then labelled
+    # "module typing.re".
+    module_dicts = [
+        (name, m.__dict__)
         for name, m in list(sys.modules.items())
-        if getattr(m, "__dict__", None) is not None
-    }
+        if isinstance(m, types.ModuleType)
+    ]
+    modules = {id(d): name for name, d in module_dicts}
     chains: List[str] = []
     # This walk's own lists, and the caller's, refer to what it walks.
-    ours: set = {id(chains), *(id(o) for o in ignore)}
+    ours: set = {id(chains), id(module_dicts), *(id(o) for o in ignore)}
+    # Nor is the object's own attribute dict an owner: a SQLAlchemy Engine
+    # holds an LRUCache (_compiled_cache) whose size_alert is the engine's
+    # own bound method, a cycle that once read as "method <- LRUCache".
+    own = getattr(obj, "__dict__", None)
+    if own is not None:
+        ours.add(id(own))
 
-    def label(ref: object) -> str:
+    def label(ref: object, target: object) -> str:
         if id(ref) in modules:
-            return f"module {modules[id(ref)]}"
+            return f"module {modules[id(ref)]}.{_key_of(ref, target)}"
+        if isinstance(ref, dict):
+            return f"dict[{_key_of(ref, target)}]"
         return type(ref).__qualname__
 
     def walk(target: object, path: List[str], level: int) -> None:
@@ -140,11 +155,15 @@ def owners(obj: object, depth: int = 3, ignore: Iterable[object] = ()) -> List[s
             if not inspect.isframe(r) and id(r) not in ours
         ]
         ours.add(id(refs))
-        if not refs or level == depth:
+        if not refs:
+            chains.append(" <- ".join(path + ["(no outside holder)"]))
+            return
+        if level == depth:
             chains.append(" <- ".join(path))
             return
-        for ref in refs[:3]:
-            step = label(ref)
+        for index in range(min(3, len(refs))):
+            ref = refs[index]
+            step = label(ref, target)
             if id(ref) in modules or isinstance(ref, type):
                 chains.append(" <- ".join(path + [step]))
             elif len(chains) < 8:
@@ -152,6 +171,15 @@ def owners(obj: object, depth: int = 3, ignore: Iterable[object] = ()) -> List[s
 
     walk(obj, [type(obj).__qualname__], 0)
     return chains[:8]
+
+
+def _key_of(mapping: Any, value: object) -> str:
+    """The key ``value`` sits under in ``mapping`` (or "?" when it is a key,
+    or not found)."""
+    for key, item in list(mapping.items()):
+        if item is value:
+            return repr(key)[:60]
+    return "?"
 
 
 def _thread_label(thread: threading.Thread) -> str:

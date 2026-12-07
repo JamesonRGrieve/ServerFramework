@@ -186,3 +186,62 @@ class TestDeletionSaysWhatIsRetained(ExtensionServerMixin):
         held, unheld = create_user(server), create_user(server)
         self._hold(server, held)
         assert self._delete(server, held) == self._delete(server, unheld)
+
+
+def _expired_cookies(set_cookies: List[str]) -> Dict[str, str]:
+    """The cookies these Set-Cookie headers expire (Max-Age=0), by name."""
+    expired: Dict[str, str] = {}
+    for header in set_cookies:
+        name = header.split("=", 1)[0].strip()
+        if "max-age=0" in header.lower().replace(" ", ""):
+            expired[name] = header
+    return expired
+
+
+class TestDeletionSignsTheAccountOut(ExtensionServerMixin):
+    """A user deleting their account is signed out as a logout signs out:
+    the client's shell ends its session hooks when the CSRF cookie goes."""
+
+    extension_class = EXT_Privacy
+
+    def test_a_self_deletion_expires_both_session_cookies(self, server: Any) -> None:
+        from zephyrex.lib.SessionCookies import CSRF_COOKIE, SESSION_COOKIE
+
+        user = create_user(server)
+        headers = {
+            **_headers(user),
+            **current_if_match(server, "/v1/user", _headers(user)),
+        }
+        response = server.delete("/v1/user", headers=headers)
+        assert response.status_code == 200, response.text
+
+        expired = _expired_cookies(response.headers.get_list("set-cookie"))
+        assert set(expired) >= {SESSION_COOKIE, CSRF_COOKIE}, expired
+        for header in expired.values():  # as they were set: so they match
+            assert "path=/" in header.lower(), header
+
+    def test_the_deleted_user_s_old_bearer_is_refused(self, server: Any) -> None:
+        """Server-side too, not only the cookie: the sessions are revoked."""
+        user = create_user(server)
+        headers = {
+            **_headers(user),
+            **current_if_match(server, "/v1/user", _headers(user)),
+        }
+        assert server.delete("/v1/user", headers=headers).status_code == 200
+        assert server.get("/v1/user", headers=_headers(user)).status_code == 401
+
+    def test_a_server_side_deletion_of_another_keeps_the_caller_s_cookies(
+        self, server: Any
+    ) -> None:
+        from fastapi import Response
+
+        from zephyrex.logic.BLL_Auth import UserManager
+
+        user = create_user(server)
+        response = Response()
+        UserManager(
+            model_registry=server.app.state.model_registry,
+            requester_id=env("ROOT_ID"),
+        ).delete_account(id=user.id, response=response)
+        assert response.headers.getlist("set-cookie") == []
+        assert server.get("/v1/user", headers=_headers(user)).status_code == 401

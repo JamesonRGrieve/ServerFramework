@@ -29,7 +29,7 @@ TEAM_PERMISSION = "team.description.read"
 USER_PERMISSION = "user.last_name.read"
 
 
-def _classes_named(model_registry: Any, raw: type) -> List[type]:
+def _classes_named(model_registry: Any, raw: Any) -> List[Any]:
     bound = [
         model
         for model in getattr(model_registry, "bound_models", ())
@@ -57,7 +57,7 @@ def restricted(server) -> Iterator[None]:
                 continue
             saved.append((info, info.json_schema_extra))
             info.json_schema_extra = {
-                **(info.json_schema_extra or {}),  # type: ignore[dict-item]
+                **(info.json_schema_extra or {}),
                 **requires(permission),
             }
     collect_restricted_fields.cache_clear()
@@ -173,7 +173,8 @@ def test_another_user_is_not_granted_by_someone_elses_grant(
 def _graphql(server, user, query: str) -> dict:
     response = server.post("/graphql", json={"query": query}, headers=_auth(user))
     assert response.status_code == 200, response.text
-    return response.json()
+    body: dict = response.json()
+    return body
 
 
 def test_graphql_omits_a_restricted_field(server, admin_a, team_a, restricted):
