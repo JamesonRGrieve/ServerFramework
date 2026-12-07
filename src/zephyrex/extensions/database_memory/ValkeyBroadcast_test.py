@@ -176,5 +176,7 @@ def test_cli_clears_only_the_touched_tables_keys(valkey_url: str, monkeypatch) -
         "resp:v1/team:abc",
         "resp:v1/user:abc",
     ]
-    assert int(client.get("resp:gen:v1/team")) == 1
+    generation = client.get("resp:gen:v1/team")
+    assert generation is not None
+    assert int(generation) == 1
     client.close()

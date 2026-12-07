@@ -6,7 +6,7 @@ saml_consumer and saml_provider both declared a manager of one name; in an
 app loading both, the consumer's whole REST surface vanished."""
 
 from types import SimpleNamespace
-from typing import Any, List
+from typing import Any, List, Sequence
 
 import pytest
 from fastapi import APIRouter
@@ -35,7 +35,9 @@ def _model(manager: type) -> type:
     return type(f"{manager.__name__}Model", (), {"Manager": manager})
 
 
-def _registry(models: List[type], actions: List[type] = (), external: List[type] = ()):
+def _registry(
+    models: List[type], actions: Sequence[type] = (), external: Sequence[type] = ()
+):
     return SimpleNamespace(
         bound_models=list(models),
         action_managers=lambda: list(actions),

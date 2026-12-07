@@ -7,7 +7,7 @@ read the requester's users row a second time (SF Logic's trace,
 sf-logic-24)."""
 
 from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, Dict, List, cast
 
 import pytest
 from fastapi import Depends, FastAPI, HTTPException
@@ -49,9 +49,11 @@ def _client(auth_type: AuthType = AuthType.JWT) -> TestClient:
     registry = object()
     app = FastAPI()
     app.state.model_registry = registry
-    factory = create_manager_factory(_Manager, registry, auth_type)
+    # A stub, not a whole ManagerContract: the factory only constructs it.
+    factory = create_manager_factory(cast(Any, _Manager), registry, auth_type)
+    dependency = get_auth_dependency(auth_type)
 
-    @app.get("/probe", dependencies=[get_auth_dependency(auth_type)])
+    @app.get("/probe", dependencies=[dependency] if dependency is not None else [])
     def probe(manager: _Manager = Depends(factory)) -> Dict[str, Any]:
         return {"requester": manager.requester_id}
 
