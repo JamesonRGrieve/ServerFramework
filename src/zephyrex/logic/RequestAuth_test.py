@@ -357,13 +357,12 @@ def test_every_route_checks_its_session(
 def test_each_route_checks_its_session_once(
     server: Any, model_registry: Any, no_entity_cache: None
 ) -> None:
-    """The six traced routes: one ``session`` read per request, the ``user``
-    row no more than twice (the auth dependency's own query and the
-    managers' one)."""
+    """The six traced routes: one ``session`` read and one ``user`` read per
+    request (the auth dependency's; the managers reuse the row it read)."""
     measured = _measure(server, model_registry)
     for name, counts in measured.items():
         assert counts["session"] == 1, (name, measured)
-        assert counts["user"] <= 2, (name, measured)
+        assert counts["user"] == 1, (name, measured)
 
 
 def test_a_revoked_session_is_refused_on_the_next_request(
