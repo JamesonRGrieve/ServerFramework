@@ -31,6 +31,10 @@ from zephyrex.extensions.payment.PRV_Stripe_Payment import (
     form,
     signature_parts,
 )
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    live,
+    stand_in,
+)
 
 SECRET = "whsec_test_secret"
 INTENT = {
@@ -357,18 +361,27 @@ class TestNotifications:
         assert event["object_id"] == "pi_9"
 
 
-def _online() -> bool:
-    try:
-        httpx.head("https://api.stripe.com", timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
-
-
 class TestRealStripe:
-    async def test_a_bogus_key_is_refused(self, provider_instance):
-        if not _online():
-            pytest.xfail("https://api.stripe.com is unreachable")
+    async def test_a_bogus_key_is_refused(self, provider_instance, stand_in):
+        stand_in.on(
+            "api.stripe.com",
+            httpx.Response(
+                401,
+                json={
+                    "error": {
+                        "message": "Invalid API Key provided: sk_test_*****gus",
+                        "type": "invalid_request_error",
+                    }
+                },
+            ),
+        )
+        bogus = provider_instance(PRV_Stripe_Payment, api_key="sk_test_bogus")
+        with pytest.raises(AuthExternalError):
+            await PRV_Stripe_Payment.get_customer(bogus, "cus_none")
+        assert stand_in.to("api.stripe.com")
+
+    @live("https://api.stripe.com")
+    async def test_a_bogus_key_is_refused_for_real(self, provider_instance):
         bogus = provider_instance(PRV_Stripe_Payment, api_key="sk_test_bogus")
         with pytest.raises(AuthExternalError):
             await PRV_Stripe_Payment.get_customer(bogus, "cus_none")

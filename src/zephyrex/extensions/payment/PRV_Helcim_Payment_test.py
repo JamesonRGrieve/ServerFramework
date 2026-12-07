@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Helcim on the wire (a local server answering as Helcim does), its
-Standard Webhooks signatures, and the real Helcim API refusing a bogus
-token."""
+Standard Webhooks signatures, and Helcim refusing a bogus token (against a
+stand-in; for real with ZEPHYREX_TEST_LIVE=1)."""
 
 import base64
 import hashlib
@@ -25,6 +25,11 @@ from zephyrex.extensions.payment.EXT_Payment import (
     PaymentRequest,
 )
 from zephyrex.extensions.payment.PRV_Helcim_Payment import PRV_Helcim_Payment
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    carries,
+    live,
+    stand_in,
+)
 
 VERIFIER = base64.b64encode(b"helcim-verifier-key").decode()
 PURCHASE = {
@@ -219,11 +224,16 @@ class TestNotifications:
             )
 
 
+async def test_a_token_helcim_refuses_is_an_auth_failure(provider_instance, stand_in):
+    stand_in.on("api.helcim.com", httpx.Response(401, json={"errors": "Unauthorized"}))
+    bogus = provider_instance(PRV_Helcim_Payment, api_key="bogus-token")
+    with pytest.raises(AuthExternalError):
+        await PRV_Helcim_Payment.get_payment(bogus, "1")
+    assert any(carries(sent, "bogus-token") for sent in stand_in.to("api.helcim.com"))
+
+
+@live("https://api.helcim.com")
 async def test_helcim_refuses_a_bogus_token(provider_instance):
-    try:
-        httpx.head("https://api.helcim.com", timeout=5)
-    except httpx.HTTPError:
-        pytest.xfail("https://api.helcim.com is unreachable")
     bogus = provider_instance(PRV_Helcim_Payment, api_key="bogus-token")
     with pytest.raises((AuthExternalError, InvalidInputExternalError)):
         await PRV_Helcim_Payment.get_payment(bogus, "1")

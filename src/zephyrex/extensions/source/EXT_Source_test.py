@@ -1,11 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The source extension: repository names that cannot leave the
 provider's host or API path, file and ref checks, each provider's
-configuration, real reads of public repositories on GitHub, Codeberg
-(Forgejo), GitLab and Bitbucket, refused tokens, and routing to the
-named provider (network tests xfail when the host is unreachable)."""
+configuration, reads, refused tokens and routing to the named provider
+against a stand-in Forgejo server, and real reads of public repositories
+on GitHub, Codeberg (Forgejo), GitLab and Bitbucket.
 
+The real reads depend on those sites and run only when asked for
+(ZEPHYREX_TEST_LIVE=1): a unit test that fails when codeberg.org answers
+503 or is slow tests codeberg.org, not this code. Unasked, they are
+skipped without touching the network."""
+
+import base64
 from datetime import UTC, datetime, timedelta
+from typing import Any, Dict, Iterator, List
 
 import httpx
 import pytest
@@ -30,6 +37,7 @@ from zephyrex.extensions.source.PRV_Bitbucket import PRV_Bitbucket_Source
 from zephyrex.extensions.source.PRV_Forgejo import PRV_Forgejo_Source
 from zephyrex.extensions.source.PRV_GitHub import PRV_GitHub_Source
 from zephyrex.extensions.source.PRV_GitLab import PRV_GitLab_Source
+from zephyrex.testing.network import live
 
 GITHUB_REPO = "octocat/Hello-World"
 CODEBERG_REPO = "forgejo/forgejo"
@@ -37,16 +45,126 @@ GITLAB_REPO = "gitlab-org/gitlab-runner"
 BITBUCKET_REPO = "atlassian/atlassian-event"
 
 
-def _online(url: str) -> bool:
-    try:
-        httpx.head(url, timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
+README = b"# Forgejo\n\nForgejo is a self-hosted lightweight software forge.\n"
+RECENT = datetime.now(UTC) - timedelta(days=2)
 
 
-def reachable(url: str) -> pytest.MarkDecorator:
-    return pytest.mark.xfail(not _online(url), reason=f"{url} is unreachable")
+class FakeForgejo:
+    """Codeberg's API as far as these tests read it; ``seen`` holds every
+    request. A token the server does not know is refused with a 401."""
+
+    def __init__(self) -> None:
+        self.seen: List[httpx.Request] = []
+        repo = f"/api/v1/repos/{CODEBERG_REPO}"
+        self.routes: Dict[str, Any] = {
+            repo: {
+                "full_name": CODEBERG_REPO,
+                "html_url": f"https://codeberg.org/{CODEBERG_REPO}",
+                "description": "Beyond coding. We forge.",
+                "default_branch": "forgejo",
+                "private": False,
+            },
+            f"{repo}/contents": [
+                {"name": "README.md", "path": "README.md", "type": "file", "size": 61},
+                {"name": "docs", "path": "docs", "type": "dir", "size": 0},
+            ],
+            f"{repo}/contents/README.md": {
+                "name": "README.md",
+                "path": "README.md",
+                "type": "file",
+                "size": len(README),
+                "encoding": "base64",
+                "content": base64.b64encode(README).decode(),
+            },
+            f"{repo}/contents/docs": [
+                {"name": "a.md", "path": "docs/a.md", "type": "file", "size": 3}
+            ],
+            f"{repo}/commits": [
+                {
+                    "sha": "c0ffee",
+                    "html_url": f"https://codeberg.org/{CODEBERG_REPO}/commit/c0ffee",
+                    "commit": {
+                        "message": "Recent",
+                        "author": {"name": "a", "date": RECENT.isoformat()},
+                    },
+                },
+                {
+                    # Older than asked for: a server that ignores ``since``.
+                    "sha": "01d",
+                    "commit": {
+                        "message": "Old",
+                        "author": {"name": "b", "date": "2001-01-01T00:00:00Z"},
+                    },
+                },
+            ],
+            "/api/v1/user/repos": [],
+        }
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.seen.append(request)
+        if request.headers.get("Authorization", "").startswith("token "):
+            return httpx.Response(401, json={"message": "user does not exist"})
+        found = self.routes.get(request.url.path)
+        if request.url.host != "codeberg.org" or found is None:
+            return httpx.Response(404, json={"message": "not found"})
+        return httpx.Response(200, json=found)
+
+
+@pytest.fixture
+def forgejo(monkeypatch) -> Iterator[FakeForgejo]:
+    """Every provider request this test makes goes to a ``FakeForgejo``,
+    never to the network."""
+    from zephyrex.lib import ProviderHTTPClient as client
+
+    server = FakeForgejo()
+    for pool in (client._shared_clients, client._shared_unbound_clients):
+        pool.clear()
+    monkeypatch.setattr(
+        client,
+        "_build_async_client",
+        lambda policy: httpx.AsyncClient(
+            transport=httpx.MockTransport(server), timeout=policy.timeout
+        ),
+    )
+    yield server
+    for pool in (client._shared_clients, client._shared_unbound_clients):
+        pool.clear()
+
+
+class TestForgejoStandIn:
+    async def test_repository_files_and_commits(self, provider_instance, forgejo):
+        instance = provider_instance(PRV_Forgejo_Source)
+        repo = await PRV_Forgejo_Source.get_repository(instance, CODEBERG_REPO)
+        assert repo["default_branch"] == "forgejo" and repo["provider"] == "forgejo"
+        files = await PRV_Forgejo_Source.list_files(instance, CODEBERG_REPO, "", None)
+        assert [(f["name"], f["type"]) for f in files] == [
+            ("README.md", "file"),
+            ("docs", "dir"),
+        ]
+        readme = await PRV_Forgejo_Source.read_file(
+            instance, CODEBERG_REPO, "README.md", None
+        )
+        assert readme["content"] == README.decode()
+        after = datetime.now(UTC) - timedelta(days=30)
+        commits = await PRV_Forgejo_Source.list_commits(
+            instance, CODEBERG_REPO, after, None, 5
+        )
+        assert [c["sha"] for c in commits] == ["c0ffee"]
+        sent = forgejo.seen[-1].url.params
+        assert sent["limit"] == "5" and sent["stat"] == "false"
+        assert parse_time(sent["since"]) == after
+
+    async def test_a_directory_is_not_read_as_a_file(self, provider_instance, forgejo):
+        with pytest.raises(InvalidInputExternalError):
+            await PRV_Forgejo_Source.read_file(
+                provider_instance(PRV_Forgejo_Source), CODEBERG_REPO, "docs", None
+            )
+
+    async def test_a_bad_token_is_refused(self, provider_instance, forgejo):
+        instance = provider_instance(PRV_Forgejo_Source, api_key="not-a-real-token")
+        with pytest.raises(AuthExternalError):
+            await PRV_Forgejo_Source.list_repositories(instance, 5)
+        assert forgejo.seen[-1].headers["Authorization"] == "token not-a-real-token"
 
 
 class TestRepositoryNames:
@@ -180,7 +298,7 @@ class TestConfiguration:
             )
 
 
-@reachable("https://api.github.com")
+@live("https://api.github.com")
 class TestGitHub:
     async def test_repository_issues_and_file(self, provider_instance):
         instance = provider_instance(PRV_GitHub_Source)
@@ -199,7 +317,7 @@ class TestGitHub:
             await PRV_GitHub_Source.get_repository(instance, GITHUB_REPO)
 
 
-@reachable("https://codeberg.org")
+@live("https://codeberg.org")
 class TestForgejo:
     async def test_repository_files_and_commits(self, provider_instance):
         instance = provider_instance(PRV_Forgejo_Source)
@@ -231,7 +349,7 @@ class TestForgejo:
             await PRV_Forgejo_Source.list_repositories(instance, 5)
 
 
-@reachable("https://gitlab.com")
+@live("https://gitlab.com")
 class TestGitLab:
     async def test_repository_file_and_merge_requests(self, provider_instance):
         instance = provider_instance(PRV_GitLab_Source)
@@ -254,7 +372,7 @@ class TestGitLab:
             await PRV_GitLab_Source.list_repositories(instance, 5)
 
 
-@reachable("https://api.bitbucket.org")
+@live("https://api.bitbucket.org")
 class TestBitbucket:
     async def test_repository_files_and_commits(self, provider_instance):
         instance = provider_instance(PRV_Bitbucket_Source)
@@ -279,10 +397,9 @@ class TestBitbucket:
             await PRV_Bitbucket_Source.get_repository(instance, BITBUCKET_REPO)
 
 
-@reachable("https://codeberg.org")
 class TestRouting:
     async def test_the_named_provider_answers(
-        self, provider_instance, rotation_over, monkeypatch
+        self, provider_instance, rotation_over, monkeypatch, forgejo
     ):
         """The rotation leads with GitHub; naming forgejo skips it."""
         monkeypatch.setattr(
@@ -295,3 +412,4 @@ class TestRouting:
         )
         repo = await EXT_Source.get_repository("forgejo", CODEBERG_REPO)
         assert repo["provider"] == "forgejo"
+        assert {request.url.host for request in forgejo.seen} == {"codeberg.org"}

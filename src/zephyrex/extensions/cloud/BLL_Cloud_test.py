@@ -2,8 +2,8 @@
 """The /v1/cloud routes and the delegated Google Drive provider: Drive's
 query and file shapes, the refusals a user can act on (not signed in with
 Google, a sign-in without Drive access, Google refusing the token), that the
-deployment's own object stores are never served, and a real call to Google
-with a refused token when the network allows."""
+deployment's own object stores are never served, and Google refusing a
+token (against a stand-in; for real with ZEPHYREX_TEST_LIVE=1)."""
 
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -26,6 +26,11 @@ from zephyrex.extensions.ExternalErrors import (
 )
 from zephyrex.lib.Environment import env
 from zephyrex.lib.SecretEncryption import encrypt_secret
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    carries,
+    live,
+    stand_in,
+)
 
 # A Drive files.list answer, as Google sends it (size is a string; Docs have none).
 DRIVE_PAGE: dict[str, Any] = {
@@ -54,12 +59,16 @@ DRIVE_PAGE: dict[str, Any] = {
 }
 
 
-def _online(url: str) -> bool:
-    try:
-        httpx.head(url, timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
+GOOGLE_REFUSAL = httpx.Response(
+    401,
+    json={
+        "error": {
+            "code": 401,
+            "message": "Request had invalid authentication credentials.",
+            "status": "UNAUTHENTICATED",
+        }
+    },
+)
 
 
 class TestDriveShapes:
@@ -106,9 +115,15 @@ class TestDriveShapes:
         with pytest.raises(InvalidInputExternalError):
             file_query("x' or name contains '", None)
 
+    async def test_a_token_google_refuses_is_an_auth_failure(self, stand_in):
+        stand_in.on("www.googleapis.com", GOOGLE_REFUSAL)
+        with pytest.raises(AuthExternalError):
+            await PRV_GoogleDrive.list("not-a-real-token", "", None)
+        sent = stand_in.to("www.googleapis.com")
+        assert sent and carries(sent[0], "not-a-real-token")
+
+    @live("https://www.googleapis.com")
     async def test_google_refuses_a_bogus_token(self):
-        if not _online("https://www.googleapis.com"):
-            pytest.skip("Google is unreachable from this host")
         with pytest.raises(AuthExternalError):
             await PRV_GoogleDrive.list("not-a-real-token", "", None)
 
@@ -182,7 +197,7 @@ class TestCloudRoutes(ExtensionServerMixin):
         assert "Sign in with google" in response.json()["detail"]["message"]
 
     def test_a_sign_in_without_drive_access_is_403_then_google_decides(
-        self, server, admin_b
+        self, server, admin_b, stand_in
     ):
         self._google_identity(server, admin_b, "openid email profile")
         response = server.get(
@@ -191,8 +206,7 @@ class TestCloudRoutes(ExtensionServerMixin):
         assert response.status_code == 403, response.text
         assert "sign in again to allow it" in response.json()["detail"]["message"]
 
-        if not _online("https://www.googleapis.com"):
-            pytest.skip("Google is unreachable from this host")
+        stand_in.on("www.googleapis.com", GOOGLE_REFUSAL)
         self._google_identity(server, admin_b, f"openid email {DRIVE_READONLY_SCOPE}")
         refused = server.get(
             "/v1/cloud/google_drive/file",

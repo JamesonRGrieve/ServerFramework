@@ -128,6 +128,7 @@ def test_a_model_that_shares_system_rows_has_no_owner(model_registry: Any) -> No
         "zephyrex.logic.BLL_Providers.ProviderExtensionModel",
         "zephyrex.logic.BLL_Providers.ProviderExtensionAbilityModel",
         "zephyrex.logic.BLL_Auth.rate_limit.RateLimitPolicyModel",
+        "zephyrex.extensions.auth_privacy.BLL_Auth_Privacy.DataRegionModel",
     ],
 )
 def test_the_seeded_catalogs_share_system_rows(model_path: str) -> None:

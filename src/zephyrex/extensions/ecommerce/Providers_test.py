@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The store providers: each platform's answer (as its API documents it)
 read into the shared shapes, what each refuses before any call, the
-AliExpress request signature, and real calls refusing bogus credentials
-(xfail when the platform is unreachable)."""
+AliExpress request signature, and each platform refusing bogus
+credentials as it answers them (against a stand-in; for real with
+ZEPHYREX_TEST_LIVE=1)."""
 
 import hashlib
 import hmac
 from datetime import UTC, datetime
 
-import httpx
 import pytest
 
 from zephyrex.extensions.ecommerce.PRV_Aliexpress import (
@@ -39,20 +39,15 @@ from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
     PermanentExternalError,
 )
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    Refusal,
+    carries,
+    for_real,
+    stand_in,
+    stood_in,
+)
 
 NOW = datetime(2026, 10, 1, 12, tzinfo=UTC)
-
-
-def _online(url: str) -> bool:
-    try:
-        httpx.head(url, timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
-
-
-def reachable(url: str) -> pytest.MarkDecorator:
-    return pytest.mark.xfail(not _online(url), reason=f"{url} is unreachable")
 
 
 class TestReading:
@@ -282,62 +277,135 @@ class TestRules:
                 )
 
 
+# Each platform's answer to bogus credentials: the token exchange is refused
+# (Etsy with a 403, Walmart with a 400), or, at AliExpress, the call is
+# answered 200 with the verdict in error_response.
+REFUSALS = [
+    Refusal(
+        "etsy",
+        "api.etsy.com",
+        403,
+        {"error": "Invalid API key"},
+        lambda make: PRV_Etsy_ECommerce.orders(
+            make(
+                PRV_Etsy_ECommerce,
+                api_key="bogus",
+                settings={
+                    "shared_secret": "bogus",
+                    "refresh_token": "bogus",
+                    "shop_id": "1",
+                },
+            ),
+            NOW,
+            5,
+        ),
+    ),
+    Refusal(
+        "ebay",
+        "api.ebay.com",
+        401,
+        {
+            "error": "invalid_client",
+            "error_description": "client authentication failed",
+        },
+        lambda make: PRV_Ebay_ECommerce.orders(
+            make(
+                PRV_Ebay_ECommerce,
+                api_key="bogus",
+                settings={"client_secret": "bogus", "refresh_token": "bogus"},
+            ),
+            NOW,
+            5,
+        ),
+    ),
+    Refusal(
+        "amazon",
+        "api.amazon.com",
+        401,
+        {
+            "error": "invalid_client",
+            "error_description": "Client authentication failed",
+        },
+        lambda make: PRV_Amazon_ECommerce.orders(
+            make(
+                PRV_Amazon_ECommerce,
+                api_key="bogus",
+                settings={
+                    "client_secret": "bogus",
+                    "refresh_token": "bogus",
+                    "seller_id": "A1",
+                },
+            ),
+            NOW,
+            5,
+        ),
+    ),
+    Refusal(
+        "walmart",
+        "marketplace.walmartapis.com",
+        400,
+        {
+            "error": [
+                {
+                    "code": "INVALID_REQUEST_HEADER.GMP_GATEWAY_API",
+                    "field": "Authorization",
+                    "description": "Authorization invalid.",
+                    "severity": "ERROR",
+                    "category": "REQUEST",
+                }
+            ]
+        },
+        lambda make: PRV_Walmart_ECommerce.orders(
+            make(
+                PRV_Walmart_ECommerce,
+                api_key="bogus",
+                settings={"client_secret": "bogus"},
+            ),
+            NOW,
+            5,
+        ),
+    ),
+    Refusal(
+        "aliexpress",
+        "api-sg.aliexpress.com",
+        200,
+        {
+            "error_response": {
+                "type": "ISV",
+                "code": "IncompleteSignature",
+                "msg": "The request signature does not conform to platform standards",
+                "request_id": "2101d05b17650000",
+            }
+        },
+        lambda make: PRV_Aliexpress_ECommerce.orders(
+            make(
+                PRV_Aliexpress_ECommerce,
+                api_key="12345",
+                settings={"app_secret": "bogus", "access_token": "bogus"},
+            ),
+            NOW,
+            5,
+        ),
+    ),
+]
+
+
 class TestRefusedCredentials:
-    @reachable("https://api.etsy.com")
-    async def test_etsy(self, provider_instance):
-        etsy = provider_instance(
-            PRV_Etsy_ECommerce,
-            api_key="bogus",
-            settings={
-                "shared_secret": "bogus",
-                "refresh_token": "bogus",
-                "shop_id": "1",
-            },
-        )
+    @pytest.mark.parametrize("refusal", stood_in(REFUSALS))
+    async def test_refused_credentials_are_an_auth_failure(
+        self, refusal, provider_instance, stand_in
+    ):
+        stand_in.refusing(refusal)
         with pytest.raises(AuthExternalError):
-            await PRV_Etsy_ECommerce.orders(etsy, NOW, 5)
+            await refusal.call(provider_instance)
+        assert any(carries(sent, "bogus") for sent in stand_in.to(refusal.host))
 
-    @reachable("https://api.ebay.com")
-    async def test_ebay(self, provider_instance):
-        ebay = provider_instance(
-            PRV_Ebay_ECommerce,
-            api_key="bogus",
-            settings={"client_secret": "bogus", "refresh_token": "bogus"},
-        )
+    @pytest.mark.parametrize("refusal", for_real(REFUSALS))
+    async def test_the_platform_refuses_bogus_credentials(
+        self, refusal, provider_instance
+    ):
         with pytest.raises(AuthExternalError):
-            await PRV_Ebay_ECommerce.orders(ebay, NOW, 5)
-
-    @reachable("https://api.amazon.com")
-    async def test_amazon(self, provider_instance):
-        amazon = provider_instance(
-            PRV_Amazon_ECommerce,
-            api_key="bogus",
-            settings={
-                "client_secret": "bogus",
-                "refresh_token": "bogus",
-                "seller_id": "A1",
-            },
-        )
-        with pytest.raises(AuthExternalError):
-            await PRV_Amazon_ECommerce.orders(amazon, NOW, 5)
-
-    @reachable("https://marketplace.walmartapis.com")
-    async def test_walmart(self, provider_instance):
-        walmart = provider_instance(
-            PRV_Walmart_ECommerce, api_key="bogus", settings={"client_secret": "bogus"}
-        )
-        with pytest.raises(AuthExternalError):
-            await PRV_Walmart_ECommerce.orders(walmart, NOW, 5)
-
-    @reachable("https://api-sg.aliexpress.com")
-    async def test_aliexpress(self, provider_instance):
-        aliexpress = provider_instance(
-            PRV_Aliexpress_ECommerce,
-            api_key="12345",
-            settings={"app_secret": "bogus", "access_token": "bogus"},
-        )
-        with pytest.raises(AuthExternalError):
-            await PRV_Aliexpress_ECommerce.orders(aliexpress, NOW, 5)
+            await refusal.call(provider_instance)
 
 
 # platform -> (provider, credentials group, instance api_key variable,

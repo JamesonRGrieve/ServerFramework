@@ -2,12 +2,15 @@
 import base64
 import binascii
 import json
+import re
 import threading
 import weakref
 from abc import ABC
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal, InvalidOperation
+from enum import Enum
 from typing import (
     Any,
     Callable,
@@ -18,6 +21,7 @@ from typing import (
     Generic,
     Iterator,
     List,
+    Literal,
     Optional,
     Protocol,
     Sequence,
@@ -26,17 +30,22 @@ from typing import (
     Type,
     TypeVar,
     Union,
+    get_args,
+    get_origin,
     get_type_hints,
     overload,
 )
+from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import BaseModel, TypeAdapter, ValidationError
-from sqlalchemy import and_, func, or_
+from sqlalchemy import Numeric, String, and_, func, literal, or_
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.orm import Session
 
 from zephyrex.database.AbstractDatabaseEntity import (
     IncludePath,
+    db_call,
     db_to_return_type,
     get_dto_class,
 )
@@ -115,6 +124,151 @@ def _in_values(raw: Any, numeric: bool, boolean: bool) -> List[Any]:
                         ) from exc
         values.append(item)
     return values
+
+
+def field_choices(hint: Any) -> Optional[Tuple[Any, ...]]:
+    """The values a Literal or enum field (Optional of one too) stores: a
+    Literal's arguments, an enum's member values. None for any other type."""
+    members = non_none_args(hint) if is_union(hint) else [hint]
+    if len(members) != 1:
+        return None
+    member = members[0]
+    if get_origin(member) is Literal:
+        return tuple(
+            arg.value if isinstance(arg, Enum) else arg for arg in get_args(member)
+        )
+    if isinstance(member, type) and issubclass(member, Enum):
+        return tuple(item.value for item in member)
+    return None
+
+
+def choice_value(field_name: str, choices: Tuple[Any, ...], raw: Any) -> Any:
+    """``raw`` as the allowed value it names (``"1"`` names a Literal's ``1``),
+    or a 422 listing the allowed values."""
+    given = raw.value if isinstance(raw, Enum) else raw
+    for allowed in choices:
+        if given == allowed or str(given) == str(allowed):
+            return allowed
+    raise HTTPException(
+        status_code=422,
+        detail={
+            "error": f"{field_name} must be one of {list(choices)}, not {given!r}",
+            "invalid_fields": [field_name],
+            "allowed_values": list(choices),
+        },
+    )
+
+
+# The operators each kind of field is filtered by. ``in`` is taken on any
+# field the filter can compare.
+STRING_OPS = frozenset({"eq", "neq", "inc", "sw", "ew", "in"})
+NUMERIC_OPS = frozenset({"eq", "neq", "lt", "gt", "lteq", "gteq", "in"})
+DATE_OPS = frozenset({"eq", "on", "before", "after", "in"})
+BOOLEAN_OPS = frozenset({"eq", "in"})
+
+
+# Wide enough for money, explicit because MySQL's bare DECIMAL is (10, 0) and
+# would round 1.5 to 2. Each dialect renders it (NUMERIC, DECIMAL).
+DECIMAL_COMPARE_TYPE = Numeric(38, 10)
+
+_DECIMAL_OPS: Dict[str, Callable[[Any, Any], Any]] = {
+    "eq": lambda a, b: a == b,
+    "neq": lambda a, b: a != b,
+    "lt": lambda a, b: a < b,
+    "gt": lambda a, b: a > b,
+    "lteq": lambda a, b: a <= b,
+    "gteq": lambda a, b: a >= b,
+}
+
+
+def decimal_conditions(field: Any, value: Dict[str, Any]) -> List[Any]:
+    """Numeric comparisons on a Decimal field, whatever column holds it.
+
+    A Decimal field is a String column (TYPE_MAPPING has no Decimal), so a
+    text comparison would miss ``1.50`` against a stored ``1.5``. Both sides
+    are cast to NUMERIC, the value bound as its string (no driver binds a
+    Decimal the same way). A value that is not a number is a 422."""
+    conditions = []
+    for op, compare in _DECIMAL_OPS.items():
+        raw = value.get(op)
+        if raw is None:
+            continue
+        try:
+            number = Decimal(str(raw).strip())
+        except InvalidOperation as exc:
+            raise HTTPException(
+                status_code=422, detail=f"'{op}' value {raw!r} is not a number"
+            ) from exc
+        if not number.is_finite():
+            raise HTTPException(
+                status_code=422, detail=f"'{op}' value {raw!r} is not a number"
+            )
+        conditions.append(
+            compare(
+                sql_cast(field, DECIMAL_COMPARE_TYPE),
+                sql_cast(literal(str(number), String), DECIMAL_COMPARE_TYPE),
+            )
+        )
+    return conditions
+
+
+# A ``+hh:mm`` offset sent unencoded arrives with the ``+`` decoded to a space.
+_SPACED_OFFSET = re.compile(
+    r"^(.+T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?) (\d{2}(?::?\d{2})?)$"
+)
+
+
+def as_naive_utc(moment: datetime) -> datetime:
+    """``moment`` as the timestamp columns hold it: UTC, without a zone. A
+    naive value is taken as UTC already."""
+    if moment.tzinfo is None:
+        return moment
+    return moment.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def parse_datetime_filter(field_name: str, value: Any) -> Union[datetime, date]:
+    """A date filter's value: a ``date`` for a bare day (``2026-06-01``), else
+    a naive-UTC ``datetime``. Any ISO 8601 form parses, a browser's
+    ``toISOString()`` (``...Z``) and ``+hh:mm``/``-hh:mm`` offsets included.
+
+    Anything else is a 422 naming the field. Before, an unparsed value fell
+    through and was compared with the column as text, which was silently
+    wrong (``...Z`` matched nothing it should)."""
+    if isinstance(value, datetime):
+        return as_naive_utc(value)
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        text = _SPACED_OFFSET.sub(r"\1+\2", value.strip())
+        try:
+            if len(text) == 10:
+                return date.fromisoformat(text)
+            return as_naive_utc(datetime.fromisoformat(text))
+        except ValueError:
+            pass
+    raise HTTPException(
+        status_code=422,
+        detail={
+            "error": f"Not an ISO 8601 date or date-time: {field_name}={value!r}",
+            "invalid_fields": [field_name],
+        },
+    )
+
+
+def _start_of(moment: Union[datetime, date]) -> datetime:
+    """A ``before``/``after`` bound: a bare day starts at its midnight."""
+    if isinstance(moment, datetime):
+        return moment
+    return datetime.combine(moment, time.min)
+
+
+def _iso_day(field_name: str, value: Any) -> str:
+    """A date field's filter value as the ``YYYY-MM-DD`` text its column
+    holds: a date-time is cut to its (UTC) day, anything unparseable is a
+    422."""
+    moment = parse_datetime_filter(field_name, value)
+    day = moment.date() if isinstance(moment, datetime) else moment
+    return day.isoformat()
 
 
 def _escape_like(v: object) -> str:
@@ -243,17 +397,6 @@ def evict_cached_requester(user_id: str) -> None:
         )
     except Exception as exc:  # noqa: BLE001 - the cache is best effort
         logger.warning("Could not evict cached requester %s: %s", user_id, exc)
-
-
-def _db_classmethod(db: Any, name: str) -> Callable[..., Any]:
-    """The database class's own classmethod ``name``, bound to ``db``, even
-    when a model column of the same name shadows it (a model with a
-    ``count`` field made ``db.count`` that column)."""
-    for klass in type.mro(db):
-        attr = klass.__dict__.get(name)
-        if isinstance(attr, classmethod):
-            return cast(Callable[..., Any], attr.__get__(None, db))
-    return cast(Callable[..., Any], getattr(db, name))
 
 
 _bridge_state = threading.local()
@@ -670,8 +813,20 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             if is_union(field_info) and non_none_args(field_info):
                 actual_type = non_none_args(field_info)[0]
 
+            # A Literal or enum field filters as what it stores: text, or a
+            # number (a bool member is neither).
+            choices = field_choices(field_info)
+            if choices:
+                if all(isinstance(c, str) for c in choices):
+                    string_fields.append(field_name)
+                elif all(
+                    isinstance(c, int) and not isinstance(c, bool) for c in choices
+                ):
+                    numeric_fields.append(field_name)
+                continue
+
             # Categorize by type
-            if actual_type == str:
+            if actual_type in (str, UUID):
                 string_fields.append(field_name)
             elif actual_type in (int, float):
                 numeric_fields.append(field_name)
@@ -682,6 +837,37 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
 
         return string_fields, numeric_fields, date_fields, boolean_fields
 
+    def _decimal_fields(self) -> FrozenSet[str]:
+        """The model's Decimal fields (Optional of one too)."""
+        hints = _cached_type_hints(self.model_registry.apply(self.Model))
+        found = set()
+        for name, hint in hints.items():
+            members = non_none_args(hint) if is_union(hint) else [hint]
+            if len(members) == 1 and members[0] is Decimal:
+                found.add(name)
+        return frozenset(found)
+
+    def _day_fields(self) -> FrozenSet[str]:
+        """The model's ``date`` fields (Optional of one too), not datetimes:
+        their column holds ``YYYY-MM-DD`` text (TYPE_MAPPING has no date)."""
+        hints = _cached_type_hints(self.model_registry.apply(self.Model))
+        found = set()
+        for name, hint in hints.items():
+            members = non_none_args(hint) if is_union(hint) else [hint]
+            if len(members) == 1 and members[0] is date:
+                found.add(name)
+        return frozenset(found)
+
+    def _choice_fields(self) -> Dict[str, Tuple[Any, ...]]:
+        """The model's Literal and enum fields, each with its allowed values."""
+        hints = _cached_type_hints(self.model_registry.apply(self.Model))
+        found = {}
+        for name, hint in hints.items():
+            choices = field_choices(hint)
+            if choices:
+                found[name] = choices
+        return found
+
     def build_search_filters(
         self,
         search_params: Dict[str, Any],
@@ -690,6 +876,12 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         filters = []
         string_fields, numeric_fields, date_fields, boolean_fields = (
             self.get_field_types()
+        )
+        decimal_fields: FrozenSet[str] = (
+            self._decimal_fields() if search_params else frozenset()
+        )
+        choice_fields: Dict[str, Tuple[Any, ...]] = (
+            self._choice_fields() if search_params else {}
         )
 
         for field_name, value in search_params.items():
@@ -713,6 +905,65 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                 continue
 
             field = getattr(self.DB, field_name)
+
+            if isinstance(value, dict):
+                # An operator this field cannot be filtered by, or any
+                # operator on a field in no category (a list, a dict), is a
+                # 422 naming it. Before, it was skipped silently, so a client
+                # asking for some rows got all of them.
+                supported: FrozenSet[str]
+                if field_name in decimal_fields:
+                    supported = NUMERIC_OPS
+                elif field_name in string_fields:
+                    supported = STRING_OPS
+                elif field_name in numeric_fields:
+                    supported = NUMERIC_OPS
+                elif field_name in date_fields:
+                    supported = DATE_OPS
+                elif field_name in boolean_fields:
+                    supported = BOOLEAN_OPS
+                else:
+                    supported = frozenset()
+                given = {op for op, v in value.items() if v is not None}
+                unsupported = sorted(given - supported)
+                if unsupported:
+                    raise HTTPException(
+                        status_code=422,
+                        detail={
+                            "error": (
+                                f"{field_name} cannot be filtered by "
+                                f"{', '.join(unsupported)}"
+                            ),
+                            "invalid_fields": [field_name],
+                            "valid_operators": sorted(supported),
+                        },
+                    )
+                # A Literal or enum value must be one it allows.
+                choices = choice_fields.get(field_name)
+                if choices:
+                    value = dict(value)
+                    for op in ("eq", "neq"):
+                        if value.get(op) is not None:
+                            value[op] = choice_value(field_name, choices, value[op])
+                    if value.get("in") is not None:
+                        raw = value["in"]
+                        items = raw.split(",") if isinstance(raw, str) else raw
+                        value["in"] = [
+                            choice_value(
+                                field_name,
+                                choices,
+                                item.strip() if isinstance(item, str) else item,
+                            )
+                            for item in items
+                            if str(item).strip()
+                        ]
+
+            # A Decimal compares as a number, not as the text its column holds.
+            if isinstance(value, dict) and field_name in decimal_fields:
+                conditions = decimal_conditions(field, value)
+                if conditions:
+                    filters.append(and_(*conditions))
+                    continue
 
             # ``in``, on any field: one of the listed values (``?id__in=a,b``).
             if isinstance(value, dict) and value.get("in") is not None:
@@ -755,6 +1006,10 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                     filters.append(field == value["eq"])
                     field_processed = True
 
+                if value.get("neq") is not None:
+                    filters.append(field != value["neq"])
+                    field_processed = True
+
                 if field_processed:
                     continue
 
@@ -779,50 +1034,54 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                     filters.append(and_(*conditions))
                     continue
 
+            # A date field holds ISO ``YYYY-MM-DD`` text, which sorts as the
+            # days do: compare it as that text. A datetime window against it
+            # missed the day's own row ("2026-06-01" < "2026-06-01 00:00:00").
+            elif field_name in date_fields and field_name in self._day_fields():
+                if not isinstance(value, dict):
+                    value = {"eq": value}
+                day_ops = {
+                    "eq": field.__eq__,
+                    "on": field.__eq__,
+                    "before": field.__lt__,
+                    "after": field.__gt__,
+                }
+                conditions = [
+                    compare(_iso_day(field_name, value[op]))
+                    for op, compare in day_ops.items()
+                    if value.get(op) is not None
+                ]
+                if conditions:
+                    filters.append(and_(*conditions))
+                continue
+
             # Handle date field operations
             elif field_name in date_fields and isinstance(value, dict):
                 conditions = []
 
-                def _parse_date_value(v):
-                    if isinstance(v, (datetime, date)):
-                        return v
-                    if isinstance(v, str):
-                        for fmt in (
-                            "%Y-%m-%dT%H:%M:%S",
-                            "%Y-%m-%dT%H:%M:%S.%f",
-                            "%Y-%m-%d",
-                        ):
-                            try:
-                                return datetime.strptime(v, fmt)
-                            except ValueError:
-                                continue
-                    return v
+                def _day(moment: Union[datetime, date]) -> Any:
+                    """The whole UTC day ``moment`` falls on."""
+                    day = moment.date() if isinstance(moment, datetime) else moment
+                    start_of_day = datetime.combine(day, time.min)
+                    return and_(
+                        field >= start_of_day,
+                        field < start_of_day + timedelta(days=1),
+                    )
 
-                if "before" in value and value["before"] is not None:
-                    conditions.append(field.__lt__(_parse_date_value(value["before"])))
-                if "after" in value and value["after"] is not None:
-                    conditions.append(field.__gt__(_parse_date_value(value["after"])))
-                if "eq" in value and value["eq"] is not None:
-                    eq_value = _parse_date_value(value["eq"])
-                    if isinstance(eq_value, datetime):
-                        start_of_day = eq_value.replace(
-                            hour=0, minute=0, second=0, microsecond=0
-                        )
-                        start_of_next_day = start_of_day + timedelta(days=1)
-                        conditions.append(
-                            and_(field >= start_of_day, field < start_of_next_day)
-                        )
-                    elif isinstance(eq_value, date):
-                        start_of_day = datetime.combine(eq_value, time.min)
-                        start_of_next_day = datetime.combine(
-                            eq_value + timedelta(days=1), time.min
-                        )
-                        conditions.append(
-                            and_(field >= start_of_day, field < start_of_next_day)
-                        )
-                    else:
-                        conditions.append(field == eq_value)
-                if "on" in value and value["on"] is not None:
+                # Every value goes through one parser: any ISO 8601 form (a
+                # ``Z`` or an offset normalised to naive UTC, as the columns
+                # hold it), anything else a 422 naming the field.
+                if value.get("before") is not None:
+                    bound = parse_datetime_filter(field_name, value["before"])
+                    conditions.append(field.__lt__(_start_of(bound)))
+                if value.get("after") is not None:
+                    bound = parse_datetime_filter(field_name, value["after"])
+                    conditions.append(field.__gt__(_start_of(bound)))
+                if value.get("eq") is not None:
+                    conditions.append(
+                        _day(parse_datetime_filter(field_name, value["eq"]))
+                    )
+                if value.get("on") is not None:
                     # For date equality, check for the entire day
                     # Check for SQLAlchemy date/datetime types
                     from sqlalchemy import Date, DateTime
@@ -830,40 +1089,8 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                     if isinstance(field.type, (DateTime, Date)) or str(
                         field.type
                     ).upper() in ["DATETIME", "DATE"]:
-                        on_value = value["on"]
-
-                        # Convert string to date object if needed
-                        if isinstance(on_value, str):
-                            try:
-                                if "T" in on_value:
-                                    # Parse ISO datetime string
-                                    on_datetime = datetime.fromisoformat(
-                                        on_value.replace("Z", "+00:00")
-                                    )
-                                    on_date = on_datetime.date()
-                                else:
-                                    # Parse date string
-                                    on_date = datetime.strptime(
-                                        on_value, "%Y-%m-%d"
-                                    ).date()
-                            except ValueError:
-                                continue
-                        elif isinstance(on_value, datetime):
-                            on_date = on_value.date()
-                        elif isinstance(on_value, date):
-                            on_date = on_value
-                        else:
-                            continue
-
-                        # Create datetime objects for start and end of the day
-                        start_of_day = datetime.combine(on_date, time.min)
-                        # Use start of the *next* day for the upper bound (exclusive)
-                        start_of_next_day = datetime.combine(
-                            on_date + timedelta(days=1), time.min
-                        )
-
                         conditions.append(
-                            and_(field >= start_of_day, field < start_of_next_day)
+                            _day(parse_datetime_filter(field_name, value["on"]))
                         )
 
                     else:
@@ -888,20 +1115,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
 
             # Handle direct value syntax for date fields (should behave like "on")
             if field_name in date_fields:
-                # Parse string dates if needed
-                parsed_value = value
-                if isinstance(value, str):
-                    try:
-                        parsed_value = datetime.fromisoformat(
-                            value.replace("Z", "+00:00")
-                        )
-                    except ValueError:
-                        try:
-                            parsed_value = date.fromisoformat(value)
-                        except ValueError as e:
-                            logger.warning(
-                                f"Unparseable date filter value {value!r}: {e}"
-                            )
+                parsed_value = parse_datetime_filter(field_name, value)
 
                 # Check if value is a datetime or date
                 if isinstance(parsed_value, datetime):
@@ -922,9 +1136,6 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                     filters.append(
                         and_(field >= start_of_day, field < start_of_next_day)
                     )
-                else:
-                    # Fallback for other types
-                    filters.append(field == value)
             # Handle direct value syntax for boolean fields
             elif field_name in boolean_fields:
                 # Direct boolean values should work the same as is_true
@@ -1610,6 +1821,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         pageSize: Optional[int] | None = None,
         return_type: str = "dto",
         include_deleted: bool = False,
+        per_partition: Optional[Tuple[str, int, int]] = None,
         **kwargs,
     ) -> List[ModelT]:
         """List entities with optional included relationships.
@@ -1617,6 +1829,11 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         Pagination supports negative page numbers: page=-1 returns the
         last page, page=-2 the second-to-last, etc. ``include_deleted``
         adds soft-deleted rows, still under the VIEW rule.
+
+        ``per_partition=(field, limit, offset)`` returns at most ``limit``
+        rows per value of ``field`` (each parent's children, for a batch
+        loader), in id order after the first ``offset``, counted among the
+        rows this read returns: one the requester may not see takes no slot.
         """
         return self._query(
             include=include,
@@ -1632,7 +1849,41 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             params=kwargs,
             validate=self.parent_validation,
             include_deleted=include_deleted,
+            partition_by=self._partition_by(per_partition),
         )
+
+    def _partition_by(
+        self, per_partition: Optional[Tuple[str, int, int]]
+    ) -> Optional[Tuple[Any, int, int]]:
+        """``per_partition``'s ``(field, limit, offset)`` as the database
+        list's ``partition_by``: the field's column, checked (422)."""
+        if per_partition is None:
+            return None
+        try:
+            field, limit, offset = per_partition
+        except (TypeError, ValueError):
+            raise HTTPException(
+                status_code=422,
+                detail="per_partition is (field, limit, offset)",
+            )
+        if not isinstance(field, str) or field not in self.DB.__table__.columns:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid per_partition field: {field!r}",
+            )
+        if (
+            isinstance(limit, bool)
+            or isinstance(offset, bool)
+            or not isinstance(limit, int)
+            or not isinstance(offset, int)
+            or limit < 1
+            or offset < 0
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="per_partition limit is 1 or more and offset 0 or more",
+            )
+        return (self.DB.__table__.columns[field], limit, offset)
 
     def changes(
         self,
@@ -1764,6 +2015,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         params: Dict[str, Any],
         validate: Callable[[Dict[str, Any]], Any],
         include_deleted: bool = False,
+        partition_by: Optional[Tuple[Any, int, int]] = None,
     ) -> List[ModelT]:
         """What :meth:`list` and :meth:`search` share: ``params`` split into
         equality filters (plain values) and search filters (dicts, through
@@ -1819,7 +2071,8 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             limit = page_size
             if page < 0:
                 # The last page of this query: counted with the same filters.
-                total = _db_classmethod(self.DB, "count")(
+                # db_call: a model column named ``count`` shadows the method.
+                total = db_call(self.DB, "count")(
                     requester_id=self.requester.id,
                     model_registry=self.model_registry,
                     filters=list(combined_filters or []),
@@ -1843,6 +2096,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             offset=offset,
             filters=combined_filters,
             include_deleted=include_deleted,
+            partition_by=partition_by,
             **simple_kwargs,
         )
 

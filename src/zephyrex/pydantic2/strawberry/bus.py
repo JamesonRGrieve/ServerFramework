@@ -101,6 +101,10 @@ class SubscriptionBus:
         self._listener: Optional["asyncio.Task[None]"] = None
         self._publish_failures = _Throttled()
         self._listen_failures = _Throttled()
+        # The loop the bus was connected on, where a publish made from
+        # another thread (a sync endpoint's commit) is run.
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._in_flight: Set["asyncio.Future[None]"] = set()
 
     @property
     def shared(self) -> bool:
@@ -112,6 +116,7 @@ class SubscriptionBus:
         Idempotent: listening twice would deliver every event twice."""
         if self._connected:
             return
+        self._loop = asyncio.get_running_loop()
         if self.transport is not None and self._client is not None:
             # Subscribed before returning, so a publish right after is heard.
             pubsub = await self._subscribe_pubsub()
@@ -152,6 +157,33 @@ class SubscriptionBus:
                     f"Valkey ({type(error).__name__}: {error}); it is lost"
                 )
         else:
+            self._deliver(channel, message)
+
+    def publish_soon(self, channel: str, message: str) -> None:
+        """Publish from synchronous code (a commit), without waiting.
+
+        On a thread running an event loop the publish is scheduled there.
+        From any other thread (a sync endpoint in the threadpool, a job) it
+        runs on the loop the bus was connected on. With no loop at all (a
+        script, the CLI) an in-process bus delivers at once, since no
+        subscriber can be waiting on a loop that does not exist; a Valkey
+        bus has no loop to publish on, and the event is not sent."""
+        if self._closed:
+            return
+        try:
+            loop: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is not None:
+            task = loop.create_task(self.publish(channel, message))
+            self._in_flight.add(task)
+            task.add_done_callback(self._in_flight.discard)
+            return
+        home = self._loop
+        if home is not None and home.is_running() and not home.is_closed():
+            asyncio.run_coroutine_threadsafe(self.publish(channel, message), home)
+            return
+        if self.transport is None:
             self._deliver(channel, message)
 
     @asynccontextmanager
