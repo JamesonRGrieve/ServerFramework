@@ -250,9 +250,6 @@ class SamlIdentityProviderModel(
         "External SAML 2.0 identity providers, managed by ROOT"
     )
     is_system_entity: ClassVar[bool] = True
-    # Every user may view the rows SYSTEM writes (StaticPermissions.
-    # shared_when_system): a catalog, not anyone's data.
-    shared_when_system: ClassVar[bool] = True
 
     class Create(BaseModel, NameMixinModel):
         metadata_xml: str

@@ -167,9 +167,6 @@ class X509TrustAnchorModel(
 
     table_comment: ClassVar[str] = "Trust anchors for X.509 client certificate sign-in"
     is_system_entity: ClassVar[bool] = True
-    # Every user may view the rows SYSTEM writes (StaticPermissions.
-    # shared_when_system): a catalog, not anyone's data.
-    shared_when_system: ClassVar[bool] = True
 
     class Create(BaseModel):
         name: str

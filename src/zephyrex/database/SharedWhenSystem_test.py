@@ -121,6 +121,7 @@ def test_a_model_that_shares_system_rows_has_no_owner(model_registry: Any) -> No
         "zephyrex.logic.BLL_Providers.ProviderModel",
         "zephyrex.logic.BLL_Providers.ProviderExtensionModel",
         "zephyrex.logic.BLL_Providers.ProviderExtensionAbilityModel",
+        "zephyrex.logic.BLL_Auth.rate_limit.RateLimitPolicyModel",
     ],
 )
 def test_the_seeded_catalogs_share_system_rows(model_path: str) -> None:
@@ -128,3 +129,24 @@ def test_the_seeded_catalogs_share_system_rows(model_path: str) -> None:
 
     module, name = model_path.rsplit(".", 1)
     assert getattr(importlib.import_module(module), name).shared_when_system is True
+
+
+@pytest.mark.parametrize(
+    "model_path",
+    [
+        "zephyrex.extensions.saml_consumer.BLL_SAMLConsumer.SamlIdentityProviderModel",
+        "zephyrex.extensions.ldap_consumer.BLL_LDAPConsumer.LdapDirectoryModel",
+        "zephyrex.extensions.ldap_provider.BLL_LDAPProvider.LdapServiceAccountModel",
+        "zephyrex.extensions.x509_consumer.BLL_X509Consumer.X509TrustAnchorModel",
+        "zephyrex.extensions.forward_auth_provider.BLL_ForwardAuthProvider.ForwardAuthRuleModel",
+    ],
+)
+def test_the_sign_in_configuration_is_not_shared(model_path: str) -> None:
+    """Directory bind accounts, trust anchors, identity providers and
+    forward-auth rules are the operator's: SYSTEM writing them does not make
+    them every user's (their flows read them as ROOT)."""
+    import importlib
+
+    module, name = model_path.rsplit(".", 1)
+    model = getattr(importlib.import_module(module), name)
+    assert getattr(model, "shared_when_system", False) is False
