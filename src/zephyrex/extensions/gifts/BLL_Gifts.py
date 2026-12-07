@@ -27,6 +27,8 @@ from pydantic import BaseModel as ResponseModel
 from pydantic import Field, field_validator
 
 from zephyrex.extensions.privacy.Erasure import register_eraser
+from zephyrex.extensions.privacy.Export import register_exporter
+from zephyrex.logic.RootAccess import live_rows
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.logic.AbstractLogicManager import (
@@ -260,6 +262,19 @@ def erase_gifts(user_id: str, model_registry: Any) -> None:
         )
 
 
+def export_gifts(user_id: str, model_registry: Any) -> Dict[str, Any]:
+    """A user's gift ideas."""
+    return {
+        "gifts": live_rows(
+            GiftModel,
+            model_registry,
+            where=lambda db: [db.created_by_user_id == user_id],
+        )
+    }
+
+
 register_eraser("gifts", erase_gifts)
+register_exporter("gifts", export_gifts)
+
 
 ALL_MODELS: List[type] = [GiftModel]

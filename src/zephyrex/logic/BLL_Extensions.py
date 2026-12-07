@@ -36,6 +36,9 @@ class ExtensionModel(
         "An Extension represents a third-party integration. This is SEPARATE from an oauth link."
     )
     is_system_entity: ClassVar[bool] = True
+    # Every user may view the rows SYSTEM writes (StaticPermissions.
+    # shared_when_system): a catalog, not anyone's data.
+    shared_when_system: ClassVar[bool] = True
     seed_creator_id: ClassVar[str] = env("SYSTEM_ID")
 
     @classmethod
@@ -199,6 +202,9 @@ class AbilityModel(
         "An Ability represents something an extension can do."
     )
     is_system_entity: ClassVar[bool] = True
+    # Every user may view the rows SYSTEM writes (StaticPermissions.
+    # shared_when_system): a catalog, not anyone's data.
+    shared_when_system: ClassVar[bool] = True
 
     @classmethod
     def seed_data(cls, model_registry=None) -> List[Dict[str, Any]]:

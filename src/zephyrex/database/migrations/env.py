@@ -46,13 +46,25 @@ logger.debug(
 # Lazy initialization of DatabaseManager and Base to avoid creating
 # database files at import time (which would create production database during tests)
 _db_mgr = None
+_own_db_mgr = False
 _Base = None
 
 
 def _get_db_manager():
-    """Get or create the DatabaseManager instance lazily."""
-    global _db_mgr
+    """The DatabaseManager whose Base env.py reads: the one handed in through
+    the Alembic config (``db_manager``, else the model registry's), so a
+    boot's migration runs (core and each extension, env.py executed afresh
+    for each) build none; only without one does env.py build its own,
+    which it disposes when the run ends (``_dispose_own_db_manager``)."""
+    global _db_mgr, _own_db_mgr
     if _db_mgr is None:
+        attributes = context.config.attributes if context.config else {}
+        handed = attributes.get("db_manager") or getattr(
+            attributes.get("model_registry"), "database_manager", None
+        )
+        if handed is not None:
+            _db_mgr = handed
+            return _db_mgr
         db_manager_module = MigrationManager.env_import_module_safely(
             "zephyrex.database.DatabaseManager", "Failed to import DatabaseManager"
         )
@@ -63,11 +75,21 @@ def _get_db_manager():
                 # and will read DATABASE_NAME from environment (which is set by
                 # MigrationManager.get_common_env_vars for test databases)
                 _db_mgr = DatabaseManager()
+                _own_db_mgr = True
             else:
                 raise ImportError("Could not find DatabaseManager class in module")
         else:
             raise ImportError("Could not import DatabaseManager module")
     return _db_mgr
+
+
+def _dispose_own_db_manager() -> None:
+    """Close the engines of a manager env.py built itself (never one handed
+    in): each run executes env.py afresh, so nothing else would."""
+    global _db_mgr, _own_db_mgr
+    if _own_db_mgr and _db_mgr is not None:
+        _db_mgr.dispose_all()
+    _db_mgr, _own_db_mgr = None, False
 
 
 def _get_base():
@@ -119,8 +141,9 @@ def import_all_models():
     cfg_registry = (
         context.config.attributes.get("model_registry") if context.config else None
     )
-    base_registry = getattr(Base, "_model_registry", None)
-    model_registry = cfg_registry or base_registry
+    # Only without a cfg registry is the lazy Base asked (reading it may
+    # build a DatabaseManager).
+    model_registry = cfg_registry or getattr(Base, "_model_registry", None)
 
     if model_registry is None:
         raise RuntimeError(
@@ -242,10 +265,15 @@ def import_all_models():
     return target_metadata
 
 
-# Import models and configure Alembic
-target_metadata = import_all_models()
-config = context.config
-version_table = MigrationManager.env_setup_alembic_config(config)
+# Import models and configure Alembic. A run refused here (no registry
+# handed in) still closes any manager env.py built on the way.
+try:
+    target_metadata = import_all_models()
+    config = context.config
+    version_table = MigrationManager.env_setup_alembic_config(config)
+except BaseException:
+    _dispose_own_db_manager()
+    raise
 
 # Log database configuration from Alembic config (set by MigrationManager)
 db_url = config.get_main_option("sqlalchemy.url")
@@ -331,7 +359,10 @@ def run_migrations_offline():
         context.run_migrations()
 
 
-if context.is_offline_mode():
-    run_migrations_offline()
-else:
-    run_migrations()
+try:
+    if context.is_offline_mode():
+        run_migrations_offline()
+    else:
+        run_migrations()
+finally:
+    _dispose_own_db_manager()
