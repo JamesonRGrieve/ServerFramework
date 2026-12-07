@@ -10,10 +10,10 @@ from datetime import datetime
 from typing import Any, ClassVar, Dict, List, Optional, Type
 
 import bcrypt
-from fastapi import HTTPException
 from pydantic import Field
 
 from zephyrex.extensions.IdentityLink import register_authenticator
+from zephyrex.lib.WriteOnly import refuse_write_only
 from zephyrex.pydantic2.registry import BaseModel
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
 from zephyrex.logic.AbstractLogicManager import (
@@ -112,11 +112,10 @@ class UserRecoveryQuestionManager(AbstractBLLManager, RouterMixin):
     def _refuse_answer_query(kwargs: Dict[str, Any]) -> None:
         """A filter or sort on the answer is refused: one on its hash reads
         it out a prefix at a time (``answer__sw``)."""
-        if "answer" in kwargs or kwargs.get("sort_by") == "answer":
-            raise HTTPException(
-                status_code=422,
-                detail="A recovery answer cannot be filtered or sorted on",
-            )
+        if "answer" in kwargs:
+            refuse_write_only(UserRecoveryQuestionModel, ["answer"], "filter")
+        if kwargs.get("sort_by") == "answer":
+            refuse_write_only(UserRecoveryQuestionModel, ["answer"], "sort_by")
 
     def list(self, *args: Any, **kwargs: Any) -> Any:
         """The requester's own questions (ROOT's too: it lists its own)."""

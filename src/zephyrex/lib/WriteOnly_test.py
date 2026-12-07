@@ -28,7 +28,7 @@ from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Type, cast, 
 
 import pytest
 from fastapi import HTTPException
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, iter_route_contexts
 
 from zephyrex.lib.Environment import env
 from zephyrex.lib.WriteOnly import refuse_write_only, write_only_fields
@@ -202,6 +202,23 @@ def _root(wide: Any) -> Dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def _generic_routes(wide: Any, method: str, handler: str) -> List[Tuple[str, APIRoute]]:
+    """``(mounted path, route)`` for every generated ``handler`` route the app
+    serves for ``method``. ``app.routes`` holds included routers, not their
+    routes: walk them as FastAPI does, so the path carries every prefix."""
+    found: List[Tuple[str, APIRoute]] = []
+    for context in iter_route_contexts(wide.app.routes):
+        route = context.original_route
+        if not isinstance(route, APIRoute) or context.path is None:
+            continue
+        if method not in (context.methods or ()):
+            continue
+        if getattr(route.endpoint, "__name__", "") != handler:
+            continue
+        found.append((context.path, route))
+    return found
+
+
 def _listed_model(route: APIRoute) -> Optional[Type[Any]]:
     """The model a generic LIST route answers, from its response model."""
     plural = route.response_model
@@ -216,16 +233,12 @@ def _listed_model(route: APIRoute) -> Optional[Type[Any]]:
 
 def _write_only_lists(wide: Any) -> List[Tuple[str, Type[Any], str]]:
     found = []
-    for route in wide.app.routes:
-        if not isinstance(route, APIRoute) or "GET" not in (route.methods or ()):
-            continue
-        if route.endpoint.__name__ != "list_resources":
-            continue
+    for path, route in _generic_routes(wide, "GET", "list_resources"):
         model = _listed_model(route)
         if model is None:
             continue
         for field in sorted(write_only_fields(model)):
-            found.append((route.path, model, field))
+            found.append((path, model, field))
     return found
 
 
@@ -323,11 +336,7 @@ def test_a_search_body_naming_a_write_only_field_is_refused(wide) -> None:
     headers = _root(wide)
     reached: Set[str] = set()
     allowed: List[str] = []
-    for route in wide.app.routes:
-        if not isinstance(route, APIRoute) or "POST" not in (route.methods or ()):
-            continue
-        if route.endpoint.__name__ != "search_resources":
-            continue
+    for path, route in _generic_routes(wide, "POST", "search_resources"):
         model = _listed_model(route)
         key = _search_body_key(route)
         if model is None or key is None:
@@ -336,7 +345,7 @@ def test_a_search_body_naming_a_write_only_field_is_refused(wide) -> None:
             reached.add(model.__name__)
             for criterion in ({"sw": "a"}, {"eq": "a"}, "a"):
                 response = wide.post(
-                    _concrete(route.path),
+                    _concrete(path),
                     json={key: {field: criterion}},
                     headers=headers,
                 )
@@ -346,7 +355,7 @@ def test_a_search_body_naming_a_write_only_field_is_refused(wide) -> None:
                     and field in detail.get("invalid_fields", [])
                 ):
                     allowed.append(
-                        f"{model.__name__} {route.path} {field}={criterion!r} "
+                        f"{model.__name__} {path} {field}={criterion!r} "
                         f"-> {response.status_code}"
                     )
     assert "APIKeyModel" in reached, sorted(reached)

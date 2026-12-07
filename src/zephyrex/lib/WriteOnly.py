@@ -15,14 +15,15 @@ LIST query model and the GraphQL filter inputs have no write-only fields.
 """
 
 from functools import lru_cache
-from typing import Any, FrozenSet, Iterable, Optional, Type
+from typing import Any, FrozenSet, Hashable, Iterable, Optional, Type, cast
 
 from fastapi import HTTPException
 
 
 def write_only_fields(model: Optional[Type[Any]]) -> FrozenSet[str]:
     """The names of ``model``'s write-only fields (empty for no model)."""
-    return _write_only_fields(model)
+    # lru_cache's wrapper takes Hashable arguments; a class is one.
+    return _write_only_fields(cast(Hashable, model))
 
 
 @lru_cache(maxsize=None)
