@@ -1,5 +1,8 @@
 import inspect
 import time
+from datetime import date
+from decimal import Decimal
+from enum import Enum
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -13,6 +16,7 @@ from typing import (
     Tuple,
     Type,
 )
+from uuid import UUID
 
 from zephyrex.pydantic2.fastapi import (
     RouterMixin,
@@ -221,7 +225,7 @@ class ModelRegistry:
         - ResponseSingle: For single entity responses
         - ResponsePlural: For list responses
         """
-        from typing import List, Optional, get_origin
+        from typing import List, Literal, Optional, get_args, get_origin
 
         from pydantic import BaseModel, Field
 
@@ -383,11 +387,23 @@ class ModelRegistry:
             if origin in (dict, Dict):
                 return False
 
-            # Simple scalar types that are safe for filtering
-            filterable_types = (str, int, float, bool)
+            # A Literal of plain values: the query value is checked against
+            # them (a value outside them is a 422 that lists them).
+            if origin is Literal:
+                return all(
+                    isinstance(arg, (str, int, bool, Enum))
+                    for arg in get_args(field_type)
+                )
 
-            # Check if it's a simple filterable type
+            # Scalars a query string parses into. Before the Literal, enum,
+            # Decimal, UUID and date cases, a plain ?<field>= on one was
+            # dropped silently and the LIST returned every row.
+            filterable_types = (str, int, float, bool)
             if field_type in filterable_types:
+                return True
+            if isinstance(field_type, type) and issubclass(
+                field_type, (Enum, Decimal, UUID, date)
+            ):
                 return True
 
             # Check for string subclasses (like UUID which is often str)

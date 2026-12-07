@@ -1,5 +1,8 @@
 import inspect
 import json
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from enum import Enum
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -287,6 +290,48 @@ def _refuse_oversized_batch(count: int) -> None:
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"A batch names at most {MAX_BATCH_SIZE} items, got {count}",
         )
+
+
+def _plain_filter_value(value: Any) -> Any:
+    """A parsed ``?<field>=`` value as the database compares it: an enum by
+    its value, a UUID or date as the string a String column holds. A Decimal
+    goes as an ``eq`` criterion, which the manager compares as a number
+    (``1.50`` finds a stored ``1.5``). A datetime stays one (its column is a
+    DateTime), in UTC without a zone as the column holds it: ``...Z`` and
+    ``-06:00`` name the same instant. str, int, float and bool are
+    unchanged."""
+    if isinstance(value, Decimal):
+        return {"eq": str(value)}
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    if isinstance(value, (str, int, float)):
+        return value
+    if isinstance(value, date):
+        return value.isoformat()
+    return str(value)
+
+
+def _unfilterable_fields(
+    raw_query: Dict[str, Any],
+    model_fields: Any,
+    plain_filters: Any,
+    reserved: Any,
+) -> List[str]:
+    """The bare query parameters (no ``__<op>``) that name a field of the
+    model but not a plain filter of its LIST: a list, a dict, a relation or
+    a write-only field. A parameter that names no field is not one."""
+    named = set()
+    for raw_key in raw_query:
+        key = raw_key[:-2] if raw_key.endswith("[]") else raw_key
+        if "__" in key or key in reserved or key in plain_filters:
+            continue
+        if key in model_fields:
+            named.add(key)
+    return sorted(named)
 
 
 def _parent_scope(
@@ -988,15 +1033,32 @@ def _build_list_route(
                 "after",
                 "on",
             }
-            for field_name in type(query_params).model_fields.keys():
-                if field_name not in reserved_params:
-                    field_value = getattr(query_params, field_name, None)
-                    if field_value is not None:
-                        search_params[field_name] = field_value
+            plain_filters = set(type(query_params).model_fields) - reserved_params
+            for field_name in plain_filters:
+                field_value = getattr(query_params, field_name, None)
+                if field_value is not None:
+                    search_params[field_name] = _plain_filter_value(field_value)
 
             raw_qp = (
                 request.get("query_params", {}) if isinstance(request, dict) else {}
             )
+            # A bare ``?<field>=`` the LIST cannot filter by is refused, not
+            # dropped: dropping it returned every row to a client that asked
+            # for some. A parameter naming no field (a cache-buster) still
+            # passes. Only this generated LIST checks; a custom route takes
+            # its own parameters.
+            unfilterable = _unfilterable_fields(
+                raw_qp, target_model.model_fields, plain_filters, reserved_params
+            )
+            if unfilterable:
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "error": f"Not a filter field: {', '.join(unfilterable)}",
+                        "invalid_fields": unfilterable,
+                        "valid_fields": sorted(plain_filters),
+                    },
+                )
             # An operator filter names a model field; a reserved parameter
             # (``limit__eq``) or an unknown name is refused here rather than
             # reaching the manager as a clashing or meaningless argument.

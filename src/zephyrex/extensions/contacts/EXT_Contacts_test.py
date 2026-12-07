@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The contacts extension: field checks, each provider's request bodies and
 answers, CardDAV's query and vCards, ids that stay one path segment, and
-real calls refusing a bogus token."""
+each service refusing a bogus token as it answers one (against a stand-in;
+for real with ZEPHYREX_TEST_LIVE=1)."""
 
 from datetime import date
 
-import httpx
 import pytest
 
 from zephyrex.extensions.contacts.EXT_Contacts import (
@@ -31,21 +31,16 @@ from zephyrex.extensions.ExternalErrors import (
     PermanentExternalError,
 )
 from zephyrex.lib.DAV import CARDDAV, multistatus_resources
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    Refusal,
+    carries,
+    for_real,
+    stand_in,
+    stood_in,
+)
 
 BOGUS = "not-a-real-token"
 BORN = date(1990, 4, 12)
-
-
-def _online(url: str) -> bool:
-    try:
-        httpx.head(url, timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
-
-
-def reachable(url: str) -> pytest.MarkDecorator:
-    return pytest.mark.xfail(not _online(url), reason=f"{url} is unreachable")
 
 
 class TestFields:
@@ -256,33 +251,73 @@ class TestCardDAV:
                 await PRV_CardDAV_Contacts.delete_contact(instance, bad)
 
 
+GOOGLE_REFUSAL = {
+    "error": {
+        "code": 401,
+        "message": "Request had invalid authentication credentials. Expected OAuth"
+        " 2 access token, login cookie or other valid authentication credential.",
+        "status": "UNAUTHENTICATED",
+    }
+}
+GRAPH_REFUSAL = {
+    "error": {
+        "code": "InvalidAuthenticationToken",
+        "message": "IDX14100: JWT is not well formed, there are no dots (.).",
+    }
+}
+
+# Each service's answer to a bogus token.
+REFUSALS = [
+    Refusal(
+        "google",
+        "people.googleapis.com",
+        401,
+        GOOGLE_REFUSAL,
+        lambda make: PRV_Google_Contacts.list_contacts(
+            make(PRV_Google_Contacts, api_key=BOGUS), None, 5
+        ),
+    ),
+    Refusal(
+        "microsoft",
+        "graph.microsoft.com",
+        401,
+        GRAPH_REFUSAL,
+        lambda make: PRV_Microsoft_Contacts.list_contacts(
+            make(PRV_Microsoft_Contacts, api_key=BOGUS), None, 5
+        ),
+    ),
+    Refusal(
+        "carddav",
+        "contacts.icloud.com",
+        401,
+        "",
+        lambda make: PRV_CardDAV_Contacts.list_contacts(
+            make(
+                PRV_CardDAV_Contacts,
+                api_key=BOGUS,
+                settings={
+                    "username": "nobody@example.com",
+                    "addressbook_url": "https://contacts.icloud.com/",
+                },
+            ),
+            None,
+            5,
+        ),
+    ),
+]
+
+
 class TestRefusedTokens:
-    @reachable("https://people.googleapis.com")
-    async def test_google(self, provider_instance):
+    @pytest.mark.parametrize("refusal", stood_in(REFUSALS))
+    async def test_a_refused_token_is_an_auth_failure(
+        self, refusal, provider_instance, stand_in
+    ):
+        stand_in.refusing(refusal)
         with pytest.raises(AuthExternalError):
-            await PRV_Google_Contacts.list_contacts(
-                provider_instance(PRV_Google_Contacts, api_key=BOGUS), None, 5
-            )
+            await refusal.call(provider_instance)
+        assert any(carries(sent, BOGUS) for sent in stand_in.to(refusal.host))
 
-    @reachable("https://graph.microsoft.com")
-    async def test_microsoft(self, provider_instance):
+    @pytest.mark.parametrize("refusal", for_real(REFUSALS))
+    async def test_the_service_refuses_a_bogus_token(self, refusal, provider_instance):
         with pytest.raises(AuthExternalError):
-            await PRV_Microsoft_Contacts.list_contacts(
-                provider_instance(PRV_Microsoft_Contacts, api_key=BOGUS), None, 5
-            )
-
-    @reachable("https://contacts.icloud.com")
-    async def test_carddav(self, provider_instance):
-        with pytest.raises(AuthExternalError):
-            await PRV_CardDAV_Contacts.list_contacts(
-                provider_instance(
-                    PRV_CardDAV_Contacts,
-                    api_key=BOGUS,
-                    settings={
-                        "username": "nobody@example.com",
-                        "addressbook_url": "https://contacts.icloud.com/",
-                    },
-                ),
-                None,
-                5,
-            )
+            await refusal.call(provider_instance)
