@@ -22,7 +22,17 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Iterator, List, Sequence, Tuple, Union
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 import httpx
 import pytest
@@ -271,7 +281,7 @@ def close_pools() -> None:
     for sync_client in list(client._shared_sync_clients.values()):
         sync_client.close()
     client._shared_sync_clients.clear()
-    pools = [(None, client._shared_unbound_clients)]
+    pools: List[Tuple[Any, Dict[Any, Any]]] = [(None, client._shared_unbound_clients)]
     pools += list(client._shared_clients.items())
     for loop, pool in pools:
         for pooled in list(pool.values()):
