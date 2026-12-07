@@ -1480,6 +1480,9 @@ class TestBenchLatency(ExtensionServerMixin):
                 with engine.begin() as conn:
                     conn.exec_driver_sql("ANALYZE")
                 analyzed: Dict[str, Any] = {"baseline": timing()}
+                # Saved before the combinations, so BENCH_COMBOS=none keeps it.
+                report["analyzed"] = analyzed
+                save()
                 for names in combos:
                     label = "+".join(names)
                     try:
