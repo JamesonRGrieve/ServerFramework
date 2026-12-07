@@ -24,7 +24,7 @@ import os
 import tomllib
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Type, get_args
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Type, cast, get_args
 
 import pytest
 from fastapi import HTTPException
@@ -127,12 +127,19 @@ def test_no_search_model_declares_a_write_only_field(module: str, name: str) -> 
     assert not declared & write_only_fields(model)
 
 
+def _invalid_fields(refused: HTTPException) -> List[str]:
+    """The fields a write-only refusal names (its detail is a dict)."""
+    detail = cast(Dict[str, Any], refused.detail)
+    named: List[str] = detail["invalid_fields"]
+    return named
+
+
 def test_refuse_write_only_names_the_fields() -> None:
     model = _model(*WRITE_ONLY_MODELS[0])
     with pytest.raises(HTTPException) as refused:
         refuse_write_only(model, ["password_hash", "id"], "filter")
     assert refused.value.status_code == 422
-    assert refused.value.detail["invalid_fields"] == ["password_hash"]
+    assert _invalid_fields(refused.value) == ["password_hash"]
     refuse_write_only(model, ["id", "user_id"], "filter")  # readable: allowed
     refuse_write_only(None, ["anything"], "filter")
 
@@ -210,7 +217,7 @@ def _listed_model(route: APIRoute) -> Optional[Type[Any]]:
 def _write_only_lists(wide: Any) -> List[Tuple[str, Type[Any], str]]:
     found = []
     for route in wide.app.routes:
-        if not isinstance(route, APIRoute) or "GET" not in route.methods:
+        if not isinstance(route, APIRoute) or "GET" not in (route.methods or ()):
             continue
         if route.endpoint.__name__ != "list_resources":
             continue
@@ -286,7 +293,7 @@ def test_the_manager_refuses_a_criterion_or_sort_on_a_write_only_field(
             with pytest.raises(HTTPException) as refused:
                 call()
             assert refused.value.status_code == 422, (name, field)
-            assert field in refused.value.detail["invalid_fields"]
+            assert field in _invalid_fields(refused.value)
 
 
 @pytest.mark.security
@@ -317,7 +324,7 @@ def test_a_search_body_naming_a_write_only_field_is_refused(wide) -> None:
     reached: Set[str] = set()
     allowed: List[str] = []
     for route in wide.app.routes:
-        if not isinstance(route, APIRoute) or "POST" not in route.methods:
+        if not isinstance(route, APIRoute) or "POST" not in (route.methods or ()):
             continue
         if route.endpoint.__name__ != "search_resources":
             continue

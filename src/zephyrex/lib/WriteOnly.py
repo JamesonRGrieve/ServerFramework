@@ -20,9 +20,13 @@ from typing import Any, FrozenSet, Iterable, Optional, Type
 from fastapi import HTTPException
 
 
-@lru_cache(maxsize=None)
 def write_only_fields(model: Optional[Type[Any]]) -> FrozenSet[str]:
     """The names of ``model``'s write-only fields (empty for no model)."""
+    return _write_only_fields(model)
+
+
+@lru_cache(maxsize=None)
+def _write_only_fields(model: Any) -> FrozenSet[str]:
     fields = getattr(model, "model_fields", None) or {}
     return frozenset(name for name, info in fields.items() if info.exclude is True)
 
