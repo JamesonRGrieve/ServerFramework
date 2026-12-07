@@ -8,12 +8,14 @@ and a night's sleep duration is computed from its bed and wake times.
 """
 
 from datetime import UTC, datetime, timedelta
-from typing import Any, ClassVar, Dict, Literal, Optional, Type
+from typing import Any, ClassVar, Dict, List, Literal, Optional, Type
 
 from fastapi import HTTPException
 from pydantic import Field
 
 from zephyrex.extensions.privacy.Erasure import register_eraser
+from zephyrex.extensions.privacy.Export import register_exporter
+from zephyrex.logic.RootAccess import live_rows
 from zephyrex.lib.Environment import env
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -347,4 +349,20 @@ def erase_health(user_id: str, model_registry: Any) -> None:
             )
 
 
+def export_health(user_id: str, model_registry: Any) -> Dict[str, Any]:
+    """A user's whole health log."""
+
+    def mine(db: Any) -> List[Any]:
+        return [db.created_by_user_id == user_id]
+
+    return {
+        "activities": live_rows(HealthActivityModel, model_registry, where=mine),
+        "meals": live_rows(HealthMealModel, model_registry, where=mine),
+        "weights": live_rows(HealthWeightModel, model_registry, where=mine),
+        "sleep": live_rows(HealthSleepModel, model_registry, where=mine),
+        "check_ins": live_rows(HealthCheckInModel, model_registry, where=mine),
+    }
+
+
 register_eraser("health", erase_health)
+register_exporter("health", export_health)

@@ -76,6 +76,8 @@ from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.SecretEncryption import decrypt_secret, encrypt_secret
 from zephyrex.extensions.privacy.Erasure import register_eraser
+from zephyrex.extensions.privacy.Export import register_exporter
+from zephyrex.logic.RootAccess import live_rows
 from zephyrex.pydantic2.registry import BaseModel
 from zephyrex.pydantic2.fastapi import RouterMixin
 from zephyrex.logic.AbstractLogicManager.ownership import each_created
@@ -1332,7 +1334,24 @@ def erase_genealogy(user_id: str, model_registry: Any) -> None:
         )
 
 
+def export_genealogy(user_id: str, model_registry: Any) -> Dict[str, Any]:
+    """The account's own tree: the people, ties and card entries it recorded
+    (a sealed card value opened, as its owner reads it)."""
+
+    def mine(db: Any) -> List[Any]:
+        return [db.created_by_user_id == user_id]
+
+    return {
+        "persons": live_rows(PersonModel, model_registry, where=mine),
+        "relationships": live_rows(RelationshipModel, model_registry, where=mine),
+        "person_attributes": _entries(
+            live_rows(PersonAttributeModel, model_registry, where=mine)
+        ),
+    }
+
+
 register_eraser("genealogy", erase_genealogy)
+register_exporter("genealogy", export_genealogy)
 
 
 # ---------------------------------------------------------------------------
