@@ -24,7 +24,7 @@ import os
 import tomllib
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple, Type, get_args
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Type, get_args
 
 import pytest
 from fastapi import HTTPException
@@ -215,6 +215,8 @@ def _write_only_lists(wide: Any) -> List[Tuple[str, Type[Any], str]]:
         if route.endpoint.__name__ != "list_resources":
             continue
         model = _listed_model(route)
+        if model is None:
+            continue
         for field in sorted(write_only_fields(model)):
             found.append((route.path, model, field))
     return found
@@ -299,7 +301,8 @@ def test_the_server_s_own_equality_lookup_still_works(wide) -> None:
 def _search_body_key(route: APIRoute) -> Optional[str]:
     """The key a POST /search body's criteria go under (``{"api_key": {...}}``)."""
     for param in route.dependant.body_params:
-        fields = list(getattr(param.type_, "model_fields", {}) or {})
+        annotation = getattr(getattr(param, "field_info", None), "annotation", None)
+        fields: List[str] = list(getattr(annotation, "model_fields", {}) or {})
         if len(fields) == 1:
             return fields[0]
     return None
@@ -311,7 +314,7 @@ def test_a_search_body_naming_a_write_only_field_is_refused(wide) -> None:
     or as a bare value (which the Search model would have dropped), is a
     422 naming it."""
     headers = _root(wide)
-    reached = set()
+    reached: Set[str] = set()
     allowed: List[str] = []
     for route in wide.app.routes:
         if not isinstance(route, APIRoute) or "POST" not in route.methods:
@@ -320,6 +323,8 @@ def test_a_search_body_naming_a_write_only_field_is_refused(wide) -> None:
             continue
         model = _listed_model(route)
         key = _search_body_key(route)
+        if model is None or key is None:
+            continue
         for field in sorted(write_only_fields(model)):
             reached.add(model.__name__)
             for criterion in ({"sw": "a"}, {"eq": "a"}, "a"):
