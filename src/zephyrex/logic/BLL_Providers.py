@@ -102,13 +102,13 @@ class _CallProvider:
 
 
 def _call_provider(
-    provider_instance: Any, args: tuple, kwargs: Dict[str, Any]
+    registry: Any, provider_instance: Any, args: tuple, kwargs: Dict[str, Any]
 ) -> _CallProvider:
     """The step that calls ``provider_instance``, carrying its in-flight
-    limit."""
+    limit (read from ``registry``'s cached settings, not per call)."""
     from zephyrex.logic import ProviderInFlight
 
-    limit, timeout = ProviderInFlight.limits_of(provider_instance)
+    limit, timeout = ProviderInFlight.limits_of(registry, provider_instance)
     return _CallProvider(provider_instance, args, kwargs, limit, timeout)
 
 
@@ -1585,6 +1585,14 @@ class ProviderInstanceSettingModel(
         value: Optional[StringSearchModel] | None = None
 
 
+def _forget_in_flight_limits() -> None:
+    """A settings write: the cached in-flight limits are read again, so a
+    new or changed max_in_flight applies to this process's next call."""
+    from zephyrex.logic import ProviderInFlight
+
+    ProviderInFlight.forget_limits()
+
+
 class ProviderInstanceSettingManager(ProviderInstanceChildManager, RouterMixin):
     _model = ProviderInstanceSettingModel
 
@@ -1662,7 +1670,21 @@ class ProviderInstanceSettingManager(ProviderInstanceChildManager, RouterMixin):
             sealed["value"] = encrypt_secret(fields["value"])
         return sealed
 
+    # Each write clears the cached in-flight limits once it is done
+    # (ProviderInFlight), so a read racing it cannot keep the old value.
+    def delete(self, id: str) -> None:
+        try:
+            super().delete(id)
+        finally:
+            _forget_in_flight_limits()
+
     def create(self, **kwargs: Any) -> Any:
+        try:
+            return self._create_sealed(**kwargs)
+        finally:
+            _forget_in_flight_limits()
+
+    def _create_sealed(self, **kwargs: Any) -> Any:
         if isinstance(kwargs.get("entities"), list):
             kwargs["entities"] = [
                 self._sealed(
@@ -1685,14 +1707,17 @@ class ProviderInstanceSettingManager(ProviderInstanceChildManager, RouterMixin):
             **kwargs,
             "write_only": kwargs.get("write_only") or existing.write_only,
         }
-        return super().update(
-            id,
-            **self._sealed(
-                fields,
-                kwargs.get("provider_instance_id", existing.provider_instance_id),
-                kwargs.get("key", existing.key),
-            ),
-        )
+        try:
+            return super().update(
+                id,
+                **self._sealed(
+                    fields,
+                    kwargs.get("provider_instance_id", existing.provider_instance_id),
+                    kwargs.get("key", existing.key),
+                ),
+            )
+        finally:
+            _forget_in_flight_limits()
 
 
 class ProviderInstanceExtensionAbilityModel(
@@ -2264,7 +2289,9 @@ class RotationManager(AbstractBLLManager, RouterMixin):
             provider_instance, args, kwargs, ability=ability, usd_quota=usd_quota
         )
         try:
-            result = yield _call_provider(provider_instance, args, kwargs)
+            result = yield _call_provider(
+                self.model_registry, provider_instance, args, kwargs
+            )
         except Exception as exc:
             policy_mod = self._load_rotation_policy_module()
             if policy_mod is not None:
@@ -2640,7 +2667,9 @@ class RotationManager(AbstractBLLManager, RouterMixin):
                         ability=ability,
                         usd_quota=usd_quota,
                     )
-                    result = yield _call_provider(provider_instance, args, kwargs)
+                    result = yield _call_provider(
+                        self.model_registry, provider_instance, args, kwargs
+                    )
                     # Success metrics — Item 34. Emission is best-effort.
                     elapsed_ms = (time.monotonic() - attempt_started_at) * 1000.0
                     _safe_metric(

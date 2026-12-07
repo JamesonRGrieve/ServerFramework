@@ -20,9 +20,10 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 import weakref
 from collections import deque
-from typing import Any, AsyncIterator, Callable, Deque, Dict, Optional
+from typing import Any, AsyncIterator, Callable, Deque, Dict, Optional, Tuple
 
 from zephyrex.lib.Logging import logger
 
@@ -161,23 +162,85 @@ def saturated(instance_id: str) -> bool:
     return gate is not None and not gate.has_room()
 
 
-def limits_of(provider_instance: Any) -> "tuple[Optional[int], Optional[float]]":
+# How long this process trusts its copy of the two settings. A write through
+# ProviderInstanceSettingManager in this process clears it at once
+# (forget_limits); one made by another worker applies within this long.
+CACHE_SECONDS = 30.0
+
+# Per app registry: when the two settings were read, and every instance's
+# values of them ({instance id: {key: value}}). Most apps set neither, so a
+# call costs a dictionary lookup, not a query.
+_limits_cache: Dict[int, Tuple[float, Dict[str, Dict[str, str]]]] = {}
+_limits_lock = threading.Lock()
+
+
+def forget_limits() -> None:
+    """Drop the cached settings: the next call reads them again."""
+    with _limits_lock:
+        _limits_cache.clear()
+
+
+def _settings_table(registry: Any) -> Dict[str, Dict[str, str]]:
+    now = time.monotonic()
+    with _limits_lock:
+        cached = _limits_cache.get(id(registry))
+    if cached is not None and now - cached[0] < CACHE_SECONDS:
+        return cached[1]
+    table = _read_settings(registry)
+    with _limits_lock:
+        _limits_cache[id(registry)] = (now, table)
+    return table
+
+
+def _read_settings(registry: Any) -> Dict[str, Dict[str, str]]:
+    """Every live instance's values of the two settings, in one read per key."""
+    from zephyrex.lib.Environment import env
+    from zephyrex.lib.SecretEncryption import decrypt_secret
+    from zephyrex.logic.BLL_Providers import ProviderInstanceSettingModel
+
+    table: Dict[str, Dict[str, str]] = {}
+    db = ProviderInstanceSettingModel.DB(registry.DB.manager.Base)
+    for key in (MAX_IN_FLIGHT, QUEUE_TIMEOUT_SECONDS):
+        for row in db.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=registry,
+            return_type="dto",
+            override_dto=ProviderInstanceSettingModel,
+            key=key,
+            deleted_at=None,
+        ):
+            if row.value is None:
+                continue
+            value = decrypt_secret(str(row.value)) if row.write_only else str(row.value)
+            table.setdefault(str(row.provider_instance_id), {})[key] = value
+    return table
+
+
+def limits_of(
+    registry: Any, provider_instance: Any
+) -> "tuple[Optional[int], Optional[float]]":
     """``provider_instance``'s ``max_in_flight`` and
-    ``queue_timeout_seconds``: (None, None) when it has no limit, or one of
-    them is not a positive number, or its settings cannot be read."""
+    ``queue_timeout_seconds`` in ``registry``'s app, from the cached
+    settings: (None, None) when it has no limit or they cannot be read."""
+    instance_id = getattr(provider_instance, "id", None)
+    if registry is None or instance_id is None:
+        return None, None
     try:
-        raw_limit = provider_instance.get_setting(MAX_IN_FLIGHT)
-    except Exception as exc:  # noqa: BLE001 - no registry: no limit
+        values = _settings_table(registry).get(str(instance_id), {})
+    except Exception as exc:  # noqa: BLE001 - unreadable settings: no limit
         logger.debug(f"in-flight limit unreadable, none applied: {exc}")
         return None, None
-    limit = _positive(raw_limit, int)
+    return limits_from(values)
+
+
+def limits_from(values: Any) -> "tuple[Optional[int], Optional[float]]":
+    """The limit and queue timeout ``values`` (a mapping of the two keys)
+    give: (None, None) unless ``max_in_flight`` is a positive whole number;
+    a timeout that is not a positive number is none."""
+    limit = _positive(values.get(MAX_IN_FLIGHT), int)
     if limit is None:
         return None, None
-    try:
-        timeout = _positive(provider_instance.get_setting(QUEUE_TIMEOUT_SECONDS), float)
-    except Exception:  # noqa: BLE001
-        timeout = None
-    return int(limit), timeout
+    return int(limit), _positive(values.get(QUEUE_TIMEOUT_SECONDS), float)
 
 
 def _positive(raw: Any, kind: Callable[[str], Any]) -> Optional[Any]:

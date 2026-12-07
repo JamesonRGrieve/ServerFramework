@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-from typing import Any, Dict, List, Set, Tuple
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Set, Tuple
 
 import pytest
 from fastapi import HTTPException
@@ -227,19 +228,68 @@ def test_a_synchronous_rotation_keeps_the_limit(provider_instance, rotation_over
 
 
 def test_settings_that_are_not_positive_numbers_set_no_limit():
-    class Instance:
-        def __init__(self, **values: str) -> None:
-            self.values = values
+    limits = ProviderInFlight.limits_from
+    assert limits({}) == (None, None)
+    assert limits({"max_in_flight": "0"}) == (None, None)
+    assert limits({"max_in_flight": "eight"}) == (None, None)
+    assert limits({"max_in_flight": "8", "queue_timeout_seconds": "2.5"}) == (8, 2.5)
+    assert limits({"max_in_flight": "8", "queue_timeout_seconds": "-1"}) == (8, None)
 
-        def get_setting(self, key: str) -> Any:
-            return self.values.get(key)
 
-    assert ProviderInFlight.limits_of(Instance()) == (None, None)
-    assert ProviderInFlight.limits_of(Instance(max_in_flight="0")) == (None, None)
-    assert ProviderInFlight.limits_of(Instance(max_in_flight="eight")) == (None, None)
-    assert ProviderInFlight.limits_of(
-        Instance(max_in_flight="8", queue_timeout_seconds="2.5")
-    ) == (8, 2.5)
-    assert ProviderInFlight.limits_of(
-        Instance(max_in_flight="8", queue_timeout_seconds="-1")
-    ) == (8, None)
+@contextmanager
+def settings_reads(registry: Any) -> Iterator[List[str]]:
+    """The SELECTs that read provider instance settings while it is open."""
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    from zephyrex.logic.BLL_Providers import ProviderInstanceSettingModel
+
+    table = ProviderInstanceSettingModel.DB(registry.DB.manager.Base).__tablename__
+    seen: List[str] = []
+
+    def record(conn: Any, cursor: Any, statement: str, *rest: Any) -> None:
+        lowered = statement.lower().lstrip()
+        if lowered.startswith("select") and f"from {table.lower()}" in lowered:
+            seen.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", record)
+    try:
+        yield seen
+    finally:
+        event.remove(Engine, "before_cursor_execute", record)
+
+
+async def test_a_call_to_an_instance_without_a_limit_reads_no_settings(
+    provider_instance, rotation_over, extension_app
+):
+    instance = instance_with(provider_instance)
+    rotation = rotation_over(instance)
+    upstream = Upstream()
+    await rotation.arotate(upstream, "warm")
+
+    with settings_reads(extension_app.state.model_registry) as reads:
+        for n in range(10):
+            await rotation.arotate(upstream, f"call{n}")
+
+    assert reads == []
+    assert len(upstream.sent) == 11
+
+
+async def test_a_limit_set_later_applies_to_the_next_call(
+    provider_instance, rotation_over, extension_app
+):
+    from zephyrex.lib.Environment import env
+    from zephyrex.logic.BLL_Providers import ProviderInstanceSettingManager
+
+    instance = instance_with(provider_instance)
+    rotation = rotation_over(instance)
+    upstream = Upstream(pause=0.1)
+    await rotation.arotate(upstream, "warm")
+
+    ProviderInstanceSettingManager(
+        model_registry=extension_app.state.model_registry,
+        requester_id=env("ROOT_ID"),
+    ).create(provider_instance_id=instance.id, key="max_in_flight", value="2")
+    await asyncio.gather(*(rotation.arotate(upstream, f"call{n}") for n in range(6)))
+
+    assert upstream.peak[str(instance.id)] == 2
