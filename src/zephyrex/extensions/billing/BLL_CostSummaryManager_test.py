@@ -231,7 +231,10 @@ class TestCostSummaryRoutes(ExtensionServerMixin):
         own = self._seed(model_registry, admin_a.id, key, period="month")
         other_key = self._seed(model_registry, team_a.id, f"{key}-b", period="month")
 
-        assert self._listed(server, admin_a, key, period="month") == {month, own}
+        # period is a Literal, which the list route takes in the operator
+        # form only (a plain ?period= is not a generated filter).
+        assert self._listed(server, admin_a, key, period__eq="month") == {month, own}
+        assert self._listed(server, admin_a, key, period__eq="day") == {day}
         assert self._listed(server, admin_a, key, tenant_id=team_a.id) == {month, day}
         assert self._listed(server, admin_a, f"{key}-b") == {other_key}
 

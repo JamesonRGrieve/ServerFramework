@@ -48,8 +48,10 @@ refuses one (405) even from ROOT.
 | anyone else | their own account's only (a tenant is a team, or the user who made calls outside one) |
 
 A summary outside the requester's scope is absent from lists, searches and
-counts, and 404 by id; a filter (`?tenant_id=`, `period`, `period_key`, or
-the same in a search) narrows within the scope, never past it. Rows are read
+counts, and 404 by id. A filter narrows within the scope, never past it:
+`?tenant_id=`, `?period_key=`, `?period__eq=month` (`period` is a `Literal`,
+which the list route filters in the operator form only), or the same
+fields in a search. Rows are read
 as ROOT inside that scope, not through the generic permission filter: the
 roll-up writes as SYSTEM, and every user may read SYSTEM's rows. A deleted
 summary is never listed.
