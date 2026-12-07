@@ -296,6 +296,16 @@ def test_no_list_route_filters_sorts_or_projects_a_write_only_field(wide) -> Non
             elif field in detail.get("valid_fields", []):
                 # The refusal never offers it back as a field to filter by.
                 allowed.append(f"{model.__name__} {path} {params} lists it as valid")
+        # A filter on a field the model lacks is refused with the fields it
+        # may filter by: a write-only one is never among them.
+        response = wide.get(url, params={"no_such_field__eq": "a"}, headers=headers)
+        detail = response.json().get("detail") if response.content else None
+        offered = detail.get("valid_fields", []) if isinstance(detail, dict) else []
+        if response.status_code != 422 or field in offered:
+            allowed.append(
+                f"{model.__name__} {path} unknown filter -> "
+                f"{response.status_code}, offers {field}: {field in offered}"
+            )
     assert allowed == []
 
 
