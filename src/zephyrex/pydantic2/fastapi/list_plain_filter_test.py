@@ -19,7 +19,7 @@ import enum
 import os
 import tomllib
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import (
     Any,
@@ -130,6 +130,32 @@ class TestRotaPlainFilters(ExtensionServerMixin):
             headers=self._headers(rotas["owner"]),
         )
         assert response.status_code == 422, response.text
+
+    def test_after_takes_a_browser_timestamp(self, server, rotas):
+        """``toISOString()`` ends in ``Z``: before, that value was compared
+        with the column as text and found nothing."""
+        hour_ago = datetime.now(timezone.utc) - timedelta(hours=1)
+        assert self._ids(
+            server,
+            rotas,
+            {"created_at__after": hour_ago.strftime("%Y-%m-%dT%H:%M:%SZ")},
+        ) == sorted([rotas["first"], rotas["second"]])
+        later = (datetime.now(timezone.utc) + timedelta(hours=1)).astimezone(
+            timezone(-timedelta(hours=6))
+        )
+        assert self._ids(server, rotas, {"created_at__after": later.isoformat()}) == []
+
+    @pytest.mark.parametrize("given", ["yesterday", "2026-13-01T00:00:00Z"])
+    def test_an_unparseable_timestamp_is_a_422_naming_the_field(
+        self, server, rotas, given
+    ):
+        response = server.get(
+            "/v1/rota",
+            params={"created_at__after": given},
+            headers=self._headers(rotas["owner"]),
+        )
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"]["invalid_fields"] == ["created_at"]
 
     def test_a_parameter_naming_no_field_is_still_ignored(self, server, rotas):
         assert self._ids(server, rotas, {"_": "1733580000"}) == sorted(

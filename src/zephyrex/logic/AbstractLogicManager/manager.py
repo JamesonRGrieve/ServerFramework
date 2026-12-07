@@ -2,12 +2,13 @@
 import base64
 import binascii
 import json
+import re
 import threading
 import weakref
 from abc import ABC
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import (
     Any,
@@ -161,6 +162,56 @@ def decimal_conditions(field: Any, value: Dict[str, Any]) -> List[Any]:
             )
         )
     return conditions
+
+
+# A ``+hh:mm`` offset sent unencoded arrives with the ``+`` decoded to a space.
+_SPACED_OFFSET = re.compile(
+    r"^(.+T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?) (\d{2}(?::?\d{2})?)$"
+)
+
+
+def as_naive_utc(moment: datetime) -> datetime:
+    """``moment`` as the timestamp columns hold it: UTC, without a zone. A
+    naive value is taken as UTC already."""
+    if moment.tzinfo is None:
+        return moment
+    return moment.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def parse_datetime_filter(field_name: str, value: Any) -> Union[datetime, date]:
+    """A date filter's value: a ``date`` for a bare day (``2026-06-01``), else
+    a naive-UTC ``datetime``. Any ISO 8601 form parses, a browser's
+    ``toISOString()`` (``...Z``) and ``+hh:mm``/``-hh:mm`` offsets included.
+
+    Anything else is a 422 naming the field. Before, an unparsed value fell
+    through and was compared with the column as text, which was silently
+    wrong (``...Z`` matched nothing it should)."""
+    if isinstance(value, datetime):
+        return as_naive_utc(value)
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        text = _SPACED_OFFSET.sub(r"\1+\2", value.strip())
+        try:
+            if len(text) == 10:
+                return date.fromisoformat(text)
+            return as_naive_utc(datetime.fromisoformat(text))
+        except ValueError:
+            pass
+    raise HTTPException(
+        status_code=422,
+        detail={
+            "error": f"Not an ISO 8601 date or date-time: {field_name}={value!r}",
+            "invalid_fields": [field_name],
+        },
+    )
+
+
+def _start_of(moment: Union[datetime, date]) -> datetime:
+    """A ``before``/``after`` bound: a bare day starts at its midnight."""
+    if isinstance(moment, datetime):
+        return moment
+    return datetime.combine(moment, time.min)
 
 
 def _escape_like(v: object) -> str:
@@ -846,46 +897,29 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             elif field_name in date_fields and isinstance(value, dict):
                 conditions = []
 
-                def _parse_date_value(v):
-                    if isinstance(v, (datetime, date)):
-                        return v
-                    if isinstance(v, str):
-                        for fmt in (
-                            "%Y-%m-%dT%H:%M:%S",
-                            "%Y-%m-%dT%H:%M:%S.%f",
-                            "%Y-%m-%d",
-                        ):
-                            try:
-                                return datetime.strptime(v, fmt)
-                            except ValueError:
-                                continue
-                    return v
+                def _day(moment: Union[datetime, date]) -> Any:
+                    """The whole UTC day ``moment`` falls on."""
+                    day = moment.date() if isinstance(moment, datetime) else moment
+                    start_of_day = datetime.combine(day, time.min)
+                    return and_(
+                        field >= start_of_day,
+                        field < start_of_day + timedelta(days=1),
+                    )
 
-                if "before" in value and value["before"] is not None:
-                    conditions.append(field.__lt__(_parse_date_value(value["before"])))
-                if "after" in value and value["after"] is not None:
-                    conditions.append(field.__gt__(_parse_date_value(value["after"])))
-                if "eq" in value and value["eq"] is not None:
-                    eq_value = _parse_date_value(value["eq"])
-                    if isinstance(eq_value, datetime):
-                        start_of_day = eq_value.replace(
-                            hour=0, minute=0, second=0, microsecond=0
-                        )
-                        start_of_next_day = start_of_day + timedelta(days=1)
-                        conditions.append(
-                            and_(field >= start_of_day, field < start_of_next_day)
-                        )
-                    elif isinstance(eq_value, date):
-                        start_of_day = datetime.combine(eq_value, time.min)
-                        start_of_next_day = datetime.combine(
-                            eq_value + timedelta(days=1), time.min
-                        )
-                        conditions.append(
-                            and_(field >= start_of_day, field < start_of_next_day)
-                        )
-                    else:
-                        conditions.append(field == eq_value)
-                if "on" in value and value["on"] is not None:
+                # Every value goes through one parser: any ISO 8601 form (a
+                # ``Z`` or an offset normalised to naive UTC, as the columns
+                # hold it), anything else a 422 naming the field.
+                if value.get("before") is not None:
+                    bound = parse_datetime_filter(field_name, value["before"])
+                    conditions.append(field.__lt__(_start_of(bound)))
+                if value.get("after") is not None:
+                    bound = parse_datetime_filter(field_name, value["after"])
+                    conditions.append(field.__gt__(_start_of(bound)))
+                if value.get("eq") is not None:
+                    conditions.append(
+                        _day(parse_datetime_filter(field_name, value["eq"]))
+                    )
+                if value.get("on") is not None:
                     # For date equality, check for the entire day
                     # Check for SQLAlchemy date/datetime types
                     from sqlalchemy import Date, DateTime
@@ -893,40 +927,8 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                     if isinstance(field.type, (DateTime, Date)) or str(
                         field.type
                     ).upper() in ["DATETIME", "DATE"]:
-                        on_value = value["on"]
-
-                        # Convert string to date object if needed
-                        if isinstance(on_value, str):
-                            try:
-                                if "T" in on_value:
-                                    # Parse ISO datetime string
-                                    on_datetime = datetime.fromisoformat(
-                                        on_value.replace("Z", "+00:00")
-                                    )
-                                    on_date = on_datetime.date()
-                                else:
-                                    # Parse date string
-                                    on_date = datetime.strptime(
-                                        on_value, "%Y-%m-%d"
-                                    ).date()
-                            except ValueError:
-                                continue
-                        elif isinstance(on_value, datetime):
-                            on_date = on_value.date()
-                        elif isinstance(on_value, date):
-                            on_date = on_value
-                        else:
-                            continue
-
-                        # Create datetime objects for start and end of the day
-                        start_of_day = datetime.combine(on_date, time.min)
-                        # Use start of the *next* day for the upper bound (exclusive)
-                        start_of_next_day = datetime.combine(
-                            on_date + timedelta(days=1), time.min
-                        )
-
                         conditions.append(
-                            and_(field >= start_of_day, field < start_of_next_day)
+                            _day(parse_datetime_filter(field_name, value["on"]))
                         )
 
                     else:
@@ -951,20 +953,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
 
             # Handle direct value syntax for date fields (should behave like "on")
             if field_name in date_fields:
-                # Parse string dates if needed
-                parsed_value = value
-                if isinstance(value, str):
-                    try:
-                        parsed_value = datetime.fromisoformat(
-                            value.replace("Z", "+00:00")
-                        )
-                    except ValueError:
-                        try:
-                            parsed_value = date.fromisoformat(value)
-                        except ValueError as e:
-                            logger.warning(
-                                f"Unparseable date filter value {value!r}: {e}"
-                            )
+                parsed_value = parse_datetime_filter(field_name, value)
 
                 # Check if value is a datetime or date
                 if isinstance(parsed_value, datetime):
@@ -985,9 +974,6 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                     filters.append(
                         and_(field >= start_of_day, field < start_of_next_day)
                     )
-                else:
-                    # Fallback for other types
-                    filters.append(field == value)
             # Handle direct value syntax for boolean fields
             elif field_name in boolean_fields:
                 # Direct boolean values should work the same as is_true

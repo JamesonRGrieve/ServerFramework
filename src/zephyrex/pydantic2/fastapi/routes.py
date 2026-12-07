@@ -1,6 +1,6 @@
 import inspect
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from enum import Enum
 from typing import (
@@ -296,12 +296,18 @@ def _plain_filter_value(value: Any) -> Any:
     its value, a UUID or date as the string a String column holds. A Decimal
     goes as an ``eq`` criterion, which the manager compares as a number
     (``1.50`` finds a stored ``1.5``). A datetime stays one (its column is a
-    DateTime); str, int, float and bool are unchanged."""
+    DateTime), in UTC without a zone as the column holds it: ``...Z`` and
+    ``-06:00`` name the same instant. str, int, float and bool are
+    unchanged."""
     if isinstance(value, Decimal):
         return {"eq": str(value)}
     if isinstance(value, Enum):
         return value.value
-    if isinstance(value, (str, int, float, datetime)):
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    if isinstance(value, (str, int, float)):
         return value
     if isinstance(value, date):
         return value.isoformat()
