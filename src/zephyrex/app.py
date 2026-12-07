@@ -990,6 +990,20 @@ def build_app(model_registry: ModelRegistry):
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):
         from zephyrex.lib.Logging import get_error_reporter
+        from zephyrex.pydantic2.fastapi.resource import integrity_response
+
+        # A write the database refused for the caller's data (a unique clash,
+        # a missing foreign row, a NULL required column), as on the generated routes.
+        refused = integrity_response(exc)
+        if refused is not None:
+            logger.info(
+                f"Integrity refusal in {request.method} {request.url.path}: "
+                f"{type(exc).__name__}"
+            )
+            return JSONResponse(
+                status_code=refused.status_code,
+                content={"detail": refused.detail},
+            )
 
         logger.error(
             f"Unhandled exception in {request.method} {request.url.path}: {exc}",
