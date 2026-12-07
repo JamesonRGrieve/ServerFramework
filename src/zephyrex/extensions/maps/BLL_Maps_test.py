@@ -6,7 +6,6 @@ to OpenStreetMap's public servers when they answer (xfail when not)."""
 
 from typing import Any, Dict
 
-import httpx
 import pytest
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
@@ -26,6 +25,10 @@ from zephyrex.extensions.maps.PRV_OpenStreetMap import (
     overpass_places,
     overpass_query,
 )
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    stand_in,
+)
+from zephyrex.extensions.maps.EXT_Maps_test import standing_in_for_openstreetmap
 from zephyrex.testing.factories import create_user
 
 EDMONTON = (53.5461, -113.4938)
@@ -70,20 +73,6 @@ OVERPASS_ANSWER: Dict[str, Any] = {
         },
     ]
 }
-
-
-def _online(url: str) -> bool:
-    try:
-        httpx.head(url, timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
-
-
-osm_online = pytest.mark.xfail(
-    not _online("https://nominatim.openstreetmap.org"),
-    reason="OpenStreetMap's servers are unreachable",
-)
 
 
 class TestGlobe:
@@ -245,10 +234,10 @@ class TestRoutes(ExtensionServerMixin):
         )
         assert response.status_code == 422
 
-    @osm_online
     def test_the_midpoint_of_two_cities(
-        self, server, headers, provider_instance, rotation_over, monkeypatch
+        self, server, headers, provider_instance, rotation_over, monkeypatch, stand_in
     ):
+        standing_in_for_openstreetmap(stand_in)
         osm = provider_instance(PRV_OpenStreetMap_Maps)
         monkeypatch.setattr(EXT_Maps, "_root_rotation_cache", rotation_over(osm))
         response = server.post(

@@ -23,6 +23,10 @@ from zephyrex.extensions.ai_tuning.BLL_AI_Tuning import (
 )
 from zephyrex.extensions.ai_tuning.EXT_AI_Tuning import EXT_AI_Tuning
 from zephyrex.extensions.ai_tuning.PRV_OpenAI_Tuning import PRV_OpenAI_Tuning
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    live,
+    stand_in,
+)
 from zephyrex.extensions.ai_tuning.TuningProvider import (
     MAX_DATASET_BYTES,
     MAX_PAGE,
@@ -174,14 +178,6 @@ def auth(user) -> Dict[str, str]:
 def dataset(*examples: Any, count: int = 10) -> str:
     rows = list(examples) + [EXAMPLE] * (count - len(examples))
     return "\n".join(r if isinstance(r, str) else json.dumps(r) for r in rows)
-
-
-def _online(url: str) -> bool:
-    try:
-        httpx.head(url, timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
 
 
 class TestChecks:
@@ -841,9 +837,29 @@ class TestTuning(ExtensionServerMixin):
 
     # Real OpenAI.
 
-    async def test_openai_refuses_a_bogus_key(self, server, account, admin_a):
-        if not _online("https://api.openai.com"):
-            pytest.xfail("https://api.openai.com is unreachable")
+    async def test_openai_refuses_a_bogus_key(self, server, account, admin_a, stand_in):
+        stand_in.on(
+            "api.openai.com",
+            httpx.Response(
+                401,
+                json={
+                    "error": {
+                        "message": "Incorrect API key provided.",
+                        "type": "invalid_request_error",
+                        "code": "invalid_api_key",
+                    }
+                },
+            ),
+        )
+        bogus = account(admin_a, api_key=BOGUS)
+        with pytest.raises(AuthExternalError):
+            await PRV_OpenAI_Tuning.list_jobs(
+                self.instance(server, bogus["id"]), None, 1
+            )
+        assert stand_in.to("api.openai.com")
+
+    @live("https://api.openai.com")
+    async def test_openai_refuses_a_bogus_key_for_real(self, server, account, admin_a):
         bogus = account(admin_a, api_key=BOGUS)
         with pytest.raises(AuthExternalError):
             await PRV_OpenAI_Tuning.list_jobs(
