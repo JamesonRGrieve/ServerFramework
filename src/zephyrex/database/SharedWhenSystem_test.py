@@ -65,22 +65,22 @@ def test_a_team_system_provisioned_is_its_members_not_everyones(
 
 
 def test_a_row_made_with_the_system_api_key_is_not_an_outsiders(
-    server: Any, model_registry: Any
+    server: Any, model_registry: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The API-key channel: a create made with SYSTEM_API_KEY on a model that
     does not share SYSTEM rows (teams) is not readable by another user."""
+    # SYSTEM_API_KEY has no default: a deployment that configures it opens
+    # this channel, so the test configures it.
+    system_key = f"system-{uuid.uuid4().hex}"
+    monkeypatch.setenv("SYSTEM_API_KEY", system_key)
     outsider = create_user(server)
     name = f"keyed-{uuid.uuid4().hex[:8]}"
     created = server.post(
         "/v1/team",
         json={"team": {"name": name, "description": "made with the SYSTEM key"}},
         # A JWT route takes the key as its bearer token (UserManager.auth
-        # resolves a configured key to its principal); X-API-Key alone is
-        # for API-key routes.
-        headers={
-            "Authorization": f"Bearer {env('SYSTEM_API_KEY')}",
-            "X-API-Key": env("SYSTEM_API_KEY"),
-        },
+        # resolves a configured key to its principal).
+        headers={"Authorization": f"Bearer {system_key}"},
     )
     assert created.status_code < 300, created.text
     team = created.json()["team"]
