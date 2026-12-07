@@ -164,43 +164,6 @@ def server_row_modifiable_by(user_id: str, created_by_user_id: Optional[str]) ->
     return True
 
 
-def can_access_system_record(
-    user_id: str, record_user_id: str, minimum_role: Optional[str] | None = None
-) -> bool:
-    """
-    Determine if a user can access a system-owned record based on the system ID type.
-
-    Args:
-        user_id: The ID of the user requesting access
-        record_user_id: The system ID that owns the record
-        minimum_role: The minimum role required (if applicable)
-
-    Returns:
-        bool: True if access is granted, False otherwise
-    """
-    # ROOT_ID records are only accessible by ROOT_ID
-    if record_user_id == ROOT_ID:
-        return user_id == ROOT_ID
-
-    # SYSTEM_ID records are readable by anyone, but only ROOT_ID and SYSTEM_ID can modify
-    if record_user_id == SYSTEM_ID:
-        if user_id in (ROOT_ID, SYSTEM_ID):
-            return True
-        # Regular users can only VIEW
-        return minimum_role in (None, "user")
-
-    # TEMPLATE_ID records are viewable, copyable, shareable and executable by all
-    # but only ROOT_ID and SYSTEM_ID can modify (EDIT/DELETE)
-    if record_user_id == TEMPLATE_ID:
-        if user_id in (ROOT_ID, SYSTEM_ID, TEMPLATE_ID):
-            return True
-        # For regular users, allow basic access
-        return minimum_role in (None, "user")
-
-    # Default: system records can only be accessed by system users
-    return False
-
-
 def gen_not_found_msg(classname):
     """Generate a standard 'not found' message for a given class.
 
