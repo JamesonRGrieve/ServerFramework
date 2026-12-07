@@ -236,14 +236,21 @@ def test_the_migration_keeps_each_date_and_back(
         database.execute(
             persons.insert(),
             [
-                {"id": "midnight", "name": "A", "birth_date": datetime(1990, 7, 12)},
+                # Every row names every column: an executemany takes its
+                # columns from the first row, and drops the rest.
+                {
+                    "id": "midnight",
+                    "name": "A",
+                    "birth_date": datetime(1990, 7, 12),
+                    "death_date": None,
+                },
                 {
                     "id": "timed",
                     "name": "B",
                     "birth_date": datetime(1985, 1, 31, 13, 45),
                     "death_date": datetime(2020, 1, 1),
                 },
-                {"id": "unknown", "name": "C", "birth_date": None},
+                {"id": "unknown", "name": "C", "birth_date": None, "death_date": None},
             ],
         )
         database.execute(

@@ -231,7 +231,9 @@ class TestTheExportRoute(ExtensionServerMixin):
         held = self._get(server, user)
         assert held.status_code == 200, held.text
         assert held.json()["sections"] == before
-        assert set(before) == {"account", "privacy"}
+        # The account and the test's section, beside any loaded extension's
+        # (auth_session's, a core companion here).
+        assert {"account", "privacy"} <= set(before)
         # Nor does ROOT's export of them hold anything back.
         assert self._as(server, env("ROOT_ID"), user.id).sections == before
 
