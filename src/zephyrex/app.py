@@ -3,7 +3,7 @@ import os
 import sys
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 # Venv + dependency bootstrap lives in ``bootstrap.py`` so importing
 # ``app`` for its ``instance``/``build_app`` factories does not pull in
@@ -35,6 +35,22 @@ from zephyrex.pydantic2.registry import ModelRegistry
 # The installed framework's own source tree: what the source headers and
 # GET /source hash and check.
 PACKAGE_ROOT = Path(__file__).resolve().parent
+
+
+def redacted_validation_errors(errors: Any) -> List[Dict[str, Any]]:
+    """A request's validation errors as a client may see them: each
+    entry's ``type``, ``loc``, ``msg`` (and ``url``), never its ``input`` or
+    ``ctx``. The input is the value submitted (a password, an API key, a
+    recovery answer; for a missing field, the whole body), and ``ctx`` can
+    carry it back too: a 422 body is kept by proxies, devtools and client
+    error logs."""
+    if not isinstance(errors, (list, tuple)):
+        return []
+    return [
+        {key: value for key, value in entry.items() if key not in ("input", "ctx")}
+        for entry in errors
+        if isinstance(entry, dict)
+    ]
 
 
 def parse_extension_csv(csv: str) -> list[str]:
@@ -1099,8 +1115,14 @@ def build_app(model_registry: ModelRegistry):
         # For regular validation errors (field validation, type validation, etc.), return 422
         # These include errors like: string_type, int_type, missing, etc.
         # Use make_json_serializable to handle any non-serializable objects in error context
+        # Never the submitted values (redacted_validation_errors).
         return JSONResponse(
-            status_code=422, content={"detail": make_json_serializable(exc.errors())}
+            status_code=422,
+            content={
+                "detail": make_json_serializable(
+                    redacted_validation_errors(exc.errors())
+                )
+            },
         )
 
     if env("REST").strip().lower() == "true":
