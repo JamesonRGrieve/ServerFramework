@@ -60,6 +60,18 @@ class EXT_Privacy(AbstractStaticExtension):
         )
 
         check_configuration()
+        # Erasable data is the user's personal data: what an eraser erases, an
+        # exporter exports (an app's own extension may have missed one).
+        from zephyrex.extensions.privacy.Erasure import registered_erasers
+        from zephyrex.extensions.privacy.Export import missing_exporters
+
+        missing = missing_exporters(registered_erasers())
+        if missing:
+            logger.warning(
+                "privacy: %s erase a user's data but export none of it "
+                "(register_exporter)",
+                ", ".join(sorted(missing)),
+            )
         # Deleting an account erases what extensions hold about it.
         hook_account_deletion()
         return True

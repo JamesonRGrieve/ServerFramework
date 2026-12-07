@@ -51,6 +51,7 @@ from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
 )
 from zephyrex.extensions.privacy.Erasure import register_eraser
+from zephyrex.extensions.privacy.Export import register_exporter
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.logic.RootAccess import create_as, live_rows, root_delete, root_update
 from zephyrex.lib.Logging import logger
@@ -686,6 +687,27 @@ def erase_calendars(user_id: str, model_registry: Any) -> None:
         root_delete(model, model_registry, where=conditions)
 
 
+def export_calendars(user_id: str, model_registry: Any) -> Dict[str, Any]:
+    """A user's calendar connections (their credentials are write-only, so
+    never exported) and availability shares, both ways."""
+    return {
+        "calendar_accounts": live_rows(
+            CalendarAccountModel,
+            model_registry,
+            where=lambda db: [db.created_by_user_id == user_id],
+        ),
+        "availability_shares": live_rows(
+            AvailabilityShareModel,
+            model_registry,
+            where=lambda db: [
+                (db.created_by_user_id == user_id) | (db.viewer_user_id == user_id)
+            ],
+        ),
+    }
+
+
 register_eraser("calendar", erase_calendars)
+register_exporter("calendar", export_calendars)
+
 
 ALL_MODELS: List[type] = [CalendarAccountModel, AvailabilityShareModel]

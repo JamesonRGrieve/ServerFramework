@@ -24,13 +24,26 @@ as the requester, so a tree never reaches past what they may see.
 
 from collections import deque
 from datetime import date, datetime, time, timezone
-from typing import Any, ClassVar, Deque, Dict, List, Literal, Optional, Set, Tuple, Type
+from typing import (
+    Annotated,
+    Any,
+    ClassVar,
+    Deque,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Set,
+    Tuple,
+    Type,
+)
 
 from fastapi import HTTPException
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel as ResponseModel
-from pydantic import Field
+from pydantic import BeforeValidator, Field
 
+from zephyrex.extensions.genealogy.Birthdays import canonical_birth_date
 from zephyrex.extensions.genealogy.FamilyTree import (
     ANCESTRY,
     FamilyTree,
@@ -63,6 +76,8 @@ from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.SecretEncryption import decrypt_secret, encrypt_secret
 from zephyrex.extensions.privacy.Erasure import register_eraser
+from zephyrex.extensions.privacy.Export import register_exporter
+from zephyrex.logic.RootAccess import live_rows
 from zephyrex.pydantic2.registry import BaseModel
 from zephyrex.pydantic2.fastapi import RouterMixin
 from zephyrex.logic.AbstractLogicManager.ownership import each_created
@@ -77,6 +92,16 @@ from zephyrex.logic.AbstractLogicManager import (
     StringSearchModel,
     UpdateMixinModel,
 )
+
+# A birth date: YYYY-MM-DD, or --MM-DD when the year is unknown (Birthdays).
+BIRTH_DATE_DESCRIPTION = (
+    "Date of birth: YYYY-MM-DD, or --MM-DD (ISO 8601) when the year is unknown"
+)
+BirthDate = Annotated[
+    Optional[str],
+    BeforeValidator(canonical_birth_date),
+    Field(description=BIRTH_DATE_DESCRIPTION),
+]
 
 # How a person shows to strangers in a merged tree, least to most revealing.
 Visibility = Literal["hidden", "anonymous", "named", "profile"]
@@ -98,7 +123,7 @@ class PersonModel(
     metaclass=ModelMeta,
 ):
     Manager: ClassVar[Type["PersonManager"]]
-    birth_date: Optional[datetime] = Field(None, description="Date of birth")
+    birth_date: Optional[str] = Field(None, description=BIRTH_DATE_DESCRIPTION)
     death_date: Optional[datetime] = Field(
         None,
         description="Date of death; NULL = living or unknown",
@@ -134,7 +159,7 @@ class PersonModel(
     class Create(BaseModel):
         name: str = Field(...)
         description: Optional[str] = None
-        birth_date: Optional[datetime] = None
+        birth_date: BirthDate = None
         death_date: Optional[datetime] = None
         gender: Optional[str] = None
         linked_user_id: Optional[str] = None
@@ -143,7 +168,7 @@ class PersonModel(
     class Update(BaseModel):
         name: Optional[str] = None
         description: Optional[str] = None
-        birth_date: Optional[datetime] = None
+        birth_date: BirthDate = None
         death_date: Optional[datetime] = None
         gender: Optional[str] = None
         linked_user_id: Optional[str] = None
@@ -151,7 +176,7 @@ class PersonModel(
 
     class Search(ApplicationModel.Search):
         name: Optional[StringSearchModel] = None
-        birth_date: Optional[DateSearchModel] = None
+        birth_date: Optional[StringSearchModel] = None
         death_date: Optional[DateSearchModel] = None
         gender: Optional[StringSearchModel] = None
         linked_user_id: Optional[StringSearchModel] = None
@@ -890,7 +915,7 @@ class PersonManager(AbstractBLLManager, RouterMixin):
                         id=p.id,
                         name=p.name or "Unknown",
                         gender=p.gender,
-                        birth_date=p.birth_date.date() if p.birth_date else None,
+                        birth_date=p.birth_date or None,
                         death_date=p.death_date.date() if p.death_date else None,
                     )
                     for p in people
@@ -925,7 +950,7 @@ class PersonManager(AbstractBLLManager, RouterMixin):
                 override_dto=PersonModel,
                 name=person.name,
                 gender=person.gender,
-                birth_date=_as_datetime(person.birth_date),
+                birth_date=person.birth_date,
                 death_date=_as_datetime(person.death_date),
                 description="\n".join(person.notes) or None,
             )
@@ -1309,7 +1334,24 @@ def erase_genealogy(user_id: str, model_registry: Any) -> None:
         )
 
 
+def export_genealogy(user_id: str, model_registry: Any) -> Dict[str, Any]:
+    """The account's own tree: the people, ties and card entries it recorded
+    (a sealed card value opened, as its owner reads it)."""
+
+    def mine(db: Any) -> List[Any]:
+        return [db.created_by_user_id == user_id]
+
+    return {
+        "persons": live_rows(PersonModel, model_registry, where=mine),
+        "relationships": live_rows(RelationshipModel, model_registry, where=mine),
+        "person_attributes": _entries(
+            live_rows(PersonAttributeModel, model_registry, where=mine)
+        ),
+    }
+
+
 register_eraser("genealogy", erase_genealogy)
+register_exporter("genealogy", export_genealogy)
 
 
 # ---------------------------------------------------------------------------

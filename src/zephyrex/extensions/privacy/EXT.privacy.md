@@ -19,6 +19,8 @@ extensions/privacy/
 ├── Erasure.py            # the erasers every account deletion runs
 ├── Retention.py          # the erasure settings and retention_for
 ├── BLL_Retention.py      # kept-back erasures, legal holds, their routes
+├── Export.py             # the exporters every account's export runs
+├── BLL_Export.py         # the export's route
 ├── Purge.py              # the daily purge, and the daily run of due erasures
 ├── migrations/versions/  # privacy_pending_erasures, privacy_legal_holds
 ├── EXT_Privacy.py
@@ -33,6 +35,43 @@ order. When they all succeed, its sign-in records go last: the erasers
 registered with `signs_out=True` (auth_session's, which revokes and deletes
 the account's sessions), then its credentials. A failed eraser keeps the
 account, signed in, to try again.
+
+## Export: a user's data
+
+`GET /v1/privacy/export` returns everything held about the requester (the
+right of access and portability): `{user_id, exported_at, sections}`, with
+the account under `sections.account`, then a section per loaded extension
+that registered an exporter (`register_exporter(name, fn)`, where
+`fn(user_id, model_registry)` returns a model, models, or JSON values). ROOT
+and SYSTEM may export any user (`?user_id=`); a user naming anyone else gets
+403, and a deleted account 404.
+
+Every extension that registers an eraser registers an exporter
+(`Export.register_exporter`), beside it: what is erased on deletion is
+exactly the user's personal data. `Exporters_test` fails when one is
+missing, and the boot logs a warning for an app's own extension that has an
+eraser and no exporter. An exporter returns the user's own live rows, read
+as ROOT (`live_rows`): no tombstones, no other user's rows. The in-framework
+ones: agreements, auth_session, calendar, genealogy, gifts, health, media,
+payment, rota.
+
+A plain link downloads it: a GET takes the `zx_session` cookie alone, with no
+CSRF header (an Authorization header or API key works too). The answer is
+`application/json` with `Content-Disposition: attachment;
+filename="<app>-data-export-<YYYY-MM-DD>.json"` (`APP_NAME` reduced to
+`[A-Za-z0-9._-]`) and `Cache-Control: no-store`.
+
+- No secret leaves. A model is dumped without its write-only
+  (`Field(exclude=True)`) fields, and a plain dict loses any key named like a
+  write-only field of the app's models (`password_hash`, `token_hash`...).
+- A legal hold changes nothing: it keeps data, it does not withhold it from
+  its subject.
+- An exporter that fails is logged; its section is
+  `{"_error": "This section could not be exported. Try again later."}`, and
+  the others are still exported.
+- Built in the request, rate-limited to 5 an hour per user (429 past that).
+  An exporter returns records, not file bodies: it lists files rather than
+  inlining them.
 
 ## Retention: what erasure keeps back
 

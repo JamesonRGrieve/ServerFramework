@@ -25,10 +25,40 @@ the cost-emission codepath gracefully.
 extensions/billing/
 ├── __init__.py
 ├── BLL_CostModel.py             # CostModel ABC, ConstantCostModel, TenantCostCap
-├── BLL_CostSummary.py           # CostSummaryModel
+├── BLL_CostSummary.py           # CostSummaryModel, its read-only manager
 ├── BLL_CostSummaryService.py    # Daily/period roll-ups
 ├── BLL_CostAuditEmitter.py      # Emit per-call cost into the audit log
 ├── EXT_Billing.py
 ├── manifest.toml
 └── migrations/versions/
 ```
+
+## Reading cost summaries
+
+`CostSummaryManager` serves the roll-ups read-only, over REST
+(`GET /v1/cost_summary`, `GET /v1/cost_summary/{id}`,
+`POST /v1/cost_summary/search`) and GraphQL. The roll-up service is their
+only writer: the API has no create, update or delete, and the manager
+refuses one (405) even from ROOT.
+
+| Requester | Reads |
+|---|---|
+| ROOT, SYSTEM | every tenant's summaries |
+| a team admin (the admin role or one extending it) | that team's, and their own account's |
+| anyone else | their own account's only (a tenant is a team, or the user who made calls outside one) |
+
+A summary outside the requester's scope is absent from lists, searches and
+counts, and 404 by id. A filter narrows within the scope, never past it:
+`?tenant_id=`, `?period_key=`, or the same fields in a search. `period` is a
+`Literal`, which the list route filters in the operator form only and the
+generic search filters skip, so the manager filters it itself:
+`?period__eq=month`, `?period__neq=day`, `?period__in=day,week`, or
+`{"period": {"eq": "month"}}` in a search. A text operator on it
+(`inc`, `sw`, `ew`) is refused with 422 rather than ignored. Rows are read
+as ROOT inside that scope, not through the generic permission filter: the
+roll-up writes as SYSTEM, and every user may read SYSTEM's rows. A deleted
+summary is never listed.
+
+A team admin reads only the teams they hold the admin role in directly,
+not those teams' sub-teams: the same scope as `TeamAuthority`, which
+decides who manages a team.

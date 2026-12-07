@@ -22,6 +22,7 @@ from typing import (
     Tuple,
 )
 
+from zephyrex.extensions.genealogy.Birthdays import Birthday, parse_birthday
 from zephyrex.logic.RootAccess import live_rows, root_id
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.AbstractService import AbstractService
@@ -70,10 +71,17 @@ def next_occurrence(origin: date, today: date) -> date:
 
 
 def occasion(
-    kind: Kind, person_id: str, name: str, origin: date, today: date
+    kind: Kind,
+    person_id: str,
+    name: str,
+    origin: date,
+    today: date,
+    year_known: bool = True,
 ) -> Occasion:
+    """``origin``'s next occasion; with no ``year_known`` (a birthday without
+    its year, ``origin`` standing in), it gives no age."""
     on = next_occurrence(origin, today)
-    years = on.year - origin.year
+    years = on.year - origin.year if year_known else 0
     return Occasion(
         kind, person_id, name, on, (on - today).days, years if years > 0 else None
     )
@@ -117,6 +125,16 @@ def _as_date(value: Any) -> Optional[date]:
         return None
 
 
+def _birthday(value: Any) -> Optional[Birthday]:
+    """A stored birth date (``YYYY-MM-DD`` or ``--MM-DD``); None for one
+    that is not, which is logged rather than stopping everyone's reminders."""
+    try:
+        return parse_birthday(value)
+    except ValueError:
+        logger.warning("A person's birth date %r is not a date; no reminder", value)
+        return None
+
+
 def occasions_for_all(model_registry: Any, today: date) -> Dict[str, List[Occasion]]:
     """Every account's occasions, by account: the birthdays in its tree (not
     its own), and the anniversaries of its own current partnerships."""
@@ -137,11 +155,18 @@ def occasions_for_all(model_registry: Any, today: date) -> Dict[str, List[Occasi
         if person.birth_date is None:
             continue
         owner = person.created_by_user_id
-        born = _as_date(person.birth_date)
+        born = _birthday(person.birth_date)
         if owner is None or born is None or person.linked_user_id == owner:
             continue
         found.setdefault(owner, []).append(
-            occasion("birthday", str(person.id), names[str(person.id)], born, today)
+            occasion(
+                "birthday",
+                str(person.id),
+                names[str(person.id)],
+                born.origin,
+                today,
+                year_known=born.year is not None,
+            )
         )
     selves = {
         person.id
