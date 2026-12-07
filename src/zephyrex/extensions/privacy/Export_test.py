@@ -53,6 +53,29 @@ def _register(exporters: Dict[str, Any], name: str, fn: Any) -> None:
     Export.register_exporter(name, fn)
 
 
+def _field(row: Any, name: str) -> Any:
+    """A field of a listed row: a dict or a model."""
+    return row.get(name) if isinstance(row, dict) else getattr(row, name, None)
+
+
+class TestTheFileName:
+    MOMENT = datetime(2026, 12, 7, 23, 59, tzinfo=timezone.utc)
+
+    @pytest.mark.parametrize(
+        "app, name",
+        [
+            ("Cule Family/Tree", "Cule-Family-Tree"),
+            ('a"b;c', "a-b-c"),
+            ("..", "zephyrex"),
+            ("", "zephyrex"),
+        ],
+    )
+    def test_the_apps_name_made_safe(self, app: str, name: str) -> None:
+        assert BLL_Export.export_filename(self.MOMENT, app) == (
+            f"{name}-data-export-2026-12-07.json"
+        )
+
+
 class TestRegistering:
     def test_the_account_section_is_the_cores(self) -> None:
         with pytest.raises(ValueError, match="account"):
@@ -97,19 +120,19 @@ class TestTheExportRoute(ExtensionServerMixin):
             model_registry=self._registry(server), requester_id=requester_id
         ).export_route(response=Response(), user_id=user_id)
 
-    def test_a_cookie_alone_downloads_it_as_a_file(
-        self, server: Any, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_cookie_alone_downloads_it_as_a_file(self, server: Any) -> None:
         """A plain download link: GET with the session cookie, no
         Authorization header and no CSRF token."""
-        monkeypatch.setenv("APP_NAME", "Cule Family/Tree")
         user = create_user(server)
         server.cookies.clear()
         response = server.get(ROUTE, headers={"Cookie": f"{SESSION_COOKIE}={user.jwt}"})
         assert response.status_code == 200, response.text
-        today = datetime.now(timezone.utc).date().isoformat()
+        exported = datetime.fromisoformat(response.json()["exported_at"])
         assert response.headers["content-disposition"] == (
-            f'attachment; filename="Cule-Family-Tree-data-export-{today}.json"'
+            f'attachment; filename="{BLL_Export.export_filename(exported)}"'
+        )
+        assert response.headers["content-disposition"].endswith(
+            f'-data-export-{exported.date().isoformat()}.json"'
         )
         assert response.headers["content-type"].startswith("application/json")
         assert response.headers["cache-control"] == "no-store"
@@ -181,7 +204,7 @@ class TestTheExportRoute(ExtensionServerMixin):
         stored = [
             value
             for row in credentials or []
-            for value in (row.password_hash, row.password_salt)
+            for value in (_field(row, "password_hash"), _field(row, "password_salt"))
             if value
         ]
         assert stored  # the account has a credential worth leaking

@@ -31,10 +31,11 @@ from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 EXPORT_RATE_LIMIT = "5/hour"
 
 
-def export_filename(moment: datetime) -> str:
-    """``<app>-data-export-<YYYY-MM-DD>.json``, the app's name reduced to
-    characters safe in a header and a file name."""
-    app = re.sub(r"[^A-Za-z0-9._-]+", "-", str(env("APP_NAME") or "")).strip("-.")
+def export_filename(moment: datetime, app_name: Optional[str] = None) -> str:
+    """``<app>-data-export-<YYYY-MM-DD>.json``, the app's name (``APP_NAME``
+    unless given) reduced to characters safe in a header and a file name."""
+    name = env("APP_NAME") if app_name is None else app_name
+    app = re.sub(r"[^A-Za-z0-9._-]+", "-", str(name or "")).strip("-.")
     return f"{app or 'zephyrex'}-data-export-{moment.date().isoformat()}.json"
 
 
