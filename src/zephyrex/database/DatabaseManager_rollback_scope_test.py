@@ -92,3 +92,33 @@ def test_after_hooks_are_skipped_and_listed(model_registry):
         after = registry.hooks["create"]["after"]
         after[:] = [h for h in after if h["func"] is not note_team_created]
         registry._invalidate()
+
+
+def test_sessions_in_a_scope_say_so(model_registry):
+    """Every session a scope binds carries ``ROLLBACK_SCOPE_INFO`` in its
+    ``info``, so an ``after_commit`` listener (whose commit there only
+    released a savepoint) can tell; sessions outside a scope do not."""
+    from zephyrex.database.DatabaseManager import ROLLBACK_SCOPE_INFO
+
+    db_manager = model_registry.database_manager
+    committed: list = []
+
+    def _seen(session) -> None:
+        committed.append(session.info.get(ROLLBACK_SCOPE_INFO, False))
+
+    with db_manager.rollback_scope():
+        inside = db_manager.get_session()
+        try:
+            assert inside.info.get(ROLLBACK_SCOPE_INFO) is True
+            from sqlalchemy import event
+
+            event.listen(inside, "after_commit", _seen)
+            inside.commit()
+        finally:
+            inside.close()
+    outside = db_manager.get_session()
+    try:
+        assert outside.info.get(ROLLBACK_SCOPE_INFO, False) is False
+    finally:
+        outside.close()
+    assert committed == [True]

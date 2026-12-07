@@ -81,7 +81,7 @@ class TestRead551:
         ada = file.people["@I1@"]
         assert ada.name == "Ada Lovelace"
         assert ada.gender == "female"
-        assert ada.birth_date == date(1815, 12, 10)
+        assert ada.birth_date == "1815-12-10"
         assert ada.death_date == date(1852, 11, 27)
 
     def test_a_byte_order_mark_is_skipped(self):
@@ -160,7 +160,7 @@ class TestWrite:
     def test_round_trip(self):
         people = [
             ExportPerson(
-                "p1", "Ada Lovelace", "female", date(1815, 12, 10), date(1852, 11, 27)
+                "p1", "Ada Lovelace", "female", "1815-12-10", date(1852, 11, 27)
             ),
             ExportPerson("p2", "William King", "male"),
             ExportPerson("p3", "Byron King", "male"),
@@ -176,7 +176,7 @@ class TestWrite:
         file = parse(text)
         assert file.version == "5.5.1"
         by_name = {p.name: p for p in file.people.values()}
-        assert by_name["Ada Lovelace"].birth_date == date(1815, 12, 10)
+        assert by_name["Ada Lovelace"].birth_date == "1815-12-10"
         assert by_name["Ada Lovelace"].gender == "female"
         assert by_name["Foster Child"].gender is None
         first, second = file.families

@@ -357,11 +357,12 @@ class TestLiveOnlyWrites(ExtensionServerMixin):
         from zephyrex.logic.RootAccess import db_for, root_id
 
         db = db_for(model, registry)
-        # ROOT's own read: the row as stored, deleted or not.
+        # The row as stored, deleted or not.
         (row,) = db.list(
             requester_id=root_id(),
             model_registry=registry,
             filters=[db.id == row_id],
+            include_deleted=True,
         )
         return row
 

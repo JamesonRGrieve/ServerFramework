@@ -24,6 +24,8 @@ from fastapi import HTTPException
 from pydantic import Field
 
 from zephyrex.extensions.privacy.Erasure import register_eraser
+from zephyrex.extensions.privacy.Export import register_exporter
+from zephyrex.logic.RootAccess import live_rows
 from zephyrex.lib.Environment import env
 from zephyrex.pydantic2.registry import BaseModel
 from zephyrex.pydantic2.fastapi import (
@@ -665,7 +667,18 @@ def erase_sessions(user_id: str, model_registry: Any) -> None:
         _invalidate_session_cache(row.session_key)
 
 
+def export_sessions(user_id: str, model_registry: Any) -> Dict[str, Any]:
+    """A user's sign-in sessions: devices, addresses, times (a session's
+    key and token are write-only, so never exported)."""
+    return {
+        "sessions": live_rows(
+            SessionModel, model_registry, where=lambda db: [db.user_id == user_id]
+        )
+    }
+
+
 register_eraser("auth_session", erase_sessions, signs_out=True)
+register_exporter("auth_session", export_sessions)
 
 
 __all__ = [

@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 
 from zephyrex.database.AbstractDatabaseEntity import (
     IncludePath,
+    db_call,
     db_to_return_type,
     get_dto_class,
 )
@@ -244,17 +245,6 @@ def evict_cached_requester(user_id: str) -> None:
         )
     except Exception as exc:  # noqa: BLE001 - the cache is best effort
         logger.warning("Could not evict cached requester %s: %s", user_id, exc)
-
-
-def _db_classmethod(db: Any, name: str) -> Callable[..., Any]:
-    """The database class's own classmethod ``name``, bound to ``db``, even
-    when a model column of the same name shadows it (a model with a
-    ``count`` field made ``db.count`` that column)."""
-    for klass in type.mro(db):
-        attr = klass.__dict__.get(name)
-        if isinstance(attr, classmethod):
-            return cast(Callable[..., Any], attr.__get__(None, db))
-    return cast(Callable[..., Any], getattr(db, name))
 
 
 _bridge_state = threading.local()
@@ -1617,12 +1607,20 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         page_size: Optional[int] | None = None,
         pageSize: Optional[int] | None = None,
         return_type: str = "dto",
+        include_deleted: bool = False,
+        per_partition: Optional[Tuple[str, int, int]] = None,
         **kwargs,
     ) -> List[ModelT]:
         """List entities with optional included relationships.
 
         Pagination supports negative page numbers: page=-1 returns the
-        last page, page=-2 the second-to-last, etc.
+        last page, page=-2 the second-to-last, etc. ``include_deleted``
+        adds soft-deleted rows, still under the VIEW rule.
+
+        ``per_partition=(field, limit, offset)`` returns at most ``limit``
+        rows per value of ``field`` (each parent's children, for a batch
+        loader), in id order after the first ``offset``, counted among the
+        rows this read returns: one the requester may not see takes no slot.
         """
         return self._query(
             include=include,
@@ -1637,7 +1635,42 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             return_type=return_type,
             params=kwargs,
             validate=self.parent_validation,
+            include_deleted=include_deleted,
+            partition_by=self._partition_by(per_partition),
         )
+
+    def _partition_by(
+        self, per_partition: Optional[Tuple[str, int, int]]
+    ) -> Optional[Tuple[Any, int, int]]:
+        """``per_partition``'s ``(field, limit, offset)`` as the database
+        list's ``partition_by``: the field's column, checked (422)."""
+        if per_partition is None:
+            return None
+        try:
+            field, limit, offset = per_partition
+        except (TypeError, ValueError):
+            raise HTTPException(
+                status_code=422,
+                detail="per_partition is (field, limit, offset)",
+            )
+        if not isinstance(field, str) or field not in self.DB.__table__.columns:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid per_partition field: {field!r}",
+            )
+        if (
+            isinstance(limit, bool)
+            or isinstance(offset, bool)
+            or not isinstance(limit, int)
+            or not isinstance(offset, int)
+            or limit < 1
+            or offset < 0
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="per_partition limit is 1 or more and offset 0 or more",
+            )
+        return (self.DB.__table__.columns[field], limit, offset)
 
     def changes(
         self,
@@ -1768,6 +1801,8 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         return_type: str,
         params: Dict[str, Any],
         validate: Callable[[Dict[str, Any]], Any],
+        include_deleted: bool = False,
+        partition_by: Optional[Tuple[Any, int, int]] = None,
     ) -> List[ModelT]:
         """What :meth:`list` and :meth:`search` share: ``params`` split into
         equality filters (plain values) and search filters (dicts, through
@@ -1824,10 +1859,12 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             limit = page_size
             if page < 0:
                 # The last page of this query: counted with the same filters.
-                total = _db_classmethod(self.DB, "count")(
+                # db_call: a model column named ``count`` shadows the method.
+                total = db_call(self.DB, "count")(
                     requester_id=self.requester.id,
                     model_registry=self.model_registry,
                     filters=list(combined_filters or []),
+                    include_deleted=include_deleted,
                     **simple_kwargs,
                 )
                 total_pages = max(1, -(-total // page_size))
@@ -1846,6 +1883,8 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             limit=limit,
             offset=offset,
             filters=combined_filters,
+            include_deleted=include_deleted,
+            partition_by=partition_by,
             **simple_kwargs,
         )
 
