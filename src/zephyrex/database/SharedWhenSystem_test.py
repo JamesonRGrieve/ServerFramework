@@ -74,7 +74,13 @@ def test_a_row_made_with_the_system_api_key_is_not_an_outsiders(
     created = server.post(
         "/v1/team",
         json={"team": {"name": name, "description": "made with the SYSTEM key"}},
-        headers={"X-API-Key": env("SYSTEM_API_KEY")},
+        # A JWT route takes the key as its bearer token (UserManager.auth
+        # resolves a configured key to its principal); X-API-Key alone is
+        # for API-key routes.
+        headers={
+            "Authorization": f"Bearer {env('SYSTEM_API_KEY')}",
+            "X-API-Key": env("SYSTEM_API_KEY"),
+        },
     )
     assert created.status_code < 300, created.text
     team = created.json()["team"]
