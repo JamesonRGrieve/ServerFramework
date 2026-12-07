@@ -17,6 +17,7 @@ from zephyrex.extensions.auth_privacy.BLL_Auth_Privacy import (
 from zephyrex.extensions.auth_privacy.EXT_Auth_Privacy import (
     EXT_Auth_Privacy,
 )
+from zephyrex.testing.fixtures import CORE_COMPANION_EXTENSIONS
 
 
 class TestCanonicalWiring:
@@ -71,6 +72,10 @@ class TestLifecycle:
         assert EXT_Auth_Privacy.on_initialize() is True
 
 
+# auth_privacy with the extensions core tables (permissions) come from.
+REGION_EXTENSIONS = ",".join(["auth_privacy", *CORE_COMPANION_EXTENSIONS])
+
+
 class TestRegionCatalog:
     """The region catalog is every user's to read: a region ROOT adds is
     written as SYSTEM, on a model that shares SYSTEM rows."""
@@ -81,7 +86,7 @@ class TestRegionCatalog:
         from zephyrex.lib.Environment import env
         from zephyrex.testing.factories import create_user
 
-        server = isolated_extension_server("auth_privacy")
+        server = isolated_extension_server(REGION_EXTENSIONS)
         registry = server.app.state.model_registry
         name = f"eu-test-{uuid.uuid4().hex[:8]}"
         with DataRegionManager(
@@ -101,7 +106,7 @@ class TestRegionCatalog:
     def test_only_the_operator_adds_a_region(self, isolated_extension_server):
         from zephyrex.testing.factories import create_user
 
-        server = isolated_extension_server("auth_privacy")
+        server = isolated_extension_server(REGION_EXTENSIONS)
         user = create_user(server)
         with DataRegionManager(
             requester_id=user.id, model_registry=server.app.state.model_registry
