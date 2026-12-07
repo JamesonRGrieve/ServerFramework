@@ -975,3 +975,24 @@ def test_practical_usage_example(mock_server):
     # Check relationships
     assert hasattr(TaskAssignment, "project")
     assert hasattr(TaskAssignment, "task")
+
+
+def test_crud_reads_leave_the_callers_filters_as_given(mock_server):
+    """``list``/``count``/``get``/``exists`` add their permission and
+    soft-delete clauses to a list of their own. They extended the caller's,
+    so one list reused for a ``list`` and then a ``count`` carried the first
+    call's clauses into the second, and every reuse grew it."""
+    model_registry = mock_server.app.state.model_registry
+    TestModel = AbstractDbEntityTestModel.DB(model_registry.DB.Base)
+    model_registry.DB.Base.metadata.create_all(model_registry.DB.get_setup_engine())
+    name = f"Filter reuse {uuid.uuid4().hex[:8]}"
+    created = TestModel.create(ROOT_ID, model_registry, name=name)
+
+    filters = [TestModel.name == name]
+    assert len(TestModel.list(ROOT_ID, model_registry, filters=filters)) == 1
+    assert TestModel.count(ROOT_ID, model_registry, filters=filters) == 1
+    assert (
+        TestModel.get(ROOT_ID, model_registry, filters=filters)["id"] == created["id"]
+    )
+    assert TestModel.exists(ROOT_ID, model_registry, filters=filters)
+    assert len(filters) == 1

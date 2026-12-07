@@ -35,7 +35,8 @@ def test_clear_tenant_gucs_refuses_unregistered_key():
 
 def test_set_tenant_guc_accepts_registered_key():
     """Default registry contains ``team_id``. The call succeeds and emits
-    a parameterized statement against the connection."""
+    a statement against the connection with name and value both bound
+    (``set_config``: PostgreSQL's ``SET`` takes no parameters)."""
     from zephyrex.database.TenantScoped import set_tenant_guc
 
     captured = {}
@@ -46,6 +47,5 @@ def test_set_tenant_guc_accepts_registered_key():
             captured["params"] = params
 
     set_tenant_guc(_FakeConn(), "team_id", "abc-123")
-    assert "SET LOCAL app.current_team_id" in captured["sql"]
-    assert ":value" in captured["sql"]
-    assert captured["params"] == {"value": "abc-123"}
+    assert captured["sql"] == "SELECT set_config(:name, :value, true)"
+    assert captured["params"] == {"name": "app.current_team_id", "value": "abc-123"}

@@ -41,6 +41,8 @@ from pydantic import Field
 
 from zephyrex.extensions.ExternalErrors import BaseExternalError
 from zephyrex.extensions.privacy.Erasure import register_eraser
+from zephyrex.extensions.privacy.Export import register_exporter
+from zephyrex.logic.RootAccess import live_rows
 from zephyrex.lib.Environment import env
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -457,4 +459,20 @@ def end_billing(user_id: str, model_registry: Any) -> None:
         )
 
 
+def export_payments(user_id: str, model_registry: Any) -> Dict[str, Any]:
+    """A user's payments and subscriptions (kept after deletion as the
+    business's records, and theirs to see until then)."""
+
+    def theirs(db: Any) -> List[Any]:
+        return [db.user_id == user_id]
+
+    return {
+        "payments": live_rows(PaymentModel, model_registry, where=theirs),
+        "subscriptions": live_rows(
+            PaymentSubscriptionModel, model_registry, where=theirs
+        ),
+    }
+
+
 register_eraser("payment", end_billing)
+register_exporter("payment", export_payments)

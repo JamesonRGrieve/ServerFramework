@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import inspect
+import threading
+import weakref
+from collections import OrderedDict
 from enum import Enum as PyEnum  # Import Python Enum
 from typing import Any, Optional, Type, TypeVar
 
@@ -180,6 +183,21 @@ def gen_not_found_msg(classname):
     return _canonical_gen_not_found_msg(classname)
 
 
+# Column names by table: every read validates its keyword filters against
+# them, and a mapped table's columns do not change once it is built.
+_table_column_names: "weakref.WeakKeyDictionary[Any, frozenset[str]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _column_names(table: Any) -> frozenset[str]:
+    names = _table_column_names.get(table)
+    if names is None:
+        names = frozenset(column.name for column in table.columns)
+        _table_column_names[table] = names
+    return names
+
+
 def validate_columns(cls, updated=None, **kwargs):
     """
     Validate that the provided column names exist in the model.
@@ -192,14 +210,11 @@ def validate_columns(cls, updated=None, **kwargs):
     Raises:
         ValueError: If invalid columns are provided
     """
-    valid_columns = {column.name for column in cls.__table__.columns}
+    valid_columns = _column_names(cls.__table__)
     invalid_keys = [key for key in kwargs if key not in valid_columns]
-    logger.debug(f"Valid columns for {cls.__name__}: {valid_columns}")
-    logger.debug(f"Invalid keys for {cls.__name__}: {invalid_keys}")
     invalid_update = []  # Initialize here
     if updated:
         invalid_update = [key for key in updated if key not in valid_columns]
-        logger.debug(f"Invalid update for {cls.__name__}: {invalid_update}")
     if invalid_keys or (updated and invalid_update):
         raise ValueError(
             f"Invalid keys for {cls.__name__} in validation: {invalid_keys}"
@@ -1583,6 +1598,105 @@ def _inherited_permission_filter(
     return and_(or_(*grants), *restrictions)
 
 
+# Built permission filters, by everything they are built from. A filter is
+# a pure function of its arguments, the hooks the ACL and invitation
+# extensions registered, the tables mapped on the declarative base and
+# ADMIN_ROLE_ID: it reads no row (memberships, grants and expiry are
+# evaluated by the database when the statement runs) and holds no clock
+# (``now()`` is SQL). Building one cost about 17 ms of ORM aliasing and
+# column proxying per read (sf-data-01 profile, 40% of a list call's CPU);
+# a requester's next read of the same table reuses it. SQLAlchemy
+# expressions are immutable once built, so one is shared across threads and
+# statements as a module-level select would be.
+#
+# Each declarative base holds its own cache, as an attribute: nothing at
+# module level refers to a base, so a registry that is dropped (a test's
+# app, a rebuilt one) takes its filters with it. A module-level map keyed on
+# the base, weakly or not, would keep it alive: every filter refers back to
+# its mapped classes and through them to the base.
+_PERMISSION_FILTER_CACHE_SIZE = 512
+_PERMISSION_FILTERS_ATTR = "_zephyrex_permission_filters"
+_permission_filters_init_lock = threading.Lock()
+
+
+class _PermissionFilterCache:
+    """One declarative base's built filters: a bounded LRU under a lock
+    (CRUD runs on threadpool workers)."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.filters: "OrderedDict[tuple, Any]" = OrderedDict()
+
+    def get(self, key: tuple) -> Any:
+        with self.lock:
+            built = self.filters.get(key)
+            if built is not None:
+                self.filters.move_to_end(key)
+            return built
+
+    def put(self, key: tuple, built: Any) -> Any:
+        """Keep ``built``, or the filter another thread kept for ``key``
+        meanwhile: every caller shares one."""
+        with self.lock:
+            kept = self.filters.setdefault(key, built)
+            self.filters.move_to_end(key)
+            while len(self.filters) > _PERMISSION_FILTER_CACHE_SIZE:
+                self.filters.popitem(last=False)
+            return kept
+
+
+def _permission_filter_cache(declarative_base: Any) -> Optional[_PermissionFilterCache]:
+    """``declarative_base``'s filter cache, made on first use; None for a
+    base that cannot hold one (the filter is then built each time)."""
+    cache = getattr(declarative_base, _PERMISSION_FILTERS_ATTR, None)
+    if isinstance(cache, _PermissionFilterCache):
+        return cache
+    with _permission_filters_init_lock:
+        cache = getattr(declarative_base, _PERMISSION_FILTERS_ATTR, None)
+        if isinstance(cache, _PermissionFilterCache):
+            return cache
+        cache = _PermissionFilterCache()
+        try:
+            setattr(declarative_base, _PERMISSION_FILTERS_ATTR, cache)
+        except (AttributeError, TypeError):
+            return None
+        return cache
+
+
+def _permission_filter_key(
+    user_id: str,
+    resource_cls: Any,
+    declarative_base: Any,
+    required_permission_level: "PermissionType",
+    minimum_role: Optional[str],
+    include_deleted: bool,
+) -> tuple:
+    """The key of a filter in its base's cache (the base itself is not in
+    it: each base has its own cache)."""
+    metadata = getattr(declarative_base, "metadata", None)
+    return (
+        user_id,
+        resource_cls,
+        required_permission_level,
+        minimum_role,
+        include_deleted,
+        _acl_hooks["permission_db_class"],
+        _invitation_hooks["invitation_db_class"],
+        _invitation_hooks["invitee_db_class"],
+        len(metadata.tables) if metadata is not None else None,
+        env("ADMIN_ROLE_ID"),
+    )
+
+
+def clear_permission_filter_cache(declarative_base: Any) -> None:
+    """Forget the filters built on ``declarative_base`` (tests that rebuild
+    its schema)."""
+    cache = getattr(declarative_base, _PERMISSION_FILTERS_ATTR, None)
+    if isinstance(cache, _PermissionFilterCache):
+        with cache.lock:
+            cache.filters.clear()
+
+
 def generate_permission_filter(
     user_id: str,
     resource_cls: Type[Any],
@@ -1598,11 +1712,13 @@ def generate_permission_filter(
     Generate a SQLAlchemy filter expression to filter query results based on permissions.
 
     This is the main entry point for permission-based filtering at the SQL level.
+    A filter already built for the same arguments on the same declarative
+    base is reused (see ``_PermissionFilterCache``).
 
     Args:
         user_id: The ID of the user requesting access
         resource_cls: The resource class being queried
-        db: Database session
+        db: Database session (unused by the filter, which reads no row)
         declarative_base: The declarative base to use for accessing SQLAlchemy models
         required_permission_level: The permission level required (default: PermissionType.VIEW)
         _visited_classes: Internal tracking of visited classes to prevent infinite recursion
@@ -1614,11 +1730,53 @@ def generate_permission_filter(
     Returns:
         A SQLAlchemy filter expression to be used in query.filter()
     """
-    # Ensure PermissionType is imported and default is set
-    # Local imports to break cycle
-    from zephyrex.database.StaticPermissions import (
-        PermissionType,
-    )  # Local import if needed
+    if required_permission_level is None:
+        required_permission_level = PermissionType.VIEW
+    cache = (
+        None
+        if _visited_classes is not None
+        else _permission_filter_cache(declarative_base)
+    )
+    key: tuple = ()
+    if cache is not None:
+        key = _permission_filter_key(
+            user_id,
+            resource_cls,
+            declarative_base,
+            required_permission_level,
+            minimum_role,
+            include_deleted,
+        )
+        built = cache.get(key)
+        if built is not None:
+            return built
+    built = _build_permission_filter(
+        user_id,
+        resource_cls,
+        db,
+        declarative_base,
+        required_permission_level,
+        _visited_classes,
+        minimum_role,
+        db_manager,
+        include_deleted,
+    )
+    return cache.put(key, built) if cache is not None else built
+
+
+def _build_permission_filter(
+    user_id: str,
+    resource_cls: Type[Any],
+    db: Session,
+    declarative_base,
+    required_permission_level: "PermissionType" = None,  # type: ignore[assignment]
+    _visited_classes: Optional[set] | None = None,
+    minimum_role: Optional[str] | None = None,
+    db_manager=None,
+    include_deleted: bool = False,
+):
+    """``generate_permission_filter``'s filter, built afresh (the arguments
+    are documented there)."""
     from zephyrex.logic.BLL_Auth import UserTeamModel
 
     if required_permission_level is None:
@@ -1626,8 +1784,6 @@ def generate_permission_filter(
 
     # Get SQLAlchemy models using the declarative base
     resource_db_cls = _resolve_db_class(resource_cls, declarative_base)
-
-    user_team_db_cls = UserTeamModel.DB(declarative_base)
 
     # 0. Root/System User Check
     if is_root_id(user_id):
@@ -1783,6 +1939,7 @@ def generate_permission_filter(
     # (login, registration, invitation acceptance) runs as ROOT or SYSTEM,
     # never as the requester.
     if resource_db_cls.__tablename__ == USERS_TABLE:
+        user_team_db_cls = UserTeamModel.DB(declarative_base)
         conditions.append(resource_db_cls.id == user_id)
 
         if required_permission_level == PermissionType.VIEW:

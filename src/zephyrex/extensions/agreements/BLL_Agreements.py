@@ -21,13 +21,14 @@ one); ``POST /{id}/details``; ``POST /{id}/remove``; ``POST /{id}/parties`` and
 
 from collections.abc import Sequence
 from datetime import date, datetime
-from typing import Any, ClassVar, List, Optional, Type
+from typing import Any, ClassVar, Dict, List, Optional, Type
 
 from fastapi import HTTPException
 from pydantic import BaseModel as ResponseModel
 from pydantic import Field
 
 from zephyrex.extensions.privacy.Erasure import register_eraser
+from zephyrex.extensions.privacy.Export import register_exporter
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.logic.RootAccess import (
     create_as,
@@ -645,6 +646,32 @@ def erase_agreements(user_id: str, model_registry: Any) -> None:
     )
 
 
+def export_agreements(user_id: str, model_registry: Any) -> Dict[str, Any]:
+    """The agreements a user made or is a party to, with their terms, and
+    the user's own party records."""
+    parties = live_rows(
+        AgreementPartyModel, model_registry, where=lambda db: [db.user_id == user_id]
+    )
+    joined = [p.agreement_id for p in parties]
+    agreements = live_rows(
+        AgreementModel,
+        model_registry,
+        where=lambda db: [(db.created_by_user_id == user_id) | (db.id.in_(joined))],
+    )
+    ids = [a.id for a in agreements]
+    return {
+        "agreements": agreements,
+        "terms": live_rows(
+            AgreementTermModel,
+            model_registry,
+            where=lambda db: [db.agreement_id.in_(ids)],
+        ),
+        "parties": parties,
+    }
+
+
 register_eraser("agreements", erase_agreements)
+register_exporter("agreements", export_agreements)
+
 
 ALL_MODELS: List[type] = [AgreementModel, AgreementPartyModel, AgreementTermModel]
