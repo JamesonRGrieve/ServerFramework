@@ -92,6 +92,9 @@ class LdapServiceAccountModel(
         "Service accounts that bind to this server's LDAP directory"
     )
     is_system_entity: ClassVar[bool] = True
+    # Every user may view the rows SYSTEM writes (StaticPermissions.
+    # shared_when_system): a catalog, not anyone's data.
+    shared_when_system: ClassVar[bool] = True
 
     class Create(BaseModel, NameMixinModel):
         description: Optional[str] = None

@@ -197,6 +197,9 @@ class LdapDirectoryModel(
 
     table_comment: ClassVar[str] = "Directories (LDAP, AD) people sign in with"
     is_system_entity: ClassVar[bool] = True
+    # Every user may view the rows SYSTEM writes (StaticPermissions.
+    # shared_when_system): a catalog, not anyone's data.
+    shared_when_system: ClassVar[bool] = True
 
     class Create(BaseModel, NameMixinModel):
         host: str

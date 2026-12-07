@@ -142,6 +142,16 @@ def inherits_access(db_cls: Any) -> bool:
     return bool(getattr(db_cls, "permission_references", None))
 
 
+def shared_when_system(db_cls: Any) -> bool:
+    """Whether every user may view the rows of ``db_cls`` that SYSTEM
+    wrote. Only a model that opts in (``shared_when_system = True``: the
+    seeded catalogs, such as extensions, abilities and providers) shares
+    them; any other row SYSTEM writes (a provisioned team, a roll-up, a row
+    created with the SYSTEM API key) is seen by its owner, team and grants
+    like any row."""
+    return bool(getattr(db_cls, "shared_when_system", False))
+
+
 def server_row_modifiable_by(user_id: str, created_by_user_id: Optional[str]) -> bool:
     """Whether ``user_id`` may change a row ``created_by_user_id`` wrote,
     as far as its author goes: what ROOT wrote is ROOT's, and what SYSTEM
@@ -980,9 +990,12 @@ def check_permission(
             inherits_access(record_db_cls)
         )
 
-        # Check for records created by SYSTEM_ID - all users can view, only ROOT_ID and SYSTEM_ID can modify
+        # Records SYSTEM created on a model that shares them
+        # (shared_when_system): all users can view, only ROOT_ID and
+        # SYSTEM_ID can modify. Elsewhere a SYSTEM row is judged like any.
         if (
             creator_grants_apply
+            and shared_when_system(record_db_cls)
             and hasattr(record, "created_by_user_id")
             and record.created_by_user_id == env("SYSTEM_ID")
         ):
@@ -1782,10 +1795,13 @@ def generate_permission_filter(
         resource_db_cls.__tablename__
         not in ["invitations", "Invitees", USERS_TABLE, MEMBERSHIPS_TABLE]
     ):
-        # SYSTEM_ID-created records: viewable by all (grant); EDIT/DELETE restricted
-        # to ROOT_ID and SYSTEM_ID via the universal-deny return below.
+        # SYSTEM_ID-created records: viewable by all only on a model that
+        # shares them (shared_when_system); TEMPLATE_ID-created ones always.
+        # EDIT/DELETE are restricted to ROOT_ID and SYSTEM_ID via the
+        # universal-deny return below.
         if required_permission_level == PermissionType.VIEW:
-            conditions.append(resource_db_cls.created_by_user_id == SYSTEM_ID)
+            if shared_when_system(resource_db_cls):
+                conditions.append(resource_db_cls.created_by_user_id == SYSTEM_ID)
             conditions.append(resource_db_cls.created_by_user_id == TEMPLATE_ID)
         else:
             # For modifying operations, non-system users cannot edit SYSTEM/TEMPLATE
@@ -1831,9 +1847,6 @@ def generate_permission_filter(
             select(accessible_team_ids_cte.c.id)
         )
         team_conditions.append(parent_team_access)
-
-        # Users can see system-created teams
-        team_conditions.append(resource_db_cls.created_by_user_id == SYSTEM_ID)
 
         # Users can see teams they created
         team_conditions.append(resource_db_cls.created_by_user_id == user_id)

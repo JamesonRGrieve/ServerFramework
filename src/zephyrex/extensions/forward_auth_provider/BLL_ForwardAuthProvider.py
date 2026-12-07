@@ -257,6 +257,9 @@ class ForwardAuthRuleModel(
 
     table_comment: ClassVar[str] = "Who may reach a host and path behind the proxy"
     is_system_entity: ClassVar[bool] = True
+    # Every user may view the rows SYSTEM writes (StaticPermissions.
+    # shared_when_system): a catalog, not anyone's data.
+    shared_when_system: ClassVar[bool] = True
 
     class Create(BaseModel, NameMixinModel):
         host: Optional[str] = None

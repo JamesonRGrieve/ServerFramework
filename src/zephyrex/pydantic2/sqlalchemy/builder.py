@@ -34,9 +34,11 @@ from zephyrex.pydantic2.sqlalchemy._const import RESERVED_SQLALCHEMY_NAMES, TYPE
 from zephyrex.pydantic2.sqlalchemy.mixins import ParentRelationshipMixin
 
 # A model's access rules that live on its database class: the references
-# through which it inherits access. (create_permission_reference stays on
-# the Pydantic model; the classes that declare it check creates themselves.)
-PERMISSION_CLASS_ATTRIBUTES = ("permission_references",)
+# through which it inherits access, and whether the rows SYSTEM writes are
+# every user's to view (shared_when_system). (create_permission_reference
+# stays on the Pydantic model; the classes that declare it check creates
+# themselves.)
+PERMISSION_CLASS_ATTRIBUTES = ("permission_references", "shared_when_system")
 
 
 def _sanitize_field_name(field_name: str) -> str:
