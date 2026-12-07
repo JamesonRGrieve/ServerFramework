@@ -335,7 +335,7 @@ def test_valkey_dropping_costs_events_not_writes(restartable_valkey, monkeypatch
     recorder = _Recorder()
     monkeypatch.setattr(bus_module, "logger", recorder)
     warnings: List[str] = []
-    recorder.warning = lambda message, *a, **k: warnings.append(message)  # type: ignore[method-assign]
+    recorder.warning = lambda message, *a, **k: warnings.append(message)
     graphql = _graphql()
 
     async def write() -> float:
