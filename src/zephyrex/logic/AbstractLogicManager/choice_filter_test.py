@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from sqlalchemy import JSON, Column, Integer, String, create_engine, select
 from sqlalchemy.orm import declarative_base
 
-from zephyrex.logic.AbstractLogicManager import AbstractLogicManager
+from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 
 
 class Priority(int, Enum):
@@ -72,7 +72,7 @@ class _Registry:
         return model
 
 
-_REAL = cast(Any, AbstractLogicManager)
+_REAL = cast(Any, AbstractBLLManager)
 
 
 class _Manager:
@@ -109,7 +109,7 @@ def _refused(engine: Any, criteria: Dict[str, Any]) -> Dict[str, Any]:
     with pytest.raises(HTTPException) as refused:
         _found(engine, criteria)
     assert refused.value.status_code == 422
-    detail: Dict[str, Any] = refused.value.detail
+    detail = cast(Dict[str, Any], refused.value.detail)
     return detail
 
 

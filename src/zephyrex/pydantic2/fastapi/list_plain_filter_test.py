@@ -290,7 +290,7 @@ def _lists(wide: Any) -> List[Tuple[str, Type[Any]]]:
     """(path, model) for every top-level generated LIST route."""
     found = []
     for route in wide.app.routes:
-        if not isinstance(route, APIRoute) or "GET" not in route.methods:
+        if not isinstance(route, APIRoute) or "GET" not in (route.methods or set()):
             continue
         if route.endpoint.__name__ != "list_resources" or "{" in route.path:
             continue
@@ -329,16 +329,16 @@ def _choice_fields(wide: Any) -> List[Tuple[str, str, str, List[Any]]]:
 @pytest.fixture
 def seen(monkeypatch) -> List[Dict[str, Any]]:
     """Every params dict the managers' shared query is called with."""
-    from zephyrex.logic.AbstractLogicManager import AbstractLogicManager
+    from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 
     calls: List[Dict[str, Any]] = []
-    original = AbstractLogicManager._query
+    original = AbstractBLLManager._query
 
     def spy(self: Any, **kwargs: Any) -> Any:
         calls.append(dict(kwargs.get("params") or {}))
         return original(self, **kwargs)
 
-    monkeypatch.setattr(AbstractLogicManager, "_query", spy)
+    monkeypatch.setattr(AbstractBLLManager, "_query", spy)
     return calls
 
 
@@ -368,17 +368,17 @@ def test_a_plain_choice_filter_reaches_the_query_on_every_list(wide, seen) -> No
 def built(monkeypatch) -> List[Tuple[Dict[str, Any], int]]:
     """Every criteria dict the managers turn into filters, with how many
     filters each produced."""
-    from zephyrex.logic.AbstractLogicManager import AbstractLogicManager
+    from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 
     calls: List[Tuple[Dict[str, Any], int]] = []
-    original = AbstractLogicManager.build_search_filters
+    original = AbstractBLLManager.build_search_filters
 
     def spy(self: Any, search_params: Dict[str, Any]) -> Any:
         result = original(self, search_params)
         calls.append((dict(search_params), len(result)))
         return result
 
-    monkeypatch.setattr(AbstractLogicManager, "build_search_filters", spy)
+    monkeypatch.setattr(AbstractBLLManager, "build_search_filters", spy)
     return calls
 
 
@@ -420,7 +420,7 @@ def test_a_value_outside_the_choices_is_a_422_listing_them(wide) -> None:
     for path, model, field, choices in _choice_fields(wide):
         response = wide.get(path, params={field: "zz-not-one-of-them"}, headers=headers)
         if response.status_code != 422 or str(choices[0]) not in response.text:
-            wrong.append(f"{model} {path}?{field}= -> {response.status_code}")
+            wrong.append(f"{model_name} {path}?{field}= -> {response.status_code}")
     assert wrong == []
 
 
@@ -428,7 +428,7 @@ def test_a_field_the_list_cannot_filter_by_is_a_422_naming_it(wide) -> None:
     headers = _root(wide)
     cases: List[Tuple[str, str, str]] = []
     for route in wide.app.routes:
-        if not isinstance(route, APIRoute) or "GET" not in route.methods:
+        if not isinstance(route, APIRoute) or "GET" not in (route.methods or set()):
             continue
         if route.endpoint.__name__ != "list_resources" or "{" in route.path:
             continue
@@ -441,13 +441,13 @@ def test_a_field_the_list_cannot_filter_by_is_a_422_naming_it(wide) -> None:
     assert cases, "no LIST route has a field it cannot filter by"
 
     wrong: List[str] = []
-    for path, model, field in cases:
+    for path, model_name, field in cases:
         response = wide.get(path, params={field: "x"}, headers=headers)
         detail = response.json().get("detail") if response.content else None
         if response.status_code != 422 or not (
             isinstance(detail, dict) and field in detail.get("invalid_fields", [])
         ):
-            wrong.append(f"{model} {path}?{field}= -> {response.status_code}")
+            wrong.append(f"{model_name} {path}?{field}= -> {response.status_code}")
     assert wrong == []
 
 

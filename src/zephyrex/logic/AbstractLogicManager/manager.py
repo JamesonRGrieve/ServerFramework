@@ -39,7 +39,8 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import BaseModel, TypeAdapter, ValidationError
-from sqlalchemy import Numeric, String, and_, cast, func, literal, or_
+from sqlalchemy import Numeric, String, and_, func, literal, or_
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.orm import Session
 
 from zephyrex.database.AbstractDatabaseEntity import (
@@ -203,8 +204,8 @@ def decimal_conditions(field: Any, value: Dict[str, Any]) -> List[Any]:
             )
         conditions.append(
             compare(
-                cast(field, DECIMAL_COMPARE_TYPE),
-                cast(literal(str(number), String), DECIMAL_COMPARE_TYPE),
+                sql_cast(field, DECIMAL_COMPARE_TYPE),
+                sql_cast(literal(str(number), String), DECIMAL_COMPARE_TYPE),
             )
         )
     return conditions

@@ -18,7 +18,7 @@ from fastapi import HTTPException
 from sqlalchemy import Column, DateTime, Integer, create_engine, select
 from sqlalchemy.orm import declarative_base
 
-from zephyrex.logic.AbstractLogicManager import AbstractLogicManager
+from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 from zephyrex.logic.AbstractLogicManager.manager import parse_datetime_filter
 from zephyrex.pydantic2.fastapi.routes import _plain_filter_value
 
@@ -77,7 +77,7 @@ def engine() -> Iterator[Any]:
 
 
 def _found(engine: Any, value: Any) -> List[str]:
-    filters = cast(Any, AbstractLogicManager).build_search_filters(
+    filters = cast(Any, AbstractBLLManager).build_search_filters(
         _Manager(), {"updated_at": value}
     )
     names = {at: name for name, at in STORED.items()}
@@ -130,7 +130,9 @@ def test_an_unparseable_value_is_a_422_naming_the_field(engine, op, given) -> No
     with pytest.raises(HTTPException) as refused:
         _found(engine, {op: given})
     assert refused.value.status_code == 422
-    assert refused.value.detail["invalid_fields"] == ["updated_at"]
+    assert cast(Dict[str, Any], refused.value.detail)["invalid_fields"] == [
+        "updated_at"
+    ]
 
 
 def test_an_unparseable_direct_value_is_a_422(engine) -> None:
