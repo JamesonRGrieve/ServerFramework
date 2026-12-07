@@ -168,7 +168,7 @@ def test_the_sdk_sends_the_parameter():
             return {}
 
     teams = ResourceManager(
-        Handler(),  # type: ignore[arg-type]
+        Handler(),
         ResourceConfig(name="team", name_plural="teams", endpoint="/v1/team"),
     )
     teams.get("t1", include_deleted=True)
