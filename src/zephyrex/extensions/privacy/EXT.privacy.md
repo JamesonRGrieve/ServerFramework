@@ -19,7 +19,8 @@ extensions/privacy/
 ├── Erasure.py            # the erasers every account deletion runs
 ├── Retention.py          # the erasure settings and retention_for
 ├── BLL_Retention.py      # kept-back erasures, legal holds, their routes
-├── BLL_Export.py         # a user's data export, its exporters and route
+├── Export.py             # the exporters every account's export runs
+├── BLL_Export.py         # the export's route
 ├── Purge.py              # the daily purge, and the daily run of due erasures
 ├── migrations/versions/  # privacy_pending_erasures, privacy_legal_holds
 ├── EXT_Privacy.py
@@ -44,6 +45,15 @@ that registered an exporter (`register_exporter(name, fn)`, where
 `fn(user_id, model_registry)` returns a model, models, or JSON values). ROOT
 and SYSTEM may export any user (`?user_id=`); a user naming anyone else gets
 403, and a deleted account 404.
+
+Every extension that registers an eraser registers an exporter
+(`Export.register_exporter`), beside it: what is erased on deletion is
+exactly the user's personal data. `Exporters_test` fails when one is
+missing, and the boot logs a warning for an app's own extension that has an
+eraser and no exporter. An exporter returns the user's own live rows, read
+as ROOT (`live_rows`): no tombstones, no other user's rows. The in-framework
+ones: agreements, auth_session, calendar, genealogy, gifts, health, media,
+payment, rota.
 
 A plain link downloads it: a GET takes the `zx_session` cookie alone, with no
 CSRF header (an Authorization header or API key works too). The answer is

@@ -14,7 +14,7 @@ from fastapi import HTTPException, Response
 from pydantic import BaseModel, Field
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
-from zephyrex.extensions.privacy import BLL_Export, BLL_Retention
+from zephyrex.extensions.privacy import BLL_Export, BLL_Retention, Export
 from zephyrex.extensions.privacy.EXT_Privacy import EXT_Privacy
 from zephyrex.lib.Environment import env
 from zephyrex.lib.SessionCookies import SESSION_COOKIE
@@ -40,44 +40,42 @@ def _secretive(user_id: str, registry: Any) -> Dict[str, Any]:
 def exporters() -> Iterator[Dict[str, Any]]:
     """Exporters registered for the test, removed (and any replaced one put
     back) afterwards."""
-    saved = BLL_Export.registered_exporters()
+    saved = Export.registered_exporters()
     added: Dict[str, Any] = {}
     yield added
     for name in added:
-        BLL_Export._EXPORTERS.pop(name, None)
-    BLL_Export._EXPORTERS.update(saved)
+        Export._EXPORTERS.pop(name, None)
+    Export._EXPORTERS.update(saved)
 
 
 def _register(exporters: Dict[str, Any], name: str, fn: Any) -> None:
     exporters[name] = fn
-    BLL_Export.register_exporter(name, fn)
+    Export.register_exporter(name, fn)
 
 
 class TestRegistering:
     def test_the_account_section_is_the_cores(self) -> None:
         with pytest.raises(ValueError, match="account"):
-            BLL_Export.register_exporter(BLL_Export.ACCOUNT, lambda u, r: {})
+            Export.register_exporter(Export.ACCOUNT, lambda u, r: {})
 
     def test_an_exporter_is_callable(self) -> None:
         with pytest.raises(TypeError):
-            BLL_Export.register_exporter("x", 42)  # type: ignore[arg-type]
+            Export.register_exporter("x", 42)  # type: ignore[arg-type]
 
 
 class TestPortable:
     def test_secrets_leave_dicts_at_any_depth(self) -> None:
         value = {"a": [{"secret": 1, "b": {"secret": 2, "c": 3}}], "secret": 4}
-        assert BLL_Export.portable(value, frozenset({"secret"})) == {
-            "a": [{"b": {"c": 3}}]
-        }
+        assert Export.portable(value, frozenset({"secret"})) == {"a": [{"b": {"c": 3}}]}
 
     def test_a_models_write_only_fields_are_left_out(self) -> None:
-        assert BLL_Export.portable(Note(text="t", token_hash="h"), frozenset()) == {
+        assert Export.portable(Note(text="t", token_hash="h"), frozenset()) == {
             "text": "t"
         }
 
     def test_the_write_only_names_come_from_the_apps_models(self) -> None:
         registry = SimpleNamespace(bound_models=[Note, SimpleNamespace()])
-        assert BLL_Export.secret_field_names(registry) == frozenset({"token_hash"})
+        assert Export.secret_field_names(registry) == frozenset({"token_hash"})
 
 
 class TestTheExportRoute(ExtensionServerMixin):
@@ -173,7 +171,7 @@ class TestTheExportRoute(ExtensionServerMixin):
         _register(exporters, "privacy", _secretive)
         user = create_user(server)
         registry = self._registry(server)
-        assert "password_salt" in BLL_Export.secret_field_names(registry)
+        assert "password_salt" in Export.secret_field_names(registry)
         db = UserCredentialModel.DB(registry.DB.manager.Base)
         credentials = db.list(
             requester_id=env("ROOT_ID"),
@@ -225,7 +223,7 @@ class TestTheExportRoute(ExtensionServerMixin):
         response = self._get(server, user)
         assert response.status_code == 200, response.text
         sections = response.json()["sections"]
-        assert sections["privacy"] == {"_error": BLL_Export.EXPORT_FAILED}
+        assert sections["privacy"] == {"_error": Export.EXPORT_FAILED}
         assert sections["account"]["id"] == user.id
         assert "hunter2" not in response.text
 
