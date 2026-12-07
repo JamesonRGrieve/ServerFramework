@@ -7,22 +7,23 @@ the permission filter alone for users in 0, 1 and 20 teams, sweeps page size
 for N+1 shapes, and measures what-ifs: candidate indexes, a default ORDER BY,
 ANALYZE, and pre-resolved team ids. Writes $SQLTRACE_DIR/$BENCH_TAG.json.
 
-Not part of the suite: pytest collects ``*_test.py`` only, so this file runs
-only when named, on the build runner (about 18 minutes at the default scale,
+Not part of the suite: the suite collects it and skips it unless BENCH_SCALE
+is set. Run it alone, on the build runner (about 18 minutes at 10000 rows,
 so the session stall guard must allow it)::
 
-    ZEPHYREX_SESSION_STALL_TIMEOUT=10800 SQLTRACE_DIR=out BENCH_TAG=latency \
-        pytest -n 0 -s src/zephyrex/database/latency_bench.py
+    BENCH_SCALE=10000 ZEPHYREX_SESSION_STALL_TIMEOUT=10800 SQLTRACE_DIR=out \
+        BENCH_TAG=latency pytest -n 0 -s src/zephyrex/database/Latency_bench_test.py
 
-BENCH_SCALE (default 10000) sets the rows per busy table; BENCH_REPS
+BENCH_SCALE (required; 10000 measured sf-lat-*) sets the rows per busy table; BENCH_REPS
 (default 5) the timed repetitions per measurement; BENCH_SECTIONS (default
 all: chronos,sweep,order,whatif,variants,analyze) which sections run after
 the routes and the filter, which always do; BENCH_COMBOS (default all)
 which variant combinations those sections time, "none" for the baseline
 alone (a before/after of a change to the filter itself).
 
-The variants section prototypes rewrites of the permission filter by
-monkeypatching StaticPermissions (the code is untouched): the user's teams
+The variants section prototypes rewrites of the permission filter as it
+stood before 5eaa2b2d (which made two of them the code) by monkeypatching
+StaticPermissions: the user's teams
 resolved once and inlined, the live-team checks as EXISTS on the teams
 primary key, and the grant EXISTS as uncorrelated IN; alone and combined,
 each checked to admit exactly the ids the code does."""
@@ -53,7 +54,16 @@ from zephyrex.testing.factories import create_user, current_if_match
 OUT = os.environ.get("SQLTRACE_DIR", ".")
 TAG = os.environ.get("BENCH_TAG", "latency")
 REPS = int(os.environ.get("BENCH_REPS", "5"))
-SCALE = int(os.environ.get("BENCH_SCALE", "10000"))
+SCALE = int(os.environ.get("BENCH_SCALE") or "10000")
+
+# Collected with the suite, run only when asked for.
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("BENCH_SCALE"),
+    reason=(
+        "the latency bench runs only when asked for: set BENCH_SCALE (10000) "
+        "and see this module's docstring for how to run it"
+    ),
+)
 # Conversations the 1-team user owns: Chronos's heaviest owner-scoped list
 # (tasks, up to ~2000 a user, walked 100 at a time by offset).
 OWNED = int(os.environ.get("BENCH_OWNED", "2000"))
