@@ -7,9 +7,10 @@ APP_EXTENSIONS.
 
 import unicodedata
 from datetime import datetime
-from typing import ClassVar, List, Optional, Type
+from typing import Any, ClassVar, Dict, List, Optional, Type
 
 import bcrypt
+from fastapi import HTTPException
 from pydantic import Field
 
 from zephyrex.extensions.IdentityLink import register_authenticator
@@ -93,17 +94,43 @@ class UserRecoveryQuestionManager(AbstractBLLManager, RouterMixin):
     tags: ClassVar[Optional[List[str]]] = ["Account Recovery"]
     auth_type: ClassVar[AuthType] = AuthType.JWT
     # H-3 — limit the surface to the operations a user actually needs.
-    # SEARCH/LIST is dropped because returning a list of (id, question)
-    # is enough for the recovery flow and the default LIST returned the
-    # full DTO including the (now-Sensitive) ``answer`` hash.
+    # LIST answers the requester's own questions (a client shows, changes
+    # and removes them): ``answer`` is write-only, so no response carries
+    # it, and no filter or sort may name it (a filter on the hash would
+    # read it out a prefix at a time). SEARCH stays off.
     routes_to_register: ClassVar[List[RouteType]] = [
         RouteType.CREATE,
         RouteType.UPDATE,
         RouteType.DELETE,
         RouteType.GET,
+        RouteType.LIST,
     ]
     # A user may only set their own recovery questions; ROOT bypasses.
     _CALLER_OWNED_FIELDS: ClassVar[tuple] = ("user_id",)
+
+    @staticmethod
+    def _refuse_answer_query(kwargs: Dict[str, Any]) -> None:
+        """A filter or sort on the answer is refused: one on its hash reads
+        it out a prefix at a time (``answer__sw``)."""
+        if "answer" in kwargs or kwargs.get("sort_by") == "answer":
+            raise HTTPException(
+                status_code=422,
+                detail="A recovery answer cannot be filtered or sorted on",
+            )
+
+    def list(self, *args: Any, **kwargs: Any) -> Any:
+        """The requester's own questions (ROOT's too: it lists its own)."""
+        self._refuse_answer_query(kwargs)
+        kwargs["filters"] = [
+            *(kwargs.get("filters") or []),
+            self.DB.user_id == self.requester.id,
+        ]
+        return super().list(*args, **kwargs)
+
+    def count(self, **kwargs: Any) -> int:
+        """Counts what :meth:`list` answers (a page total)."""
+        self._refuse_answer_query(kwargs)
+        return super().count(**{**kwargs, "user_id": self.requester.id})
 
     def create(self, **kwargs):
         if "answer" in kwargs:

@@ -95,15 +95,13 @@ class TestSensitiveAnswerField:
         assert "answer" not in question.model_dump()
         assert "answer" not in question.model_dump(mode="json")
 
-    def test_routes_to_register_excludes_search_and_list(self):
-        # H-3 — SEARCH/LIST returned the full DTO including the
-        # ``answer`` hash. The manager's allow-list narrows the
-        # surface to the operations a user actually needs.
+    def test_routes_to_register_excludes_search(self):
+        # H-3 — SEARCH stays off. LIST is back now that ``answer`` is
+        # write-only, scoped to the requester and refusing any filter on
+        # the answer (Recovery_questions_list_test).
         registered = {r.value for r in UserRecoveryQuestionManager.routes_to_register}
         assert "search" not in registered
-        assert "list" not in registered
-        # Per-record GET, plus create/update/delete remain.
-        assert {"get", "create", "update", "delete"}.issubset(registered)
+        assert {"get", "list", "create", "update", "delete"}.issubset(registered)
 
 
 class TestNoAnswerCheck:
