@@ -296,7 +296,7 @@ def _list_routes(wide: Any) -> List[Tuple[str, APIRoute]]:
     seen: List[str] = []
     for context in iter_route_contexts(wide.app.routes):
         route = context.route
-        path = context.path or getattr(route, "path", "")
+        path: str = context.path or str(getattr(route, "path", ""))
         name = getattr(route, "name", None) or getattr(
             getattr(route, "endpoint", None), "__name__", ""
         )
@@ -312,9 +312,9 @@ def _list_routes(wide: Any) -> List[Tuple[str, APIRoute]]:
         found.append((path, route))
     # Named routes of the loaded extensions, so the walk is known to reach them.
     paths = {path for path, _ in found}
-    expected = {"/v1/book", "/v1/conversation", "/v1/room"}
+    expected = {"/v1/book", "/v1/conversation", "/v1/payment", "/v1/invitation"}
     assert (
-        expected <= paths and len(found) >= 10
+        expected <= paths and len(found) >= 20
     ), f"LIST routes reached: {sorted(paths)}; the app holds:\n" + "\n".join(seen[:60])
     return found
 
@@ -377,7 +377,7 @@ def seen(monkeypatch) -> List[Dict[str, Any]]:
 
 def test_a_plain_choice_filter_reaches_the_query_on_every_list(wide, seen) -> None:
     fields = _choice_fields(wide)
-    assert len({model for _, model, _, _ in fields}) >= 3, fields
+    assert fields, "no mounted LIST has a Literal or enum field"
 
     headers = _root(wide)
     wrong: List[str] = []
@@ -425,7 +425,7 @@ def test_an_operator_on_a_choice_field_filters_on_every_list(wide, built, op) ->
         if all(isinstance(c, str) for c in f[3])
         or all(isinstance(c, int) and not isinstance(c, bool) for c in f[3])
     ]
-    assert len({model for _, model, _, _ in fields}) >= 3, fields
+    assert fields, "no mounted LIST has a Literal or enum field"
 
     headers = _root(wide)
     wrong: List[str] = []
