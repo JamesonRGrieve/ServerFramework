@@ -17,7 +17,9 @@ so the session stall guard must allow it)::
 BENCH_SCALE (default 10000) sets the rows per busy table; BENCH_REPS
 (default 5) the timed repetitions per measurement; BENCH_SECTIONS (default
 all: chronos,sweep,order,whatif,variants,analyze) which sections run after
-the routes and the filter, which always do.
+the routes and the filter, which always do; BENCH_COMBOS (default all)
+which variant combinations those sections time, "none" for the baseline
+alone (a before/after of a change to the filter itself).
 
 The variants section prototypes rewrites of the permission filter by
 monkeypatching StaticPermissions (the code is untouched): the user's teams
@@ -149,6 +151,12 @@ def _shape(sql: str) -> str:
 SECTIONS = os.environ.get(
     "BENCH_SECTIONS", "chronos,sweep,order,whatif,variants,analyze"
 ).split(",")
+
+
+# The variant combinations the variants and analyze sections time, by label
+# ("grants_in", "live_exists+grants_in"); unset means all, "none" none.
+_COMBOS = os.environ.get("BENCH_COMBOS")
+COMBOS = None if _COMBOS is None else set(_COMBOS.split(",")) - {"none", ""}
 
 
 def _want(section: str) -> bool:
@@ -1422,6 +1430,7 @@ class TestBenchLatency(ExtensionServerMixin):
                     ("live_exists", "grants_in"),
                 )
                 if all(name in variants for name in names)
+                and (COMBOS is None or "+".join(names) in COMBOS)
             ]
 
             def run_variant(names: Tuple[str, ...], plans: bool) -> Dict[str, Any]:

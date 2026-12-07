@@ -1054,6 +1054,20 @@ def check_permission(
         return (PermissionResult.ERROR, str(e))
 
 
+def _live_team(team_db_cls: Any, team_id_column: Any) -> Any:
+    """Whether ``team_id_column`` names a team that exists and is not
+    deleted: a lookup of that one team by its primary key.
+
+    Not ``team_id IN (SELECT id FROM teams WHERE deleted_at IS NULL)``:
+    SQLite builds that whole list of live teams for every use, and the
+    filters used it four or five times a statement, a cost that grew with
+    every team in the database rather than the requester's (17 ms a
+    statement at 10k teams, sf-lat-02). Aliased, so it never correlates to
+    a teams table the enclosing query reads."""
+    live = aliased(team_db_cls)
+    return exists().where(and_(live.id == team_id_column, live.deleted_at.is_(None)))
+
+
 def _get_admin_accessible_team_ids_cte(
     user_id: str,
     db: Optional[Session],
@@ -1095,10 +1109,6 @@ def _get_admin_accessible_team_ids_cte(
     team_db_cls = TeamModel.DB(declarative_base)
     user_team_db_cls = UserTeamModel.DB(declarative_base)
 
-    # Aliased, so the subquery never correlates to a teams table the
-    # enclosing query reads.
-    live_team = aliased(team_db_cls)
-    live_team_ids = select(live_team.id).where(live_team.deleted_at.is_(None))
     membership_select = (
         select(
             user_team_db_cls.team_id.label("id"),
@@ -1108,7 +1118,7 @@ def _get_admin_accessible_team_ids_cte(
         .where(user_team_db_cls.user_id == user_id)
         .where(user_team_db_cls.enabled == True)
         .where(_active(user_team_db_cls))
-        .where(user_team_db_cls.team_id.in_(live_team_ids))
+        .where(_live_team(team_db_cls, user_team_db_cls.team_id))
     )
     base_selects = [membership_select]
 
@@ -1133,7 +1143,7 @@ def _get_admin_accessible_team_ids_cte(
     if invitation_db_cls is not None and invitee_db_cls is not None:
         invitation_filters = [
             invitation_db_cls.team_id.isnot(None),
-            invitation_db_cls.team_id.in_(live_team_ids),
+            _live_team(team_db_cls, invitation_db_cls.team_id),
         ]
         if hasattr(invitation_db_cls, "deleted_at"):
             invitation_filters.append(invitation_db_cls.deleted_at.is_(None))
@@ -1199,12 +1209,7 @@ def _get_admin_accessible_team_ids_cte(
         .where(team_alias.parent_id.isnot(None))
         .where(cte_alias.c.depth < max_depth)
     )
-    parent_alias = aliased(team_db_cls)
-    recursive_term = recursive_term.where(
-        team_alias.parent_id.in_(
-            select(parent_alias.id).where(parent_alias.deleted_at.is_(None))
-        )
-    )
+    recursive_term = recursive_term.where(_live_team(team_db_cls, team_alias.parent_id))
 
     recursive_cte = recursive_cte.union(recursive_term)
 
@@ -1226,17 +1231,12 @@ def _live_sub_team_ids_cte(user_id: str, declarative_base: Any) -> CTE:
     team_db_cls = TeamModel.DB(declarative_base)
     user_team_db_cls = UserTeamModel.DB(declarative_base)
 
-    live_team = aliased(team_db_cls)
     memberships = (
         select(user_team_db_cls.team_id.label("id"))
         .where(user_team_db_cls.user_id == user_id)
         .where(user_team_db_cls.enabled == True)
         .where(_active(user_team_db_cls))
-        .where(
-            user_team_db_cls.team_id.in_(
-                select(live_team.id).where(live_team.deleted_at.is_(None))
-            )
-        )
+        .where(_live_team(team_db_cls, user_team_db_cls.team_id))
     )
     sub_teams = memberships.cte(recursive=True)
 
@@ -1273,6 +1273,31 @@ def _in_live_team_hierarchy(
     return or_(
         team_id_column.in_(select(parents.c.id)),
         team_id_column.in_(select(sub_teams.c.id)),
+    )
+
+
+def _shares_live_team(users_db_cls: Any, user_id: str, declarative_base: Any) -> Any:
+    """The users rule's shared-team grant: the users with an enabled,
+    unexpired, undeleted membership in a team the requester reaches through
+    their own live memberships (``_in_live_team_hierarchy``).
+
+    An uncorrelated ``users.id IN (SELECT user_id FROM user_teams ...)``,
+    not an EXISTS correlated to each user: OR'd with the other grants, the
+    EXISTS made SQLite read every user and run it once per row, and after
+    ANALYZE the planner drove the whole statement from it (the users filter
+    for a one-team requester went from 62 ms to 7 s, sf-lat-04). The IN set
+    is built once and every branch of the OR stays an index lookup."""
+    from zephyrex.logic.BLL_Auth import UserTeamModel
+
+    user_team_db_cls = UserTeamModel.DB(declarative_base)
+    return users_db_cls.id.in_(
+        select(user_team_db_cls.user_id).where(
+            _in_live_team_hierarchy(
+                user_team_db_cls.team_id, user_id, declarative_base
+            ),
+            user_team_db_cls.enabled == True,
+            _active(user_team_db_cls),
+        )
     )
 
 
@@ -1335,13 +1360,12 @@ def _live_membership_in(
 
     team_db_cls = TeamModel.DB(declarative_base)
     user_team_db_cls = UserTeamModel.DB(declarative_base)
-    live_team = aliased(team_db_cls)
     conditions = [
         user_team_db_cls.user_id == user_id,
         user_team_db_cls.team_id == team_id_column,
         user_team_db_cls.enabled == True,
         _active(user_team_db_cls),
-        team_id_column.in_(select(live_team.id).where(live_team.deleted_at.is_(None))),
+        _live_team(team_db_cls, team_id_column),
     ]
     if role_ids is not None:
         conditions.append(user_team_db_cls.role_id.in_(select(role_ids.c.id)))
@@ -1479,33 +1503,32 @@ def _build_direct_permission_filter(
 
     permission_field = getattr(permission_db_cls, required_permission_level.value)
 
+    # Each grant is an uncorrelated ``id IN (SELECT resource_id FROM
+    # permissions ...)``, not an EXISTS correlated to each row: OR'd with
+    # the owner and team grants, the EXISTS made SQLite read the whole
+    # resource table and run it once per row, and after ANALYZE the planner
+    # drove the statement from it (message.list went from 258 ms to 57 s of
+    # database time; sf-lat-04). The IN sets are built once, and every
+    # branch of the OR is an index lookup on the resource's primary key.
+    granted = [
+        permission_db_cls.resource_type == resource_db_cls.__tablename__,
+        permission_field == True,
+        _active(permission_db_cls),  # Check expiration
+    ]
+
     # 1. Direct User Permission
-    user_perm_exists = exists().where(
-        and_(
-            permission_db_cls.resource_type == resource_db_cls.__tablename__,
-            permission_db_cls.resource_id == resource_db_cls.id,
-            permission_db_cls.user_id == user_id,
-            permission_field == True,
-            _active(permission_db_cls),  # Check expiration
-        )
+    by_user = select(permission_db_cls.resource_id).where(
+        permission_db_cls.user_id == user_id, *granted
     )
 
-    # 2. Team Permission (User must be on an accessible team that has the permission)
-    # Join Permission with accessible_team_ids_cte
-    team_perm_exists = exists().where(
-        and_(
-            permission_db_cls.resource_type == resource_db_cls.__tablename__,
-            permission_db_cls.resource_id == resource_db_cls.id,
-            permission_db_cls.team_id.in_(
-                select(accessible_team_ids_cte.c.id)
-            ),  # Check against accessible teams
-            permission_field == True,
-            _active(permission_db_cls),  # Check expiration
-        )
+    # 2. Team Permission (on a team accessible to the user)
+    by_team = select(permission_db_cls.resource_id).where(
+        permission_db_cls.team_id.in_(select(accessible_team_ids_cte.c.id)),
+        *granted,
     )
 
-    # 3. Role Permission (User must have a role on an accessible team, and that role has the permission)
-    # Get user's roles on accessible teams
+    # 3. Role Permission (a role the user holds on an accessible team; a
+    # role grant names neither a user nor a team)
     user_roles_on_accessible_teams = (
         select(user_team_db_cls.role_id)
         .distinct()
@@ -1516,28 +1539,18 @@ def _build_direct_permission_filter(
         .where(user_team_db_cls.user_id == user_id)
         .where(user_team_db_cls.enabled == True)
         .where(_active(user_team_db_cls))
-    )  # Subquery for user's relevant role IDs
-
-    # Check if any of *those* roles have the required permission assigned
-    role_perm_exists_specific = exists().where(
-        and_(
-            permission_db_cls.resource_type == resource_db_cls.__tablename__,
-            permission_db_cls.resource_id == resource_db_cls.id,
-            permission_db_cls.role_id.in_(
-                user_roles_on_accessible_teams
-            ),  # Role must be one the user holds on an accessible team
-            permission_db_cls.user_id
-            == None,  # Role permission (not user/team specific)
-            permission_db_cls.team_id == None,
-            permission_field == True,
-            _active(permission_db_cls),
-        )
+    )
+    by_role = select(permission_db_cls.resource_id).where(
+        permission_db_cls.role_id.in_(user_roles_on_accessible_teams),
+        permission_db_cls.user_id == None,
+        permission_db_cls.team_id == None,
+        *granted,
     )
 
     return or_(
-        user_perm_exists,
-        team_perm_exists,
-        role_perm_exists_specific,
+        resource_db_cls.id.in_(by_user),
+        resource_db_cls.id.in_(by_team),
+        resource_db_cls.id.in_(by_role),
     )
 
 
@@ -1777,8 +1790,6 @@ def _build_permission_filter(
 ):
     """``generate_permission_filter``'s filter, built afresh (the arguments
     are documented there)."""
-    from zephyrex.logic.BLL_Auth import UserTeamModel
-
     if required_permission_level is None:
         required_permission_level = PermissionType.VIEW
 
@@ -1939,23 +1950,11 @@ def _build_permission_filter(
     # (login, registration, invitation acceptance) runs as ROOT or SYSTEM,
     # never as the requester.
     if resource_db_cls.__tablename__ == USERS_TABLE:
-        user_team_db_cls = UserTeamModel.DB(declarative_base)
         conditions.append(resource_db_cls.id == user_id)
 
         if required_permission_level == PermissionType.VIEW:
             conditions.append(
-                exists().where(
-                    and_(
-                        user_team_db_cls.user_id == resource_db_cls.id,
-                        _in_live_team_hierarchy(
-                            user_team_db_cls.team_id,
-                            user_id,
-                            declarative_base,
-                        ),
-                        user_team_db_cls.enabled == True,
-                        _active(user_team_db_cls),
-                    )
-                )
+                _shares_live_team(resource_db_cls, user_id, declarative_base)
             )
 
     # Special Table Logic for Teams
@@ -2167,15 +2166,12 @@ def live_team_members_filter(
 
     team_db_cls = TeamModel.DB(declarative_base)
     user_team_db_cls = UserTeamModel.DB(declarative_base)
-    live_team = aliased(team_db_cls)
     membership = and_(
         user_team_db_cls.user_id == users_db_cls.id,
         user_team_db_cls.team_id == team_id,
         user_team_db_cls.enabled == True,
         _active(user_team_db_cls),
-        user_team_db_cls.team_id.in_(
-            select(live_team.id).where(live_team.deleted_at.is_(None))
-        ),
+        _live_team(team_db_cls, user_team_db_cls.team_id),
     )
     if is_root_id(requester_id) or is_system_id(requester_id):
         return exists().where(membership)
