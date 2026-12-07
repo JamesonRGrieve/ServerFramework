@@ -438,13 +438,17 @@ def test_an_operator_on_a_choice_field_filters_on_every_list(wide, built, op) ->
         if response.status_code != 200 or not applied or 0 in applied:
             wrong.append(
                 f"{model} {path}?{field}__{op} -> {response.status_code} {applied}"
+                f" criteria={[sorted(p) for p, _ in built]} body={response.text[:300]}"
             )
         refused = wide.get(
             path, params={f"{field}__{op}": "zz-not-one-of-them"}, headers=headers
         )
         if refused.status_code != 422 or str(choices[0]) not in refused.text:
-            wrong.append(f"{model} {path}?{field}__{op}=zz -> {refused.status_code}")
-    assert wrong == []
+            wrong.append(
+                f"{model} {path}?{field}__{op}=zz -> {refused.status_code}"
+                f" {refused.text[:300]}"
+            )
+    assert not wrong, "\n".join(wrong)
 
 
 def test_a_value_outside_the_choices_is_a_422_listing_them(wide) -> None:
