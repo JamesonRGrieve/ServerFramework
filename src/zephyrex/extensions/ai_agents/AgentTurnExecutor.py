@@ -41,6 +41,7 @@ from typing import (
 
 from fastapi import HTTPException
 
+from zephyrex.extensions.ai.UsableInstances import usable_instances
 from zephyrex.extensions.ai_agents.AbilityInvoker import (
     AbilityAccessDenied,
     AbilityInvoker,
@@ -73,7 +74,7 @@ from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.BLL_Extensions import AbilityManager, ExtensionManager
-from zephyrex.logic.BLL_Providers import ProviderInstanceManager, RotationManager
+from zephyrex.logic.BLL_Providers import RotationManager
 
 # The model transport: (messages, tools) -> {"message": {role, content,
 # tool_calls, reasoning}, ...}. Failures raise (typed external errors).
@@ -822,32 +823,15 @@ class AgentTurnExecutor:
             agent.id
         )
         ability_ids = catalog_ability_ids(self.model_registry, EXT_AI.name, ability)
-        instances = self._as(ProviderInstanceManager, acting)
-        usable: List[str] = []
-        for instance_id in pinned:
-            try:
-                instance = instances.get(id=instance_id)
-            except HTTPException as error:
-                if error.status_code != 404:
-                    raise
-                continue
-            # A lookup as ROOT also returns soft-deleted rows, so "the owner
-            # still sees it" is not "it is live" when the agent acts for ROOT.
-            if not instances.list(
-                filters=[instances.DB.deleted_at.is_(None)], id=instance_id
-            ):
-                continue
-            if instance.enabled is False:
-                continue
-            if instance_id in restricted and not restricted[instance_id] & ability_ids:
-                continue
-            try:
-                provider = EXT_AI.provider_class_for(instance)
-            except LookupError:
-                continue
-            if ability in provider._abilities:
-                usable.append(instance_id)
-        return usable
+        # The shared rule (visible to the owner, live, enabled, of a provider
+        # offering the ability), with the agent's own restrictions on top.
+        return [
+            instance.id
+            for _, instance in usable_instances(
+                self.model_registry, acting, pinned, capability=ability
+            )
+            if instance.id not in restricted or restricted[instance.id] & ability_ids
+        ]
 
     def _resolve_conversation(self, turn: TurnContext) -> Optional[str]:
         """The conversation to speak into: the triggering message's, else

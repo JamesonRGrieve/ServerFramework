@@ -270,7 +270,12 @@ class TestFormats:
             timeout=PROBE_TIMEOUT_SECONDS,
             check=False,
             cwd=REPO_ROOT,
-            env={**os.environ, FORCE_UNAVAILABLE: "llama.cpp,PyTorch"},
+            # GGUF opted in, so its probe gate is the one exercised.
+            env={
+                **os.environ,
+                FORCE_UNAVAILABLE: "llama.cpp,PyTorch",
+                "ZEPHYREX_TEST_GGUF": "1",
+            },
         )
         out = done.stdout + done.stderr
         # Collect-only says "2 skipped" or, under some plugins, "no tests
