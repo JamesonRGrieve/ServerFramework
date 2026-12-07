@@ -29,6 +29,7 @@ from typing import Any, Dict, List, MutableMapping, Optional, Tuple
 from sqlalchemy import event, inspect
 from sqlalchemy.orm import Session, SessionTransaction
 
+from zephyrex.database.DatabaseManager import ROLLBACK_SCOPE_INFO
 from zephyrex.lib.Logging import logger
 
 # table name -> the channel base its manager's subscriptions listen on
@@ -93,13 +94,7 @@ def _innermost(session: Session) -> Optional[SessionTransaction]:
 
 
 def _in_rollback_scope(session: Session) -> bool:
-    # PENDING SF Data's landing: until DatabaseManager marks a scope's
-    # sessions with ROLLBACK_SCOPE_INFO, none is recognised (and the
-    # rolled-back-write test fails). Becomes a plain import once it lands.
-    from zephyrex.database import DatabaseManager as module
-
-    marker = getattr(module, "ROLLBACK_SCOPE_INFO", None)
-    return marker is not None and bool(session.info.get(marker))
+    return bool(session.info.get(ROLLBACK_SCOPE_INFO))
 
 
 @event.listens_for(Session, "after_flush")
