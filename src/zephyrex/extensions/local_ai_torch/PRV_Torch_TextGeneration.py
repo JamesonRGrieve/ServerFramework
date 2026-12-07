@@ -7,9 +7,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple
 
-import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
-
 from zephyrex.extensions.ai.EXT_AI import (
     CHAT,
     TEXT_COMPLETION,
@@ -56,6 +53,8 @@ def generate(
     most ``seconds``; greedy at temperature 0, the model's own sampling
     defaults when no temperature is given. A ``templated`` prompt already
     carries its special tokens."""
+    import torch
+
     model, tokenizer = text_model.model, text_model.tokenizer
     batch = tokenizer(prompt, return_tensors="pt", add_special_tokens=not templated)
     prompt_length = int(batch["input_ids"].shape[1])
@@ -96,6 +95,8 @@ class PRV_Torch_TextGeneration(AbstractTorchProvider):
 
     @classmethod
     def load_model(cls, instance: ProviderInstanceModel, directory: Path) -> Any:
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
         model = cls.pretrained(AutoModelForCausalLM, instance, directory)
         return TextModel(model, AutoTokenizer.from_pretrained(directory, **PRETRAINED))
 

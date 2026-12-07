@@ -13,8 +13,6 @@ from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 import numpy.typing as npt
-import torch
-from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ai.EXT_AI import TRANSCRIPTION
@@ -151,6 +149,8 @@ class PRV_Torch_Speech(AbstractTorchProvider):
 
     @classmethod
     def load_model(cls, instance: ProviderInstanceModel, directory: Path) -> Any:
+        from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+
         model = cls.pretrained(AutoModelForSpeechSeq2Seq, instance, directory)
         return SpeechModel(
             model, AutoProcessor.from_pretrained(directory, **PRETRAINED)
@@ -212,6 +212,8 @@ def transcribed(
     seconds: float,
 ) -> str:
     """The text in ``samples``, window by window, within ``seconds``."""
+    import torch
+
     extractor = speech.processor.feature_extractor
     target = int(extractor.sampling_rate)
     audio = resampled(samples, rate, target)
