@@ -205,8 +205,16 @@ def _tables(birth_type: Any) -> Any:
     return metadata, persons, relationships
 
 
+def _begin(connection: Connection) -> Any:
+    """A transaction of its own: a read since the last one autobegan one
+    (SQLAlchemy 2), which ``begin()`` refuses to nest, so end it first."""
+    if connection.in_transaction():
+        connection.commit()
+    return connection.begin()
+
+
 def _run(connection: Connection, step: Any) -> None:
-    with connection.begin():
+    with _begin(connection):
         with Operations.context(MigrationContext.configure(connection)):
             step()
 
@@ -256,7 +264,7 @@ def test_the_migration_keeps_each_date_and_back(
     # The table was not rebuilt: what references it, and the rest, stand.
     assert database.execute(select(relationships.c.person_id)).scalar() == "midnight"
     _, text_persons, _ = _tables(String)
-    with database.begin():
+    with _begin(database):
         database.execute(
             text_persons.insert(),
             [{"id": "yearless", "name": "D", "birth_date": "--03-05"}],
