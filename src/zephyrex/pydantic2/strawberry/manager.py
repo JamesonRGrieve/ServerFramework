@@ -2313,13 +2313,13 @@ class GraphQLManager(ErrorHandlerMixin):
         """Get (or lazily build) the per-request DataLoader for one reverse
         relationship.
 
-        The DataLoader's ``batch_load_fn`` issues a single
-        ``manager.list(<fk> IN (keys))`` query, then buckets the returned rows
-        by their foreign-key value and applies the per-parent ``limit``/
-        ``offset`` slice in memory — preserving the exact per-parent result
-        shape and ordering of the old one-query-per-parent path, while the
-        row-level VIEW permission filter (the field ACL) stays applied inside
-        ``manager.list`` for the batched query just as before.
+        The DataLoader's ``batch_load_fn`` issues one
+        ``manager.list(<fk> IN (keys), per_partition=(<fk>, limit, offset))``
+        query: the database returns each parent's page (at most ``limit``
+        children in id order, after its first ``offset``), never every child
+        of every parent. The window counts only rows the requester may view,
+        so hidden or deleted children take no slot; the rows are then
+        bucketed by foreign key and the field ACL applied.
         """
         store = self._reverse_nav_loader_store(info)
         # ``limit``/``offset`` are part of the key: they are identical across
@@ -2341,23 +2341,12 @@ class GraphQLManager(ErrorHandlerMixin):
             manager = manager_class(
                 model_registry=model_registry, requester_id=requester_id
             )
-            if len(key_list) == 1:
-                # One parent: its page is the query's own LIMIT/OFFSET.
-                rows = manager.list(
-                    filters=[
-                        FieldComparison(
-                            source_model, foreign_key_field, "eq", key_list[0]
-                        )
-                    ],
-                    limit=limit,
-                    offset=offset,
-                )
-                return [list(manager_ref._apply_field_acl(manager, rows))]
-            # One batched query for every parent id at once.
+            # One query for every parent's page at once.
             rows = manager.list(
                 filters=[
                     FieldComparison(source_model, foreign_key_field, "in", key_list)
-                ]
+                ],
+                per_partition=(foreign_key_field, limit, offset),
             )
             buckets: Dict[Hashable, List[Any]] = {key: [] for key in key_list}
             for row in rows:
@@ -2368,11 +2357,7 @@ class GraphQLManager(ErrorHandlerMixin):
             # Field ACL after bucketing: it copies rows, and filters a dict row
             # (not a model) into a new dict, so bucket on the originals.
             return [
-                list(
-                    manager_ref._apply_field_acl(
-                        manager, buckets[key][offset : offset + limit]
-                    )
-                )
+                list(manager_ref._apply_field_acl(manager, buckets[key]))
                 for key in key_list
             ]
 
