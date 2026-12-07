@@ -1642,6 +1642,14 @@ class ModelRegistry:
         app.state.model_registry = self
         ModelRegistry._attached = self
 
+    def unbind_app(self) -> None:
+        """Stop being the process's attached registry, if this is it. A
+        process that disposes an app and goes on (a test worker, a reload)
+        must not resolve request-less APIs to the disposed app: they reopen
+        its database and keep the app alive."""
+        if ModelRegistry._attached is self:
+            ModelRegistry._attached = None
+
     @classmethod
     def attached(cls) -> Optional["ModelRegistry"]:
         """The registry of the most recently bound app, or ``None`` before any
