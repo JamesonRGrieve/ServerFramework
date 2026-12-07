@@ -969,28 +969,28 @@ class TestAbstractLogicManager:
         assert "update_trusted" not in inspect.getsource(routes)
 
     def test_delete_operation(self):
-        """Test deleting an entity."""
-        # Create an entity first
+        """A delete is a soft delete: the row stays, stamped with when and
+        by whom, and a read no longer finds it (404)."""
         created_entity = self.base_manager.create(name="Delete Test")
 
-        # Delete it
         self.base_manager.delete(id=created_entity.id)
 
-        # Try to get it - should handle soft delete appropriately
-        try:
-            deleted_entity = self.base_manager.get(id=created_entity.id)
-            # If returned, check if it's soft deleted
-            if (
-                hasattr(deleted_entity, "deleted_at")
-                and deleted_entity.deleted_at is not None
-            ):
-                assert deleted_entity.deleted_at is not None
-            else:
-                # Hard delete or proper 404 handling
-                assert False, "Entity should be deleted"
-        except Exception:
-            # Hard delete or proper 404 handling
-            pass
+        with pytest.raises(HTTPException) as gone:
+            self.base_manager.get(id=created_entity.id)
+        assert gone.value.status_code == 404
+        assert created_entity.id not in {
+            row.id for row in self.base_manager.list(name="Delete Test")
+        }
+        (tombstone,) = self.base_manager.list(
+            id=created_entity.id, include_deleted=True, return_type="db"
+        )
+        assert tombstone.deleted_at is not None
+        assert tombstone.deleted_by_user_id == ROOT_ID
+
+    def test_delete_of_an_unknown_id_is_404(self):
+        with pytest.raises(HTTPException) as missing:
+            self.base_manager.delete(id=str(uuid.uuid4()))
+        assert missing.value.status_code == 404
 
     def test_search_operation(self):
         """Test searching entities with various filters."""
