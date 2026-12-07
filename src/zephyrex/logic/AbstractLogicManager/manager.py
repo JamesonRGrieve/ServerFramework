@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 
 from zephyrex.database.AbstractDatabaseEntity import (
     IncludePath,
+    db_call,
     db_to_return_type,
     get_dto_class,
 )
@@ -243,17 +244,6 @@ def evict_cached_requester(user_id: str) -> None:
         )
     except Exception as exc:  # noqa: BLE001 - the cache is best effort
         logger.warning("Could not evict cached requester %s: %s", user_id, exc)
-
-
-def _db_classmethod(db: Any, name: str) -> Callable[..., Any]:
-    """The database class's own classmethod ``name``, bound to ``db``, even
-    when a model column of the same name shadows it (a model with a
-    ``count`` field made ``db.count`` that column)."""
-    for klass in type.mro(db):
-        attr = klass.__dict__.get(name)
-        if isinstance(attr, classmethod):
-            return cast(Callable[..., Any], attr.__get__(None, db))
-    return cast(Callable[..., Any], getattr(db, name))
 
 
 _bridge_state = threading.local()
@@ -1819,7 +1809,8 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             limit = page_size
             if page < 0:
                 # The last page of this query: counted with the same filters.
-                total = _db_classmethod(self.DB, "count")(
+                # db_call: a model column named ``count`` shadows the method.
+                total = db_call(self.DB, "count")(
                     requester_id=self.requester.id,
                     model_registry=self.model_registry,
                     filters=list(combined_filters or []),
