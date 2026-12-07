@@ -16,15 +16,19 @@ loses any key named like one of the registered models' write-only fields.
 An exporter that fails is logged and its section says only that it failed,
 never why (an exception text can carry internals).
 
+It is a GET, so a plain link downloads it with the session cookie alone: an
+attachment (``<app>-data-export-<YYYY-MM-DD>.json``), ``no-store``.
+
 The export is built in the request, rate-limited per user: exporters return
 a user's records, not files (a media exporter lists its files, it does not
 inline them).
 """
 
+import re
 from datetime import datetime, timezone
 from typing import Any, Callable, ClassVar, Dict, FrozenSet, List, Optional
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from pydantic import BaseModel, Field
 
 from zephyrex.extensions.privacy.BLL_PII import DataExporter
@@ -142,6 +146,13 @@ def _bound(
     return export
 
 
+def export_filename(moment: datetime) -> str:
+    """``<app>-data-export-<YYYY-MM-DD>.json``, the app's name reduced to
+    characters safe in a header and a file name."""
+    app = re.sub(r"[^A-Za-z0-9._-]+", "-", str(env("APP_NAME") or "")).strip("-.")
+    return f"{app or 'zephyrex'}-data-export-{moment.date().isoformat()}.json"
+
+
 class UserExport(BaseModel):
     user_id: str
     exported_at: datetime
@@ -169,7 +180,11 @@ class PrivacyExportManager(AbstractBLLManager, RouterMixin):
         summary="Everything held about the requester (ROOT/SYSTEM: any user_id)",
     )
     @rate_limit(EXPORT_RATE_LIMIT, scope="user")
-    def export_route(self, user_id: Optional[str] = None) -> UserExport:
+    def export_route(
+        self, response: Response, user_id: Optional[str] = None
+    ) -> UserExport:
+        """A GET, so a plain link downloads it with the session cookie alone
+        (no CSRF header): saved as a file, and never cached."""
         me = str(self.requester.id)
         target = user_id or me
         if target != me and not server_side(me):
@@ -179,8 +194,9 @@ class PrivacyExportManager(AbstractBLLManager, RouterMixin):
         sections = export_user(target, self.model_registry)
         if sections is None:
             raise HTTPException(status_code=404, detail="No such account")
-        return UserExport(
-            user_id=target,
-            exported_at=datetime.now(timezone.utc),
-            sections=sections,
+        now = datetime.now(timezone.utc)
+        response.headers["Content-Disposition"] = (
+            f'attachment; filename="{export_filename(now)}"'
         )
+        response.headers["Cache-Control"] = "no-store"
+        return UserExport(user_id=target, exported_at=now, sections=sections)

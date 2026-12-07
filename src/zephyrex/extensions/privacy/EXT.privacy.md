@@ -45,6 +45,12 @@ that registered an exporter (`register_exporter(name, fn)`, where
 and SYSTEM may export any user (`?user_id=`); a user naming anyone else gets
 403, and a deleted account 404.
 
+A plain link downloads it: a GET takes the `zx_session` cookie alone, with no
+CSRF header (an Authorization header or API key works too). The answer is
+`application/json` with `Content-Disposition: attachment;
+filename="<app>-data-export-<YYYY-MM-DD>.json"` (`APP_NAME` reduced to
+`[A-Za-z0-9._-]`) and `Cache-Control: no-store`.
+
 - No secret leaves. A model is dumped without its write-only
   (`Field(exclude=True)`) fields, and a plain dict loses any key named like a
   write-only field of the app's models (`password_hash`, `token_hash`...).

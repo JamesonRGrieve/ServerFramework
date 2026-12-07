@@ -5,17 +5,19 @@ section; no write-only field (a credential hash or salt) ever leaves; a
 legal-held user still gets everything; a failing exporter says only that it
 failed; the route is rate-limited per user."""
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Optional
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from pydantic import BaseModel, Field
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.privacy import BLL_Export, BLL_Retention
 from zephyrex.extensions.privacy.EXT_Privacy import EXT_Privacy
 from zephyrex.lib.Environment import env
+from zephyrex.lib.SessionCookies import SESSION_COOKIE
 from zephyrex.logic.BLL_Auth.user import UserCredentialModel
 from zephyrex.testing.factories import create_user
 
@@ -95,7 +97,31 @@ class TestTheExportRoute(ExtensionServerMixin):
     def _as(self, server: Any, requester_id: str, user_id: str) -> Any:
         return BLL_Export.PrivacyExportManager(
             model_registry=self._registry(server), requester_id=requester_id
-        ).export_route(user_id=user_id)
+        ).export_route(response=Response(), user_id=user_id)
+
+    def test_a_cookie_alone_downloads_it_as_a_file(
+        self, server: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A plain download link: GET with the session cookie, no
+        Authorization header and no CSRF token."""
+        monkeypatch.setenv("APP_NAME", "Cule Family/Tree")
+        user = create_user(server)
+        server.cookies.clear()
+        response = server.get(ROUTE, headers={"Cookie": f"{SESSION_COOKIE}={user.jwt}"})
+        assert response.status_code == 200, response.text
+        today = datetime.now(timezone.utc).date().isoformat()
+        assert response.headers["content-disposition"] == (
+            f'attachment; filename="Cule-Family-Tree-data-export-{today}.json"'
+        )
+        assert response.headers["content-type"].startswith("application/json")
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json()["user_id"] == user.id
+
+    def test_no_cookie_no_header_no_download(self, server: Any) -> None:
+        server.cookies.clear()
+        response = server.get(ROUTE, headers={"Cookie": f"{SESSION_COOKIE}=forged"})
+        assert response.status_code == 401
+        assert "content-disposition" not in response.headers
 
     def test_a_user_exports_their_own_data(
         self, server: Any, exporters: Dict[str, Any]
