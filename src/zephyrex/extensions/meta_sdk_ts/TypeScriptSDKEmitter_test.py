@@ -64,7 +64,11 @@ def test_generation_emits_runtime_index_and_resource(monkeypatch, tmp_path):
     # which may reflow the request(...) argument lists.
     assert _has(resource, '"POST", `/v1/meta_sdk_ts_widget`')
     assert _has(resource, '"GET", `/v1/meta_sdk_ts_widget/${id}`')
-    assert _has(resource, '"GET", `/v1/meta_sdk_ts_widget/search`')
+    assert _has(
+        resource,
+        '"POST", `/v1/meta_sdk_ts_widget/search`, '
+        '{ body: { "meta_sdk_ts_widget": criteria }, query }',
+    )
     assert _has(resource, '{ "meta_sdk_ts_widgets": items }')
     assert _has(resource, '{ "meta_sdk_ts_widget": updates, "target_ids": ids }')
     assert _has(resource, '{ "target_ids": ids }')
