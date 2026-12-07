@@ -460,6 +460,9 @@ class ProviderModel(
         "A Provider represents an external provider of data or functionality. It represents an extension provider. Settings should exclude model name and api key, as those are stored in provider instance as fields."
     )
     is_system_entity: ClassVar[bool] = True
+    # Every user may view the rows SYSTEM writes (StaticPermissions.
+    # shared_when_system): a catalog, not anyone's data.
+    shared_when_system: ClassVar[bool] = True
     seed_creator_id: ClassVar[str] = env("SYSTEM_ID")
     seed_list: ClassVar[List[Dict[str, Any]]] = []
 
@@ -877,6 +880,9 @@ class ProviderExtensionModel(
         "A ProviderExtension represents Provider support for an Extension."
     )
     is_system_entity: ClassVar[bool] = True
+    # Every user may view the rows SYSTEM writes (StaticPermissions.
+    # shared_when_system): a catalog, not anyone's data.
+    shared_when_system: ClassVar[bool] = True
     seed_creator_id: ClassVar[str] = env("SYSTEM_ID")
 
     @classmethod
@@ -1018,6 +1024,9 @@ class ProviderExtensionAbilityModel(
         "A ProviderExtensionAbility represents a ProviderExtension and Ability combination. This allows for a provider to provide partial functionality to an extension, for example SendGrid only provides sending email, but not an inbox."
     )
     is_system_entity: ClassVar[bool] = True
+    # Every user may view the rows SYSTEM writes (StaticPermissions.
+    # shared_when_system): a catalog, not anyone's data.
+    shared_when_system: ClassVar[bool] = True
     seed_creator_id: ClassVar[str] = env("SYSTEM_ID")
 
     class Create(BaseModel):

@@ -14,7 +14,6 @@ from zephyrex.database.StaticPermissions import (
     TEMPLATE_ID,
     PermissionResult,
     PermissionType,
-    can_access_system_record,
     check_permission,
     is_any_internal_id,
     is_root_id,
@@ -289,36 +288,6 @@ class TestSystemIDs:
 
 
 # Test system record access
-class TestSystemRecordAccess:
-    def test_root_access_to_all_system_records(self):
-        assert can_access_system_record(ROOT_ID, ROOT_ID, None) is True
-        assert can_access_system_record(ROOT_ID, SYSTEM_ID, None) is True
-        assert can_access_system_record(ROOT_ID, TEMPLATE_ID, None) is True
-
-    def test_system_access_hierarchy(self):
-        # SYSTEM_ID can access itself and TEMPLATE_ID but not ROOT_ID
-        assert can_access_system_record(SYSTEM_ID, ROOT_ID, None) is False
-        assert can_access_system_record(SYSTEM_ID, SYSTEM_ID, None) is True
-        assert can_access_system_record(SYSTEM_ID, TEMPLATE_ID, None) is True
-
-    def test_regular_user_system_record_access(self):
-        # Regular users cannot access ROOT_ID records
-        regular_user_id = create_uuid()
-        assert can_access_system_record(regular_user_id, ROOT_ID, None) is False
-
-        # Regular users can view SYSTEM_ID records but not modify them
-        # For view access (minimum_role=None or 'user')
-        assert can_access_system_record(regular_user_id, SYSTEM_ID, None) is True
-        # For admin access (minimum_role='admin')
-        assert can_access_system_record(regular_user_id, SYSTEM_ID, "admin") is False
-
-        # Regular users can view, copy, execute, share TEMPLATE_ID records, but not modify them
-        # For view access
-        assert can_access_system_record(regular_user_id, TEMPLATE_ID, None) is True
-        # For admin access
-        assert can_access_system_record(regular_user_id, TEMPLATE_ID, "admin") is False
-
-
 # Test basic permission checks
 class TestPermissionChecks:
     def test_root_has_all_permissions(self, db, test_records):
@@ -332,9 +301,6 @@ class TestPermissionChecks:
 
         # Test that ROOT_ID is recognized as root
         assert is_root_id(ROOT_ID) is True
-
-        # Test basic system record access
-        assert can_access_system_record(ROOT_ID, ROOT_ID, None) is True
 
     def test_owner_has_access(self, mock_db, test_records):
         ResourceForTest = test_records["ResourceForTest"]
