@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""A trusted read acts as ROOT but returns only live rows; ROOT's own reads
-stay audit reads, tombstones included. Apps doing trusted reads as ROOT
-filtered ``deleted_at IS NULL`` by hand (zephyrex-vtt: 26 sites)."""
+"""A trusted read acts as ROOT and returns only live rows, as ROOT's own
+reads do; tombstones only inside ``audit_reads()``. Apps doing trusted
+reads as ROOT filtered ``deleted_at IS NULL`` by hand (zephyrex-vtt: 26
+sites)."""
 
 from zephyrex.endpoints.TeamMembers_visibility_regression_test import (
     _headers,
@@ -30,13 +31,20 @@ def test_trusted_reads_leave_tombstones_out(server):
     audit = TeamManager(model_registry=registry, requester_id=env("ROOT_ID"))
     trusted = TeamManager.trusted(registry)
 
-    audit_ids = {
+    from zephyrex.database.AbstractDatabaseEntity import audit_reads
+
+    root_ids = {
         str(t.id) for t in (audit.list(id=live) or []) + (audit.list(id=gone) or [])
     }
+    with audit_reads():
+        audit_ids = {
+            str(t.id) for t in (audit.list(id=live) or []) + (audit.list(id=gone) or [])
+        }
     trusted_ids = {
         str(t.id) for t in (trusted.list(id=live) or []) + (trusted.list(id=gone) or [])
     }
 
+    assert root_ids == {live}  # ROOT's plain read is live
     assert gone in audit_ids  # ROOT's audit read still shows the tombstone
     assert trusted_ids == {live}
 

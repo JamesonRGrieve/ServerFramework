@@ -40,3 +40,33 @@ def test_redact_db_uri_handles_garbage():
     # the original string — that would re-expose the password.
     out = _redact_db_uri("not://a:valid::uri@@")
     assert "valid" not in out or "***" in out
+
+
+def test_a_failed_statement_does_not_carry_its_values(model_registry):
+    """A failed write's error names the statement but not the values bound
+    to it: they reached logs as a bare tuple no scrubbing recognizes (a
+    password hash, a session key, an API-key hash)."""
+    import uuid
+
+    import pytest
+    from sqlalchemy import text
+    from sqlalchemy.exc import IntegrityError
+
+    sentinel = f"secret-{uuid.uuid4().hex}"
+    engine = model_registry.DB.manager.get_setup_engine()
+    table = f"redaction_{uuid.uuid4().hex[:8]}"
+    with engine.connect() as connection:
+        connection.execute(
+            text(f"CREATE TEMP TABLE {table} (id INTEGER PRIMARY KEY, secret TEXT)")
+        )
+        connection.execute(text(f"INSERT INTO {table} VALUES (1, 'first')"))
+        with pytest.raises(IntegrityError) as failed:
+            connection.execute(
+                text(f"INSERT INTO {table} VALUES (:id, :secret)"),
+                {"id": 1, "secret": sentinel},
+            )
+        connection.rollback()
+    message = str(failed.value)
+    assert sentinel not in message
+    # Still says what failed.
+    assert f"INSERT INTO {table}" in message

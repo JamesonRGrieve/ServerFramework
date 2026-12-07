@@ -10,8 +10,9 @@ and retried by ``ModelRegistry._seed`` until nothing more resolves.
 
 import inspect
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 from sqlalchemy import select
+from zephyrex.database.AbstractDatabaseEntity import db_call
 from zephyrex.database.DatabaseManager import DatabaseManager
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
@@ -37,6 +38,16 @@ class SeedBatch:
 # Helper lookup functions
 
 
+def _has_classmethod(model_class, name: str) -> bool:
+    """Whether ``model_class`` has the classmethod ``name``, a column of
+    that name notwithstanding."""
+    try:
+        db_call(model_class, name)
+    except AttributeError:
+        return False
+    return True
+
+
 def _get_entity_by_name(
     session,
     name: str,
@@ -58,7 +69,13 @@ def _get_entity_by_name(
     """
     try:
         db_cls = pydantic_model.DB(db_manager.Base)
-        stmt = select(db_cls).where(db_cls.name == name)
+        # A soft-deleted row is still found: seeding neither resurrects nor
+        # duplicates a row someone deleted.
+        stmt = (
+            select(db_cls)
+            .where(db_cls.name == name)
+            .execution_options(include_deleted=True)
+        )
         entity = session.execute(stmt).scalar_one_or_none()
 
         if entity:
@@ -107,7 +124,21 @@ def get_provider_instance_by_name(session, instance_name, db_manager: DatabaseMa
     )
 
 
-def _resolve_placeholder_fields(item, session, class_name, db_manager):
+def _cached_lookup(cache, label, lookup, session, name, db_manager):
+    """``lookup(session, name, db_manager)``, once per name and label within
+    ``cache`` (found rows only: a missing parent may be seeded later)."""
+    if cache is None:
+        return lookup(session, name, db_manager)
+    key = (label, name)
+    if key not in cache:
+        found = lookup(session, name, db_manager)
+        if found is None:
+            return None
+        cache[key] = found
+    return cache[key]
+
+
+def _resolve_placeholder_fields(item, session, class_name, db_manager, cache=None):
     """Resolve placeholder fields like _provider_name, _extension_name, etc. to
     actual IDs. Raises ParentNotSeeded when a named parent does not exist, so
     the caller can retry the item once more rows are seeded; returns None when
@@ -126,7 +157,9 @@ def _resolve_placeholder_fields(item, session, class_name, db_manager):
             and resolved_item["extension_id"].startswith("EXT:")
         ):
             ext_name = resolved_item["extension_id"][4:]  # Remove "EXT:" prefix
-            extension = get_extension_by_name(session, ext_name, db_manager)
+            extension = _cached_lookup(
+                cache, "extension", get_extension_by_name, session, ext_name, db_manager
+            )
             if extension:
                 resolved_item["extension_id"] = str(extension.id)
                 logger.debug(
@@ -138,7 +171,14 @@ def _resolve_placeholder_fields(item, session, class_name, db_manager):
         # Resolve _provider_name to provider_id
         if "_provider_name" in resolved_item:
             provider_name = resolved_item.pop("_provider_name")
-            provider = get_provider_by_name(session, provider_name, db_manager)
+            provider = _cached_lookup(
+                cache,
+                "provider",
+                get_provider_by_name,
+                session,
+                provider_name,
+                db_manager,
+            )
             if provider:
                 resolved_item["provider_id"] = str(provider.id)
             else:
@@ -147,7 +187,14 @@ def _resolve_placeholder_fields(item, session, class_name, db_manager):
         # Resolve _extension_name to extension_id
         if "_extension_name" in resolved_item:
             extension_name = resolved_item.pop("_extension_name")
-            extension = get_extension_by_name(session, extension_name, db_manager)
+            extension = _cached_lookup(
+                cache,
+                "extension",
+                get_extension_by_name,
+                session,
+                extension_name,
+                db_manager,
+            )
             if extension:
                 resolved_item["extension_id"] = str(extension.id)
             else:
@@ -156,7 +203,14 @@ def _resolve_placeholder_fields(item, session, class_name, db_manager):
         # Resolve _rotation_name to rotation_id
         if "_rotation_name" in resolved_item:
             rotation_name = resolved_item.pop("_rotation_name")
-            rotation = get_rotation_by_name(session, rotation_name, db_manager)
+            rotation = _cached_lookup(
+                cache,
+                "rotation",
+                get_rotation_by_name,
+                session,
+                rotation_name,
+                db_manager,
+            )
             if rotation:
                 resolved_item["rotation_id"] = str(rotation.id)
             else:
@@ -165,7 +219,14 @@ def _resolve_placeholder_fields(item, session, class_name, db_manager):
         # Resolve _provider_instance_name to provider_instance_id
         if "_provider_instance_name" in resolved_item:
             instance_name = resolved_item.pop("_provider_instance_name")
-            instance = get_provider_instance_by_name(session, instance_name, db_manager)
+            instance = _cached_lookup(
+                cache,
+                "provider instance",
+                get_provider_instance_by_name,
+                session,
+                instance_name,
+                db_manager,
+            )
             if instance:
                 resolved_item["provider_instance_id"] = str(instance.id)
             else:
@@ -300,6 +361,96 @@ def seed_model(
     return deferred
 
 
+# The fields that identify an existing seed row, in order of preference.
+_CHECK_FIELDS = ("id", "name", "email")
+_IN_CHUNK = 500
+
+
+def _check_field(item: Dict[str, Any]) -> Optional[str]:
+    """The field that identifies an existing row: id, else name, else email."""
+    return next((k for k in _CHECK_FIELDS if k in item), None)
+
+
+def _existing_keys(
+    model_class, seed_list: List[Dict[str, Any]], db_manager
+) -> Optional[Dict[str, Set[str]]]:
+    """Which of the seed list's identifying values already have a row,
+    deleted or not, by field: one query per field (per 500 values), not one
+    per item. ``None`` when it cannot tell (the per-item check then runs).
+    It reads on a session of its own, as the per-item ``exists`` does, so a
+    failed read never rolls back the seeding session's pending rows."""
+    wanted: Dict[str, Set[str]] = {}
+    for item in seed_list:
+        key = _check_field(item)
+        if key is not None and item[key] is not None:
+            wanted.setdefault(key, set()).add(str(item[key]))
+    found: Dict[str, Set[str]] = {key: set() for key in wanted}
+    if not wanted:
+        return found
+    try:
+        session = db_manager.get_session()
+    except Exception as e:
+        logger.log("SQL", f"No session for a batched existence check: {e}")
+        return None
+    try:
+        for key, values in wanted.items():
+            column = getattr(model_class, key)
+            ordered = sorted(values)
+            for start in range(0, len(ordered), _IN_CHUNK):
+                chunk = ordered[start : start + _IN_CHUNK]
+                rows = session.execute(
+                    select(column)
+                    .where(column.in_(chunk))
+                    .execution_options(include_deleted=True)
+                ).scalars()
+                found[key].update(str(value) for value in rows)
+    except Exception as e:
+        logger.log(
+            "SQL",
+            f"Batched existence check failed for {model_class.__name__}; "
+            f"checking item by item: {e}",
+        )
+        return None
+    finally:
+        session.close()
+    return found
+
+
+def _existing_rows(model_class, fields, db_manager) -> Optional[Set[tuple]]:
+    """The values of ``fields`` in every row of ``model_class``, deleted or
+    not, as tuples of strings: how a seed item with no id, name or email (a
+    link row, such as a provider's support for an extension) is found. One
+    read per model and field set; ``None`` when it cannot tell."""
+    try:
+        session = db_manager.get_session()
+    except Exception as e:
+        logger.log("SQL", f"No session for a seed-row existence check: {e}")
+        return None
+    try:
+        columns = [getattr(model_class, field) for field in fields]
+        rows = session.execute(
+            select(*columns).execution_options(include_deleted=True)
+        ).all()
+        return {tuple(str(value) for value in row) for row in rows}
+    except Exception as e:
+        logger.log(
+            "SQL",
+            f"Seed-row existence check failed for {model_class.__name__}: {e}",
+        )
+        return None
+    finally:
+        session.close()
+
+
+def _row_fields(model_class, item: Dict[str, Any]) -> tuple:
+    """The item's fields that are columns of ``model_class``, sorted."""
+    table = getattr(model_class, "__table__", None)
+    columns = getattr(table, "columns", None)
+    if columns is None:
+        return ()
+    return tuple(sorted(field for field in item if field in columns))
+
+
 def _seed_items(
     model_class, pydantic_model, seed_list, session, db_manager, model_registry
 ) -> "tuple[int, SeedBatch]":
@@ -308,12 +459,27 @@ def _seed_items(
     class_name = model_class.__name__
     items_created = 0
     deferred = SeedBatch(model_class=model_class, pydantic_model=pydantic_model)
+    # A reseed (every boot with SEED_DATA) finds its rows already there: one
+    # batched read per model tells, and an item known to exist is skipped
+    # before its parents are resolved or its existence is asked again.
+    existing = _existing_keys(model_class, seed_list, db_manager)
+    # Parents named by many items (a provider, an extension) are looked up
+    # once; link rows (no id, name or email) are found by their columns.
+    lookups: Dict[Any, Any] = {}
+    rows_by_fields: Dict[tuple, Optional[Set[tuple]]] = {}
     for item in seed_list:
+        known = _check_field(item)
+        if (
+            existing is not None
+            and known is not None
+            and str(item[known]) in existing[known]
+        ):
+            continue
         # Resolve placeholder fields; an item whose parent is not seeded yet
         # waits for a later pass.
         try:
             resolved = _resolve_placeholder_fields(
-                item, session, class_name, db_manager
+                item, session, class_name, db_manager, lookups
             )
         except ParentNotSeeded as missing:
             deferred.items.append(item)
@@ -326,16 +492,33 @@ def _seed_items(
         # Check if the item already exists using the 'exists' method
         exists = False
         # The field that identifies an existing row: id, else name, else email.
-        check_field: Optional[str] = next(
-            (k for k in ("id", "name", "email") if k in item), None
-        )
+        check_field: Optional[str] = _check_field(item)
+        # A link row: found among the model's rows by its own columns, and
+        # counted there once created, so neither a reseed nor a repeat in
+        # the seed list adds it twice.
+        row_fields = () if check_field else _row_fields(model_class, item)
+        row_key: tuple = ()
+        known_rows: Optional[Set[tuple]] = None
+        if row_fields:
+            if row_fields not in rows_by_fields:
+                rows_by_fields[row_fields] = _existing_rows(
+                    model_class, row_fields, db_manager
+                )
+            known_rows = rows_by_fields[row_fields]
+            row_key = tuple(str(item[field]) for field in row_fields)
+            if known_rows is not None and row_key in known_rows:
+                continue
+        created_before = items_created
         try:
-            if hasattr(model_class, "exists"):
+            if _has_classmethod(model_class, "exists"):
 
                 if check_field:
-                    exists = model_class.exists(
+                    # A soft-deleted row exists too: reseeding must not
+                    # duplicate a row someone deleted.
+                    exists = db_call(model_class, "exists")(
                         env("ROOT_ID"),
                         model_registry,
+                        include_deleted=True,
                         **{check_field: item[check_field]},
                     )
             else:
@@ -360,7 +543,7 @@ def _seed_items(
         if not exists:
             try:
                 # Create the item
-                if hasattr(model_class, "create"):
+                if _has_classmethod(model_class, "create"):
                     # Use the model's seed_id if available, otherwise fall back to SYSTEM_ID
                     creator_id = env("SYSTEM_ID")
 
@@ -372,7 +555,7 @@ def _seed_items(
                             f"Using seed_creator_id ({creator_id}) as creator for {class_name}",
                         )
 
-                    model_class.create(
+                    db_call(model_class, "create")(
                         creator_id, model_registry, return_type="db", **item
                     )
                     logger.log(
@@ -393,6 +576,8 @@ def _seed_items(
             except Exception as e:
                 logger.error(f"Error creating {class_name} item: {str(e)}")
                 continue
+            if known_rows is not None and items_created > created_before:
+                known_rows.add(row_key)
 
     return items_created, deferred
 

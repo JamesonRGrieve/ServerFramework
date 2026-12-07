@@ -1573,8 +1573,13 @@ class UserManager(AbstractBLLManager, RouterMixin):
 
         teams_with_roles = []
         for user_team in user_teams:
-            team = team_map[user_team["team_id"]]
-            role = role_map[user_team["role_id"]]
+            # A live membership of a soft-deleted team, or with a deleted
+            # role, grants nothing: leave it out (ROOT's reads are live, so
+            # the deleted row is not in the map).
+            team = team_map.get(user_team["team_id"])
+            role = role_map.get(user_team["role_id"])
+            if team is None or role is None:
+                continue
 
             # Ensure the key is serializable
             if isinstance(user_team["expires_at"], datetime):

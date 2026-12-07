@@ -104,6 +104,7 @@ class TestErasureOnAccountDeletion(ExtensionServerMixin):
             requester_id=env("ROOT_ID"),
             model_registry=registry,
             filters=[SessionDB.user_id == user.id],
+            include_deleted=True,
         )
         assert sessions and all(row["revoked"] for row in sessions)
 

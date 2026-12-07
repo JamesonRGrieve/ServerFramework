@@ -104,13 +104,10 @@ def test_set_tenant_guc_records_execute():
     set_tenant_guc(conn, "team_id", "abc-123")
     assert len(conn.calls) == 1
     sql, params = conn.calls[0]
-    # H-3 — the helper now wraps SQL in ``text()`` so the SQLAlchemy
-    # connection treats the literal-formatted key as DDL and the
-    # ``:value`` placeholder as a bound parameter. Compare on the
-    # string rendering of the clause.
-    assert "SET LOCAL app.current_team_id" in str(sql)
-    assert ":value" in str(sql)
-    assert params == {"value": "abc-123"}
+    # Transaction-local (``set_config``'s third argument), with the name
+    # and the value both bound.
+    assert str(sql) == "SELECT set_config(:name, :value, true)"
+    assert params == {"name": "app.current_team_id", "value": "abc-123"}
 
 
 def test_clear_tenant_gucs_resets_each_key():
@@ -255,13 +252,10 @@ def test_bind_session_tenant_gucs_emits_set_local_on_postgres_dialect():
     fake_conn = _FakeConnection()
     session.dispatch.after_begin(session, None, fake_conn)
 
-    statements = [s for s, _ in captured]
-    assert any("SET LOCAL app.current_team_id" in s for s in statements)
-    assert any("SET LOCAL app.current_org_id" in s for s in statements)
-    # Values reach the parameters dict.
+    assert {s for s, _ in captured} == {"SELECT set_config(:name, :value, true)"}
     params = [p for _, p in captured]
-    assert {"value": "t-1"} in params
-    assert {"value": "o-1"} in params
+    assert {"name": "app.current_team_id", "value": "t-1"} in params
+    assert {"name": "app.current_org_id", "value": "o-1"} in params
 
 
 def test_bind_session_tenant_gucs_resets_under_privileged_bypass():
@@ -293,7 +287,7 @@ def test_bind_session_tenant_gucs_resets_under_privileged_bypass():
 
     session.dispatch.after_begin(session, None, _FakeConnection())
 
-    assert not any("SET LOCAL" in s for s in captured)
+    assert not any("set_config" in s or "SET LOCAL" in s for s in captured)
     assert any("RESET app.current_team_id" in s for s in captured)
     assert any("RESET app.current_org_id" in s for s in captured)
 
@@ -357,3 +351,60 @@ def test_database_manager_attaches_tenant_binder_on_session(monkeypatch, tmp_pat
         assert any(listeners), "No after_begin listeners attached"
     finally:
         session.close()
+
+
+@pytest.mark.parametrize(
+    "dialect_module",
+    [
+        "sqlalchemy.dialects.postgresql.psycopg",
+        "sqlalchemy.dialects.postgresql.asyncpg",
+    ],
+)
+def test_no_set_statement_carries_a_bound_parameter(dialect_module):
+    """PostgreSQL's SET takes no parameters. psycopg 3 and asyncpg (the
+    framework's Postgres drivers) bind on the server, so ``SET LOCAL x =
+    :value`` reached it as ``SET LOCAL x = $1`` and was refused: every
+    transaction under a tenant context failed at BEGIN. Each statement the
+    tenant helpers emit, compiled for those drivers, is either a SET or
+    RESET with no parameter, or a call that takes them."""
+    import importlib
+
+    from zephyrex.database.TenantScoped import register_tenant_key
+
+    register_tenant_key("org_id")
+    dialect = importlib.import_module(dialect_module).dialect()
+    conn = _RecordingConnection()
+    set_tenant_guc(conn, "team_id", "t-1")
+    clear_tenant_gucs(conn, ("org_id",))
+    for sql, params in conn.calls:
+        compiled = sql.compile(dialect=dialect)
+        rendered = str(compiled).lstrip().upper()
+        if rendered.startswith(("SET", "RESET")):
+            assert not compiled.params, rendered
+    # The value still reaches the server, as a parameter.
+    assert conn.calls[0][1]["value"] == "t-1"
+
+
+def test_an_unregistered_key_is_still_refused():
+    conn = _RecordingConnection()
+    with pytest.raises(ValueError):
+        set_tenant_guc(conn, "team_id; DROP TABLE users", "x")
+    assert conn.calls == []
+
+
+def test_a_hostile_table_or_policy_name_stays_one_identifier():
+    hostile = "notes; DROP TABLE users; --"
+    sql = rls_policy_sql(hostile, ("team_id",), policy_name='p"; DROP TABLE users; --')
+    assert 'ON "notes; DROP TABLE users; --"' in sql
+    assert 'CREATE POLICY "p""; DROP TABLE users; --"' in sql
+    dropped = rls_policy_drop_sql(hostile)
+    assert (
+        'DROP POLICY IF EXISTS "notes; DROP TABLE users; --_tenant_isolation"'
+        in dropped
+    )
+    assert 'ON "notes; DROP TABLE users; --"' in dropped
+
+
+def test_a_hostile_tenant_key_is_refused():
+    with pytest.raises(ValueError):
+        rls_policy_sql("notes", ("team_id', true); DROP TABLE users; --",))
