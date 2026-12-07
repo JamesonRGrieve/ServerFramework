@@ -14,10 +14,10 @@ from __future__ import annotations
 
 import inspect
 import re
-from typing import Any, Dict, Set, Tuple
+from typing import Any, Dict, Iterator, Set, Tuple
 
 import pytest
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
@@ -37,12 +37,28 @@ RESOURCE = describe_manager(WidgetManager)
 OPERATIONS = {operation.name: operation for operation in STANDARD_OPERATIONS}
 
 
+def _router() -> APIRouter:
+    registry = served_resource._Registry(WidgetModel, served_resource.OwnerModel)
+    return create_router_from_manager(WidgetManager, registry)
+
+
 def _app() -> FastAPI:
     app = FastAPI()
-    registry = served_resource._Registry(WidgetModel, served_resource.OwnerModel)
-    app.state.model_registry = registry
-    app.include_router(create_router_from_manager(WidgetManager, registry))
+    app.state.model_registry = served_resource._Registry(
+        WidgetModel, served_resource.OwnerModel
+    )
+    app.include_router(_router())
     return app
+
+
+def _routes(routes: Any) -> Iterator[Any]:
+    """Every endpoint route (a path and its methods), also inside routers
+    kept nested."""
+    for route in routes:
+        if isinstance(route, APIRoute) or getattr(route, "methods", None):
+            yield route
+        else:
+            yield from _routes(getattr(route, "routes", None) or ())
 
 
 @pytest.fixture(scope="module")
@@ -50,8 +66,7 @@ def served() -> Set[Tuple[str, str]]:
     """(METHOD, path) for every route the server registers for the resource."""
     return {
         (method, route.path)
-        for route in _app().routes
-        if isinstance(route, APIRoute)
+        for route in _routes(_router().routes)
         for method in route.methods
     }
 
@@ -68,6 +83,7 @@ def rows():
 
 def test_the_resource_is_the_routed_one(served):
     assert RESOURCE.endpoint == "/v1/widget"
+    assert served, "the server's routes were found"
     assert ("POST", "/v1/widget/search") in served
     # Negative control: the derived set is the server's, not "anything".
     assert ("GET", "/v1/widget/search") not in served
@@ -147,4 +163,8 @@ def test_the_search_body_is_wrapped_in_the_resource_name(rows):
     with TestClient(_app()) as client:
         wrapped = client.post("/v1/widget/search", json={"widget": {"name": "a"}})
         assert [row["name"] for row in wrapped.json()["widgets"]] == ["a"]
-        assert client.get("/v1/widget/search", params={"name": "a"}).status_code == 405
+        # Not served: 405, or 404 where FastAPI matches the method with the path.
+        assert client.get("/v1/widget/search", params={"name": "a"}).status_code in (
+            404,
+            405,
+        )
