@@ -265,10 +265,15 @@ def import_all_models():
     return target_metadata
 
 
-# Import models and configure Alembic
-target_metadata = import_all_models()
-config = context.config
-version_table = MigrationManager.env_setup_alembic_config(config)
+# Import models and configure Alembic. A run refused here (no registry
+# handed in) still closes any manager env.py built on the way.
+try:
+    target_metadata = import_all_models()
+    config = context.config
+    version_table = MigrationManager.env_setup_alembic_config(config)
+except BaseException:
+    _dispose_own_db_manager()
+    raise
 
 # Log database configuration from Alembic config (set by MigrationManager)
 db_url = config.get_main_option("sqlalchemy.url")
