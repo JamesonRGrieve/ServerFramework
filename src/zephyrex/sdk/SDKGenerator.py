@@ -274,14 +274,15 @@ def generate_sdk_handler_for(manager_cls: Type) -> str:
         "\n    ) -> Dict[str, Any]:"
     )
     lines.append(f'        """Search ``{resource_name_plural}``."""')
-    lines.append("        params: Dict[str, Any] = dict(criteria)")
-    lines.append('        params["offset"] = offset')
-    lines.append('        params["limit"] = limit')
+    lines.append("        query: Dict[str, Any] = {}")
     lines.append("        if next_token is not None:")
-    lines.append('            params["next_token"] = next_token')
+    lines.append('            query["next_token"] = next_token')
     lines.append("        if fields is not None:")
-    lines.append('            params["fields"] = ",".join(fields)')
-    lines.append(f'        return getattr(self, "{manager_attr}").search(params)')
+    lines.append('            query["fields"] = ",".join(fields)')
+    lines.append(
+        f'        return getattr(self, "{manager_attr}").search('
+        "criteria, offset=offset, limit=limit, **query)"
+    )
     lines.append("")
     lines.append(
         f"    def batch_create{method_suffix}(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:"
