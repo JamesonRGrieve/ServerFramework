@@ -17,7 +17,7 @@ Pattern reference: ``auth_invitations/BLL_Invitations.py``,
 ``zephyrex.extensions.Residency`` (jurisdiction registry).
 """
 
-from typing import ClassVar, List, Optional, Type
+from typing import Any, ClassVar, List, Optional, Type
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, model_validator
@@ -50,6 +50,10 @@ class DataRegionModel(
     table_comment: ClassVar[str] = (
         "Catalog of data regions tenants may pin residency to"
     )
+    # A catalog every user reads to choose a region: the regions SYSTEM
+    # writes (DataRegionManager writes every region as SYSTEM) are every
+    # user's to view. No row of it belongs to a user or team.
+    shared_when_system: ClassVar[bool] = True
 
     class Create(BaseModel):
         name: str
@@ -129,13 +133,27 @@ class DataRegionManager(AbstractBLLManager, RouterMixin):
     ]
 
     def create_validation(self, entity) -> None:
-        from zephyrex.database.StaticPermissions import is_root_id
+        from zephyrex.database.StaticPermissions import is_root_id, is_system_id
 
-        if not is_root_id(self.requester.id):
+        if not (is_root_id(self.requester.id) or is_system_id(self.requester.id)):
             raise HTTPException(
                 status_code=403,
-                detail="Region catalog is administered by ROOT only",
+                detail="Region catalog is administered by ROOT and SYSTEM only",
             )
+
+    def create(self, **kwargs: Any) -> Any:
+        """A region is written as SYSTEM, so every user can read it
+        (``shared_when_system``): a row ROOT writes is ROOT's alone. Only
+        ROOT and SYSTEM may add one (``create_validation``)."""
+        from zephyrex.database.StaticPermissions import is_root_id
+        from zephyrex.lib.Environment import env
+
+        if is_root_id(self.requester.id):
+            with DataRegionManager(
+                requester_id=env("SYSTEM_ID"), model_registry=self.model_registry
+            ) as catalog:
+                return catalog.create(**kwargs)
+        return super().create(**kwargs)
 
 
 class DataResidencyPreferenceManager(AbstractBLLManager, RouterMixin):

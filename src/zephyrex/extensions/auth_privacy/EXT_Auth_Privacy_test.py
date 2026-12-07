@@ -69,3 +69,43 @@ class TestUserXorTeamValidation:
 class TestLifecycle:
     def test_on_initialize_returns_true(self):
         assert EXT_Auth_Privacy.on_initialize() is True
+
+
+class TestRegionCatalog:
+    """The region catalog is every user's to read: a region ROOT adds is
+    written as SYSTEM, on a model that shares SYSTEM rows."""
+
+    def test_a_region_root_adds_is_every_users_to_read(self, isolated_extension_server):
+        import uuid
+
+        from zephyrex.lib.Environment import env
+        from zephyrex.testing.factories import create_user
+
+        server = isolated_extension_server("auth_privacy")
+        registry = server.app.state.model_registry
+        name = f"eu-test-{uuid.uuid4().hex[:8]}"
+        with DataRegionManager(
+            requester_id=env("ROOT_ID"), model_registry=registry
+        ) as regions:
+            region = regions.create(name=name, compliance_level="gdpr")
+        assert str(region.created_by_user_id) == str(env("SYSTEM_ID"))
+
+        user = create_user(server)
+        headers = {"Authorization": f"Bearer {user.jwt}"}
+        listed = server.get("/v1/privacy/data-regions", headers=headers)
+        assert listed.status_code == 200, listed.text
+        assert name in listed.text
+        got = server.get(f"/v1/privacy/data-regions/{region.id}", headers=headers)
+        assert got.status_code == 200, got.text
+
+    def test_only_the_operator_adds_a_region(self, isolated_extension_server):
+        from zephyrex.testing.factories import create_user
+
+        server = isolated_extension_server("auth_privacy")
+        user = create_user(server)
+        with DataRegionManager(
+            requester_id=user.id, model_registry=server.app.state.model_registry
+        ) as regions:
+            with pytest.raises(HTTPException) as refused:
+                regions.create(name="mine")
+        assert refused.value.status_code == 403
