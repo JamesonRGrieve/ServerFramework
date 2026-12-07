@@ -147,12 +147,12 @@ class TestProviderInstanceChildAccess:
     def test_no_setting_on_a_system_instance(
         self, admin_b, server, model_registry, instance_of
     ):
-        """A SYSTEM-created instance is visible to every user, but not
-        theirs to configure."""
+        """A SYSTEM-created instance is not every user's to see (providers
+        reach a system-scoped one as ROOT), so it is not found."""
         operator = instance_of(env("SYSTEM_ID"), scope="system")
         with self.settings(model_registry, admin_b.id) as settings:
             _refused(
-                403,
+                404,
                 settings.create,
                 provider_instance_id=operator.id,
                 key="url",
@@ -338,15 +338,16 @@ class TestProviderInstanceChildAccess:
         self, admin_b, server, model_registry, instance_of
     ):
         """Only the operator configures a root- or system-scoped instance,
-        so the cleanup removes anything a user wrote on one, though the
-        instance is theirs to see (system) or theirs by name (root)."""
-        for operator in (
-            instance_of(env("SYSTEM_ID"), scope="system"),
-            instance_of(env("ROOT_ID"), scope="root", user_id=admin_b.id),
+        so the cleanup removes anything a user wrote on one, whether the
+        instance is hidden from them (system, written by SYSTEM: 404) or
+        theirs by name (root: 403)."""
+        for operator, refused in (
+            (instance_of(env("SYSTEM_ID"), scope="system"), 404),
+            (instance_of(env("ROOT_ID"), scope="root", user_id=admin_b.id), 403),
         ):
             planted = self.plant(model_registry, operator.id, admin_b.id, ATTACKER_URL)
             with self.settings(model_registry, admin_b.id) as settings:
-                _refused(403, settings.update, planted, value=ATTACKER_URL)
+                _refused(refused, settings.update, planted, value=ATTACKER_URL)
             assert self.planted(model_registry)[operator.id] == [planted]
             self.clean(model_registry, operator.id)
             assert self.applied(model_registry, operator.id) is None

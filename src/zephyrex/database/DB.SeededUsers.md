@@ -39,7 +39,7 @@ if record.deleted_at and user_id != env("ROOT_ID"):
 - Background job execution
 
 **Access Rules:**
-- **SYSTEM_ID records**: Viewable by all users, modifiable by ROOT_ID/SYSTEM_ID only
+- **SYSTEM_ID records**: Viewable by all users only on a model with `shared_when_system = True` (the seeded catalogs); elsewhere seen by their owner, team and grants like any row. Modifiable by ROOT_ID/SYSTEM_ID only
 - Cannot modify ROOT_ID-owned records
 - Restricted from user-specific data access
 
