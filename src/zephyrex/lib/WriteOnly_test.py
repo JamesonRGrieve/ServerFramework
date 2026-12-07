@@ -202,6 +202,22 @@ def _root(wide: Any) -> Dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def _root_for(wide: Any, model: Type[Any]) -> Dict[str, str]:
+    """ROOT's credentials as ``model``'s routes take them: a route behind an
+    API key (an LDAP directory) answers ROOT's JWT 403 before any filter is
+    read, which would hide whether the filter is refused."""
+    from zephyrex.pydantic2.fastapi import AuthType
+
+    declared = {name: module for module, name in WRITE_ONLY_MODELS}
+    module = declared.get(model.__name__)
+    manager = (
+        getattr(_model(module, model.__name__), "Manager", None) if module else None
+    )
+    if getattr(manager, "auth_type", None) == AuthType.API_KEY:
+        return {"X-API-Key": env("ROOT_API_KEY")}
+    return _root(wide)
+
+
 def _generic_routes(wide: Any, method: str, handler: str) -> List[Tuple[str, APIRoute]]:
     """``(mounted path, route)`` for every generated ``handler`` route the app
     serves for ``method``. ``app.routes`` holds included routers, not their
@@ -256,9 +272,9 @@ def test_no_list_route_filters_sorts_or_projects_a_write_only_field(wide) -> Non
     reached = {model.__name__ for _, model, _ in lists}
     assert EXPECTED_LISTS <= reached, sorted(reached)
 
-    headers = _root(wide)
     allowed: List[str] = []
     for path, model, field in lists:
+        headers = _root_for(wide, model)
         url = _concrete(path)
         for params in (
             {field: "a"},  # bare equality: refused, not silently dropped
@@ -322,7 +338,12 @@ def _search_body_key(route: APIRoute) -> Optional[str]:
     """The key a POST /search body's criteria go under (``{"api_key": {...}}``)."""
     for param in route.dependant.body_params:
         annotation = getattr(getattr(param, "field_info", None), "annotation", None)
-        fields: List[str] = list(getattr(annotation, "model_fields", {}) or {})
+        # The envelope's one entity key; include/fields come from the base.
+        fields: List[str] = [
+            name
+            for name, info in (getattr(annotation, "model_fields", {}) or {}).items()
+            if getattr(info.annotation, "model_fields", None)
+        ]
         if len(fields) == 1:
             return fields[0]
     return None
@@ -333,7 +354,6 @@ def test_a_search_body_naming_a_write_only_field_is_refused(wide) -> None:
     """POST /search: a body criterion on a write-only field, as an operator
     or as a bare value (which the Search model would have dropped), is a
     422 naming it."""
-    headers = _root(wide)
     reached: Set[str] = set()
     allowed: List[str] = []
     for path, route in _generic_routes(wide, "POST", "search_resources"):
@@ -347,7 +367,7 @@ def test_a_search_body_naming_a_write_only_field_is_refused(wide) -> None:
                 response = wide.post(
                     _concrete(path),
                     json={key: {field: criterion}},
-                    headers=headers,
+                    headers=_root_for(wide, model),
                 )
                 detail = response.json().get("detail") if response.content else None
                 if response.status_code != 422 or not (
