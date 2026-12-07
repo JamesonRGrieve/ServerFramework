@@ -171,7 +171,7 @@ def test_deleting_a_referenced_row_on_sqlite_reads_as_a_bad_reference(
 
 def _driver_error(module: str, *args: Any, **attrs: Any) -> BaseException:
     cls = type("IntegrityError", (Exception,), {"__module__": module})
-    err = cls(*args)
+    err: BaseException = cls(*args)
     for name, value in attrs.items():
         setattr(err, name, value)
     return err
