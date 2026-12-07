@@ -58,3 +58,51 @@ def test_live_calls_are_skipped_unless_asked_for(monkeypatch):
     assert live("https://a.example.com").args[0] is True
     monkeypatch.setenv(LIVE, "1")
     assert live("https://a.example.com").args[0] is False
+
+
+def test_a_sync_httpx2_request_nobody_declared_never_leaves(monkeypatch):
+    httpx2 = pytest.importorskip("httpx2")
+    from zephyrex.testing.network import _stand_in_for_httpx2
+
+    server = StandIn()
+    _stand_in_for_httpx2(monkeypatch, server)
+    with httpx2.Client() as client, pytest.raises(httpx2.ConnectError):
+        client.get("https://unanswered.example.com/x")
+    assert server.unanswered == ["GET unanswered.example.com/x"]
+
+
+def test_requests_and_botocore_are_answered_too(stand_in):
+    requests = pytest.importorskip("requests")
+    botocore_session = pytest.importorskip("botocore.session")
+
+    stand_in.on("api.example.com", httpx.Response(200, json={"via": "requests"}))
+    assert requests.get("https://api.example.com/r").json() == {"via": "requests"}
+
+    stand_in.on(
+        "sns.us-east-1.amazonaws.com",
+        httpx.Response(
+            200,
+            text="<ListTopicsResponse><ListTopicsResult><Topics/>"
+            "</ListTopicsResult></ListTopicsResponse>",
+        ),
+    )
+    sns = botocore_session.get_session().create_client(
+        "sns",
+        region_name="us-east-1",
+        aws_access_key_id="AKIAZEPHYREXTEST0000",
+        aws_secret_access_key="0" * 40,
+    )
+    assert sns.list_topics()["Topics"] == []
+    assert stand_in.hosts == ["api.example.com", "sns.us-east-1.amazonaws.com"]
+
+
+def test_pooled_clients_are_closed_not_just_dropped():
+    from zephyrex.lib import ProviderHTTPClient as client
+    from zephyrex.testing.network import close_pools
+
+    sync_client, async_client = httpx.Client(), httpx.AsyncClient()
+    client._shared_sync_clients[("t",)] = sync_client
+    client._shared_unbound_clients[("t",)] = async_client
+    close_pools()
+    assert sync_client.is_closed and async_client.is_closed
+    assert not client._shared_sync_clients and not client._shared_unbound_clients

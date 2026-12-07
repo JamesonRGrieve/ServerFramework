@@ -12,6 +12,9 @@ for, the filter it names, and the field ACL on every row it reaches.
   from ``{ child(id) { secret } }`` but answered through
   ``{ parent { children { secret } } }`` and ``{ child { parent { secret } } }``.
 - A one-parent reverse navigation fetched every child row, then sliced.
+- A many-parent reverse navigation still did: one batched query returned
+  every child of every parent, paged in memory. Each parent's page is now
+  chosen by the query (``per_partition``).
 """
 
 import asyncio
@@ -72,11 +75,31 @@ def _manager_for(model, rows: Sequence[BaseModel], log: List[dict], granted: boo
                 id=requester_id, has_permission=lambda permission: granted
             )
 
-        def list(self, filters=None, limit=None, offset=None, **kwargs):
-            log.append({"filters": filters or [], "limit": limit, "offset": offset})
+        def list(
+            self, filters=None, limit=None, offset=None, per_partition=None, **kwargs
+        ):
+            entry: dict = {
+                "filters": filters or [],
+                "limit": limit,
+                "offset": offset,
+                "per_partition": per_partition,
+            }
+            log.append(entry)
             found = [r for r in rows if all(_matches(r, c) for c in filters or [])]
+            if per_partition is not None:
+                # The database's window: each partition's own page.
+                field, each, skipped = per_partition
+                seen: Dict[Any, int] = {}
+                paged = []
+                for row in found:
+                    n = seen[getattr(row, field)] = seen.get(getattr(row, field), 0) + 1
+                    if skipped < n <= skipped + each:
+                        paged.append(row)
+                found = paged
             start = offset or 0
-            return found[start : start + limit] if limit is not None else found[start:]
+            found = found[start : start + limit] if limit is not None else found[start:]
+            entry["returned"] = len(found)
+            return found
 
     return FakeManager
 
@@ -221,8 +244,8 @@ def test_one_parents_children_are_paged_by_the_query():
     graphql, _, _, log = _graphql([vault], drawers)
     result = asyncio.run(_drawers_of(graphql)(vault, _Info(dict(INFO)), 2, 1))
     assert [_fields(r)["id"] for r in result] == ["d1", "d2"]
-    assert log[0]["limit"] == 2 and log[0]["offset"] == 1
-    assert log[0]["filters"][0].operator == "eq"
+    assert log[0]["per_partition"] == ("vault_id", 2, 1)
+    assert log[0]["returned"] == 2
 
 
 def test_one_parents_children_default_to_one_page():
@@ -231,7 +254,7 @@ def test_one_parents_children_default_to_one_page():
     graphql, _, _, log = _graphql([vault], drawers)
     result = asyncio.run(_drawers_of(graphql)(vault, _Info(dict(INFO))))
     assert len(result) == DEFAULT_PAGE_SIZE
-    assert log[0]["limit"] == DEFAULT_PAGE_SIZE
+    assert log[0]["per_partition"] == ("vault_id", DEFAULT_PAGE_SIZE, 0)
 
 
 @pytest.mark.parametrize(
@@ -243,11 +266,35 @@ def test_a_navigation_page_out_of_range_is_refused(limit, offset):
     if limit is None:
         # An explicit null is the default page, not "every child".
         result = asyncio.run(_drawers_of(graphql)(vault, _Info(dict(INFO)), None, 0))
-        assert result == [] and log[0]["limit"] == DEFAULT_PAGE_SIZE
+        assert result == []
+        assert log[0]["per_partition"] == ("vault_id", DEFAULT_PAGE_SIZE, 0)
         return
     with pytest.raises(GraphQLError):
         asyncio.run(_drawers_of(graphql)(vault, _Info(dict(INFO)), limit, offset))
     assert log == []
+
+
+def test_many_parents_children_are_paged_by_the_query():
+    vaults = [VaultModel(id=f"v{i}", name="v") for i in range(3)]
+    drawers = [
+        DrawerModel(id=f"d{i}", name="d", vault_id=f"v{i % 3}") for i in range(3000)
+    ]
+    graphql, _, _, log = _graphql(vaults, drawers)
+    resolver = _drawers_of(graphql)
+    info = _Info(dict(INFO))
+
+    async def run():
+        return await asyncio.gather(*(resolver(v, info, 2, 1) for v in vaults))
+
+    results = asyncio.run(run())
+    assert [[_fields(r)["id"] for r in rows] for rows in results] == [
+        ["d3", "d6"],
+        ["d4", "d7"],
+        ["d5", "d8"],
+    ]
+    assert len(log) == 1  # one batch
+    assert log[0]["per_partition"] == ("vault_id", 2, 1)
+    assert log[0]["returned"] == 6  # each page, not all 3000 children
 
 
 def test_many_parents_children_hide_restricted_fields():

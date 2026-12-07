@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The SMS extension: number validation, bulk sending's per-number results,
-each provider's configuration, and real calls to Twilio and Amazon SNS
-(refused credentials need only the network; a Twilio send uses Twilio's test
-credentials and magic numbers when they are configured)."""
+each provider's configuration, Twilio and Amazon SNS refusing bogus
+credentials (against stand-ins; for real with ZEPHYREX_TEST_LIVE=1), and a
+Twilio send with Twilio's test credentials and magic numbers when they are
+configured."""
 
-import httpx
 import pytest
 
 from zephyrex.extensions.ExternalErrors import (
@@ -16,18 +16,16 @@ from zephyrex.extensions.ExternalErrors import (
 from zephyrex.extensions.sms.EXT_SMS import EXT_SMS, e164
 from zephyrex.extensions.sms.PRV_Amazon import PRV_Amazon_SMS
 from zephyrex.extensions.sms.PRV_Twilio import PRV_Twilio_SMS
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    Refusal,
+    for_real,
+    stand_in,
+    stood_in,
+)
 
 # Twilio's test-credential magic numbers: a valid sender, a valid recipient.
 TWILIO_TEST_FROM = "+15005550006"
 TWILIO_TEST_TO = "+14108675310"
-
-
-def _online(url: str) -> bool:
-    try:
-        httpx.head(url, timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
 
 
 class TestNumbers:
@@ -101,28 +99,72 @@ class TestConfiguration:
             await PRV_Amazon_SMS.get_sms_status(provider_instance(PRV_Amazon_SMS), "id")
 
 
-@pytest.mark.xfail(not _online("https://api.twilio.com"), reason="Twilio unreachable")
-async def test_twilio_refused_credentials_are_an_auth_error(provider_instance):
-    instance = provider_instance(
-        PRV_Twilio_SMS,
-        api_key="0" * 32,
-        settings={"account_sid": "AC" + "0" * 32, "from_number": TWILIO_TEST_FROM},
-    )
-    with pytest.raises(AuthExternalError):
-        await PRV_Twilio_SMS.send_sms(instance, TWILIO_TEST_TO, "hi")
-
-
-@pytest.mark.xfail(
-    not _online("https://sns.us-east-1.amazonaws.com"), reason="AWS unreachable"
+SNS_REFUSAL = (
+    '<ErrorResponse xmlns="http://sns.amazonaws.com/doc/2010-03-31/">'
+    "<Error><Type>Sender</Type><Code>InvalidClientTokenId</Code>"
+    "<Message>The security token included in the request is invalid.</Message>"
+    "</Error><RequestId>0b1c2d3e-0000-0000-0000-000000000000</RequestId>"
+    "</ErrorResponse>"
 )
-async def test_sns_refused_credentials_are_an_auth_error(provider_instance):
-    instance = provider_instance(
-        PRV_Amazon_SMS,
-        api_key="AKIAZEPHYREXTEST0000",
-        settings={"aws_secret_key": "0" * 40},
-    )
+
+# Each service's answer to credentials it refuses (Twilio's SDK sends with
+# requests, SNS's with botocore).
+REFUSALS = [
+    Refusal(
+        "twilio",
+        "api.twilio.com",
+        401,
+        {
+            "code": 20003,
+            "message": "Authenticate",
+            "more_info": "https://www.twilio.com/docs/errors/20003",
+            "status": 401,
+        },
+        lambda new: PRV_Twilio_SMS.send_sms(
+            new(
+                PRV_Twilio_SMS,
+                api_key="0" * 32,
+                settings={
+                    "account_sid": "AC" + "0" * 32,
+                    "from_number": TWILIO_TEST_FROM,
+                },
+            ),
+            TWILIO_TEST_TO,
+            "hi",
+        ),
+    ),
+    Refusal(
+        "sns",
+        "sns.us-east-1.amazonaws.com",
+        403,
+        SNS_REFUSAL,
+        lambda new: PRV_Amazon_SMS.send_sms(
+            new(
+                PRV_Amazon_SMS,
+                api_key="AKIAZEPHYREXTEST0000",
+                settings={"aws_secret_key": "0" * 40},
+            ),
+            TWILIO_TEST_TO,
+            "hi",
+        ),
+    ),
+]
+
+
+@pytest.mark.parametrize("refusal", stood_in(REFUSALS))
+async def test_refused_credentials_are_an_auth_error(
+    refusal, provider_instance, stand_in
+):
+    stand_in.refusing(refusal)
     with pytest.raises(AuthExternalError):
-        await PRV_Amazon_SMS.send_sms(instance, TWILIO_TEST_TO, "hi")
+        await refusal.call(provider_instance)
+    assert stand_in.to(refusal.host)
+
+
+@pytest.mark.parametrize("refusal", for_real(REFUSALS))
+async def test_the_service_refuses_bogus_credentials(refusal, provider_instance):
+    with pytest.raises(AuthExternalError):
+        await refusal.call(provider_instance)
 
 
 @pytest.mark.external_api(provider="twilio_test")

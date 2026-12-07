@@ -2,7 +2,8 @@
 """The websearch extension: page reading (text, title, links, binary and
 oversize pages), the SSRF guard on fetch_page (the old code fetched any
 address with plain requests), SearXNG's answer, Brave refusing a bogus
-token, real page reads, and a live search with test credentials."""
+token and a page read (against stand-ins; for real with
+ZEPHYREX_TEST_LIVE=1), and a live search with test credentials."""
 
 import asyncio
 import threading
@@ -24,20 +25,16 @@ from zephyrex.extensions.websearch.EXT_Websearch import (
 )
 from zephyrex.extensions.websearch.PRV_Brave import PRV_Brave_Websearch
 from zephyrex.extensions.websearch.PRV_SearXNG import PRV_SearXNG_Websearch
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    live,
+    stand_in,
+)
 
 PAGE = b"""<!doctype html><html><head><title> The  Page </title>
 <style>body { color: red }</style><script>var secret = 1;</script></head>
 <body><h1>Heading</h1><p>First   paragraph with <a href="/next">a link</a>.</p>
 <p>Second &amp; last.</p><a href="mailto:x@y.z">mail</a>
 <a href="https://other.example/page">elsewhere</a></body></html>"""
-
-
-def _online(url: str) -> bool:
-    try:
-        httpx.head(url, timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
 
 
 class TestReading:
@@ -157,10 +154,21 @@ class TestFetchPage:
         with pytest.raises(InvalidInputExternalError):
             await EXT_Websearch.research("anything", pages=9)
 
-    @pytest.mark.xfail(
-        not _online("https://example.com"), reason="example.com is unreachable"
-    )
-    async def test_a_real_page(self):
+    async def test_a_real_page(self, stand_in):
+        stand_in.on(
+            "example.com",
+            httpx.Response(
+                200,
+                headers={"Content-Type": "text/html; charset=UTF-8"},
+                text="<!doctype html><html><head><title>Example Domain</title></head><body><div><h1>Example Domain</h1><p>This domain is for use in documentation examples.</p></div></body></html>",
+            ),
+        )
+        page = await EXT_Websearch.fetch_page("https://example.com/")
+        assert "Example Domain" in page["title"]
+        assert stand_in.to("example.com")
+
+    @live("https://example.com")
+    async def test_the_real_page(self):
         page = await EXT_Websearch.fetch_page("https://example.com/")
         assert "Example Domain" in page["title"]
 
@@ -193,10 +201,28 @@ class TestProviders:
             },
         ]
 
-    @pytest.mark.xfail(
-        not _online("https://api.search.brave.com"), reason="Brave is unreachable"
-    )
-    async def test_brave_refuses_a_bogus_token(self, provider_instance):
+    async def test_brave_refuses_a_bogus_token(self, provider_instance, stand_in):
+        stand_in.on(
+            "api.search.brave.com",
+            httpx.Response(
+                401,
+                json={
+                    "type": "ErrorResponse",
+                    "error": {
+                        "status": 401,
+                        "code": "SUBSCRIPTION_TOKEN_INVALID",
+                        "detail": "The provided subscription token is invalid.",
+                    },
+                },
+            ),
+        )
+        instance = provider_instance(PRV_Brave_Websearch, api_key="not-a-real-key")
+        with pytest.raises(AuthExternalError):
+            await PRV_Brave_Websearch.search(instance, "zephyrex", 3)
+        assert stand_in.to("api.search.brave.com")
+
+    @live("https://api.search.brave.com")
+    async def test_brave_refuses_a_bogus_token_for_real(self, provider_instance):
         instance = provider_instance(PRV_Brave_Websearch, api_key="not-a-real-key")
         with pytest.raises(AuthExternalError):
             await PRV_Brave_Websearch.search(instance, "zephyrex", 3)

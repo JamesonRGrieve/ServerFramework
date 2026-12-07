@@ -12,19 +12,15 @@ from zephyrex.extensions.automotive.EXT_Automotive import (
     climate_temperature,
 )
 from zephyrex.extensions.automotive.PRV_Tesla import PRV_Tesla_Automotive
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    live,
+    stand_in,
+)
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
     TransientExternalError,
 )
-
-
-def _online(url: str) -> bool:
-    try:
-        httpx.head(url, timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
 
 
 class TestExtension:
@@ -64,11 +60,25 @@ class TestTesla:
         with pytest.raises(InvalidInputExternalError, match="Unknown command"):
             await PRV_Tesla_Automotive.command(instance, "1", "self_destruct", {})
 
-    @pytest.mark.xfail(
-        not _online("https://fleet-api.prd.na.vn.cloud.tesla.com"),
-        reason="Tesla Fleet API unreachable",
-    )
-    async def test_a_refused_token_is_an_auth_error(self, provider_instance):
+    async def test_a_refused_token_is_an_auth_error(self, provider_instance, stand_in):
+        stand_in.on(
+            "fleet-api.prd.na.vn.cloud.tesla.com",
+            httpx.Response(
+                401,
+                json={
+                    "response": None,
+                    "error": "invalid bearer token",
+                    "error_description": "",
+                },
+            ),
+        )
+        instance = provider_instance(PRV_Tesla_Automotive, api_key="not-a-real-token")
+        with pytest.raises(AuthExternalError):
+            await PRV_Tesla_Automotive.get_vehicle_info(instance, "1")
+        assert stand_in.to("fleet-api.prd.na.vn.cloud.tesla.com")
+
+    @live("https://fleet-api.prd.na.vn.cloud.tesla.com")
+    async def test_a_refused_token_is_an_auth_error_for_real(self, provider_instance):
         instance = provider_instance(PRV_Tesla_Automotive, api_key="not-a-real-token")
         with pytest.raises(AuthExternalError):
             await PRV_Tesla_Automotive.get_vehicle_info(instance, "1")
