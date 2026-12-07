@@ -19,6 +19,7 @@ extensions/privacy/
 ├── Erasure.py            # the erasers every account deletion runs
 ├── Retention.py          # the erasure settings and retention_for
 ├── BLL_Retention.py      # kept-back erasures, legal holds, their routes
+├── BLL_Export.py         # a user's data export, its exporters and route
 ├── Purge.py              # the daily purge, and the daily run of due erasures
 ├── migrations/versions/  # privacy_pending_erasures, privacy_legal_holds
 ├── EXT_Privacy.py
@@ -33,6 +34,28 @@ order. When they all succeed, its sign-in records go last: the erasers
 registered with `signs_out=True` (auth_session's, which revokes and deletes
 the account's sessions), then its credentials. A failed eraser keeps the
 account, signed in, to try again.
+
+## Export: a user's data
+
+`GET /v1/privacy/export` returns everything held about the requester (the
+right of access and portability): `{user_id, exported_at, sections}`, with
+the account under `sections.account`, then a section per loaded extension
+that registered an exporter (`register_exporter(name, fn)`, where
+`fn(user_id, model_registry)` returns a model, models, or JSON values). ROOT
+and SYSTEM may export any user (`?user_id=`); a user naming anyone else gets
+403, and a deleted account 404.
+
+- No secret leaves. A model is dumped without its write-only
+  (`Field(exclude=True)`) fields, and a plain dict loses any key named like a
+  write-only field of the app's models (`password_hash`, `token_hash`...).
+- A legal hold changes nothing: it keeps data, it does not withhold it from
+  its subject.
+- An exporter that fails is logged; its section is
+  `{"_error": "This section could not be exported. Try again later."}`, and
+  the others are still exported.
+- Built in the request, rate-limited to 5 an hour per user (429 past that).
+  An exporter returns records, not file bodies: it lists files rather than
+  inlining them.
 
 ## Retention: what erasure keeps back
 
