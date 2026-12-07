@@ -9,8 +9,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 from zephyrex.extensions.database_memory.ValkeyResponseCache import (
+    SIGNING_CONTEXT,
     ValkeyResponseCache,
 )
+from zephyrex.lib.SignedValues import sign
 
 
 class TestValkeyResponseCache:
@@ -64,7 +66,11 @@ class TestValkeyResponseCache:
             "headers": {},
             "etag": '"abc"',
         }
-        client.get = AsyncMock(return_value=json.dumps(payload).encode())
+        client.get = AsyncMock(
+            return_value=sign(
+                "resp:test", json.dumps(payload).encode(), SIGNING_CONTEXT
+            )
+        )
         cache = ValkeyResponseCache(client)
 
         result = await cache.get("resp:test")

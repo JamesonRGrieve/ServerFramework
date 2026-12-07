@@ -112,7 +112,8 @@ class TestStaticPermissions:
 
         yield
 
-        # Cleanup
+        # Cleanup: close the engines before their database files go.
+        self.db_manager.dispose_all()
         self._cleanup_test_database()
 
     def _cleanup_test_database(self):
@@ -147,6 +148,9 @@ def db():
         yield session
     finally:
         session.close()
+        # Its engines hold the database file open; the harness's
+        # descriptor guard fails the test that leaves them.
+        db_manager.dispose_all()
 
 
 # Define real database models for testing

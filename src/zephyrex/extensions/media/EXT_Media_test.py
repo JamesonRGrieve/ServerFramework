@@ -56,15 +56,30 @@ class TestExtension:
         self, provider_instance, rotation_over, monkeypatch, set_env
     ):
         """YouTube leads the rotation, but a TMDb id is TMDb's to answer:
-        the failure is TMDb's (no key), never YouTube's."""
+        only TMDb's instance is tried (it fails, having no key), never
+        YouTube's. Why it failed stays in the log: an exhausted rotation's
+        detail names only the instances tried (88dca3a1)."""
         set_env("YOUTUBE_API_KEY", "")
         set_env("TMDB_API_KEY", "")
-        rotation = rotation_over(
-            provider_instance(PRV_YouTube_Media), provider_instance(PRV_TMDb_Media)
-        )
+        youtube = provider_instance(PRV_YouTube_Media)
+        tmdb = provider_instance(PRV_TMDb_Media)
+        rotation = rotation_over(youtube, tmdb)
         monkeypatch.setattr(EXT_Media, "_root_rotation_cache", rotation)
-        with pytest.raises(Exception, match="TMDb API key"):
+        with pytest.raises(HTTPException) as raised:
             await EXT_Media.get_media_info(f"tmdb:{TMDB_MATRIX}")
+        tried = [
+            attempt["provider_instance_id"]
+            for attempt in raised.value.detail["attempted_providers"]
+        ]
+        assert tried == [str(tmdb.id)]
+
+    async def test_tmdb_without_a_key_says_so(self, provider_instance, set_env):
+        """The error the rotation logs for a keyless TMDb instance."""
+        set_env("TMDB_API_KEY", "")
+        with pytest.raises(Exception, match="TMDb API key"):
+            await PRV_TMDb_Media.get_info(
+                provider_instance(PRV_TMDb_Media), TMDB_MATRIX
+            )
 
 
 class TestProviders:
