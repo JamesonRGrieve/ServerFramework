@@ -118,6 +118,10 @@ def _in_values(raw: Any, numeric: bool, boolean: bool) -> List[Any]:
     return values
 
 
+# Wide enough for money, explicit because MySQL's bare DECIMAL is (10, 0) and
+# would round 1.5 to 2. Each dialect renders it (NUMERIC, DECIMAL).
+DECIMAL_COMPARE_TYPE = Numeric(38, 10)
+
 _DECIMAL_OPS: Dict[str, Callable[[Any, Any], Any]] = {
     "eq": lambda a, b: a == b,
     "neq": lambda a, b: a != b,
@@ -152,8 +156,8 @@ def decimal_conditions(field: Any, value: Dict[str, Any]) -> List[Any]:
             )
         conditions.append(
             compare(
-                cast(field, Numeric),
-                cast(literal(str(number), String), Numeric),
+                cast(field, DECIMAL_COMPARE_TYPE),
+                cast(literal(str(number), String), DECIMAL_COMPARE_TYPE),
             )
         )
     return conditions

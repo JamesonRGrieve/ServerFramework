@@ -71,3 +71,32 @@ def test_a_value_that_is_not_a_number_is_a_422(given) -> None:
 
 def test_a_plain_decimal_query_value_goes_as_a_numeric_criterion() -> None:
     assert _plain_filter_value(Decimal("1.50")) == {"eq": "1.50"}
+
+
+@pytest.mark.parametrize(
+    "dialect,rendered",
+    [
+        ("mysql", "DECIMAL(38, 10)"),
+        ("postgresql", "NUMERIC(38, 10)"),
+        ("sqlite", "NUMERIC(38, 10)"),
+    ],
+)
+def test_each_dialect_casts_with_a_scale_wide_enough_for_money(
+    dialect: str, rendered: str
+) -> None:
+    """Compile only (no MySQL lane). MySQL's CAST takes DECIMAL, not NUMERIC,
+    and a bare DECIMAL is (10, 0), which would round 1.5 to 2."""
+    from sqlalchemy.dialects import mysql, postgresql, sqlite
+
+    dialects = {
+        "mysql": mysql.dialect(),
+        "postgresql": postgresql.dialect(),
+        "sqlite": sqlite.dialect(),
+    }
+    rows = Table("amounts", MetaData(), Column("amount", String))
+    query = select(rows.c.amount).where(
+        *decimal_conditions(rows.c.amount, {"eq": "1.50"})
+    )
+    sql = str(query.compile(dialect=dialects[dialect]))
+    assert sql.count(f"AS {rendered})") == 2, sql
+    assert "AS NUMERIC)" not in sql and "AS DECIMAL)" not in sql, sql
