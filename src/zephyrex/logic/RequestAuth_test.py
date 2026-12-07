@@ -375,19 +375,28 @@ def test_every_route_checks_its_session(
 def test_each_route_checks_its_session_once(
     server: Any, model_registry: Any, no_entity_cache: None
 ) -> None:
-    """The six traced routes: one ``session`` read and one read of the
-    requester's ``user`` row per request (the auth dependency's; the
-    managers reuse the row it read). ``POST /v1/team`` reads one more
-    ``user`` row, ROOT's: the server adds the creator as the team's admin
-    through a manager acting as ROOT."""
+    """The six traced routes: one ``session`` read per request, and the
+    requester's ``user`` row read once, by the auth dependency; the managers
+    reuse the row it read. Two routes read one more ``user`` row, each for a
+    reason of its own:
+
+    - ``POST /v1/team`` reads ROOT's row: the server adds the creator as the
+      team's admin through a manager acting as ROOT.
+    - ``GET /v1/user`` reads the requester's row again as the resource the
+      route returns."""
     measured = _measure(server, model_registry)
-    for name, counts in measured.items():
-        assert counts["session"] == 1, (name, measured)
-        assert counts["requester"] == 1, (name, measured)
-        assert counts["user"] <= (2 if name == "POST /v1/team" else 1), (
-            name,
-            measured,
-        )
+    reads = {
+        name: (counts["session"], counts["user"], counts["requester"])
+        for name, counts in measured.items()
+    }
+    assert reads == {
+        "POST /v1/invitation": (1, 1, 1),
+        "POST /v1/role": (1, 1, 1),
+        "POST /v1/team": (1, 2, 1),
+        "GET /v1/team/{id}": (1, 1, 1),
+        "GET /v1/team": (1, 1, 1),
+        "GET /v1/user": (1, 2, 2),
+    }, measured
 
 
 def test_a_revoked_session_is_refused_on_the_next_request(
