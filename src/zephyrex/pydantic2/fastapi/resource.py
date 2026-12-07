@@ -672,6 +672,44 @@ def _error_envelope(
     return envelope
 
 
+# What each integrity rule a write broke answers: (status, message).
+_INTEGRITY_ANSWERS: Dict[str, Tuple[int, str]] = {
+    "conflict": (status.HTTP_409_CONFLICT, "Conflicts with an existing record"),
+    "still_referenced": (
+        status.HTTP_409_CONFLICT,
+        "Other records still refer to this record",
+    ),
+    "invalid_reference": (
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "Refers to a record that does not exist",
+    ),
+    "missing_field": (
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "A required field has no value",
+    ),
+}
+
+
+def integrity_response(err: BaseException) -> Optional[HTTPException]:
+    """A write the database refused for the caller's data, as the caller's
+    error: a unique or primary-key clash 409 ``conflict``, a missing foreign
+    row 422 ``invalid_reference``, a NULL in a required column 422
+    ``missing_field``, a row still referred to 409 ``still_referenced``;
+    naming the columns when the driver does. None for any other error. The
+    database's message (the statement, the values) is never passed on."""
+    from zephyrex.lib.DbIntegrity import violation_of
+
+    violation = violation_of(err)
+    if violation is None or violation.kind not in _INTEGRITY_ANSWERS:
+        return None
+    code, message = _INTEGRITY_ANSWERS[violation.kind]
+    extra: Dict[str, Any] = {"fields": violation.fields} if violation.fields else {}
+    return HTTPException(
+        status_code=code,
+        detail=_error_envelope(message, code=violation.kind, **extra),
+    )
+
+
 def handle_resource_operation_error(err: Exception) -> None:
     """Handle resource operation errors and raise appropriate HTTP exceptions."""
     if isinstance(err, ValidationError):
@@ -697,6 +735,10 @@ def handle_resource_operation_error(err: Exception) -> None:
         if isinstance(err.detail, str):
             err.detail = _error_envelope(err.detail)  # type: ignore[assignment]
         raise err
+
+    refused = integrity_response(err)
+    if refused is not None:
+        raise refused
 
     try:
         from zephyrex.extensions.ExternalErrors import TransientExternalError

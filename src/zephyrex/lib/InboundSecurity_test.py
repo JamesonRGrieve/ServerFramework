@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from typing import Iterator
 
 import pytest
 from fastapi import FastAPI, Response
@@ -23,6 +24,27 @@ from zephyrex.lib.InboundSecurity import (
     validate_cors_config,
 )
 from zephyrex.testing.factories import current_if_match
+
+
+@pytest.fixture(autouse=True)
+def _rate_limit_state_restored() -> Iterator[None]:
+    """These tests clear the process-wide rate-limit registry
+    (``reset_rate_limit_state``). Put back what the app registered before:
+    a session-scoped server built earlier on the same xdist worker keeps its
+    routes, but its policies would otherwise be gone, so a later test of a
+    real policy (``RateLimit_test``) found none and saw no 429."""
+    import zephyrex.lib.InboundSecurity as security
+
+    registry = dict(security._RATE_LIMIT_REGISTRY)
+    templated = dict(security._TEMPLATED_RATE_LIMITS)
+    counter = security._rate_limit_counter
+    yield
+    security._RATE_LIMIT_REGISTRY.clear()
+    security._RATE_LIMIT_REGISTRY.update(registry)
+    security._TEMPLATED_RATE_LIMITS.clear()
+    security._TEMPLATED_RATE_LIMITS.update(templated)
+    security._inmemory_counter.reset()
+    security._rate_limit_counter = counter
 
 
 def _etag_app() -> TestClient:
