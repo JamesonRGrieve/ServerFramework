@@ -2,6 +2,7 @@
 """Birthday and anniversary reminders: when they fall, what they say, and
 that each goes once, to the right account, through auth_notifications."""
 
+import json
 import os
 from datetime import date
 
@@ -82,7 +83,7 @@ def test_reminders_reach_the_tree_owner_once(server):
     ).json()["person"]["id"]
     alex = server.post(
         "/v1/person",
-        json={"person": {"name": "Alex", "birth_date": "1990-06-14T00:00:00"}},
+        json={"person": {"name": "Alex", "birth_date": "1990-06-14"}},
         headers=_headers(owner),
     ).json()["person"]["id"]
     tie = server.post(
@@ -151,7 +152,7 @@ def test_what_was_sent_is_read_once_however_many_reminders(server):
     registry = server.app.state.model_registry
     send_reminders(registry, TODAY)  # whatever earlier tests left due
     owner = create_user(server)
-    _people(server, owner, 5, "1990-06-14T00:00:00")
+    _people(server, owner, 5, "1990-06-14")
     assert send_reminders(registry, TODAY) == 5
     seen, stop = _notification_reads(registry)
     try:
@@ -167,8 +168,28 @@ def test_a_second_owner_gets_their_own_reminders(server):
     registry = server.app.state.model_registry
     send_reminders(registry, TODAY)
     first, second = create_user(server), create_user(server)
-    _people(server, first, 1, "1985-06-14T00:00:00")
+    _people(server, first, 1, "1985-06-14")
     assert send_reminders(registry, TODAY) == 1
-    _people(server, second, 1, "1985-06-14T00:00:00")
+    _people(server, second, 1, "1985-06-14")
     assert send_reminders(registry, TODAY) == 1
     assert send_reminders(registry, TODAY) == 0
+
+
+def test_a_birthday_without_a_year_is_reminded_without_an_age(server):
+    """A birthday given as --MM-DD comes round every year, with no age."""
+    registry = server.app.state.model_registry
+    send_reminders(registry, TODAY)  # whatever earlier tests left due
+    owner = create_user(server)
+    made = server.post(
+        "/v1/person",
+        json={"person": {"name": "Robin", "birth_date": "--06-14"}},
+        headers=_headers(owner),
+    )
+    assert made.status_code == 201, made.text
+    assert send_reminders(registry, TODAY) == 1
+    inbox = server.get("/v1/notifications", headers=_headers(owner)).json()[
+        "notifications"
+    ]
+    (note,) = [n for n in inbox if "Robin" in n["title"]]
+    assert note["title"] == "Robin’s birthday is in a week"
+    assert "turn" not in json.dumps(note)
