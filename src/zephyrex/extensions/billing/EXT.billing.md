@@ -53,3 +53,7 @@ the same in a search) narrows within the scope, never past it. Rows are read
 as ROOT inside that scope, not through the generic permission filter: the
 roll-up writes as SYSTEM, and every user may read SYSTEM's rows. A deleted
 summary is never listed.
+
+A team admin reads only the teams they hold the admin role in directly,
+not those teams' sub-teams: the same scope as `TeamAuthority`, which
+decides who manages a team.

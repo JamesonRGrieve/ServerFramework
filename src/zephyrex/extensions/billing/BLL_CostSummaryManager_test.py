@@ -150,6 +150,26 @@ class TestCostSummaryRoutes(ExtensionServerMixin):
         own = self._seed(model_registry, user_b.id, key)
         assert self._listed(server, user_b, key) == {own}
 
+    def test_a_user_cannot_read_another_users_own_spend(
+        self, server: Any, model_registry: Any, key: str
+    ) -> None:
+        a, b = create_user(server), create_user(server)
+        own = self._seed(model_registry, a.id, key)
+        theirs = self._seed(model_registry, b.id, key)
+        assert self._listed(server, a, key) == {own}
+        assert self._listed(server, a, key, tenant_id=b.id) == frozenset()
+        by_id = server.get(f"{ROUTE}/{theirs}", headers=_auth(a))
+        assert by_id.status_code == 404
+        assert b.id not in by_id.text
+        found = server.post(
+            f"{ROUTE}/search",
+            json={"cost_summary": {"tenant_id": {"eq": b.id}}},
+            headers=_auth(a),
+        )
+        assert found.status_code == 200, found.text
+        assert _rows(found.json()) == []
+        assert self._listed(server, b, key) == {theirs}
+
     def test_a_role_below_admin_reads_none_of_the_team(
         self, server: Any, model_registry: Any, mod_b: Any, team_b: Any, key: str
     ) -> None:
