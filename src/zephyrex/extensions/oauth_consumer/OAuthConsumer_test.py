@@ -622,6 +622,7 @@ class TestAccounts(OAuthCase):
             filters=[IdentityDB.user_id == user_id],
             return_type="dto",
             override_dto=OAuthIdentityModel,
+            include_deleted=True,
         )
         assert kept and all(
             row.access_token is None and row.refresh_token is None for row in kept

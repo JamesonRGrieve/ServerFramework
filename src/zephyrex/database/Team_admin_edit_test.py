@@ -318,10 +318,14 @@ class TestCreatingARole:
         )
 
     def _refused_create(
-        self, team: _Team, requester_id: str, parent_id: Optional[str]
+        self,
+        team: _Team,
+        requester_id: str,
+        parent_id: Optional[str],
+        statuses: frozenset = frozenset({403}),
     ) -> None:
         name = _name("refused")
-        _refused({403}, team.role, requester_id, parent_id, name)
+        _refused(set(statuses), team.role, requester_id, parent_id, name)
         assert not self._exists(team, name)
 
     def _created_under(
@@ -370,7 +374,12 @@ class TestCreatingARole:
             model_registry=team.model_registry,
             id=team.team.id,
         )
-        self._refused_create(team, team.owner.id, env("USER_ROLE_ID"))
+        # A deleted team is gone to everyone, ROOT's reads included, so the
+        # refusal may come from the team lookup (404) before the role check
+        # (403); either way nothing is created.
+        self._refused_create(
+            team, team.owner.id, env("USER_ROLE_ID"), frozenset({403, 404})
+        )
 
     def test_an_admin_creates_a_role_under_user_or_none(self, team):
         # Not under admin: that role would rank with superadmin, above its

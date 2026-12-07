@@ -50,9 +50,12 @@ def test_live_rows_never_return_a_tombstone(server: Any, model_registry: Any) ->
     assert [row.id for row in live_rows(TeamModel, model_registry, both)] == [kept.id]
     assert live_row(TeamModel, model_registry, Team.id == gone.id) is None
     assert live_row(TeamModel, model_registry, Team.id == kept.id).id == kept.id  # type: ignore[union-attr]
-    # ROOT's own read is the audit read: the tombstone is still there.
+    # Asked for, ROOT's read still shows the tombstone.
     audit = Team.list(
-        requester_id=root_id(), model_registry=model_registry, filters=[both]
+        requester_id=root_id(),
+        model_registry=model_registry,
+        filters=[both],
+        include_deleted=True,
     )
     assert {row["id"] for row in audit} == {kept.id, gone.id}
     # Deleting again finds nothing live.

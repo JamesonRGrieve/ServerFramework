@@ -73,17 +73,20 @@ def test_the_sync_pools_are_disposed_as_before(manager: Any) -> None:
     assert manager.engine.pool is not pool and pool.checkedin() == 0
 
 
-def test_inside_a_running_loop_the_async_pool_is_dropped(manager: Any) -> None:
-    """``dispose_all`` cannot block a running loop: it drops the pool, whose
-    connections close as they are collected."""
+def test_inside_a_running_loop_the_async_pool_is_closed(manager: Any) -> None:
+    """Called from inside a running loop, ``dispose_all`` still closes the
+    async pool's connections (on a loop of its own). It used to only drop
+    the pool, and each aiosqlite connection's thread kept its file open."""
     _use_async(manager.async_engine)
     pool = manager.async_engine.sync_engine.pool
+    assert pool.checkedin() == 1
 
     async def dispose_inside_the_loop() -> None:
         manager.dispose_all()
 
     asyncio.run(dispose_inside_the_loop())
     assert manager.async_engine.sync_engine.pool is not pool
+    assert pool.checkedin() == 0
 
 
 def test_a_disposed_manager_still_serves(manager: Any) -> None:
