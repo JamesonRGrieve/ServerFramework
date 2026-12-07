@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Stored prompts with {VARIABLE} placeholders and their arguments (see
 BLL_AI_Prompts). Abilities act for the user named by ``requester_id``,
-under that user's permissions."""
+under that user's permissions, on live rows only (ROOT's included)."""
 
 from typing import Any, ClassVar, Dict, List, Optional, Set
 
+from zephyrex.database.AbstractDatabaseEntity import live_reads
 from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractStaticExtension,
     ability,
@@ -61,7 +62,8 @@ class EXT_AI_Prompts(AbstractStaticExtension):
     ) -> List[Dict[str, Any]]:
         """The prompts the user can see: id, name, description, favourite."""
         prompts = cls.prompts(requester_id)
-        found = prompts.list(favourite=True) if favourites_only else prompts.list()
+        with live_reads():
+            found = prompts.list(favourite=True) if favourites_only else prompts.list()
         return [
             {
                 "id": p.id,
@@ -78,10 +80,11 @@ class EXT_AI_Prompts(AbstractStaticExtension):
     def get_prompt(cls, requester_id: str, prompt_id: str) -> Dict[str, Any]:
         """A prompt with its arguments and their defaults."""
         prompts = cls.prompts(requester_id)
-        return {
-            **_row(prompts.get(id=prompt_id)),
-            "arguments": prompts.defaults(prompt_id),
-        }
+        with live_reads():
+            return {
+                **_row(prompts.get(id=prompt_id)),
+                "arguments": prompts.defaults(prompt_id),
+            }
 
     @classmethod
     @ability("build_prompt")
@@ -121,9 +124,10 @@ class EXT_AI_Prompts(AbstractStaticExtension):
             )
         prompts = cls.prompts(requester_id)
         fields = {"name": name, "content": content, "description": description or ""}
-        if prompt_id:
-            saved = prompts.update(prompt_id, **fields)
-        else:
-            saved = prompts.create(**fields)
+        with live_reads():
+            if prompt_id:
+                saved = prompts.update(prompt_id, **fields)
+            else:
+                saved = prompts.create(**fields)
         added = prompts.sync_arguments(saved.id)
         return {**_row(saved), "arguments_added": added}

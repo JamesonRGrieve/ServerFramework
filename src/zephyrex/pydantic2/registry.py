@@ -852,18 +852,17 @@ class ModelRegistry:
 
         logger.debug(f"Committing registry with {len(self.bound_models)} models")
 
-        # Use provided database manager or the one attached to the registry
+        # The database manager given here or attached to the registry. The
+        # registry does not build one: a manager it built had no owner to
+        # dispose it, so its database stayed open for the process's life.
         if database_manager:
             self.database_manager = database_manager
         elif not self.database_manager:
-            # Create a default instance if none provided
-            # Use test prefix to avoid touching production database
-            # (production code always provides a database_manager via app.instance())
-            from zephyrex.database.DatabaseManager import DatabaseManager
-
-            # DatabaseManager.__init__ already calls init_engine_config(db_prefix)
-            # so we don't need to call it again here
-            self.database_manager = DatabaseManager("test.registry_fallback")
+            raise ValueError(
+                "ModelRegistry.commit() needs a database manager: pass "
+                "database_manager= or attach one to the registry first "
+                "(create_registry_with_db_manager does)"
+            )
 
         # Phase 1: Process extensions
         self._process_extensions()
@@ -1642,6 +1641,14 @@ class ModelRegistry:
         self.app = app
         app.state.model_registry = self
         ModelRegistry._attached = self
+
+    def unbind_app(self) -> None:
+        """Stop being the process's attached registry, if this is it. A
+        process that disposes an app and goes on (a test worker, a reload)
+        must not resolve request-less APIs to the disposed app: they reopen
+        its database and keep the app alive."""
+        if ModelRegistry._attached is self:
+            ModelRegistry._attached = None
 
     @classmethod
     def attached(cls) -> Optional["ModelRegistry"]:

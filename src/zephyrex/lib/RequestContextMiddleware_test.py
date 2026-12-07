@@ -210,7 +210,7 @@ def test_a_deprecated_managers_route_carries_deprecation_and_sunset():
     async def legacy() -> Dict[str, str]:
         return {"ok": "yes"}
 
-    legacy._router_mixin_manager = OldManager  # type: ignore[attr-defined]
+    legacy._router_mixin_manager = OldManager
     app.add_api_route("/legacy", legacy)
     app.add_api_route("/current", lambda: {"ok": "yes"})
     app.add_middleware(RequestContextMiddleware)
@@ -257,10 +257,6 @@ def test_other_scopes_pass_straight_through():
     async def inner(scope, receive, send):
         reached.append(scope["type"])
 
-    asyncio.run(
-        RequestContextMiddleware(inner)({"type": "websocket"}, None, None)  # type: ignore[arg-type]
-    )
-    asyncio.run(
-        RequestContextMiddleware(inner)({"type": "lifespan"}, None, None)  # type: ignore[arg-type]
-    )
+    asyncio.run(RequestContextMiddleware(inner)({"type": "websocket"}, None, None))
+    asyncio.run(RequestContextMiddleware(inner)({"type": "lifespan"}, None, None))
     assert reached == ["websocket", "lifespan"]

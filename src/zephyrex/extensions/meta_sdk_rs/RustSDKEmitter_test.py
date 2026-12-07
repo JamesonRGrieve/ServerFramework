@@ -106,7 +106,8 @@ def test_generation_emits_client_mod_and_resource(monkeypatch, tmp_path):
     assert _has(
         resource, '"GET", &format!("/v1/meta_sdk_rs_widget/{}", id), None, None'
     )
-    assert _has(resource, '"GET", "/v1/meta_sdk_rs_widget/search", None, query')
+    assert _has(resource, 'serde_json::json!({ "meta_sdk_rs_widget": criteria })')
+    assert _has(resource, '"POST", "/v1/meta_sdk_rs_widget/search", Some(body), query')
     assert _has(resource, 'serde_json::json!({ "meta_sdk_rs_widgets": items })')
     assert _has(
         resource,
