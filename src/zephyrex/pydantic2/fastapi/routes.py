@@ -48,6 +48,7 @@ from zephyrex.lib.Preconditions import (
 )
 from zephyrex.pydantic2.util import manager_resource_name
 
+from .changes import build_changes_route
 from .include_deleted import accepts_include_deleted
 from .examples import LazyOperationExamples
 from .limits import MAX_BATCH_SIZE, MAX_PAGE_SIZE
@@ -974,7 +975,20 @@ def _build_list_route(
     degradation_responses: Any,
     _list_responses: Any,
 ) -> None:
-    """Register the LIST route (extracted from register_route, #226)."""
+    """Register the LIST route (extracted from register_route, #226), and
+    beside a top-level one its changes feed (changes.py). A nested feed
+    would sit under its parent's ``/{id}`` and is not offered."""
+    if not parent_param_name and not manager_property:
+        build_changes_route(
+            router=router,
+            network_model=network_model,
+            target_model=target_model,
+            resource_name=resource_name,
+            resource_name_plural=resource_name_plural,
+            manager_factory=manager_factory,
+            dependencies=dependencies,
+            responses=_list_responses,
+        )
     path = ""
     summary = f"List {resource_name_plural}" + (
         f" for {parent_name}" if parent_name else ""
