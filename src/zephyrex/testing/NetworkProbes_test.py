@@ -23,7 +23,6 @@ PROBE = re.compile(r"\b(?:httpx|requests)\.head\(")
 STILL_PROBING = {
     # GGUF stays untested (operator, 2026-12-05): left as it is.
     "zephyrex/extensions/local_ai_gguf/EXT_Local_AI_GGUF_test.py",
-    "zephyrex/extensions/local_ai_torch/EXT_Local_AI_Torch_test.py",
 }
 
 
@@ -71,6 +70,7 @@ def test_the_converted_modules_stay_converted():
         "zephyrex/extensions/websearch/EXT_Websearch_test.py",
         "zephyrex/extensions/wiki/EXT_Wiki_test.py",
         "zephyrex/lib/MetaGraph_test.py",
+        "zephyrex/extensions/local_ai_torch/EXT_Local_AI_Torch_test.py",
     ):
         text = (_SOURCE_ROOT / module).read_text(encoding="utf-8")
         assert "def reachable(" not in text and "_online(" not in text, module
