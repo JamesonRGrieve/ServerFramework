@@ -49,9 +49,12 @@ refuses one (405) even from ROOT.
 
 A summary outside the requester's scope is absent from lists, searches and
 counts, and 404 by id. A filter narrows within the scope, never past it:
-`?tenant_id=`, `?period_key=`, `?period__eq=month` (`period` is a `Literal`,
-which the list route filters in the operator form only), or the same
-fields in a search. Rows are read
+`?tenant_id=`, `?period_key=`, or the same fields in a search. `period` is a
+`Literal`, which the list route filters in the operator form only and the
+generic search filters skip, so the manager filters it itself:
+`?period__eq=month`, `?period__neq=day`, `?period__in=day,week`, or
+`{"period": {"eq": "month"}}` in a search. A text operator on it
+(`inc`, `sw`, `ew`) is refused with 422 rather than ignored. Rows are read
 as ROOT inside that scope, not through the generic permission filter: the
 roll-up writes as SYSTEM, and every user may read SYSTEM's rows. A deleted
 summary is never listed.

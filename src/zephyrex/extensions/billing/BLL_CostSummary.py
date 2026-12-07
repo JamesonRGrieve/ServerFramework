@@ -31,6 +31,7 @@ from zephyrex.pydantic2.fastapi import RouterMixin
 from zephyrex.pydantic2.fastapi.types import RouteType
 
 PeriodLiteral = Literal["day", "week", "month", "year"]
+_PERIOD_OPS = ("eq", "neq", "in")
 
 
 class CostSummaryModel(ApplicationModel, UpdateMixinModel, metaclass=ModelMeta):
@@ -198,6 +199,37 @@ class CostSummaryManager(AbstractBLLManager, RouterMixin):
         return CostSummaryManager(
             model_registry=self.model_registry, requester_id=env("ROOT_ID")
         )
+
+    def _register_search_transformers(self) -> None:
+        self.register_search_transformer("period", self._period_filters)
+
+    def _period_filters(self, value: Any) -> List[Any]:
+        """``period`` is a Literal, which the generic search filters skip
+        (they read only str, number, bool and date fields): without this a
+        ``?period__eq=month`` or a search body's ``period`` matched every
+        period. eq, neq and in, as the column holds one of four words."""
+        column = self.DB.period
+        if not isinstance(value, dict):
+            value = {"eq": value}
+        conditions: List[Any] = []
+        if value.get("eq") is not None:
+            conditions.append(column == value["eq"])
+        if value.get("neq") is not None:
+            conditions.append(column != value["neq"])
+        if value.get("in") is not None:
+            chosen = value["in"]
+            if isinstance(chosen, str):
+                chosen = [v.strip() for v in chosen.split(",") if v.strip()]
+            conditions.append(column.in_(list(chosen)))
+        unknown = sorted(
+            k for k, v in value.items() if v is not None and k not in _PERIOD_OPS
+        )
+        if unknown:
+            raise HTTPException(
+                status_code=422,
+                detail=f"period filters by eq, neq or in, not {', '.join(unknown)}",
+            )
+        return conditions
 
     def list(self, *args: Any, **kwargs: Any) -> Any:
         kwargs["filters"] = [*(kwargs.get("filters") or []), *self._scope()]
