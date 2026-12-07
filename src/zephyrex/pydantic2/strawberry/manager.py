@@ -39,6 +39,7 @@ from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.Preconditions import PreconditionError, expect_versions
 from zephyrex.lib.TypeUnions import unwrap_optional
 from zephyrex.pydantic2.fastapi.types import AuthType, RouterMixin, RouteType
+from zephyrex.pydantic2.strawberry.announce import announce_table, event_message
 from zephyrex.pydantic2.strawberry.bus import SubscriptionBus, subscription_bus
 from zephyrex.pydantic2.manager_contract import (
     ManagerContract,
@@ -815,6 +816,7 @@ class GraphQLManager(ErrorHandlerMixin):
                     self._add_subscription_resolver(
                         f"{model_name_camel}{event}", manager_class, event.lower()
                     )
+                self._announce_writes(manager_class)
 
             logger.log("SQL", f"Generated GraphQL components for {model_name}")
 
@@ -1673,6 +1675,19 @@ class GraphQLManager(ErrorHandlerMixin):
         )
         return manager, requester_id
 
+    def _announce_writes(self, manager_class: Type[ManagerContract]) -> None:
+        """Announce committed writes to ``manager_class``'s table on the
+        channels its subscriptions listen on (see ``announce``)."""
+        try:
+            # Not on SchemaModelSource: a schema can be built from a source
+            # with no database, and then nothing is announced.
+            base = getattr(self.model_registry, "database_manager").Base
+            table = manager_class.Model.DB(base).__tablename__
+        except Exception as e:
+            logger.debug(f"No table to announce for {manager_class.__name__}: {e}")
+            return
+        announce_table(table, _event_channel_base(manager_class))
+
     async def _publish_mutation_event(
         self,
         channel_base: str,
@@ -1682,9 +1697,11 @@ class GraphQLManager(ErrorHandlerMixin):
         result: Any = _UNSET,
         entity_id: Any = _UNSET,
     ) -> None:
-        """Publish one CRUD mutation event on the broadcast bus.
+        """Publish one CRUD mutation event on the broadcast bus, now.
 
-        Shared by the create/update/delete resolvers. The event is published on
+        The resolvers no longer call it: writes are announced when they
+        commit (``announce``), so a rolled-back write announces nothing. It
+        stays for publishing an event directly. The event is published on
         ``f"{channel_base}_{action}"`` with ``action`` the past-tense verb
         (``created``/``updated``/``deleted``) echoed in the message body; ``verb``
         is the present-tense verb used only in the failure log line. The body
@@ -1703,8 +1720,9 @@ class GraphQLManager(ErrorHandlerMixin):
                     if isinstance(result, dict)
                     else getattr(result, "id", None)
                 )
-            body: Dict[str, Any] = {"action": action, "id": entity_id}
-            await self.broadcast.publish(f"{channel_base}_{action}", json.dumps(body))
+            await self.broadcast.publish(
+                f"{channel_base}_{action}", event_message(action, entity_id)
+            )
         except Exception as e:
             logger.log("SQL", f"Failed to broadcast {verb} event: {e}")
 
@@ -1729,13 +1747,6 @@ class GraphQLManager(ErrorHandlerMixin):
                     )
                 else:
                     result = manager.create(**data)
-
-                await self._publish_mutation_event(
-                    _event_channel_base(manager_class),
-                    "created",
-                    "create",
-                    result=result,
-                )
 
                 return self._apply_field_acl(manager, result)  # type: ignore[no-any-return]
             except Exception as e:
@@ -1770,13 +1781,6 @@ class GraphQLManager(ErrorHandlerMixin):
                     with _mutation_precondition(manager, requester_id, if_match):
                         result = manager.update(requester_id, **data)
 
-                    await self._publish_mutation_event(
-                        _event_channel_base(manager_class),
-                        "updated",
-                        "update",
-                        result=result,
-                    )
-
                     return self._apply_field_acl(manager, result)  # type: ignore[no-any-return]
                 except Exception as e:
                     logger.error(f"Error in {field_name} resolver: {e}")
@@ -1800,13 +1804,6 @@ class GraphQLManager(ErrorHandlerMixin):
                     # Call manager.update with same signature as REST API
                     with _mutation_precondition(manager, id, if_match):
                         result = manager.update(id, **data)
-
-                    await self._publish_mutation_event(
-                        _event_channel_base(manager_class),
-                        "updated",
-                        "update",
-                        result=result,
-                    )
 
                     return self._apply_field_acl(manager, result)  # type: ignore[no-any-return]
                 except Exception as e:
@@ -1836,13 +1833,6 @@ class GraphQLManager(ErrorHandlerMixin):
                     with _mutation_precondition(manager, requester_id, if_match):
                         manager.delete(id=requester_id)
 
-                    await self._publish_mutation_event(
-                        _event_channel_base(manager_class),
-                        "deleted",
-                        "delete",
-                        entity_id=requester_id,
-                    )
-
                     return True
                 except GraphQLError:
                     # A refused precondition is an error, not a quiet false.
@@ -1865,13 +1855,6 @@ class GraphQLManager(ErrorHandlerMixin):
                     # Call manager.delete with same signature as REST API
                     with _mutation_precondition(manager, id, if_match):
                         manager.delete(id=id)
-
-                    await self._publish_mutation_event(
-                        _event_channel_base(manager_class),
-                        "deleted",
-                        "delete",
-                        entity_id=id,
-                    )
 
                     return True
                 except GraphQLError:
@@ -2358,13 +2341,13 @@ class GraphQLManager(ErrorHandlerMixin):
         """Get (or lazily build) the per-request DataLoader for one reverse
         relationship.
 
-        The DataLoader's ``batch_load_fn`` issues a single
-        ``manager.list(<fk> IN (keys))`` query, then buckets the returned rows
-        by their foreign-key value and applies the per-parent ``limit``/
-        ``offset`` slice in memory — preserving the exact per-parent result
-        shape and ordering of the old one-query-per-parent path, while the
-        row-level VIEW permission filter (the field ACL) stays applied inside
-        ``manager.list`` for the batched query just as before.
+        The DataLoader's ``batch_load_fn`` issues one
+        ``manager.list(<fk> IN (keys), per_partition=(<fk>, limit, offset))``
+        query: the database returns each parent's page (at most ``limit``
+        children in id order, after its first ``offset``), never every child
+        of every parent. The window counts only rows the requester may view,
+        so hidden or deleted children take no slot; the rows are then
+        bucketed by foreign key and the field ACL applied.
         """
         store = self._reverse_nav_loader_store(info)
         # ``limit``/``offset`` are part of the key: they are identical across
@@ -2386,23 +2369,12 @@ class GraphQLManager(ErrorHandlerMixin):
             manager = manager_class(
                 model_registry=model_registry, requester_id=requester_id
             )
-            if len(key_list) == 1:
-                # One parent: its page is the query's own LIMIT/OFFSET.
-                rows = manager.list(
-                    filters=[
-                        FieldComparison(
-                            source_model, foreign_key_field, "eq", key_list[0]
-                        )
-                    ],
-                    limit=limit,
-                    offset=offset,
-                )
-                return [list(manager_ref._apply_field_acl(manager, rows))]
-            # One batched query for every parent id at once.
+            # One query for every parent's page at once.
             rows = manager.list(
                 filters=[
                     FieldComparison(source_model, foreign_key_field, "in", key_list)
-                ]
+                ],
+                per_partition=(foreign_key_field, limit, offset),
             )
             buckets: Dict[Hashable, List[Any]] = {key: [] for key in key_list}
             for row in rows:
@@ -2413,11 +2385,7 @@ class GraphQLManager(ErrorHandlerMixin):
             # Field ACL after bucketing: it copies rows, and filters a dict row
             # (not a model) into a new dict, so bucket on the originals.
             return [
-                list(
-                    manager_ref._apply_field_acl(
-                        manager, buckets[key][offset : offset + limit]
-                    )
-                )
+                list(manager_ref._apply_field_acl(manager, buckets[key]))
                 for key in key_list
             ]
 
