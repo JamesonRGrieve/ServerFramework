@@ -2044,13 +2044,22 @@ class UserManager(AbstractBLLManager, RouterMixin):
         account_deleted(target_id, self.model_registry)
         return deleted_user
 
-    def delete_account(self, id: str | None = None) -> Dict[str, Any]:
+    def delete_account(
+        self, id: str | None = None, response: Optional[Response] = None
+    ) -> Dict[str, Any]:
         """Delete the account (:meth:`delete`, the requester's own unless a
         server-side caller names another), and say what retention keeps of
         its data: ``{"retained": {eraser: due}}``, ``due`` an aware UTC time
-        or ``"forever"``. ``DELETE /v1/user`` answers it."""
+        or ``"forever"``. ``DELETE /v1/user`` answers it.
+
+        A user deleting their own account is signed out as a logout signs
+        out: the deletion revokes the sessions, and ``response`` expires the
+        session and CSRF cookies. A server-side caller deleting another
+        account keeps its own cookies."""
         target_id = id or self.requester.id
         self.delete(id=id)
+        if response is not None and target_id == self.requester.id:
+            clear_session_cookies(response)
         return {"retained": self.retained_after_deletion(target_id)}
 
     def retained_after_deletion(self, user_id: str) -> Dict[str, Retained]:
