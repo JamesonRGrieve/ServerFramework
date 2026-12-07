@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The math extension: argument checks, statistics, graphs, SymPy through
 the rotation, Wolfram|Alpha's pod reading, its refusal of a bad AppID
-(a real call; xfails offline), and live queries with a test AppID."""
+(against a stand-in; for real with
+ZEPHYREX_TEST_LIVE=1), and live queries with a test AppID."""
 
 import base64
 
@@ -28,6 +29,10 @@ from zephyrex.extensions.math.PRV_WolframAlpha import (
     pod_texts,
     titled,
 )
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    live,
+    stand_in,
+)
 from zephyrex.extensions.math.Symbolic import SymbolicWorker
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -41,14 +46,6 @@ SOLVE_PODS = [
         "subpods": [{"plaintext": "x = -2"}, {"plaintext": "x = 2"}],
     },
 ]
-
-
-def _online(url: str) -> bool:
-    try:
-        httpx.head(url, timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
 
 
 @pytest.fixture
@@ -209,11 +206,27 @@ class TestWolframAlpha:
                 provider_instance(PRV_WolframAlpha_Math), "2+2"
             )
 
-    @pytest.mark.xfail(
-        not _online("https://api.wolframalpha.com"),
-        reason="Wolfram|Alpha is unreachable",
-    )
-    async def test_a_bad_appid_is_refused(self, provider_instance):
+    async def test_a_bad_appid_is_refused(self, provider_instance, stand_in):
+        stand_in.on(
+            "api.wolframalpha.com",
+            httpx.Response(
+                200,
+                json={
+                    "queryresult": {
+                        "success": False,
+                        "error": {"code": "1", "msg": "Invalid appid"},
+                        "numpods": 0,
+                    }
+                },
+            ),
+        )
+        instance = provider_instance(PRV_WolframAlpha_Math, api_key="NOT-A-REAL-APPID")
+        with pytest.raises(AuthExternalError):
+            await PRV_WolframAlpha_Math.calculate(instance, "2+2")
+        assert stand_in.to("api.wolframalpha.com")
+
+    @live("https://api.wolframalpha.com")
+    async def test_a_bad_appid_is_refused_for_real(self, provider_instance):
         instance = provider_instance(PRV_WolframAlpha_Math, api_key="NOT-A-REAL-APPID")
         with pytest.raises(AuthExternalError):
             await PRV_WolframAlpha_Math.calculate(instance, "2+2")

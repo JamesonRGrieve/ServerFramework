@@ -11,7 +11,6 @@ The real reads depend on those sites and run only when asked for
 skipped without touching the network."""
 
 import base64
-import os
 from datetime import UTC, datetime, timedelta
 from typing import Any, Dict, Iterator, List
 
@@ -38,21 +37,12 @@ from zephyrex.extensions.source.PRV_Bitbucket import PRV_Bitbucket_Source
 from zephyrex.extensions.source.PRV_Forgejo import PRV_Forgejo_Source
 from zephyrex.extensions.source.PRV_GitHub import PRV_GitHub_Source
 from zephyrex.extensions.source.PRV_GitLab import PRV_GitLab_Source
+from zephyrex.testing.network import live
 
 GITHUB_REPO = "octocat/Hello-World"
 CODEBERG_REPO = "forgejo/forgejo"
 GITLAB_REPO = "gitlab-org/gitlab-runner"
 BITBUCKET_REPO = "atlassian/atlassian-event"
-
-
-LIVE = "ZEPHYREX_TEST_LIVE"
-
-
-def live(url: str) -> pytest.MarkDecorator:
-    """Tests that call ``url`` for real: skipped unless ``LIVE`` is 1."""
-    return pytest.mark.skipif(
-        os.environ.get(LIVE) != "1", reason=f"calls {url}; set {LIVE}=1 to run"
-    )
 
 
 README = b"# Forgejo\n\nForgejo is a self-hosted lightweight software forge.\n"

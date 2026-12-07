@@ -2,9 +2,11 @@
 """Crypto wallets: exact amounts, Bitcoin coin selection, key generation
 that round-trips, transactions signed here (checked by parsing them
 back), address checks per chain and network, watch-only wallets that
-cannot send, real reads on Bitcoin mainnet, Sepolia and Solana devnet,
-and live sends from funded test wallets."""
+cannot send, reads on Bitcoin, Ethereum and Solana through stand-in
+nodes (on mainnet, Sepolia and devnet with ZEPHYREX_TEST_LIVE=1), and
+live sends from funded test wallets."""
 
+import json
 from decimal import Decimal
 
 import httpx
@@ -23,23 +25,15 @@ from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
     TransientExternalError,
 )
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    live,
+    stand_in,
+)
 
 GENESIS = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
 SEPOLIA_RPC = "https://ethereum-sepolia-rpc.publicnode.com"
 SOLANA_DEVNET = "https://api.devnet.solana.com"
 ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
-
-
-def _online(url: str) -> bool:
-    try:
-        httpx.head(url, timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
-
-
-def reachable(url: str) -> pytest.MarkDecorator:
-    return pytest.mark.xfail(not _online(url), reason=f"{url} is unreachable")
 
 
 def answering(url: str) -> pytest.MarkDecorator:
@@ -228,8 +222,150 @@ class TestAddresses:
         assert fetched == []
 
 
+GENESIS_TX = "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b"
+# A real blockhash (base58, 32 bytes): solana-py parses it.
+BLOCKHASH = "EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N"
+
+
+def esplora(request: httpx.Request) -> httpx.Response:
+    """Blockstream's Esplora API for the genesis address."""
+    answers = {
+        f"/api/address/{GENESIS}": {
+            "address": GENESIS,
+            "chain_stats": {"funded_txo_sum": 5_731_000_000, "spent_txo_sum": 0},
+            "mempool_stats": {"funded_txo_sum": 0, "spent_txo_sum": 0},
+        },
+        "/api/fee-estimates": {"1": 21.3, "6": 9.2, "144": 1.0},
+        f"/api/address/{GENESIS}/txs": [
+            {
+                "txid": GENESIS_TX,
+                "status": {
+                    "confirmed": True,
+                    "block_height": 0,
+                    "block_time": 1231006505,
+                },
+                "fee": 0,
+                "vin": [],
+                "vout": [{"scriptpubkey_address": GENESIS, "value": 5_000_000_000}],
+            }
+        ],
+    }
+    found = answers.get(request.url.path)
+    if found is None:
+        return httpx.Response(404, text="Not Found")
+    return httpx.Response(200, json=found)
+
+
+def json_rpc(results: dict, calls: list):
+    """A JSON-RPC node answering each method in ``results``; ``calls``
+    records (method, params)."""
+
+    def answer(payload: bytes) -> bytes:
+        request = json.loads(payload)
+        calls.append((request["method"], request.get("params")))
+        if request["method"] in results:
+            reply = {"result": results[request["method"]]}
+        else:
+            reply = {"error": {"code": -32601, "message": "the method does not exist"}}
+        return json.dumps({"jsonrpc": "2.0", "id": request["id"], **reply}).encode()
+
+    return answer
+
+
+@pytest.fixture
+def sepolia(monkeypatch) -> list:
+    """web3 sends with aiohttp, so the node stands in at its provider: the
+    JSON-RPC request in, the node's bytes out."""
+    from web3.providers.rpc.async_rpc import AsyncHTTPProvider
+
+    calls: list = []
+    node = json_rpc(
+        {
+            "eth_getBalance": hex(2 * 10**18),
+            "eth_getBlockByNumber": {
+                "number": "0x10",
+                "hash": "0x" + "11" * 32,
+                "baseFeePerGas": hex(7 * 10**9),
+            },
+            "eth_maxPriorityFeePerGas": hex(10**9),
+        },
+        calls,
+    )
+
+    async def node_request(provider, method, request_data):
+        assert provider.endpoint_uri == SEPOLIA_RPC
+        return node(request_data)
+
+    monkeypatch.setattr(AsyncHTTPProvider, "_make_request", node_request)
+    return calls
+
+
 class TestChainReads:
-    @reachable("https://blockstream.info")
+    """Each chain's answers read through a stand-in node or API."""
+
+    async def test_bitcoin(
+        self, provider_instance, rotation_over, monkeypatch, stand_in
+    ):
+        stand_in.on("blockstream.info", esplora)
+        wallet = provider_instance(PRV_Bitcoin_Crypto, settings={"address": GENESIS})
+        monkeypatch.setattr(EXT_Crypto, "_root_rotation_cache", rotation_over(wallet))
+        balance = await EXT_Crypto.get_balance(wallet.name)
+        assert balance["address"] == GENESIS and balance["units"] == 5_731_000_000
+        assert balance["pending_units"] == 0
+        fees = await EXT_Crypto.estimate_fee(wallet.name)
+        assert fees["sats_per_vbyte"] == 9.2 and fees["target_blocks"] == 6
+        history = await EXT_Crypto.list_transactions(wallet.name, limit=2)
+        assert [tx["tx_id"] for tx in history] == [GENESIS_TX]
+        assert history[0]["outputs"] == [{"address": GENESIS, "units": 5_000_000_000}]
+
+    async def test_ethereum(self, provider_instance, sepolia):
+        wallet = provider_instance(
+            PRV_Ethereum_Crypto,
+            settings={"address": ZERO_ADDRESS, "rpc_url": SEPOLIA_RPC},
+        )
+        balance = await PRV_Ethereum_Crypto.balance(wallet, None)
+        assert balance["units"] == 2 * 10**18 and balance["amount"] == "2"
+        fees = await PRV_Ethereum_Crypto.fee_estimate(wallet)
+        # Twice the base fee for headroom, plus the tip: 2 * 7 + 1 gwei.
+        assert Decimal(fees["max_fee_gwei"]) == 15
+        assert sepolia[0] == ("eth_getBalance", [ZERO_ADDRESS, "latest"])
+
+    async def test_solana(self, provider_instance, stand_in):
+        calls: list = []
+        node = json_rpc(
+            {
+                "getBalance": {"context": {"slot": 1}, "value": 0},
+                "getLatestBlockhash": {
+                    "context": {"slot": 1},
+                    "value": {"blockhash": BLOCKHASH, "lastValidBlockHeight": 100},
+                },
+                "getFeeForMessage": {"context": {"slot": 1}, "value": 5000},
+            },
+            calls,
+        )
+        stand_in.on(
+            "api.devnet.solana.com",
+            lambda request: httpx.Response(
+                200,
+                content=node(request.content),
+                headers={"Content-Type": "application/json"},
+            ),
+        )
+        fresh = PRV_Solana_Crypto.generate(None)["address"]
+        wallet = provider_instance(
+            PRV_Solana_Crypto, settings={"address": fresh, "rpc_url": SOLANA_DEVNET}
+        )
+        assert (await PRV_Solana_Crypto.balance(wallet, None))["units"] == 0
+        assert (await PRV_Solana_Crypto.fee_estimate(wallet))["transfer_fee_units"] == (
+            5000
+        )
+        assert calls[0][0] == "getBalance" and calls[0][1][0] == fresh
+
+
+class TestChainReadsLive:
+    """The same reads on the real chains (ZEPHYREX_TEST_LIVE=1)."""
+
+    @live("https://blockstream.info")
     async def test_bitcoin_mainnet(self, provider_instance, rotation_over, monkeypatch):
         wallet = provider_instance(PRV_Bitcoin_Crypto, settings={"address": GENESIS})
         monkeypatch.setattr(EXT_Crypto, "_root_rotation_cache", rotation_over(wallet))
@@ -240,7 +376,7 @@ class TestChainReads:
         history = await EXT_Crypto.list_transactions(wallet.name, limit=2)
         assert history and history[0]["tx_id"]
 
-    @reachable(SEPOLIA_RPC)
+    @live(SEPOLIA_RPC)
     @answering(SEPOLIA_RPC)
     async def test_sepolia(self, provider_instance):
         wallet = provider_instance(
@@ -252,7 +388,7 @@ class TestChainReads:
         fees = await PRV_Ethereum_Crypto.fee_estimate(wallet)
         assert Decimal(fees["max_fee_gwei"]) > 0
 
-    @reachable(SOLANA_DEVNET)
+    @live(SOLANA_DEVNET)
     @answering(SOLANA_DEVNET)
     async def test_solana_devnet(self, provider_instance):
         fresh = PRV_Solana_Crypto.generate(None)["address"]

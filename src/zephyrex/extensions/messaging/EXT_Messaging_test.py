@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The messaging extension: routing by platform, each provider's validation,
-configuration and refusals, real calls with refused credentials (which
-need only the network), and live round trips when a platform's test
-credentials and channel are set."""
+configuration and refusals, each platform refusing bogus credentials
+(against stand-ins; for real with ZEPHYREX_TEST_LIVE=1), and live round
+trips when a platform's test credentials and channel are set."""
 
-import httpx
 import pytest
 from fastapi import HTTPException
 
@@ -24,6 +23,12 @@ from zephyrex.extensions.messaging.PRV_Slack import PRV_Slack_Messaging
 from zephyrex.extensions.messaging.PRV_TeamSpeak import PRV_TeamSpeak_Messaging
 from zephyrex.extensions.messaging.PRV_Telegram import PRV_Telegram_Messaging
 from zephyrex.extensions.messaging.PRV_WhatsApp import PRV_WhatsApp_Messaging
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    Refusal,
+    for_real,
+    stand_in,
+    stood_in,
+)
 
 ALL = {
     "discord",
@@ -36,14 +41,6 @@ ALL = {
     "teamspeak",
 }
 FAKE_TELEGRAM_TOKEN = "123456789:" + "A" * 35
-
-
-def _online(url: str) -> bool:
-    try:
-        httpx.head(url, timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
 
 
 class TestExtension:
@@ -156,52 +153,96 @@ class TestConfiguration:
             await PRV_Telegram_Messaging.send_message(instance, "1", "hi")
 
 
-class TestRefusedCredentialsLive:
-    """Real calls with credentials each platform refuses: what each answer
-    is typed as decides whether the rotation fails over."""
+META_REFUSAL = {
+    "error": {
+        "message": "Invalid OAuth access token - Cannot parse access token",
+        "type": "OAuthException",
+        "code": 190,
+        "fbtrace_id": "AbCdEfGh",
+    }
+}
 
-    @pytest.mark.xfail(not _online("https://discord.com"), reason="Discord unreachable")
-    async def test_discord(self, provider_instance):
-        instance = provider_instance(PRV_Discord_Messaging, api_key="not-a-real-token")
-        with pytest.raises(AuthExternalError):
-            await PRV_Discord_Messaging.send_message(instance, "1234567890", "hi")
+# Each platform's answer to credentials it refuses: what each is typed as
+# decides whether the rotation fails over. Slack answers 200 with ok false;
+# Meta answers 400 with OAuthException code 190.
+REFUSALS = [
+    Refusal(
+        "discord",
+        "discord.com",
+        401,
+        {"message": "401: Unauthorized", "code": 0},
+        lambda new: PRV_Discord_Messaging.send_message(
+            new(PRV_Discord_Messaging, api_key="not-a-real-token"), "1234567890", "hi"
+        ),
+    ),
+    Refusal(
+        "slack",
+        "slack.com",
+        200,
+        {"ok": False, "error": "invalid_auth"},
+        lambda new: PRV_Slack_Messaging.send_message(
+            new(PRV_Slack_Messaging, api_key="xoxb-not-real"), "C0000000", "hi"
+        ),
+    ),
+    Refusal(
+        "telegram",
+        "api.telegram.org",
+        401,
+        {"ok": False, "error_code": 401, "description": "Unauthorized"},
+        lambda new: PRV_Telegram_Messaging.send_message(
+            new(PRV_Telegram_Messaging, api_key=FAKE_TELEGRAM_TOKEN), "1", "hi"
+        ),
+    ),
+    Refusal(
+        "whatsapp",
+        "graph.facebook.com",
+        400,
+        META_REFUSAL,
+        lambda new: PRV_WhatsApp_Messaging.send_message(
+            new(
+                PRV_WhatsApp_Messaging,
+                api_key="EAAnotreal",
+                settings={"phone_number_id": "100000000000000"},
+            ),
+            "15551234567",
+            "hi",
+        ),
+    ),
+    Refusal(
+        "messenger",
+        "graph.facebook.com",
+        400,
+        META_REFUSAL,
+        lambda new: PRV_Facebook_Messaging.send_message(
+            new(PRV_Facebook_Messaging, api_key="EAAnotreal"), "15551234567", "hi"
+        ),
+    ),
+]
 
-    @pytest.mark.xfail(not _online("https://slack.com"), reason="Slack unreachable")
-    async def test_slack_answers_200_but_it_is_an_auth_error(self, provider_instance):
-        instance = provider_instance(PRV_Slack_Messaging, api_key="xoxb-not-real")
-        with pytest.raises(AuthExternalError, match="invalid_auth"):
-            await PRV_Slack_Messaging.send_message(instance, "C0000000", "hi")
 
-    @pytest.mark.xfail(
-        not _online("https://api.telegram.org"), reason="Telegram unreachable"
-    )
-    async def test_telegram_without_its_token_in_the_error(self, provider_instance):
-        instance = provider_instance(
-            PRV_Telegram_Messaging, api_key=FAKE_TELEGRAM_TOKEN
-        )
-        with pytest.raises(BaseExternalError) as raised:
-            await PRV_Telegram_Messaging.send_message(instance, "1", "hi")
-        assert isinstance(raised.value, AuthExternalError)
+class TestRefusedCredentials:
+    @pytest.mark.parametrize("refusal", stood_in(REFUSALS))
+    async def test_refused_credentials_are_an_auth_error(
+        self, refusal, provider_instance, stand_in
+    ):
+        stand_in.refusing(refusal)
+        with pytest.raises(AuthExternalError) as raised:
+            await refusal.call(provider_instance)
+        assert stand_in.to(refusal.host)
+        # Telegram's token is in its URL: never in the error.
         assert "A" * 35 not in raised.value.message
 
-    @pytest.mark.xfail(
-        not _online("https://graph.facebook.com"), reason="Meta unreachable"
-    )
-    @pytest.mark.parametrize(
-        "provider, settings",
-        [
-            (PRV_WhatsApp_Messaging, {"phone_number_id": "100000000000000"}),
-            (PRV_Facebook_Messaging, {}),
-        ],
-    )
-    async def test_a_refused_meta_token_is_an_auth_error(
-        self, provider_instance, provider, settings
-    ):
-        """Meta answers 401, or 400 with OAuthException code 190: both are
-        a refused token."""
-        instance = provider_instance(provider, api_key="EAAnotreal", settings=settings)
-        with pytest.raises(AuthExternalError):
-            await provider.send_message(instance, "15551234567", "hi")
+    async def test_slacks_200_names_its_verdict(self, provider_instance, stand_in):
+        slack = REFUSALS[1]
+        stand_in.refusing(slack)
+        with pytest.raises(AuthExternalError, match="invalid_auth"):
+            await slack.call(provider_instance)
+
+    @pytest.mark.parametrize("refusal", for_real(REFUSALS))
+    async def test_the_platform_refuses_them(self, refusal, provider_instance):
+        with pytest.raises(AuthExternalError) as raised:
+            await refusal.call(provider_instance)
+        assert "A" * 35 not in raised.value.message
 
 
 class TestRoundTripLive:

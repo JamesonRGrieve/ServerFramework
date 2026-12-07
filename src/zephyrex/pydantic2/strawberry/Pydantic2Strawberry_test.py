@@ -1065,7 +1065,20 @@ class TestReverseNavigationBatching(AbstractGraphQLTestMixin):
                 assert comparison.operator == "in"
                 assert comparison.field_name == "parent_id"
                 keyset = set(comparison.value)
-                return [c for c in children if c.parent_id in keyset]
+                found = [c for c in children if c.parent_id in keyset]
+                per_partition = kwargs.get("per_partition")
+                if per_partition is None:
+                    return found
+                # The database's window: each parent's own page.
+                field, each, skipped = per_partition
+                seen: Dict[Any, int] = {}
+                paged = []
+                for child in found:
+                    key = getattr(child, field)
+                    seen[key] = seen.get(key, 0) + 1
+                    if skipped < seen[key] <= skipped + each:
+                        paged.append(child)
+                return paged
 
         registry = ModelRegistry()
         registry.bind(ParentModel)
@@ -1154,6 +1167,8 @@ class TestReverseNavigationBatching(AbstractGraphQLTestMixin):
         result0, result1 = asyncio.run(run())
 
         assert len(call_log) == 1  # one batch despite per-parent slicing
+        # Each parent's page is chosen by the query, not sliced from them all.
+        assert call_log[0]["kwargs"]["per_partition"] == ("parent_id", 2, 1)
         assert [c.id for c in result0] == ["c1", "c2"]
         assert [c.id for c in result1] == ["d1", "d2"]
 
