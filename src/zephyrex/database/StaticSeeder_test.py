@@ -845,7 +845,11 @@ class TestSeedModelBehavior:
 
         static_seeder.seed_model(DummyModel, None, None, None)
 
-        assert existence_checks == [{"id": "exists"}, {"id": "new"}]
+        # Soft-deleted rows count as existing: reseeding must not duplicate them.
+        assert existence_checks == [
+            {"include_deleted": True, "id": "exists"},
+            {"include_deleted": True, "id": "new"},
+        ]
         assert created_items
         assert created_items[0]["id"] == "new"
 

@@ -65,7 +65,15 @@ class TestProviderSettings(ExtensionServerMixin):
         response = server.get(f"/v1/provider/{sns['id']}/settings", headers=headers)
         assert response.status_code == 200, response.text
         settings = {s["key"]: s for s in response.json()["settings"]}
-        assert set(settings) == {"api_key", "aws_secret_key", "aws_region", "sender_id"}
+        assert set(settings) == {
+            "api_key",
+            "aws_secret_key",
+            "aws_region",
+            "sender_id",
+            # Every instance's own, whatever its provider (ProviderInFlight).
+            "max_in_flight",
+            "queue_timeout_seconds",
+        }
         assert settings["aws_secret_key"]["write_only"] is True
         assert settings["aws_secret_key"]["env"] == "AWS_SECRET_ACCESS_KEY"
         assert settings["aws_region"] == {

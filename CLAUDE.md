@@ -83,7 +83,7 @@ npm install zephyrex          # Client
 - Extension tests follow `EXT.Test.md` and `PRV.Test.md` patterns
 - Migrations per-extension, ordered by `MigrationOrdering.py`
 - Blocking/non-blocking hooks via `hook_bll` (Items 21/22/41)
-- A lookup run as ROOT (`requester_id=env("ROOT_ID")`) also returns soft-deleted rows: filter `db.deleted_at.is_(None)` yourself, or a deleted record keeps counting (a deleted seat still granting a plan, a deleted self person still publishing)
+- A lookup run as ROOT (`requester_id=env("ROOT_ID")`) skips soft-deleted rows like any other requester; pass `include_deleted=True` only where a tombstone is genuinely wanted (admin listings, retention, restore). An existing hand-written `db.deleted_at.is_(None)` filter stays correct
 
 ## License
 

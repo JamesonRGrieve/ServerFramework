@@ -1609,12 +1609,14 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         page_size: Optional[int] | None = None,
         pageSize: Optional[int] | None = None,
         return_type: str = "dto",
+        include_deleted: bool = False,
         **kwargs,
     ) -> List[ModelT]:
         """List entities with optional included relationships.
 
         Pagination supports negative page numbers: page=-1 returns the
-        last page, page=-2 the second-to-last, etc.
+        last page, page=-2 the second-to-last, etc. ``include_deleted``
+        adds soft-deleted rows, still under the VIEW rule.
         """
         return self._query(
             include=include,
@@ -1629,6 +1631,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             return_type=return_type,
             params=kwargs,
             validate=self.parent_validation,
+            include_deleted=include_deleted,
         )
 
     def changes(
@@ -1760,6 +1763,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         return_type: str,
         params: Dict[str, Any],
         validate: Callable[[Dict[str, Any]], Any],
+        include_deleted: bool = False,
     ) -> List[ModelT]:
         """What :meth:`list` and :meth:`search` share: ``params`` split into
         equality filters (plain values) and search filters (dicts, through
@@ -1819,6 +1823,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                     requester_id=self.requester.id,
                     model_registry=self.model_registry,
                     filters=list(combined_filters or []),
+                    include_deleted=include_deleted,
                     **simple_kwargs,
                 )
                 total_pages = max(1, -(-total // page_size))
@@ -1837,6 +1842,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             limit=limit,
             offset=offset,
             filters=combined_filters,
+            include_deleted=include_deleted,
             **simple_kwargs,
         )
 

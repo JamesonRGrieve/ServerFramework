@@ -261,6 +261,7 @@ class TestMergeParticipationIsRegisteredByTheBuild:
             requester_id=root_id,
             model_registry=registry,
             filters=[QuestionDB.user_id == target_id],
+            include_deleted=True,
         )
         assert len(target_questions) == 1
         assert target_questions[0]["deleted_at"] is not None
