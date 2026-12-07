@@ -61,12 +61,19 @@ def _routes(routes: Any) -> Iterator[Any]:
             yield from _routes(getattr(route, "routes", None) or ())
 
 
+def _served_path(path: str, prefix: str) -> str:
+    """The path a route answers at: the router keeps a collection route
+    (``""``) unprefixed until it is included under its prefix."""
+    return path if path.startswith(prefix) else prefix + path
+
+
 @pytest.fixture(scope="module")
 def served() -> Set[Tuple[str, str]]:
     """(METHOD, path) for every route the server registers for the resource."""
+    router = _router()
     return {
-        (method, route.path)
-        for route in _routes(_router().routes)
+        (method, _served_path(route.path, router.prefix))
+        for route in _routes(router.routes)
         for method in route.methods
     }
 
@@ -85,6 +92,7 @@ def test_the_resource_is_the_routed_one(served):
     assert RESOURCE.endpoint == "/v1/widget"
     assert served, "the server's routes were found"
     assert ("POST", "/v1/widget/search") in served
+    assert ("GET", "/v1/widget") in served
     # Negative control: the derived set is the server's, not "anything".
     assert ("GET", "/v1/widget/search") not in served
 
