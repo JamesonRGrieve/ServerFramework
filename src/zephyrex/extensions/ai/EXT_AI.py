@@ -56,12 +56,14 @@ from zephyrex.extensions.ai.Decide import (
     read_answers,
 )
 from zephyrex.extensions.ExternalErrors import (
+    BaseExternalError,
     InvalidInputExternalError,
     PermanentExternalError,
     TransientExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies
 from zephyrex.lib.Environment import env
+from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 AI_REQUEST_TIMEOUT_SECONDS = 120.0
@@ -69,6 +71,9 @@ DEFAULT_MAX_TOKENS = 4096
 MAX_MESSAGES = 1000
 MAX_EMBEDDING_INPUTS = 2048
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
+# The longest base64 text that can decode to MAX_AUDIO_BYTES: a longer one is
+# refused before it is decoded, so an oversized upload never costs its bytes.
+MAX_AUDIO_BASE64 = 4 * -(-MAX_AUDIO_BYTES // 3)
 MAX_SPEECH_CHARACTERS = 4096
 ROLES = ("system", "user", "assistant", "tool")
 CHAT, EMBEDDINGS, IMAGES = "chat", "embeddings", "image_generation"
@@ -196,6 +201,10 @@ def checked_texts(texts: Any) -> list[str]:
 
 
 def audio_bytes(audio_base64: str) -> bytes:
+    if len(audio_base64) > MAX_AUDIO_BASE64:
+        raise InvalidInputExternalError(
+            f"audio is at most {MAX_AUDIO_BYTES // (1024 * 1024)} MiB"
+        )
     try:
         audio = base64.b64decode(audio_base64, validate=True)
     except (binascii.Error, ValueError) as exc:
@@ -828,7 +837,8 @@ class EXT_AI(AbstractStaticExtension):
         tools: list[dict[str, Any]] | None = None,
         max_tokens: int | None = None,
         temperature: float | None = None,
-        requester_id: str | None = None,
+        *,
+        requester_id: str,
         as_user: str | None = None,
         instance_ids: list[str] | None = None,
         params: dict[str, Any] | None = None,
@@ -849,7 +859,7 @@ class EXT_AI(AbstractStaticExtension):
             checked_tools(tools),
             max_tokens,
             temperature,
-            requester_id or as_user,
+            requester_id,
             checked_params(params),
             as_user=as_user,
             instance_ids=instance_ids,
@@ -864,7 +874,8 @@ class EXT_AI(AbstractStaticExtension):
         tools: list[dict[str, Any]] | None = None,
         max_tokens: int | None = None,
         temperature: float | None = None,
-        requester_id: str | None = None,
+        *,
+        requester_id: str,
         as_user: str | None = None,
         instance_ids: list[str] | None = None,
         params: dict[str, Any] | None = None,
@@ -882,7 +893,7 @@ class EXT_AI(AbstractStaticExtension):
             checked_tools(tools),
             max_tokens,
             temperature,
-            requester_id or as_user,
+            requester_id,
             checked_params(params),
             as_user=as_user,
             instance_ids=instance_ids,
@@ -897,7 +908,8 @@ class EXT_AI(AbstractStaticExtension):
         prompt: str,
         max_tokens: int | None = None,
         temperature: float | None = None,
-        requester_id: str | None = None,
+        *,
+        requester_id: str,
         as_user: str | None = None,
         instance_ids: list[str] | None = None,
         params: dict[str, Any] | None = None,
@@ -912,7 +924,7 @@ class EXT_AI(AbstractStaticExtension):
             checked_prompt(prompt),
             max_tokens,
             temperature,
-            requester_id or as_user,
+            requester_id,
             checked_params(params),
             as_user=as_user,
             instance_ids=instance_ids,
@@ -926,7 +938,8 @@ class EXT_AI(AbstractStaticExtension):
         prompt: str,
         max_tokens: int | None = None,
         temperature: float | None = None,
-        requester_id: str | None = None,
+        *,
+        requester_id: str,
         as_user: str | None = None,
         instance_ids: list[str] | None = None,
         params: dict[str, Any] | None = None,
@@ -940,7 +953,7 @@ class EXT_AI(AbstractStaticExtension):
             checked_prompt(prompt),
             max_tokens,
             temperature,
-            requester_id or as_user,
+            requester_id,
             checked_params(params),
             as_user=as_user,
             instance_ids=instance_ids,
@@ -954,7 +967,8 @@ class EXT_AI(AbstractStaticExtension):
         cls,
         state: str,
         questions: dict[str, dict[str, Any]],
-        requester_id: str | None = None,
+        *,
+        requester_id: str,
         as_user: str | None = None,
         instance_ids: list[str] | None = None,
         params: dict[str, Any] | None = None,
@@ -1028,7 +1042,8 @@ class EXT_AI(AbstractStaticExtension):
         prompt: str,
         max_tokens: int | None = None,
         temperature: float | None = None,
-        requester_id: str | None = None,
+        *,
+        requester_id: str,
         as_user: str | None = None,
         instance_ids: list[str] | None = None,
         params: dict[str, Any] | None = None,
@@ -1040,7 +1055,7 @@ class EXT_AI(AbstractStaticExtension):
             None,
             max_tokens,
             temperature,
-            requester_id,
+            requester_id=requester_id,
             as_user=as_user,
             instance_ids=instance_ids,
             params=params,
@@ -1056,22 +1071,39 @@ class EXT_AI(AbstractStaticExtension):
     async def embed(
         cls,
         texts: list[str],
-        requester_id: str | None = None,
+        requester_id: str,
         as_user: str | None = None,
         instance_ids: list[str] | None = None,
     ) -> dict[str, Any]:
-        """An embedding vector per text (``requester_id``, ``as_user`` and
-        ``instance_ids`` as for :meth:`chat`: the call is recorded against
-        the user it is made for)."""
+        """An embedding vector per text, recorded against ``requester_id``,
+        the user it is made for (``as_user`` and ``instance_ids`` as for
+        :meth:`chat`). The requester is required: an embedding made for
+        nobody was recorded against nobody."""
         result: dict[str, Any] = await cls.rotate_capable(
             EMBEDDINGS,
             "embed_for",
             checked_texts(texts),
-            requester_id or as_user,
+            requester_id,
             as_user=as_user,
             instance_ids=instance_ids,
         )
         return result
+
+    @classmethod
+    async def embed_or_none(
+        cls, texts: list[str], requester_id: str
+    ) -> tuple[list[list[float]] | None, str | None]:
+        """An embedding vector per text and the model that made them, made
+        for ``requester_id`` and recorded against them; ``(None, None)``
+        when no instance could embed them, with one warning saying why.
+        For a caller that carries on without embeddings (a memory kept and
+        recalled by its words) rather than failing."""
+        try:
+            found = await cls.embed(texts, requester_id=requester_id)
+        except (HTTPException, BaseExternalError) as exc:
+            logger.warning("No embedding for {}: {}", requester_id, exc)
+            return None, None
+        return found.get("embeddings") or None, found.get("model")
 
     @classmethod
     @ability("generate_image")
@@ -1079,7 +1111,8 @@ class EXT_AI(AbstractStaticExtension):
         cls,
         prompt: str,
         size: str = "1024x1024",
-        requester_id: str | None = None,
+        *,
+        requester_id: str,
         as_user: str | None = None,
         instance_ids: list[str] | None = None,
     ) -> dict[str, Any]:
@@ -1092,7 +1125,7 @@ class EXT_AI(AbstractStaticExtension):
             "image_for",
             prompt,
             image_size(size),
-            requester_id or as_user,
+            requester_id,
             as_user=as_user,
             instance_ids=instance_ids,
         )
@@ -1105,7 +1138,8 @@ class EXT_AI(AbstractStaticExtension):
         audio_base64: str,
         filename: str = "audio.mp3",
         language: str | None = None,
-        requester_id: str | None = None,
+        *,
+        requester_id: str,
         as_user: str | None = None,
         instance_ids: list[str] | None = None,
     ) -> dict[str, Any]:
@@ -1118,7 +1152,7 @@ class EXT_AI(AbstractStaticExtension):
             audio_bytes(audio_base64),
             filename,
             language,
-            requester_id or as_user,
+            requester_id,
             as_user=as_user,
             instance_ids=instance_ids,
         )
@@ -1131,7 +1165,8 @@ class EXT_AI(AbstractStaticExtension):
         audio_base64: str,
         filename: str = "audio.mp3",
         language: str | None = None,
-        requester_id: str | None = None,
+        *,
+        requester_id: str,
         as_user: str | None = None,
         instance_ids: list[str] | None = None,
     ) -> dict[str, Any]:
@@ -1145,7 +1180,7 @@ class EXT_AI(AbstractStaticExtension):
             audio_bytes(audio_base64),
             filename,
             language,
-            requester_id or as_user,
+            requester_id,
             as_user=as_user,
             instance_ids=instance_ids,
         )
@@ -1157,7 +1192,8 @@ class EXT_AI(AbstractStaticExtension):
         cls,
         text: str,
         voice: str | None = None,
-        requester_id: str | None = None,
+        *,
+        requester_id: str,
         as_user: str | None = None,
         instance_ids: list[str] | None = None,
     ) -> dict[str, Any]:
@@ -1169,7 +1205,7 @@ class EXT_AI(AbstractStaticExtension):
             "speak_for",
             speech_text(text),
             voice,
-            requester_id or as_user,
+            requester_id,
             as_user=as_user,
             instance_ids=instance_ids,
         )

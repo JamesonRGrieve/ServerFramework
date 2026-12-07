@@ -103,6 +103,12 @@ async def test_on_event_decorator_registers_on_active_bus():
 
         assert calls == ["u42"]
     finally:
+        # on_event follows the active bus for good; this test's handler stops.
+        from zephyrex.logic import EventBus
+
+        for following in list(EventBus._followers):
+            if following.handler is handle:
+                following.stop()
         set_event_bus(previous)
 
 

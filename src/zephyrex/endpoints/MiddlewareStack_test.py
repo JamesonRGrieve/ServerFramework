@@ -12,7 +12,7 @@
 
 import base64
 import uuid
-from typing import Any, Iterator
+from typing import Any, Dict, Iterator
 
 import pytest
 from fastapi.testclient import TestClient
@@ -37,7 +37,7 @@ from zephyrex.testing.factories import TEST_PASSWORD, create_user
 ORIGIN = "http://testserver"
 ELSEWHERE = "https://elsewhere.example"
 AUTH_LIMIT, _ = parse_rate_spec(DEFAULT_AUTH_RATE_LIMIT)
-INVALID_REGISTRATION = {"user": {}}
+INVALID_REGISTRATION: Dict[str, Any] = {"user": {}}
 
 
 def _assert_outer_headers(response: Any) -> None:

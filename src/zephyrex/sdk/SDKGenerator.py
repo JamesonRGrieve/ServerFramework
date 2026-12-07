@@ -34,102 +34,22 @@ Generated files include the following metadata comments near the top:
     * ``# deprecated_in: <iso-8601>`` — when ``RouterMixin.deprecated_in`` is set
     * ``# sunset_in: <iso-8601>`` — when ``RouterMixin.sunset_in`` is set
 
-The shared, language-agnostic resource-name / endpoint inference now lives in
-``sdk.SDKModel`` (``extract_resources``), which the ``meta_sdk_*`` extensions
-consume to emit multi-language clients. This generator predates ``SDKModel`` and
-still re-implements the inference locally; consolidating the two is a follow-up.
+Resource names, plurals and endpoints come from ``sdk.SDKModel``
+(``describe_manager``), the same derivation the ``meta_sdk_*`` emitters use.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Iterable, List, Optional, Tuple, Type, cast
+from typing import Any, List, Tuple, Type
 
 import stringcase
 
-
-def _is_router_mixin_manager(cls: Any) -> bool:
-    """Return True iff ``cls`` is a class tagged with ``RouterMixin``."""
-    if not isinstance(cls, type):
-        return False
-    for base in cls.__mro__:
-        if base.__name__ == "RouterMixin":
-            return True
-    return False
-
-
-def _iter_manager_classes(registry: Any) -> List[Type]:
-    """Extract the list of ``RouterMixin``-tagged manager classes from ``registry``.
-
-    ``registry`` may be:
-      * an iterable / sequence of classes,
-      * an object exposing ``managers`` (attribute or method),
-      * an object exposing ``router_managers`` (attribute or method),
-      * an object exposing ``bound_models`` — in that case we look up
-        ``model._manager`` if present (best-effort).
-
-    Anything that is not a ``RouterMixin``-tagged class is filtered out.
-    Order is preserved by ``__module__`` then ``__qualname__`` so output
-    is deterministic regardless of input ordering.
-    """
-    candidates: List[Any] = []
-
-    if registry is None:
-        return []
-
-    if isinstance(registry, (list, tuple, set, frozenset)):
-        candidates = list(registry)
-    elif hasattr(registry, "managers"):
-        managers = registry.managers
-        if callable(managers):
-            managers = managers()
-        candidates = list(managers)
-    elif hasattr(registry, "router_managers"):
-        rm = registry.router_managers
-        if callable(rm):
-            rm = rm()
-        candidates = list(rm)
-    else:
-        try:
-            candidates = list(registry)
-        except TypeError:
-            candidates = []
-
-    managers = [c for c in candidates if _is_router_mixin_manager(c)]
-    managers.sort(key=lambda c: (c.__module__, c.__qualname__))
-    return managers
-
-
-def _resource_name_for(manager_cls: Type) -> str:
-    """The snake_case singular resource name ``manager_cls`` serves: the
-    server's own (``pydantic2.util.manager_resource_name``), so acronyms stay
-    whole (``APIKeyManager`` -> ``api_key``, not ``a_p_i_key``). Leading
-    underscores (fake/test classes) are removed first."""
-    from zephyrex.pydantic2.util import manager_resource_name
-
-    return manager_resource_name(manager_cls).lstrip("_")
-
-
-def _resource_name_plural_for(resource_name: str) -> str:
-    """The plural the server puts on the wire for ``resource_name``
-    (list and batch envelopes): ``lib.Environment.plural_noun``."""
-    from zephyrex.lib.Environment import plural_noun
-
-    return plural_noun(resource_name)
-
-
-def _endpoint_for(manager_cls: Type, resource_name: str) -> str:
-    """Determine the endpoint prefix for a manager class.
-
-    Honors the ``prefix`` ClassVar when set; otherwise derives
-    ``/<version>/<resource_name>`` from the ``version`` ClassVar
-    (defaulting to ``v1``).
-    """
-    prefix = getattr(manager_cls, "prefix", None)
-    if prefix:
-        return cast(str, prefix.rstrip("/"))
-    version = getattr(manager_cls, "version", "v1") or "v1"
-    return f"/{version}/{resource_name}"
+from zephyrex.sdk.SDKModel import (
+    _is_router_mixin_manager,
+    _iter_manager_classes,
+    describe_manager,
+)
 
 
 def _version_suffix_for(version: str) -> str:
@@ -200,15 +120,16 @@ def generate_sdk_handler_for(manager_cls: Type) -> str:
     if not _is_router_mixin_manager(manager_cls):
         raise TypeError(f"{manager_cls!r} is not a RouterMixin-tagged manager class")
 
-    resource_name = _resource_name_for(manager_cls)
-    resource_name_plural = _resource_name_plural_for(resource_name)
-    endpoint = _endpoint_for(manager_cls, resource_name)
-    version = getattr(manager_cls, "version", "v1") or "v1"
-    deprecated_in = getattr(manager_cls, "deprecated_in", None)
-    sunset_in = getattr(manager_cls, "sunset_in", None)
+    resource = describe_manager(manager_cls)
+    resource_name = resource.name
+    resource_name_plural = resource.name_plural
+    endpoint = resource.endpoint
+    version = resource.version
+    deprecated_in = resource.deprecated_in
+    sunset_in = resource.sunset_in
     method_suffix = _method_version_suffix_for(version)
     class_name = _sdk_class_name_for(resource_name, version)
-    manager_qualname = f"{manager_cls.__module__}.{manager_cls.__qualname__}"
+    manager_qualname = resource.manager_qualname
 
     imports = sorted(
         [
@@ -353,14 +274,15 @@ def generate_sdk_handler_for(manager_cls: Type) -> str:
         "\n    ) -> Dict[str, Any]:"
     )
     lines.append(f'        """Search ``{resource_name_plural}``."""')
-    lines.append("        params: Dict[str, Any] = dict(criteria)")
-    lines.append('        params["offset"] = offset')
-    lines.append('        params["limit"] = limit')
+    lines.append("        query: Dict[str, Any] = {}")
     lines.append("        if next_token is not None:")
-    lines.append('            params["next_token"] = next_token')
+    lines.append('            query["next_token"] = next_token')
     lines.append("        if fields is not None:")
-    lines.append('            params["fields"] = ",".join(fields)')
-    lines.append(f'        return getattr(self, "{manager_attr}").search(params)')
+    lines.append('            query["fields"] = ",".join(fields)')
+    lines.append(
+        f'        return getattr(self, "{manager_attr}").search('
+        "criteria, offset=offset, limit=limit, **query)"
+    )
     lines.append("")
     lines.append(
         f"    def batch_create{method_suffix}(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:"
@@ -400,9 +322,8 @@ def generate_sdk_handler_for(manager_cls: Type) -> str:
 
 
 def _path_for(manager_cls: Type, output_dir: Path) -> Path:
-    resource_name = _resource_name_for(manager_cls)
-    version = getattr(manager_cls, "version", "v1") or "v1"
-    return output_dir / _sdk_filename_for(resource_name, version)
+    resource = describe_manager(manager_cls)
+    return output_dir / _sdk_filename_for(resource.name, resource.version)
 
 
 def generate_sdk_handlers(

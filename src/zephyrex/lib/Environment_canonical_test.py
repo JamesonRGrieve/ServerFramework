@@ -12,6 +12,7 @@ gate."""
 
 from __future__ import annotations
 
+import os
 import uuid
 from pathlib import Path
 from typing import Iterator, Optional
@@ -325,3 +326,33 @@ def test_expose_docs_still_opts_staging_in(production_app, monkeypatch):
     monkeypatch.setenv("EXPOSE_DOCS", "true")
     app = production_app({"ENVIRONMENT": "staging"}, cors="https://app.example.com")
     assert TestClient(app).get("/openapi.json").status_code == 200
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="reads /proc")
+def test_a_refused_boot_leaves_no_database_open(production_app):
+    """instance() disposes the database of a boot that raises: the CORS
+    refusal reaches the caller unchanged and no SQLite file stays open."""
+    from zephyrex.testing import leaks
+
+    before = leaks.open_sqlite_files()
+    with pytest.raises((ValueError, RuntimeError), match="CORS"):
+        production_app({"APP_ENV": "prod"})
+    assert leaks.module_leaks(before) == {}
+
+
+def test_a_failing_cleanup_does_not_hide_the_boot_error(monkeypatch):
+    """The cleanup of a refused boot logs its own error and returns, so the
+    boot's exception is the one the caller sees."""
+    import zephyrex.app as app_module
+
+    logged = []
+    monkeypatch.setattr(
+        app_module, "logger", type("L", (), {"error": staticmethod(logged.append)})
+    )
+
+    class Broken:
+        def cleanup_thread(self):
+            raise RuntimeError("cleanup broke")
+
+    app_module._dispose_failed_boot(Broken())
+    assert any("cleanup broke" in line for line in logged)

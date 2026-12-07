@@ -21,20 +21,30 @@ class EXT_Privacy(AbstractStaticExtension):
         "and data-export orchestration for GDPR/CCPA compliance"
     )
 
-    # Days a deleted row is kept before the daily purge removes it for good;
-    # unset, deletions stay soft for ever (see Purge).
-    _env: ClassVar[Dict[str, Any]] = {"PRIVACY_PURGE_DELETED_AFTER_DAYS": ""}
+    _env: ClassVar[Dict[str, Any]] = {
+        # Days a deleted row is kept before the daily purge removes it for
+        # good; unset, deletions stay soft for ever (see Purge).
+        "PRIVACY_PURGE_DELETED_AFTER_DAYS": "",
+        # immediate (the default) or off: whether deleting an account runs
+        # the data erasers (see BLL_Retention).
+        "PRIVACY_ERASURE": "",
+        # Per eraser, days to keep its data or forever:
+        # "payment=2555,agreements=forever".
+        "PRIVACY_ERASURE_RETAIN": "",
+    }
     _abilities: ClassVar[Set[str]] = {
         "pii_classify",
         "pii_redact",
         "right_to_erasure",
         "data_export",
+        "privacy_legal_hold",
     }
     _providers: ClassVar[List] = []
 
     @classmethod
     def register_services(cls, model_registry: Any, requester_id: str) -> List[Any]:
-        """The daily purge of what was deleted, when the app turned it on."""
+        """The daily run of the erasures retention kept back, and the daily
+        purge of what was deleted, when the app turned it on."""
         from zephyrex.extensions.privacy.Purge import purge_services
 
         return purge_services(model_registry, requester_id)
@@ -42,8 +52,26 @@ class EXT_Privacy(AbstractStaticExtension):
     @classmethod
     def on_initialize(cls) -> bool:
         logger.debug("Initializing privacy extension")
-        # An account deleting itself first erases what extensions hold about it.
-        from zephyrex.extensions.privacy.Erasure import hook_account_deletion
+        # Every extension's erasers are registered by now: settings naming one
+        # that is not, or making no sense, stop the boot (ExtensionLoadError).
+        from zephyrex.extensions.privacy.Erasure import (
+            check_configuration,
+            hook_account_deletion,
+        )
 
+        check_configuration()
+        # Erasable data is the user's personal data: what an eraser erases, an
+        # exporter exports (an app's own extension may have missed one).
+        from zephyrex.extensions.privacy.Erasure import registered_erasers
+        from zephyrex.extensions.privacy.Export import missing_exporters
+
+        missing = missing_exporters(registered_erasers())
+        if missing:
+            logger.warning(
+                "privacy: %s erase a user's data but export none of it "
+                "(register_exporter)",
+                ", ".join(sorted(missing)),
+            )
+        # Deleting an account erases what extensions hold about it.
         hook_account_deletion()
         return True

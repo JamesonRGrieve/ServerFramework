@@ -42,7 +42,7 @@ from pydantic import BaseModel as RouteModel
 from pydantic import Field
 from sqlalchemy.exc import IntegrityError
 
-from zephyrex.extensions.IdentityLink import sign_in_user
+from zephyrex.extensions.IdentityLink import register_identity_link, sign_in_user
 from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
     InvalidInputExternalError,
@@ -348,7 +348,7 @@ class SamlAuthnRequestModel(ApplicationModel, UpdateMixinModel, metaclass=ModelM
     identity_provider_id: str = Field(..., description="The IdP it was sent to")
     return_to: str = Field(..., description="Where the browser goes after signing in")
     browser_key_hash: str = Field(
-        ..., description="SHA-256 of the browser's request cookie"
+        ..., description="SHA-256 of the browser's request cookie", exclude=True
     )
     expires_at: datetime = Field(
         ..., description="When the request stops being answerable"
@@ -1112,3 +1112,10 @@ PasswordlessGrantRegistry.register(GRANT_TYPE, make_user_id_grant_validator("SAM
 # ACS without the session, and the browser binding cookie still arrives.
 accept_cross_site_writes(f"{re.escape(ROUTE_PREFIX)}/[^/]+/acs")
 accept_form_bodies(f"{re.escape(ROUTE_PREFIX)}/[^/]+/acs")
+
+
+# A deleted account's SAML identities are deleted with it; a merge moves them to the
+# surviving account (one it already holds is dropped).
+register_identity_link(
+    "saml_consumer", SamlIdentityModel, key=("identity_provider_id", "subject")
+)

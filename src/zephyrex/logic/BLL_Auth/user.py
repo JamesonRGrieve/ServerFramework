@@ -1,12 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Any, ClassVar, Dict, List, Optional, Tuple, Type
+from typing import (
+    Any,
+    ClassVar,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Tuple,
+    Type,
+    Union,
+    cast,
+)
 
 import bcrypt
 from fastapi import HTTPException, Header, Request, Response, status
 
-from pydantic import Field, ValidationError, model_validator
+from pydantic import Field, ValidationError, field_validator, model_validator
 
 from sqlalchemy import func, or_
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
@@ -123,6 +135,40 @@ def refuse_email_like_username(username: Optional[str]) -> None:
         raise ValueError("A username may not contain '@'")
 
 
+# A language tag, BCP 47's common subset: language (2-3 letters), then an
+# optional script (4 letters), region (2 letters or 3 digits) and variants
+# (5-8 letters or digits, or a digit and 3 more). Extensions and private use
+# are not taken.
+LANGUAGE_TAG_MAX = 35
+_LANGUAGE_TAG = re.compile(
+    r"(?P<language>[A-Za-z]{2,3})"
+    r"(?:-(?P<script>[A-Za-z]{4}))?"
+    r"(?:-(?P<region>[A-Za-z]{2}|[0-9]{3}))?"
+    r"(?P<variants>(?:-(?:[A-Za-z0-9]{5,8}|[0-9][A-Za-z0-9]{3}))*)"
+)
+
+
+def normalize_language_tag(tag: Optional[str]) -> Optional[str]:
+    """``tag`` in canonical case (``en``, ``zh-Hant-TW``, ``EN-ca`` →
+    ``en-CA``), or None, which clears the language. ValueError (a 422) when
+    it is not a well-formed tag of the common subset, or is over 35
+    characters. A stored value is never re-checked: only what is written."""
+    if tag is None:
+        return None
+    if len(tag) > LANGUAGE_TAG_MAX:
+        raise ValueError(f"A language tag is at most {LANGUAGE_TAG_MAX} characters")
+    match = _LANGUAGE_TAG.fullmatch(tag)
+    if match is None:
+        raise ValueError(f"Not a language tag (BCP 47, such as en or en-CA): {tag!r}")
+    parts = [match["language"].lower()]
+    if match["script"]:
+        parts.append(match["script"].title())
+    if match["region"]:
+        parts.append(match["region"].upper())
+    parts.extend(v.lower() for v in match["variants"].split("-") if v)
+    return "-".join(parts)
+
+
 class UserModel(
     ApplicationModel.Optional,
     UpdateMixinModel.Optional,
@@ -187,20 +233,7 @@ class UserModel(
     def user_has_admin_access(
         cls, user_id, id, db, db_manager=None, model_registry=None
     ):
-        """
-        Check if user has admin access to a specific record.
-        Admin access requires EDIT permission.
-
-        Args:
-            user_id: The ID of the user requesting access
-            id: The ID of the record to check
-            db: Database session
-            db_manager: Database manager instance (deprecated)
-            model_registry: Model registry instance (preferred)
-
-        Returns:
-            bool: True if admin access is granted, False otherwise
-        """
+        """Whether ``user_id`` may administer record ``id``: EDIT permission."""
         # Get Base from either model_registry or db_manager
         if model_registry:
             Base = model_registry.DB.manager.Base
@@ -248,20 +281,7 @@ class UserModel(
 
     @classmethod
     def user_has_all_access(cls, user_id, id, db, db_manager=None, model_registry=None):
-        """
-        Override user_has_all_access for User model to enforce specific rules for
-        DELETE and SHARE permissions.
-
-        Args:
-            user_id: ID of the requesting user
-            id: ID of the User record
-            db: Database session
-            db_manager: Database manager instance (deprecated)
-            model_registry: Model registry instance (preferred)
-
-        Returns:
-            bool: True if user has all access, False otherwise
-        """
+        """The User model's own rule for DELETE and SHARE on record ``id``."""
         from zephyrex.database.StaticPermissions import (
             PermissionResult,
             PermissionType,
@@ -308,6 +328,12 @@ class UserModel(
         password: Optional[str] = Field(None, description="User's password")
         timezone: Optional[str] = Field(None, description="User's timezone")
         language: Optional[str] = Field(None, description="User's language")
+
+        @field_validator("language")
+        @classmethod
+        def validate_language(cls, value: Optional[str]) -> Optional[str]:
+            return normalize_language_tag(value)
+
         invitation_code: Optional[str] = Field(None, description="invitation code")
 
         @model_validator(mode="after")
@@ -346,6 +372,11 @@ class UserModel(
         timezone: Optional[str] = Field(None, description="User's timezone")
         language: Optional[str] = Field(None, description="User's language")
 
+        @field_validator("language")
+        @classmethod
+        def validate_language(cls, value: Optional[str]) -> Optional[str]:
+            return normalize_language_tag(value)
+
         @model_validator(mode="after")
         def validate_email(self):
             if self.email is not None:
@@ -374,6 +405,10 @@ class UserModel(
 # write, and registration refuses it: account state only root may change
 # (ACCOUNT_STATE_FIELDS) and the columns extensions add (the payment link).
 REGISTRATION_FIELDS = frozenset(UserModel.Create.model_fields)
+
+
+# What a deleted account is told is kept of it, per eraser: when it goes.
+Retained = Union[datetime, Literal["forever"]]
 
 
 class UserManager(AbstractBLLManager, RouterMixin):
@@ -491,10 +526,15 @@ class UserManager(AbstractBLLManager, RouterMixin):
         {
             "path": "",
             "method": "delete",
-            "function": "delete",
+            "function": "delete_account",
             "summary": "Delete current user",
-            "description": "Marks the current user based on JWT token as deleted. AKA self-deletion.",
-            "status_code": 204,
+            "description": (
+                "Marks the current user based on JWT token as deleted. AKA "
+                "self-deletion. The answer says what retention keeps of the "
+                "account's data and until when: eraser -> ISO time, or "
+                '"forever" ({} when nothing is kept).'
+            ),
+            "status_code": 200,
         },
         {
             "path": "",
@@ -555,14 +595,13 @@ class UserManager(AbstractBLLManager, RouterMixin):
         "session": {
             "child_resource_name": "session",
             "manager_property": "sessions",
-            # Session manager is provided by the ``auth_session`` extension.
-            # The lambda imports lazily through the PEP 562 ``__getattr__``
-            # shim below so the framework never resolves this attribute at
-            # import time — when the extension is not loaded the shim
-            # raises a typed migration error pointing the operator at the
-            # extension to enable.
+            # Session manager is provided by the ``auth_session`` extension,
+            # imported when the route is built, not when this module loads.
             "child_manager_class": lambda: getattr(
-                __import__("zephyrex.logic.BLL_Auth", fromlist=["SessionManager"]),
+                __import__(
+                    "zephyrex.extensions.auth_session.BLL_Session",
+                    fromlist=["SessionManager"],
+                ),
                 "SessionManager",
             ),
             "routes_to_register": ["list", "get"],
@@ -1078,15 +1117,12 @@ class UserManager(AbstractBLLManager, RouterMixin):
                 except Exception as error:  # the database answers instead
                     logger.debug("Token user cache read failed: %s", error)
 
-            # ROOT's reads include deleted rows; a deleted user's token is
-            # void. (A soft delete through the manager evicts the cache.)
-            UserDB = UserModel.DB(model_registry.DB.manager.Base)
-            live: List[UserModel] = UserDB.list(
-                requester_id=env("ROOT_ID"),
-                model_registry=model_registry,
-                filters=[UserDB.id == payload["sub"], UserDB.deleted_at.is_(None)],
-                return_type="dto",
-                override_dto=UserModel,
+            # A deleted user's token is void. (A soft delete through the
+            # manager evicts the cache.)
+            from zephyrex.logic.RootAccess import live_rows
+
+            live = live_rows(
+                UserModel, model_registry, where=lambda db: [db.id == payload["sub"]]
             )
             if len(live) != 1:
                 raise HTTPException(status_code=401, detail="Invalid token")
@@ -1537,8 +1573,13 @@ class UserManager(AbstractBLLManager, RouterMixin):
 
         teams_with_roles = []
         for user_team in user_teams:
-            team = team_map[user_team["team_id"]]
-            role = role_map[user_team["role_id"]]
+            # A live membership of a soft-deleted team, or with a deleted
+            # role, grants nothing: leave it out (ROOT's reads are live, so
+            # the deleted row is not in the map).
+            team = team_map.get(user_team["team_id"])
+            role = role_map.get(user_team["role_id"])
+            if team is None or role is None:
+                continue
 
             # Ensure the key is serializable
             if isinstance(user_team["expires_at"], datetime):
@@ -1856,11 +1897,9 @@ class UserManager(AbstractBLLManager, RouterMixin):
             grant_type=grant_type,
             pending_state=pending_state,
         )
-        # Resolve the SessionModel class lazily through the PEP 562 shim so
-        # this static method does not import the extension at module load.
-        from zephyrex.logic import BLL_Auth as _self_mod
+        # Imported here so this module does not import the extension at load.
+        from zephyrex.extensions.auth_session.BLL_Session import SessionModel
 
-        SessionModel = _self_mod.SessionModel
         now = datetime.now(timezone.utc)
         return SessionModel(
             id=None,
@@ -2009,6 +2048,62 @@ class UserManager(AbstractBLLManager, RouterMixin):
             )
         account_deleted(target_id, self.model_registry)
         return deleted_user
+
+    def delete_account(
+        self, id: str | None = None, response: Optional[Response] = None
+    ) -> Dict[str, Any]:
+        """Delete the account (:meth:`delete`, the requester's own unless a
+        server-side caller names another), and say what retention keeps of
+        its data: ``{"retained": {eraser: due}}``, ``due`` an aware UTC time
+        or ``"forever"``. ``DELETE /v1/user`` answers it.
+
+        A user deleting their own account is signed out as a logout signs
+        out: the deletion revokes the sessions, and ``response`` expires the
+        session and CSRF cookies. A server-side caller deleting another
+        account keeps its own cookies."""
+        target_id = id or self.requester.id
+        self.delete(id=id)
+        if response is not None and target_id == self.requester.id:
+            clear_session_cookies(response)
+        return {"retained": self.retained_after_deletion(target_id)}
+
+    def retained_after_deletion(self, user_id: str) -> Dict[str, Retained]:
+        """What retention keeps of deleted ``user_id``'s data, eraser -> when
+        it goes. Read after the deletion commits: the deletion records it.
+
+        Only what the retention policy keeps back is named. A legal hold
+        keeps back every eraser, but a deleted user is never told of a hold,
+        so what it alone keeps is left out, and a held user's answer is the
+        one an unheld user's would be. With ``PRIVACY_ERASURE=off`` nothing
+        is erased (nor recorded): every data eraser the app loaded is kept
+        for good, read from the eraser registry the erasure report is built
+        from. Empty without the privacy extension."""
+        loaded = self.model_registry.loaded_extension_names()
+        if "privacy" not in loaded:
+            return {}
+        from zephyrex.extensions.privacy.BLL_Retention import retained_for
+        from zephyrex.extensions.privacy.Erasure import (
+            registered_erasers,
+            sign_in_erasers,
+        )
+        from zephyrex.extensions.privacy.Retention import (
+            OFF,
+            erasure_mode,
+            retention_for,
+        )
+
+        if erasure_mode() == OFF:
+            signing_out = set(sign_in_erasers())
+            return {
+                name: "forever"
+                for name in registered_erasers()
+                if name in loaded and name not in signing_out
+            }
+        return {
+            eraser: cast(Retained, due)
+            for eraser, due in retained_for(user_id, self.model_registry).items()
+            if retention_for(eraser, user_id) is not None
+        }
 
     def change_password(self, body: Dict[str, Any]):
         """Change the current user's password. The change is the account's
@@ -2375,9 +2470,11 @@ class UserCredentialModel(
     metaclass=ModelMeta,
 ):
     Manager: ClassVar[Type["UserCredentialManager"]] = None  # type: ignore[assignment]
-    password_hash: Optional[str] = Field(None, description="Hashed password")
+    password_hash: Optional[str] = Field(
+        None, description="Hashed password", exclude=True
+    )
     password_salt: Optional[str] = Field(
-        None, description="Salt used for hashing the password"
+        None, description="Salt used for hashing the password", exclude=True
     )
     password_changed_at: Optional[datetime] = Field(
         None, description="When password was changed; null indicates current password"
@@ -2405,6 +2502,12 @@ class UserCredentialModel(
 
 class UserCredentialManager(AbstractBLLManager, RouterMixin):
     _model = UserCredentialModel
+    # No REST or GraphQL CRUD (GraphQL follows this list): a credential row
+    # holds the password hash and salt. Unset, it served all of
+    # /v1/user_credential and its GraphQL fields, so a signed-in user could
+    # read password_hash. A password is set and changed through the user
+    # routes, and in-process (CLI, SCIM, LDAP, erasure) through this manager.
+    routes_to_register: ClassVar[Optional[List[RouteType]]] = []
 
     def create(self, **kwargs):
         """Create new user credentials (password)"""

@@ -2,7 +2,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 import pytest
-from faker import Faker
+from zephyrex.testing.fake import lazy_faker
 
 from zephyrex.AbstractTest import (
     CategoryOfTest,
@@ -22,7 +22,7 @@ from zephyrex.logic.BLL_Providers import (
 )
 
 # Initialize faker
-faker = Faker()
+faker = lazy_faker()
 
 
 @pytest.mark.ep

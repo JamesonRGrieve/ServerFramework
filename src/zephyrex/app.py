@@ -303,17 +303,36 @@ def instance(
     )
 
     with environment_overrides(prepare_overrides(db_prefix, extensions)):
-        instance_model_registry = create_registry_with_db_manager(
-            DatabaseManager(db_prefix), extensions
-        )
+        db_manager = DatabaseManager(db_prefix)
         try:
-            instance_model_registry.commit()
-        except Exception as e:
-            logger.error(f"Error booting {env('APP_NAME')} instance: {e}")
-            from zephyrex import StartupError
+            instance_model_registry = create_registry_with_db_manager(
+                db_manager, extensions
+            )
+            try:
+                instance_model_registry.commit()
+            except Exception as e:
+                logger.error(f"Error booting {env('APP_NAME')} instance: {e}")
+                from zephyrex import StartupError
 
-            raise StartupError(f"Error booting {env('APP_NAME')} instance: {e}") from e
-        return build_app(instance_model_registry)
+                raise StartupError(
+                    f"Error booting {env('APP_NAME')} instance: {e}"
+                ) from e
+            return build_app(instance_model_registry)
+        except BaseException:
+            # A refused boot (StartupError, the CORS gate, anything build_app
+            # raises) would otherwise keep its engines, pooled connections and
+            # SQLite files open for the life of the process.
+            _dispose_failed_boot(db_manager)
+            raise
+
+
+def _dispose_failed_boot(db_manager: DatabaseManager) -> None:
+    """Release what a boot that raised opened; never mask its exception."""
+    try:
+        db_manager.cleanup_thread()
+        db_manager.dispose_all()
+    except Exception as cleanup_error:  # the boot's own exception wins
+        logger.error(f"Disposing a failed boot's database failed: {cleanup_error}")
 
 
 # Sentinel exit code used by the SIGHUP handler so the supervisor can tell
@@ -463,6 +482,36 @@ def _start_background_services(app) -> list:
     return tasks
 
 
+def _bus_installed_by_startup(bus_before_startup: Any) -> Any:
+    """The event bus this app's startup installed (Valkey's), or None."""
+    from zephyrex.logic.EventBus import get_event_bus
+
+    active = get_event_bus()
+    return None if active is bus_before_startup else active
+
+
+async def _close_started_event_bus(installed: Any) -> None:
+    """Close the event bus this app's startup installed, whether or not it is
+    still the active one. If it is, a fresh in-memory bus takes its place
+    first, so its followers (and a later app in this process) have an open
+    bus. A bus another app installed is that app's to close; the process's
+    default in-memory bus holds nothing to release."""
+    from zephyrex.logic.EventBus import (
+        InMemoryEventBus,
+        get_event_bus,
+        set_event_bus,
+    )
+
+    if installed is None:
+        return
+    if get_event_bus() is installed:
+        set_event_bus(InMemoryEventBus())
+    try:
+        await installed.close()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Event bus close at shutdown failed: %s", exc)
+
+
 def build_app(model_registry: ModelRegistry):
     """
     FastAPI application factory function with ModelRegistry.
@@ -489,6 +538,9 @@ def build_app(model_registry: ModelRegistry):
             db_mgr = DatabaseManager(db_prefix)
             db_mgr.init_engine_config()
         db_mgr.init_worker()
+        from zephyrex.logic.BackgroundWork import reopen
+
+        reopen(db_mgr)  # a lifespan run again takes background work again
 
         from zephyrex.lib.LoopWatchdog import start_loop_watchdog
 
@@ -504,6 +556,11 @@ def build_app(model_registry: ModelRegistry):
             None, compute_source_state, PACKAGE_ROOT
         )
 
+        from zephyrex.logic.EventBus import get_event_bus
+
+        # The bus before startup: if startup swaps in another (Valkey's),
+        # shutdown closes that one, which this app owns.
+        bus_before_startup = get_event_bus()
         valkey_client = None
         valkey_uri = getattr(app.state, "_valkey_uri", None)
         if valkey_uri:
@@ -558,6 +615,7 @@ def build_app(model_registry: ModelRegistry):
         extension_registry = model_registry.extension_registry
         if extension_registry is not None:
             extension_registry.start_extensions()
+        installed_bus = _bus_installed_by_startup(bus_before_startup)
 
         # Opt-in background services (Item: agent invocation monitor et al.).
         # Off by default so existing deployments are unaffected; when
@@ -571,13 +629,37 @@ def build_app(model_registry: ModelRegistry):
             except Exception as exc:  # never let a service break worker startup
                 logger.error(f"Failed to start background services: {exc}")
 
+        # GraphQL subscription events: Valkey when configured and answering,
+        # else in-process (never raises). Started last, so nothing after it
+        # can fail before the ``finally`` that stops it.
+        from zephyrex.pydantic2.strawberry.bus import (
+            start_subscription_bus,
+            stop_subscription_bus,
+        )
+
+        subscription_bus = await start_subscription_bus()
+
         try:
             yield
         finally:
+            import asyncio
+
+            from zephyrex.logic.BackgroundWork import drain
+
+            # In-flight background work (non-blocking hooks, mail, agent
+            # wake-ups) finishes, within a bound, while the providers and the
+            # database it needs are still up; then nothing new starts.
+            await asyncio.to_thread(drain, db_mgr)
+            await asyncio.to_thread(drain, None, close=False)
             for task in background_tasks:
                 task.cancel()
+            try:
+                await stop_subscription_bus(subscription_bus)
+            except Exception as exc:
+                logger.warning("Stopping the GraphQL subscription bus: %s", exc)
             if extension_registry is not None:
                 extension_registry.stop_extensions()
+            await _close_started_event_bus(installed_bus)
             if valkey_client is not None:
                 try:
                     from zephyrex.extensions.database_memory.PRV_Valkey import (
@@ -1135,11 +1217,18 @@ def build_app(model_registry: ModelRegistry):
     # Set up GraphQL using the model registry
     if env("GQL").strip().lower() == "true":
         if model_registry.gql:
+            from starlette.requests import HTTPConnection
             from starlette.requests import Request as StarletteRequest
             from strawberry.fastapi import GraphQLRouter
+            from strawberry.subscriptions import GRAPHQL_TRANSPORT_WS_PROTOCOL
 
-            def get_context(request: StarletteRequest):
-                """Context getter for GraphQL that provides authentication context"""
+            def get_context(request: HTTPConnection):
+                """Context getter for GraphQL that provides authentication context.
+
+                ``HTTPConnection``, not ``Request``: FastAPI injects it for the
+                websocket (subscriptions) as well as HTTP. Typed ``Request``,
+                every websocket connection failed resolving the getter.
+                """
                 from zephyrex.lib.Logging import logger
 
                 context: Dict[str, str] = {}
@@ -1188,7 +1277,13 @@ def build_app(model_registry: ModelRegistry):
                             user = UserManager.auth(
                                 model_registry=model_registry,
                                 authorization=auth_header,
-                                request=request,
+                                # A websocket is not a Request (no method or
+                                # body); auth reads one only for HTTP.
+                                request=(
+                                    request
+                                    if isinstance(request, StarletteRequest)
+                                    else None
+                                ),
                             )
                             if user and user.id:
                                 context["requester_id"] = user.id
@@ -1233,6 +1328,9 @@ def build_app(model_registry: ModelRegistry):
             graphql_app = GraphQLRouter(
                 schema=model_registry.gql,
                 context_getter=get_context,
+                # graphql-transport-ws only; the legacy graphql-ws subprotocol
+                # is refused (see ModelRegistry's mount).
+                subscription_protocols=(GRAPHQL_TRANSPORT_WS_PROTOCOL,),
                 # GraphiQL only in development (GRAPHQL_DEV_TOOLS).
                 **graphql_router_options(),
             )

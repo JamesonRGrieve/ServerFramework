@@ -4,7 +4,7 @@ import json
 import uuid
 from typing import Any, Dict, List, Optional
 
-import faker
+from zephyrex.testing.fake import lazy_faker
 import pytest
 import stringcase
 
@@ -17,6 +17,9 @@ from zephyrex.pydantic2.strawberry import convert_field_name
 from zephyrex.extensions.auth_invitations.BLL_Invitations import InvitationModel
 from zephyrex.logic.BLL_Auth import RoleModel, TeamModel, UserManager, UserModel
 from zephyrex.testing.factories import TEST_PASSWORD, current_if_match, if_match_of
+
+# Module scope, so the lambdas in class bodies below can reach it.
+faker = lazy_faker()
 
 
 def generate_jwt_for_user(user_data: Dict[str, Any], server: Any = None) -> str:
@@ -54,7 +57,7 @@ def generate_jwt_for_user(user_data: Dict[str, Any], server: Any = None) -> str:
 class TestTeamEndpoints(AbstractEPTest):
     """Tests for the Team Management endpoints."""
 
-    faker = faker.Faker()
+    faker = lazy_faker()
     base_endpoint = "team"
     entity_name = "team"
     resource_name_plural = "teams"
@@ -111,7 +114,7 @@ class TestTeamEndpoints(AbstractEPTest):
     def test_GET_404_team_users_bad_team_id(self, server: Any, admin_a):
         """Test listing users within a specific team with bad team_id."""
 
-        team_id = faker.Faker().uuid4()  # Example team ID
+        team_id = lazy_faker().uuid4()  # Example team ID
         endpoint = f"/v1/team/{team_id}/user"
         response = server.get(
             endpoint, headers=self._get_appropriate_headers(admin_a.jwt)
@@ -270,7 +273,7 @@ class TestTeamEndpoints(AbstractEPTest):
 
         test_user = create_user(
             server,
-            email=f"permissions_test_user_{faker.Faker().uuid4()[:8]}@example.com",
+            email=f"permissions_test_user_{lazy_faker().uuid4()[:8]}@example.com",
             first_name="Permissions",
             last_name="TestUser",
         )
@@ -278,7 +281,7 @@ class TestTeamEndpoints(AbstractEPTest):
         # Create a dedicated team for this test (created by admin_a)
         test_team_payload = {
             "team": {
-                "name": f"Permissions Test Team {faker.Faker().uuid4()[:8]}",
+                "name": f"Permissions Test Team {lazy_faker().uuid4()[:8]}",
                 "description": "A team for testing permissions isolation",
             }
         }
@@ -674,10 +677,10 @@ class TestUserAndSessionEndpoints(AbstractEPTest):
 
     create_fields = {
         "email": lambda: f"user_{uuid.uuid4().hex[:8]}@example.com",
-        "display_name": lambda: faker.unique.user_name().upper(),  # type: ignore[attr-defined]
-        "first_name": lambda: faker.first_name(),  # type: ignore[attr-defined]
-        "last_name": lambda: faker.last_name(),  # type: ignore[attr-defined]
-        "password": lambda: faker.password(  # type: ignore[attr-defined]
+        "display_name": lambda: faker.unique.user_name().upper(),
+        "first_name": lambda: faker.first_name(),
+        "last_name": lambda: faker.last_name(),
+        "password": lambda: faker.password(
             length=12, special_chars=True, digits=True, upper_case=True, lower_case=True
         ),
     }
@@ -1873,7 +1876,10 @@ class TestUserAndSessionEndpoints(AbstractEPTest):
         ), f"user_y must not delete user_x's session; got {response.status_code}"
 
     def test_DELETE_204(self, server: Any, admin_a: Any, team_a: Any) -> None:
-        """Test deleting a user with an isolated test user (acts only on that user)."""
+        """Test deleting a user with an isolated test user (acts only on that user).
+
+        Self-deletion answers 200 with what retention keeps (the generic
+        DELETE's 204 has no body): ``{"retained": {...}}``."""
 
         # Create an isolated user for this test only
         from conftest import create_user
@@ -1890,7 +1896,8 @@ class TestUserAndSessionEndpoints(AbstractEPTest):
         response = server.delete(
             endpoint, headers=self._self_save_headers(server, test_user.jwt)
         )
-        self._assert_response_status(response, 204, "DELETE user", endpoint)
+        self._assert_response_status(response, 200, "DELETE user", endpoint)
+        assert isinstance(response.json()["retained"], dict), response.text
 
         # Verify user deletion by attempting to authorize with their credentials
         # This should fail since the user is deleted
@@ -2905,7 +2912,7 @@ class TestInvitationEndpoints(AbstractEPTest):
     - test_GET_200_list_team_invitations() - Invitation listing
     """
 
-    faker = faker.Faker()
+    faker = lazy_faker()
     base_endpoint = "invitation"
     entity_name = "invitation"
     required_fields = ["id", "team_id", "role_id", "created_at"]

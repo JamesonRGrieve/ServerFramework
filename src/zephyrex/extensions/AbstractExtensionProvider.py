@@ -37,7 +37,7 @@ except ImportError:
 
 from zephyrex.lib.ClassMembers import decorated_functions
 from zephyrex.lib.Dependencies import Dependencies
-from zephyrex.lib.Environment import env
+from zephyrex.lib.Environment import env, env_is_set
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Paths import (
     extension_roots as _extension_roots,
@@ -1409,6 +1409,24 @@ class InstanceSetting:
     multiline: bool = False
 
 
+# Settings every provider instance reads, whatever its provider: how many
+# calls this process sends it at once (zephyrex.logic.ProviderInFlight).
+DISPATCH_SETTINGS: Tuple[InstanceSetting, ...] = (
+    InstanceSetting(
+        "max_in_flight",
+        "The most calls this server process sends the instance at once; "
+        "the rest wait their turn, first come first served. Per process: N "
+        "workers send up to N times this. Unset: no limit.",
+    ),
+    InstanceSetting(
+        "queue_timeout_seconds",
+        "With max_in_flight, how long a call waits for a free slot before it "
+        "gives up as a transient failure, so the rotation tries its next "
+        "instance. Unset: it waits until a slot frees or its caller goes.",
+    ),
+)
+
+
 class AbstractProviderInstance(ABC):
     """Item 26 — typed contract for bonded provider instances.
 
@@ -1585,7 +1603,7 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
 
     @classmethod
     def instance_setting(cls, key: str) -> InstanceSetting:
-        for declared in cls.instance_settings:
+        for declared in (*cls.instance_settings, *DISPATCH_SETTINGS):
             if declared.key == key:
                 return declared
         raise KeyError(f"{cls.name} declares no instance setting {key!r}")
@@ -1661,7 +1679,13 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
             setting = instance.get_setting(key)
             if setting:
                 return setting
-        if env_var is not None and cls.reads_environment(instance):
+        # A value the deployment set, not a declared _env default: those
+        # answer env() too, and would silently outrank ``default`` here.
+        if (
+            env_var is not None
+            and cls.reads_environment(instance)
+            and env_is_set(env_var)
+        ):
             env_value = cls.get_env_value(env_var)
             if env_value:
                 return str(env_value)
@@ -1674,12 +1698,10 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
         Used for startup / admin readiness reporting. NOT a liveness check —
         see `health_check` for upstream-validated liveness.
         """
+        # Set by the deployment, not answered by a declared default: since
+        # declared defaults answer env(), every provider would look ready.
         env_dict = cls._env if isinstance(cls._env, dict) else {}
-        for var_name in env_dict.keys():
-            value = env(var_name)
-            if value is None or (isinstance(value, str) and not value.strip()):
-                return False
-        return True
+        return all(env_is_set(var_name) for var_name in env_dict.keys())
 
     @classmethod
     def health_check(cls) -> HealthReport:
@@ -1984,7 +2006,10 @@ class AbstractStaticExtension(
 
         manager = RotationManager(model_registry=registry, requester_id=env("ROOT_ID"))
         try:
-            rotation = manager.get(name=root_rotation_name(cls.name))
+            # Looked up live: a ROOT read also returns a deleted rotation.
+            rotation = RotationManager.trusted(registry).get(
+                name=root_rotation_name(cls.name)
+            )
         except HTTPException as e:
             if e.status_code != status.HTTP_404_NOT_FOUND:
                 raise
@@ -2253,19 +2278,22 @@ class AbstractStaticExtension(
         Raises LookupError when no provider of this extension serves it; in a
         rotation that advances to the next provider instance.
         """
-        from zephyrex.logic.BLL_Providers import ProviderModel, _resolve_provider_name
+        from zephyrex.logic.BLL_Providers import ProviderManager, _resolve_provider_name
         from zephyrex.pydantic2.registry import ModelRegistry
 
         registry = ModelRegistry.attached()
         if registry is None:
             raise LookupError("No app registry attached to resolve providers")
-        provider = ProviderModel.DB(registry.DB.manager.Base).get(
-            requester_id=env("ROOT_ID"),
-            model_registry=registry,
-            return_type="dto",
-            override_dto=ProviderModel,
-            id=provider_instance.provider_id,
-        )
+        # A live Provider row only: a ROOT read also returns a deleted one,
+        # whose instances must not be served.
+        try:
+            provider = ProviderManager.trusted(registry).get(
+                id=provider_instance.provider_id
+            )
+        except HTTPException as error:
+            if error.status_code != status.HTTP_404_NOT_FOUND:
+                raise
+            provider = None
         if provider is not None:
             for candidate in cls.providers:
                 if _resolve_provider_name(candidate) == provider.name:
@@ -2402,11 +2430,11 @@ class AbstractStaticExtension(
             ProviderManager,
         )
 
-        registry, requester_id = root.model_registry, env("ROOT_ID")
-        providers = ProviderManager(model_registry=registry, requester_id=requester_id)
-        instances = ProviderInstanceManager(
-            model_registry=registry, requester_id=requester_id
-        )
+        # Live rows only: a ROOT read also returns deleted providers and
+        # instances, and a deleted instance is never rotated onto.
+        registry = root.model_registry
+        providers = ProviderManager.trusted(registry)
+        instances = ProviderInstanceManager.trusted(registry)
         instance_ids = [
             instance.id
             for name in provider_names
@@ -2454,7 +2482,8 @@ class AbstractStaticExtension(
 
         registry = root.model_registry
         root_id = env("ROOT_ID")
-        providers = ProviderManager(model_registry=registry, requester_id=root_id)
+        # Live providers only: a deleted provider's instances serve no one.
+        providers = ProviderManager.trusted(registry)
         provider_ids = set()
         for name in provider_names:
             try:
@@ -2553,10 +2582,15 @@ class AbstractStaticExtension(
             )
         from zephyrex.logic.BLL_Providers import ProviderManager
 
-        providers = ProviderManager(
-            model_registry=root.model_registry, requester_id=env("ROOT_ID")
-        )
-        own = {providers.get(name=provider.name).id for provider in cls.providers}
+        # Live providers only: a deleted provider's instances serve no one.
+        providers = ProviderManager.trusted(root.model_registry)
+        own = set()
+        for provider in cls.providers:
+            try:
+                own.add(providers.get(name=provider.name).id)
+            except HTTPException as error:
+                if error.status_code != status.HTTP_404_NOT_FOUND:
+                    raise
         instances = cls._instances_for(root, requester_id)
         live = [instances.DB.deleted_at.is_(None)]
         matches = [
@@ -2589,14 +2623,18 @@ class AbstractStaticExtension(
             return []
         from zephyrex.logic.BLL_Providers import ProviderManager
 
-        providers = ProviderManager(
-            model_registry=root.model_registry, requester_id=env("ROOT_ID")
-        )
+        # Live providers only: a deleted provider's instances are not listed.
+        providers = ProviderManager.trusted(root.model_registry)
         instances = cls._instances_for(root, requester_id)
         live = [instances.DB.deleted_at.is_(None)]
         found = []
         for provider in cls.providers:
-            record = providers.get(name=provider.name)
+            try:
+                record = providers.get(name=provider.name)
+            except HTTPException as error:
+                if error.status_code != status.HTTP_404_NOT_FOUND:
+                    raise
+                continue
             for instance in instances.list(filters=live, provider_id=record.id) or []:
                 found.append(
                     {

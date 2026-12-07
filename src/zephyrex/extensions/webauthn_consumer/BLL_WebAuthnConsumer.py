@@ -41,6 +41,7 @@ from webauthn.helpers.structs import (
 )
 
 import jwt
+from zephyrex.extensions.IdentityLink import register_authenticator
 from zephyrex.extensions.webauthn_consumer.RelyingParty import (
     CHALLENGE_BYTES,
     Assertion,
@@ -188,7 +189,9 @@ class WebAuthnCeremonyModel(
     ceremony: str = Field(..., description="registration, sign_in or second_factor")
     challenge: str = Field(..., description="Base64url challenge")
     binding: Optional[str] = Field(
-        None, description="SHA-256 of the session or MFA token it is bound to"
+        None,
+        description="SHA-256 of the session or MFA token it is bound to",
+        exclude=True,
     )
     expires_at: datetime = Field(..., description="When it stops being redeemable")
     used_at: Optional[datetime] = Field(None, description="When it was spent")
@@ -816,3 +819,9 @@ class WebAuthnCeremonyManager(AbstractBLLManager, RouterMixin):
             )
         user = self._active_user(str(claims["sub"]))
         return UserManager._complete_login(user, self.model_registry, response)
+
+
+# A deleted account's passkeys and pending ceremonies go with it; a merge
+# drops the absorbed account's (a passkey never moves to another account).
+register_authenticator("webauthn_consumer", WebAuthnCredentialModel)
+register_authenticator("webauthn_consumer", WebAuthnCeremonyModel)

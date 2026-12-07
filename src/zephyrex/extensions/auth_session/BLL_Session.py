@@ -24,6 +24,8 @@ from fastapi import HTTPException
 from pydantic import Field
 
 from zephyrex.extensions.privacy.Erasure import register_eraser
+from zephyrex.extensions.privacy.Export import register_exporter
+from zephyrex.logic.RootAccess import live_rows
 from zephyrex.lib.Environment import env
 from zephyrex.pydantic2.registry import BaseModel
 from zephyrex.pydantic2.fastapi import (
@@ -664,7 +666,18 @@ def erase_sessions(user_id: str, model_registry: Any) -> None:
         _invalidate_session_cache(row.session_key)
 
 
+def export_sessions(user_id: str, model_registry: Any) -> Dict[str, Any]:
+    """A user's sign-in sessions: devices, addresses, times (a session's
+    key and token are write-only, so never exported)."""
+    return {
+        "sessions": live_rows(
+            SessionModel, model_registry, where=lambda db: [db.user_id == user_id]
+        )
+    }
+
+
 register_eraser("auth_session", erase_sessions, signs_out=True)
+register_exporter("auth_session", export_sessions)
 
 
 __all__ = [
@@ -678,11 +691,10 @@ __all__ = [
 ]
 
 
-# Register the hooks at module-import time. The framework's loader resolves
-# this module either directly (when ``auth_session`` is on ``APP_EXTENSIONS``)
-# or lazily through the PEP 562 ``__getattr__`` shim in ``BLL_Auth`` when a
-# caller imports a session symbol. Either path is sufficient — by the time
-# any session-aware path runs, the hooks are wired. The ImportError guard
+# Register the hooks at module-import time. The framework's loader imports
+# this module when ``auth_session`` is on ``APP_EXTENSIONS``, and any caller
+# that imports a session symbol imports it too. Either path is sufficient —
+# by the time any session-aware path runs, the hooks are wired. The ImportError guard
 # is for the framework-bootstrap window where ``BLL_Auth`` hasn't finished
 # importing yet.
 def register_hooks() -> None:

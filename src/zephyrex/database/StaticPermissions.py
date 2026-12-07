@@ -145,6 +145,16 @@ def inherits_access(db_cls: Any) -> bool:
     return bool(getattr(db_cls, "permission_references", None))
 
 
+def shared_when_system(db_cls: Any) -> bool:
+    """Whether every user may view the rows of ``db_cls`` that SYSTEM
+    wrote. Only a model that opts in (``shared_when_system = True``: the
+    seeded catalogs, such as extensions, abilities and providers) shares
+    them; any other row SYSTEM writes (a provisioned team, a roll-up, a row
+    created with the SYSTEM API key) is seen by its owner, team and grants
+    like any row."""
+    return bool(getattr(db_cls, "shared_when_system", False))
+
+
 def server_row_modifiable_by(user_id: str, created_by_user_id: Optional[str]) -> bool:
     """Whether ``user_id`` may change a row ``created_by_user_id`` wrote,
     as far as its author goes: what ROOT wrote is ROOT's, and what SYSTEM
@@ -155,43 +165,6 @@ def server_row_modifiable_by(user_id: str, created_by_user_id: Optional[str]) ->
     if created_by_user_id in (SYSTEM_ID, TEMPLATE_ID):
         return is_root_id(user_id) or is_system_id(user_id)
     return True
-
-
-def can_access_system_record(
-    user_id: str, record_user_id: str, minimum_role: Optional[str] | None = None
-) -> bool:
-    """
-    Determine if a user can access a system-owned record based on the system ID type.
-
-    Args:
-        user_id: The ID of the user requesting access
-        record_user_id: The system ID that owns the record
-        minimum_role: The minimum role required (if applicable)
-
-    Returns:
-        bool: True if access is granted, False otherwise
-    """
-    # ROOT_ID records are only accessible by ROOT_ID
-    if record_user_id == ROOT_ID:
-        return user_id == ROOT_ID
-
-    # SYSTEM_ID records are readable by anyone, but only ROOT_ID and SYSTEM_ID can modify
-    if record_user_id == SYSTEM_ID:
-        if user_id in (ROOT_ID, SYSTEM_ID):
-            return True
-        # Regular users can only VIEW
-        return minimum_role in (None, "user")
-
-    # TEMPLATE_ID records are viewable, copyable, shareable and executable by all
-    # but only ROOT_ID and SYSTEM_ID can modify (EDIT/DELETE)
-    if record_user_id == TEMPLATE_ID:
-        if user_id in (ROOT_ID, SYSTEM_ID, TEMPLATE_ID):
-            return True
-        # For regular users, allow basic access
-        return minimum_role in (None, "user")
-
-    # Default: system records can only be accessed by system users
-    return False
 
 
 def gen_not_found_msg(classname):
@@ -995,9 +968,12 @@ def check_permission(
             inherits_access(record_db_cls)
         )
 
-        # Check for records created by SYSTEM_ID - all users can view, only ROOT_ID and SYSTEM_ID can modify
+        # Records SYSTEM created on a model that shares them
+        # (shared_when_system): all users can view, only ROOT_ID and
+        # SYSTEM_ID can modify. Elsewhere a SYSTEM row is judged like any.
         if (
             creator_grants_apply
+            and shared_when_system(record_db_cls)
             and hasattr(record, "created_by_user_id")
             and record.created_by_user_id == env("SYSTEM_ID")
         ):
@@ -1938,10 +1914,13 @@ def _build_permission_filter(
         resource_db_cls.__tablename__
         not in ["invitations", "Invitees", USERS_TABLE, MEMBERSHIPS_TABLE]
     ):
-        # SYSTEM_ID-created records: viewable by all (grant); EDIT/DELETE restricted
-        # to ROOT_ID and SYSTEM_ID via the universal-deny return below.
+        # SYSTEM_ID-created records: viewable by all only on a model that
+        # shares them (shared_when_system); TEMPLATE_ID-created ones always.
+        # EDIT/DELETE are restricted to ROOT_ID and SYSTEM_ID via the
+        # universal-deny return below.
         if required_permission_level == PermissionType.VIEW:
-            conditions.append(resource_db_cls.created_by_user_id == SYSTEM_ID)
+            if shared_when_system(resource_db_cls):
+                conditions.append(resource_db_cls.created_by_user_id == SYSTEM_ID)
             conditions.append(resource_db_cls.created_by_user_id == TEMPLATE_ID)
         else:
             # For modifying operations, non-system users cannot edit SYSTEM/TEMPLATE
@@ -1988,9 +1967,6 @@ def _build_permission_filter(
             select(accessible_team_ids_cte.c.id)
         )
         team_conditions.append(parent_team_access)
-
-        # Users can see system-created teams
-        team_conditions.append(resource_db_cls.created_by_user_id == SYSTEM_ID)
 
         # Users can see teams they created
         team_conditions.append(resource_db_cls.created_by_user_id == user_id)

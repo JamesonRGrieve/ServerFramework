@@ -180,17 +180,17 @@ class ResourceManager:
         sort_by: Optional[str] = None,
         sort_order: str = "asc",
         include_deleted: bool = False,
+        **query: Any,
     ) -> Dict[str, Any]:
-        """Search resources. ``include_deleted`` (ROOT only) includes
+        """Search resources: ``POST <endpoint>/search`` with the criteria in
+        the body under the resource's name, paging and projection (``fields``
+        and any other ``query``) in the query string, as the server's search
+        route takes them. ``include_deleted`` (ROOT only) includes
         soft-deleted ones."""
         if not self.config.supports_search:
             raise SDKException(f"Search not supported for {self.config.name}")
 
-        params = {
-            "offset": offset,
-            "limit": limit,
-            **criteria,
-        }
+        params: Dict[str, Any] = {"offset": offset, "limit": limit, **query}
         if include_deleted:
             params["include_deleted"] = "true"
 
@@ -200,7 +200,11 @@ class ResourceManager:
 
         endpoint = f"{self.config.endpoint}/search"
         return self.handler._request(
-            "GET", endpoint, query_params=params, resource_name=self.config.name_plural
+            "POST",
+            endpoint,
+            data={self.config.name: criteria},
+            query_params=params,
+            resource_name=self.config.name_plural,
         )
 
     def batch_create(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:

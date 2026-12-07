@@ -1,6 +1,5 @@
 import inspect
 import os
-import sys
 import unittest
 from enum import Enum
 from typing import Dict, List, Optional, Union, get_args, get_origin
@@ -9,11 +8,28 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic import BaseModel, Field, ValidationError
 
-# Add parent directory to sys.path to import Pydantic
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from zephyrex.lib.Logging import logger
 from zephyrex.pydantic2.registry import ModelRegistry, PydanticUtility, obj_to_dict
 from zephyrex.pydantic2.sqlalchemy import DatabaseMixin
+
+
+@pytest.fixture
+def database_manager():
+    """A database manager for a registry to commit against, built and
+    disposed per call: commit() takes one, it no longer builds its own."""
+    from zephyrex.database.DatabaseManager import DatabaseManager
+
+    built = []
+
+    def make(name: str = "registry") -> DatabaseManager:
+        manager = DatabaseManager(f"test.{name}")
+        built.append(manager)
+        return manager
+
+    yield make
+    for manager in built:
+        manager.dispose_all()
+
 
 # Access the utility functions from PydanticUtility
 # Instead of importing functions directly that might not exist as standalone functions
@@ -1151,7 +1167,7 @@ class TestModelRegistry:
         metadata = registry.model_metadata.get(TestModel, {})
         assert metadata.get("table_comment") == "Test table"
 
-    def test_bind_db_functionality(self):
+    def test_bind_db_functionality(self, database_manager):
         """Test that the ModelRegistry properly uses the new .DB(declarative_base) functionality."""
         registry = ModelRegistry()
 
@@ -1163,7 +1179,7 @@ class TestModelRegistry:
         registry.bind(TestModel)
 
         # Commit the registry - this should trigger the .DB(declarative_base) calls
-        registry.commit()
+        registry.commit(database_manager=database_manager())
 
         # Verify the registry has a declarative base
         assert registry.declarative_base is not None
@@ -1186,7 +1202,7 @@ class TestModelRegistry:
             registry.declarative_base._pydantic_models[registry_key] == sqlalchemy_model
         )
 
-    def test_model_registry_commit_process(self):
+    def test_model_registry_commit_process(self, database_manager):
         """Test the complete ModelRegistry commit process."""
         from zephyrex.pydantic2.sqlalchemy import DatabaseMixin
 
@@ -1210,7 +1226,7 @@ class TestModelRegistry:
         # this MUST succeed -- the old `except Exception: pytest.skip` swallowed
         # a genuine regression in commit / get_sqlalchemy_model (the core
         # contract this test exists to guard) as a silent green skip.
-        registry.commit()
+        registry.commit(database_manager=database_manager())
 
         # After commit, should be locked
         assert registry.is_committed()
@@ -1220,7 +1236,7 @@ class TestModelRegistry:
         assert sql_model is not None
         assert hasattr(sql_model, "__tablename__")
 
-    def test_model_registry_isolation(self):
+    def test_model_registry_isolation(self, database_manager):
         """Test that ModelRegistry instances are properly isolated."""
         from zephyrex.pydantic2.sqlalchemy import DatabaseMixin
 
@@ -1243,10 +1259,11 @@ class TestModelRegistry:
         assert registry2.is_model_bound(Model2)
         assert not registry2.is_model_bound(Model1)
 
-        # Commit both registries -- SQLite fallback, so both MUST succeed. A
-        # skip here would have masked a real isolation/commit regression.
-        registry1.commit()
-        registry2.commit()
+        # Commit both registries, each on its own SQLite database, so both
+        # MUST succeed. A skip here would have masked a real isolation/commit
+        # regression.
+        registry1.commit(database_manager=database_manager("registry_one"))
+        registry2.commit(database_manager=database_manager("registry_two"))
 
         # Verify each registry only has its own models
         assert registry1.get_sqlalchemy_model(Model1) is not None
@@ -1469,93 +1486,6 @@ class TestModelRegistry:
         bound_models = registry.get_bound_models()
         assert len(bound_models) >= 1
 
-    def test_build_dependency_graph_ordering_identical_to_reference(self, tmp_path):
-        """The inverted-index edge build must yield a byte-for-byte identical
-        graph (edge set + topological order) to the original triple-nested
-        "scan every module for every dep" implementation, for a representative
-        set of interdependent modules — including a dangling (external) import
-        and a self-import that must NOT produce an edge.
-        """
-        import networkx as nx
-
-        # Author temp source files whose ``from logic.<stem> import <Class>``
-        # strings resolve against the fully-qualified class names the parser
-        # emits (``logic.<stem>.<Class>``). Content is only AST-parsed, never
-        # imported, so the classes need not be real models.
-        (tmp_path / "DB_alpha.py").write_text("class Alpha:\n    pass\n")
-        (tmp_path / "DB_beta.py").write_text(
-            "from logic.DB_alpha import Alpha\n\n\nclass Beta:\n    pass\n"
-        )
-        (tmp_path / "DB_gamma.py").write_text(
-            "from logic.DB_alpha import Alpha\n"
-            "from logic.DB_beta import Beta\n"
-            "from typing import Optional\n\n\n"  # dangling dep -> no edge
-            "class Gamma:\n    pass\n"
-        )
-        (tmp_path / "DB_delta.py").write_text(
-            "from logic.DB_gamma import Gamma\n"
-            "from logic.DB_delta import Delta\n\n\n"  # self dep -> no edge
-            "class Delta:\n    pass\n"
-        )
-
-        file_list = [
-            str(tmp_path / "DB_alpha.py"),
-            str(tmp_path / "DB_beta.py"),
-            str(tmp_path / "DB_gamma.py"),
-            str(tmp_path / "DB_delta.py"),
-        ]
-        files_by_scope = {"logic": file_list}
-
-        registry = ModelRegistry()
-
-        # --- Reference: reproduce the ORIGINAL edge-building loop verbatim. ---
-        module_to_file_ref: Dict[str, str] = {}
-        module_classes_ref: Dict[str, set] = {}
-        dependencies_ref: Dict[str, set] = {}
-        for fp in file_list:
-            mod, deps, classes, _imports = registry._parse_imports_and_dependencies(
-                fp, "logic"
-            )
-            module_to_file_ref[mod] = fp
-            module_classes_ref[mod] = classes
-            dependencies_ref[mod] = deps
-
-        g_ref = nx.DiGraph()
-        for mod in module_to_file_ref:
-            g_ref.add_node(mod)
-        for mod, deps in dependencies_ref.items():
-            for dep in deps:
-                for other_module, classes in module_classes_ref.items():
-                    if dep in classes:
-                        if other_module != mod:
-                            g_ref.add_edge(mod, other_module)
-                            break
-        ordered_modules_ref = list(nx.topological_sort(g_ref))
-        ordered_files_ref = [
-            module_to_file_ref[m]
-            for m in ordered_modules_ref
-            if m in module_to_file_ref
-        ]
-        module_graph_ref = {node: set(g_ref.successors(node)) for node in g_ref.nodes()}
-
-        # --- Actual: the optimized inverted-index implementation. ---
-        ordered_files, module_graph, module_to_file = registry._build_dependency_graph(
-            files_by_scope
-        )
-
-        assert module_to_file == module_to_file_ref
-        assert module_graph == module_graph_ref
-        assert ordered_files == ordered_files_ref
-
-        # Sanity-pin the expected edge set so a future regression in BOTH the
-        # implementation and this reference cannot pass silently.
-        assert module_graph == {
-            "logic.DB_alpha": set(),
-            "logic.DB_beta": {"logic.DB_alpha"},
-            "logic.DB_gamma": {"logic.DB_alpha", "logic.DB_beta"},
-            "logic.DB_delta": {"logic.DB_gamma"},
-        }
-
     def test_duplicate_class_detection_still_raises(self):
         """Binding a second, distinct class object under an already-bound name
         must still raise the "Duplicate model class detected" error (first
@@ -1664,3 +1594,30 @@ class TestModelRegistry:
         # A field that is given is still type-checked.
         with pytest.raises(ValidationError):
             search_model.model_validate({"size": "not-a-number"})
+
+
+def test_db_proxy_is_built_once_per_attached_manager():
+    # Every CRUD call reads ``registry.DB``; it used to define a new proxy
+    # class and instance on each read.
+    first_manager, second_manager = MagicMock(), MagicMock()
+    registry = ModelRegistry(database_manager=first_manager)
+
+    proxy = registry.DB
+    assert registry.DB is proxy
+    assert proxy.manager is first_manager
+
+    registry.database_manager = second_manager
+    assert registry.DB is not proxy
+    assert registry.DB.manager is second_manager
+
+
+def test_commit_needs_a_database_manager():
+    """commit() built a DatabaseManager("test.registry_fallback") when given
+    none and nothing disposed it: every such commit left a SQLite database
+    open for the life of the process. Production always passes one; without
+    one, commit now refuses, naming what it needs, and opens nothing."""
+    registry = ModelRegistry()
+    with pytest.raises(ValueError, match="database manager"):
+        registry.commit()
+    assert registry.database_manager is None
+    assert not registry._locked

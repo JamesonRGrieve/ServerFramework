@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The social extension: media and limit checks, what each platform
 refuses before any call, the publication record (written by the ability,
-read-only over the API), real calls refusing bogus tokens on every
-platform, and read-only live checks with test accounts."""
+read-only over the API), every platform refusing a bogus token as it
+answers one (against a stand-in; for real with ZEPHYREX_TEST_LIVE=1), and
+read-only live checks with test accounts."""
 
-import httpx
 import pytest
 
 from zephyrex.extensions.ExternalErrors import (
@@ -30,22 +30,17 @@ from zephyrex.extensions.social.PRV_Threads import PRV_Threads_Social
 from zephyrex.extensions.social.PRV_TikTok import PRV_TikTok_Social
 from zephyrex.extensions.social.PRV_X import PRV_X_Social, problem
 from zephyrex.lib.Environment import env
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    Refusal,
+    carries,
+    for_real,
+    stand_in,
+    stood_in,
+)
 
 PHOTO = "https://cdn.example.com/a/photo.jpg"
 VIDEO = "https://cdn.example.com/a/clip.mp4"
 BOGUS = "not-a-real-token"
-
-
-def _online(url: str) -> bool:
-    try:
-        httpx.head(url, timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
-
-
-def reachable(url: str) -> pytest.MarkDecorator:
-    return pytest.mark.xfail(not _online(url), reason=f"{url} is unreachable")
 
 
 class TestChecks:
@@ -166,49 +161,91 @@ class TestPublicationRecord:
         }
 
 
+META_REFUSAL = {
+    "error": {
+        "message": "Invalid OAuth access token - Cannot parse access token",
+        "type": "OAuthException",
+        "code": 190,
+        "fbtrace_id": "AbCdEfGh",
+    }
+}
+
+# Each platform's answer to a bogus token: Meta's is a 400 (code 190).
+REFUSALS = [
+    Refusal(
+        "x",
+        "api.x.com",
+        401,
+        {"title": "Unauthorized", "type": "about:blank", "status": 401},
+        lambda make: PRV_X_Social.profile(make(PRV_X_Social, api_key=BOGUS)),
+    ),
+    Refusal(
+        "facebook",
+        "graph.facebook.com",
+        400,
+        META_REFUSAL,
+        lambda make: PRV_Facebook_Social.profile(
+            make(PRV_Facebook_Social, api_key=BOGUS, settings={"page_id": "1234"})
+        ),
+    ),
+    Refusal(
+        "instagram",
+        "graph.facebook.com",
+        400,
+        META_REFUSAL,
+        lambda make: PRV_Instagram_Social.profile(
+            make(PRV_Instagram_Social, api_key=BOGUS, settings={"ig_user_id": "1784"})
+        ),
+    ),
+    Refusal(
+        "threads",
+        "graph.threads.net",
+        400,
+        META_REFUSAL,
+        lambda make: PRV_Threads_Social.profile(
+            make(PRV_Threads_Social, api_key=BOGUS)
+        ),
+    ),
+    Refusal(
+        "tiktok",
+        "open.tiktokapis.com",
+        401,
+        {
+            "data": {},
+            "error": {
+                "code": "access_token_invalid",
+                "message": "The access token is invalid or not found in the request.",
+                "log_id": "202612070000",
+            },
+        },
+        lambda make: PRV_TikTok_Social.profile(make(PRV_TikTok_Social, api_key=BOGUS)),
+    ),
+    Refusal(
+        "postiz",
+        "api.postiz.com",
+        401,
+        {"msg": "Invalid API key"},
+        lambda make: PRV_Postiz_Social.profile(
+            make(PRV_Postiz_Social, api_key=BOGUS, settings={"integration_id": "abc"})
+        ),
+    ),
+]
+
+
 class TestRefusedTokens:
-    @reachable("https://api.x.com")
-    async def test_x(self, provider_instance):
+    @pytest.mark.parametrize("refusal", stood_in(REFUSALS))
+    async def test_a_refused_token_is_an_auth_failure(
+        self, refusal, provider_instance, stand_in
+    ):
+        stand_in.refusing(refusal)
         with pytest.raises(AuthExternalError):
-            await PRV_X_Social.profile(provider_instance(PRV_X_Social, api_key=BOGUS))
+            await refusal.call(provider_instance)
+        assert any(carries(sent, BOGUS) for sent in stand_in.to(refusal.host))
 
-    @reachable("https://graph.facebook.com")
-    async def test_facebook(self, provider_instance):
-        instance = provider_instance(
-            PRV_Facebook_Social, api_key=BOGUS, settings={"page_id": "1234"}
-        )
+    @pytest.mark.parametrize("refusal", for_real(REFUSALS))
+    async def test_the_platform_refuses_a_bogus_token(self, refusal, provider_instance):
         with pytest.raises(AuthExternalError):
-            await PRV_Facebook_Social.profile(instance)
-
-    @reachable("https://graph.facebook.com")
-    async def test_instagram(self, provider_instance):
-        instance = provider_instance(
-            PRV_Instagram_Social, api_key=BOGUS, settings={"ig_user_id": "1784"}
-        )
-        with pytest.raises(AuthExternalError):
-            await PRV_Instagram_Social.profile(instance)
-
-    @reachable("https://graph.threads.net")
-    async def test_threads(self, provider_instance):
-        with pytest.raises(AuthExternalError):
-            await PRV_Threads_Social.profile(
-                provider_instance(PRV_Threads_Social, api_key=BOGUS)
-            )
-
-    @reachable("https://open.tiktokapis.com")
-    async def test_tiktok(self, provider_instance):
-        with pytest.raises(AuthExternalError):
-            await PRV_TikTok_Social.profile(
-                provider_instance(PRV_TikTok_Social, api_key=BOGUS)
-            )
-
-    @reachable("https://api.postiz.com")
-    async def test_postiz(self, provider_instance):
-        instance = provider_instance(
-            PRV_Postiz_Social, api_key=BOGUS, settings={"integration_id": "abc"}
-        )
-        with pytest.raises(AuthExternalError):
-            await PRV_Postiz_Social.profile(instance)
+            await refusal.call(provider_instance)
 
 
 class TestLive:

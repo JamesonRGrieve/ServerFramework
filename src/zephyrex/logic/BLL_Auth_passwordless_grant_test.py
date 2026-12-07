@@ -10,12 +10,12 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 
 from zephyrex.lib.Environment import env
+from zephyrex.extensions.auth_session.BLL_Session import SessionModel
 from zephyrex.logic.BLL_Auth import (
     InvalidGrantError,
     OneTimeTokenMixin,
     PasswordlessGrantRegistry,
     PendingSessionError,
-    SessionModel,
     UserIdGrantPayload,
     UserManager,
     UserModel,

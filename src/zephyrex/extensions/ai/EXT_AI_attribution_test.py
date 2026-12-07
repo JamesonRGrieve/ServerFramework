@@ -131,21 +131,23 @@ class TestAttribution(ExtensionServerMixin):
         await call(admin_a.id)
         assert usage_rows(registry, instance) == [("requests", 1, admin_a.id)]
 
-    async def test_a_server_call_records_tokens_but_no_request(self, openai):
+    async def test_an_embedding_names_whom_it_is_for(self, openai):
+        """An embedding made for nobody was recorded against nobody, on the
+        server's own instance: the requester is no longer optional."""
         registry, instance = openai
-        await EXT_AI.embed(["a"])
-        assert usage_rows(registry, instance) == [("input_tokens", 4, None)]
+        with pytest.raises(TypeError):
+            await EXT_AI.embed(["a"])
+        assert usage_rows(registry, instance) == []
 
-    async def test_as_user_is_the_user_recorded_without_a_requester(
-        self, openai, admin_a
-    ):
-        """``as_user`` alone names the user, as for chat (here the chain is
-        the operator's system instances, so the root instance is refused)."""
+    async def test_as_user_runs_only_on_that_users_instances(self, openai, admin_a):
+        """``as_user`` chooses the instances, as for chat: here the chain is
+        the operator's system instances, so the root instance is refused and
+        nothing is recorded."""
         from fastapi import HTTPException
 
         registry, instance = openai
         with pytest.raises(HTTPException):
-            await EXT_AI.transcribe(AUDIO, as_user=admin_a.id)
+            await EXT_AI.transcribe(AUDIO, as_user=admin_a.id, requester_id=admin_a.id)
         assert usage_rows(registry, instance) == []
 
     @pytest.mark.parametrize(

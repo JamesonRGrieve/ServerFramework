@@ -30,6 +30,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
     InstanceSetting,
     ability,
 )
+from zephyrex.extensions.ai.UsableInstances import usable_instances
 from zephyrex.extensions.ai.EXT_AI import (
     CHAT,
     EMBEDDINGS,
@@ -56,8 +57,7 @@ from zephyrex.extensions.local_ai.LocalModels import (
     models_root,
 )
 from zephyrex.lib.Dependencies import Dependencies
-from zephyrex.lib.Environment import env
-from zephyrex.logic.BLL_Providers import ProviderInstanceManager, ProviderInstanceModel
+from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 from zephyrex.lib.OffLoop import off_loop
 
 DEFAULT_MAX_TOKENS = 512
@@ -392,20 +392,14 @@ class AbstractLocalAIExtension(AbstractStaticExtension):
         root = cls.root
         if root is None:
             return []
-        instances = ProviderInstanceManager(
-            model_registry=root.model_registry, requester_id=env("ROOT_ID")
-        )
-        local = {
-            p.name: p for p in cls.providers if issubclass(p, AbstractLocalAIProvider)
-        }
+        local = [p for p in cls.providers if issubclass(p, AbstractLocalAIProvider)]
+        entries = {entry["id"]: entry for entry in cls.instances_of(requester_id)}
         found = []
-        for entry in cls.instances_of(requester_id):
-            provider = local.get(entry["provider"])
-            if provider is None:
-                continue
-            instance = ProviderInstanceModel.model_validate(
-                instances.get(id=entry["id"]), from_attributes=True
-            )
+        # The shared rule (visible, live, enabled, of one of these providers).
+        for provider, instance in usable_instances(
+            root.model_registry, requester_id, list(entries), providers=local
+        ):
+            entry = entries[instance.id]
             try:
                 found.append(provider.describe(instance))
             except BaseExternalError as exc:

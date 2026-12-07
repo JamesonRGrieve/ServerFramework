@@ -44,8 +44,8 @@ from zephyrex.lib.Preconditions import (
 )
 from zephyrex.pydantic2.util import manager_resource_name
 
-from .examples import ExampleGenerator
 from .include_deleted import accepts_include_deleted
+from .examples import LazyOperationExamples
 from .limits import MAX_BATCH_SIZE, MAX_PAGE_SIZE
 from .query import (
     _apply_field_projection_to_entity,
@@ -441,26 +441,16 @@ def register_route(
         getattr(network_model, "ResponsePlural", None), resource_name_plural
     )
 
-    # Generate examples if not provided
+    # Examples not provided are generated when the OpenAPI document is first
+    # built, not here: generating them (faker, every model's fields) cost
+    # each boot about 1.8 s for a document most processes never serve.
     if not examples or route_type not in examples:
-        try:
-            generated_examples = ExampleGenerator.generate_operation_examples(
-                network_model, resource_name
-            )
-            # Apply any overrides from manager configuration
-            if (
-                hasattr(manager_class, "example_overrides")
-                and manager_class.example_overrides
-            ):
-                for key, override in manager_class.example_overrides.items():
-                    if key in generated_examples:
-                        generated_examples[key] = ExampleGenerator.customize_example(
-                            generated_examples[key], override
-                        )
-            examples = generated_examples
-        except Exception as e:
-            logger.warning(f"Failed to generate examples for {resource_name}: {e}")
-            examples = {}
+        examples = LazyOperationExamples(  # type: ignore[assignment]
+            network_model,
+            resource_name,
+            getattr(manager_class, "example_overrides", None),
+            owner=manager_class,
+        )
 
     # The route's own auth (an override, else the manager's) governs both
     # the dependency and how the manager is built.

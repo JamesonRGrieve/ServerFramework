@@ -22,22 +22,100 @@ format.
 The request contract mirrors ``sdk/AbstractSDKHandler.py`` exactly:
 ``batch_create`` posts ``{<name_plural>: items}``, ``batch_update`` puts
 ``{<name>: updates, "target_ids": ids}``, ``batch_delete`` deletes
-``{"target_ids": ids}``. The resource-name / endpoint derivation is reused
-verbatim from :mod:`sdk.SDKGenerator` so the Python emitter and the IR agree by
-construction.
+``{"target_ids": ids}``. The resource-name / endpoint derivation lives here
+(:func:`describe_manager`); the Python generator (:mod:`sdk.SDKGenerator`)
+uses it too, so every language agrees by construction.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, List, Optional, Tuple
+from typing import Any, List, Optional, Tuple, Type, cast
 
-from zephyrex.sdk.SDKGenerator import (
-    _endpoint_for,
-    _iter_manager_classes,
-    _resource_name_for,
-    _resource_name_plural_for,
-)
+
+def _is_router_mixin_manager(cls: Any) -> bool:
+    """Return True iff ``cls`` is a class tagged with ``RouterMixin``."""
+    if not isinstance(cls, type):
+        return False
+    for base in cls.__mro__:
+        if base.__name__ == "RouterMixin":
+            return True
+    return False
+
+
+def _iter_manager_classes(registry: Any) -> List[Type]:
+    """Extract the list of ``RouterMixin``-tagged manager classes from ``registry``.
+
+    ``registry`` may be:
+      * an iterable / sequence of classes,
+      * an object exposing ``managers`` (attribute or method),
+      * an object exposing ``router_managers`` (attribute or method),
+      * an object exposing ``bound_models`` — in that case we look up
+        ``model._manager`` if present (best-effort).
+
+    Anything that is not a ``RouterMixin``-tagged class is filtered out.
+    Order is preserved by ``__module__`` then ``__qualname__`` so output
+    is deterministic regardless of input ordering.
+    """
+    candidates: List[Any] = []
+
+    if registry is None:
+        return []
+
+    if isinstance(registry, (list, tuple, set, frozenset)):
+        candidates = list(registry)
+    elif hasattr(registry, "managers"):
+        managers = registry.managers
+        if callable(managers):
+            managers = managers()
+        candidates = list(managers)
+    elif hasattr(registry, "router_managers"):
+        rm = registry.router_managers
+        if callable(rm):
+            rm = rm()
+        candidates = list(rm)
+    else:
+        try:
+            candidates = list(registry)
+        except TypeError:
+            candidates = []
+
+    managers = [c for c in candidates if _is_router_mixin_manager(c)]
+    managers.sort(key=lambda c: (c.__module__, c.__qualname__))
+    return managers
+
+
+def _resource_name_for(manager_cls: Type) -> str:
+    """The snake_case singular resource name ``manager_cls`` serves: the
+    server's own (``pydantic2.util.manager_resource_name``), so acronyms stay
+    whole (``APIKeyManager`` -> ``api_key``, not ``a_p_i_key``). Leading
+    underscores (fake/test classes) are removed first."""
+    from zephyrex.pydantic2.util import manager_resource_name
+
+    return manager_resource_name(manager_cls).lstrip("_")
+
+
+def _resource_name_plural_for(resource_name: str) -> str:
+    """The plural the server puts on the wire for ``resource_name``
+    (list and batch envelopes): ``lib.Environment.plural_noun``."""
+    from zephyrex.lib.Environment import plural_noun
+
+    return plural_noun(resource_name)
+
+
+def _endpoint_for(manager_cls: Type, resource_name: str) -> str:
+    """Determine the endpoint prefix for a manager class.
+
+    Honors the ``prefix`` ClassVar when set; otherwise derives
+    ``/<version>/<resource_name>`` from the ``version`` ClassVar
+    (defaulting to ``v1``).
+    """
+    prefix = getattr(manager_cls, "prefix", None)
+    if prefix:
+        return cast(str, prefix.rstrip("/"))
+    version = getattr(manager_cls, "version", "v1") or "v1"
+    return f"/{version}/{resource_name}"
+
 
 # Abstract argument/return types, mapped to concrete syntax by each emitter.
 TYPE_OBJECT = "object"  # a single resource payload (dict / Record / serde_json::Value)
@@ -147,11 +225,11 @@ STANDARD_OPERATIONS: Tuple[Operation, ...] = (
     ),
     Operation(
         "search",
-        "GET",
+        "POST",
         "/search",
         False,
-        (Arg("query", TYPE_QUERY),),
-        (),
+        (Arg("criteria", TYPE_OBJECT), Arg("query", TYPE_QUERY)),
+        (BodyField("name", "criteria"),),
         True,
         True,
     ),
@@ -223,27 +301,26 @@ class ResourceDescriptor:
         return STANDARD_OPERATIONS
 
 
+def describe_manager(manager_cls: Type) -> "ResourceDescriptor":
+    """The resource ``manager_cls`` serves: its name, plural, endpoint and
+    version metadata, derived once here for every SDK emitter."""
+    resource_name = _resource_name_for(manager_cls)
+    return ResourceDescriptor(
+        name=resource_name,
+        name_plural=_resource_name_plural_for(resource_name),
+        endpoint=_endpoint_for(manager_cls, resource_name),
+        version=getattr(manager_cls, "version", "v1") or "v1",
+        deprecated_in=getattr(manager_cls, "deprecated_in", None),
+        sunset_in=getattr(manager_cls, "sunset_in", None),
+        manager_qualname=f"{manager_cls.__module__}.{manager_cls.__qualname__}",
+    )
+
+
 def extract_resources(registry: Any) -> List[ResourceDescriptor]:
     """Reduce a committed registry to an ordered list of resource descriptors.
 
-    Accepts every registry shape :func:`sdk.SDKGenerator._iter_manager_classes`
-    does. Order is deterministic (by manager module then qualname), so repeated
-    generation over the same registry is byte-stable.
+    Accepts every registry shape :func:`_iter_manager_classes` does. Order is
+    deterministic (by manager module then qualname), so repeated generation
+    over the same registry is byte-stable.
     """
-    resources: List[ResourceDescriptor] = []
-    for manager_cls in _iter_manager_classes(registry):
-        resource_name = _resource_name_for(manager_cls)
-        resources.append(
-            ResourceDescriptor(
-                name=resource_name,
-                name_plural=_resource_name_plural_for(resource_name),
-                endpoint=_endpoint_for(manager_cls, resource_name),
-                version=getattr(manager_cls, "version", "v1") or "v1",
-                deprecated_in=getattr(manager_cls, "deprecated_in", None),
-                sunset_in=getattr(manager_cls, "sunset_in", None),
-                manager_qualname=(
-                    f"{manager_cls.__module__}.{manager_cls.__qualname__}"
-                ),
-            )
-        )
-    return resources
+    return [describe_manager(c) for c in _iter_manager_classes(registry)]

@@ -1498,7 +1498,7 @@ class TestJSONDepthMiddleware:
         else:
 
             @app.post("/echo")
-            async def echo(body: Any = Body(...)) -> dict:  # type: ignore[misc]
+            async def echo(body: Any = Body(...)) -> dict:
                 reached.append(body)
                 return {"ok": True}
 

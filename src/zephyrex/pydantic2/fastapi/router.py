@@ -37,6 +37,39 @@ if TYPE_CHECKING:
     from zephyrex.pydantic2.manager_contract import ManagerContract as ManagerContract
 
 
+def serves_updates(manager_class: Any, model_registry: Any = None) -> bool:
+    """Whether ``manager_class``'s default CRUD surface includes updates.
+
+    Not when its model has no ``Update`` schema and the manager writes
+    through the inherited ``update``, which validates against
+    ``Model.Update`` and so could only fail: the route would be advertised
+    with the whole model as its body (id and audit fields included) and
+    answer 500. A manager with its own ``update``, or an explicit
+    ``routes_to_register``, decides for itself. GraphQL's update mutations
+    follow the same rule.
+    """
+    from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
+
+    model = getattr(manager_class, "Model", None)
+    if model is None:
+        return True
+    if model_registry is not None:
+        try:
+            model = model_registry.apply(model)
+        except TypeError:
+            # Unbound here; the update path decides as it does today.
+            return True
+    if hasattr(model, "Update"):
+        return True
+    # Unwrapped: the hook layer wraps each subclass's ``update``
+    # (functools.update_wrapper, so ``__wrapped__`` leads to the original),
+    # and a wrapped inherited ``update`` is still the inherited one.
+    update = getattr(manager_class, "update", None)
+    if update is None:
+        return True
+    return inspect.unwrap(update) is not inspect.unwrap(AbstractBLLManager.update)
+
+
 def create_router_from_manager(
     manager_class: Type,
     model_registry: Any,
@@ -115,6 +148,12 @@ def create_router_from_manager(
             RouteType.BATCH_UPDATE,
             RouteType.BATCH_DELETE,
         ]
+        if not serves_updates(manager_class, model_registry):
+            routes_to_register = [
+                route
+                for route in routes_to_register
+                if route not in (RouteType.UPDATE, RouteType.BATCH_UPDATE)
+            ]
     # An explicit empty list means no CRUD routes at all: action-only
     # managers (magic link, device pairing, the current-user surface) must
     # not grow a PUT /{id} write surface they never declared.

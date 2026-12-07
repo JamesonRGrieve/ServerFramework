@@ -1,3 +1,4 @@
+import copy
 import json
 import re
 import uuid
@@ -8,6 +9,7 @@ from typing import (
     Callable,
     ClassVar,
     Dict,
+    Optional,
     Set,
     Type,
     get_args,
@@ -15,7 +17,6 @@ from typing import (
 )
 
 import stringcase
-from faker import Faker
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
 
@@ -40,6 +41,21 @@ if TYPE_CHECKING:
     from .types import NetworkModelProtocol as NetworkModelProtocol
 
 
+class _LazyFaker:
+    """Stands in for ``Faker()``: faker is imported (about 1 s, every locale's
+    provider list) and one Faker made the first time an example is drawn,
+    not when this module is imported."""
+
+    _made: Any = None
+
+    def __getattr__(self, name: str) -> Any:
+        if _LazyFaker._made is None:
+            from faker import Faker
+
+            _LazyFaker._made = Faker()
+        return getattr(_LazyFaker._made, name)
+
+
 class ExampleGenerator:
     """
     Utility class to generate example data for Pydantic models for OpenAPI documentation.
@@ -52,8 +68,8 @@ class ExampleGenerator:
     # Cache for generated examples to avoid redundant work
     _example_cache: Dict[str, Dict[str, Any]] = {}
 
-    # Initialize faker instance
-    _faker = Faker()
+    # Faker, imported and made on first use
+    _faker = _LazyFaker()
 
     # Dictionary mapping field name patterns to Faker callables
     # Patterns are checked in order, so more specific patterns should come first
@@ -533,6 +549,7 @@ class ExampleGenerator:
     def clear_cache():
         """Clear the example cache."""
         ExampleGenerator._example_cache.clear()
+        LazyOperationExamples._made.clear()
 
     @staticmethod
     def customize_example(
@@ -631,3 +648,74 @@ class ExampleGenerator:
             Dictionary of boolean generator patterns
         """
         return ExampleGenerator._boolean_generators.copy()
+
+
+class LazyOperationExamples:
+    """A resource's operation examples, made the first time the OpenAPI
+    document is built rather than when its routes are registered.
+
+    Generating them draws on faker (its import alone is about a second) and
+    walks every model's fields, which cost every boot ~1.8 s for a document
+    most processes never serve. ``get(key)`` hands back a placeholder that
+    goes into the route's ``responses``; FastAPI's ``get_openapi``
+    deep-copies each ``responses`` entry, and the placeholder's copy is the
+    real example. One resource's examples are made once and shared by all of
+    its routes, as they were when each route generated them eagerly."""
+
+    # (network model, resource name, manager class) -> the examples made
+    _made: ClassVar[Dict[Any, Dict[str, Any]]] = {}
+
+    def __init__(
+        self,
+        network_model_cls: "NetworkModelProtocol",
+        resource_name: str,
+        overrides: Optional[Dict[str, Dict[str, Any]]] = None,
+        owner: Any = None,
+    ) -> None:
+        self._network_model_cls = network_model_cls
+        self._resource_name = resource_name
+        self._overrides = overrides or {}
+        self._key = (network_model_cls, resource_name, owner)
+
+    def resolve(self) -> Dict[str, Any]:
+        """The examples, generated (with the manager's overrides applied) on
+        the first call. A failure leaves no examples, as before."""
+        made = LazyOperationExamples._made.get(self._key)
+        if made is not None:
+            return made
+        try:
+            made = ExampleGenerator.generate_operation_examples(
+                self._network_model_cls, self._resource_name
+            )
+            for key, override in self._overrides.items():
+                if key in made:
+                    made[key] = ExampleGenerator.customize_example(made[key], override)
+        except Exception as e:
+            logger.warning(
+                f"Failed to generate examples for {self._resource_name}: {e}"
+            )
+            made = {}
+        LazyOperationExamples._made[self._key] = made
+        return made
+
+    def get(self, key: str) -> "_LazyExample":
+        return _LazyExample(self, key)
+
+
+class _LazyExample:
+    """One operation's example, standing in a route's ``responses`` until the
+    OpenAPI document deep-copies it. An operation with no example copies to
+    ``None``, which the document leaves out (``exclude_none``), the same as
+    the empty entry an eagerly generated route had."""
+
+    __slots__ = ("_examples", "_key")
+
+    def __init__(self, examples: LazyOperationExamples, key: str) -> None:
+        self._examples = examples
+        self._key = key
+
+    def __deepcopy__(self, memo: Dict[int, Any]) -> Any:
+        return copy.deepcopy(self._examples.resolve().get(self._key), memo)
+
+    def __repr__(self) -> str:
+        return f"<lazy example {self._examples._resource_name}.{self._key}>"

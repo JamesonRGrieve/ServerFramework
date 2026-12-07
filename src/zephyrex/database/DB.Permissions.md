@@ -26,13 +26,13 @@ Special user types with graduated access levels:
 
 ```python
 ROOT_ID = env("ROOT_ID")      # Full system access, sees deleted records
-SYSTEM_ID = env("SYSTEM_ID")  # System operations, creates public resources  
+SYSTEM_ID = env("SYSTEM_ID")  # System operations; its rows are public only on shared_when_system models
 TEMPLATE_ID = env("TEMPLATE_ID")  # Template resources, shareable by all
 ```
 
 **Access Rules:**
 - **ROOT_ID records**: Only accessible by ROOT_ID (records with `user_id` or `created_by_user_id` equal to ROOT_ID are completely inaccessible to other users)
-- **SYSTEM_ID records**: Viewable by all users when `minimum_role` is `None` or `"user"` (i.e., VIEW-level access), but only modifiable (EDIT/DELETE) by ROOT_ID/SYSTEM_ID. The `can_access_system_record()` function implements this nuanced check - regular users get read access automatically for basic permission levels.
+- **SYSTEM_ID records**: Viewable by all users only on a model that opts in with `shared_when_system: ClassVar[bool] = True` (the catalogs: extensions, abilities, providers, rate-limit policies, data regions); a catalog an operator adds to as ROOT writes its rows as SYSTEM (as `DataRegionManager` does), since a ROOT row is ROOT's alone; anywhere else a SYSTEM-written row is seen by its owner, team and grants like any row. Only modifiable (EDIT/DELETE) by ROOT_ID/SYSTEM_ID. A team SYSTEM created is visible to its members, not to everyone.
 - **TEMPLATE_ID records**: Viewable/copyable/executable/shareable by all users when `minimum_role` is `None` or `"user"`, modifiable by ROOT_ID/SYSTEM_ID only
 
 ## Permission Models

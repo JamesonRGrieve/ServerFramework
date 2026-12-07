@@ -25,6 +25,7 @@ from pydantic import BaseModel as ResponseModel
 from pydantic import Field
 
 from zephyrex.extensions.privacy.Erasure import register_eraser
+from zephyrex.extensions.privacy.Export import register_exporter
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.logic.RootAccess import live_rows, root_delete, root_update
 from zephyrex.logic.AbstractLogicManager import (
@@ -495,6 +496,34 @@ def erase_rota(user_id: str, model_registry: Any) -> None:
         root_delete(model, model_registry, where=conditions)
 
 
+def export_rota(user_id: str, model_registry: Any) -> Dict[str, Any]:
+    """A user's rotas with their nights and swaps, and their nights and
+    swaps in other people's."""
+    rotas = live_rows(
+        RotaModel, model_registry, where=lambda db: [db.created_by_user_id == user_id]
+    )
+    owned = [r.id for r in rotas]
+    return {
+        "rotas": rotas,
+        "nights": live_rows(
+            RotaNightModel,
+            model_registry,
+            where=lambda db: [(db.rota_id.in_(owned)) | (db.user_id == user_id)],
+        ),
+        "swaps": live_rows(
+            RotaSwapModel,
+            model_registry,
+            where=lambda db: [
+                (db.rota_id.in_(owned))
+                | (db.from_user_id == user_id)
+                | (db.to_user_id == user_id)
+            ],
+        ),
+    }
+
+
 register_eraser("rota", erase_rota)
+register_exporter("rota", export_rota)
+
 
 ALL_MODELS: List[type] = [RotaModel, RotaNightModel, RotaSwapModel]

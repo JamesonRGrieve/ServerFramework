@@ -10,6 +10,7 @@ import bcrypt
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, model_validator
 
+from zephyrex.extensions.IdentityLink import register_authenticator
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import LockoutPolicy, LockoutTracker
 from zephyrex.lib.Logging import logger
@@ -1003,4 +1004,21 @@ def _verify_login_code(user_id: str, code: str, model_registry: Any) -> bool:
 register_mfa_source(
     "auth_mfa",
     MFAMethodSource(login_methods=_login_methods, verify_login_code=_verify_login_code),
+)
+
+
+# A deleted account's MFA methods go with it, secrets wiped, and their
+# recovery codes with them; a merge drops the absorbed account's.
+register_authenticator(
+    "auth_mfa",
+    MultifactorMethodModel,
+    secrets=("totp_secret", "identifier"),
+    dependents=(
+        (
+            MultifactorRecoveryCodeModel,
+            "multifactor_method_id",
+            # NOT NULL columns: wiped to "", which no bcrypt check matches.
+            (("code_hash", ""), ("code_salt", "")),
+        ),
+    ),
 )

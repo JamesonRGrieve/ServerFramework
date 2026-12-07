@@ -35,7 +35,11 @@ from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
     PermanentExternalError,
 )
-from zephyrex.extensions.IdentityLink import sign_in_answer
+from zephyrex.extensions.IdentityLink import (
+    register_identity_link,
+    sign_in_answer,
+    sign_in_user,
+)
 from zephyrex.extensions.forward_auth_consumer.PRV_ForwardAuthVerifier import (
     OriginalRequest,
     PRV_ForwardAuthVerifier,
@@ -404,12 +408,15 @@ class ForwardAuthIdentityManager(AbstractBLLManager, RouterMixin):
             if user_id is None:
                 user_id = str(self._registered(verified, email)["id"])
             link = self._link(instance_id, verified.identity, user_id)
-        refuse_internal_account(link.user_id)
+        # A deleted account answers as a disabled one: a different code
+        # would tell the caller which state the account is in.
+        sign_in_user(
+            self.model_registry,
+            link.user_id,
+            status.HTTP_403_FORBIDDEN,
+            "The account is disabled",
+        )
         user = self._user(str(link.user_id))
-        if user.get("active") is False:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN, detail="The account is disabled"
-            )
         self.DB.update(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
@@ -461,3 +468,12 @@ class ForwardAuthIdentityManager(AbstractBLLManager, RouterMixin):
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         user = self.resolve_user(instance_id, verifier, verified)
         return user, sign_in_answer(user, self.model_registry, response)
+
+
+# A deleted account's forward-auth identities are deleted with it; a merge moves them to the
+# surviving account (one it already holds is dropped).
+register_identity_link(
+    "forward_auth_consumer",
+    ForwardAuthIdentityModel,
+    key=("provider_instance_id", "identity"),
+)

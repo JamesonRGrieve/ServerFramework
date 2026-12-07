@@ -1,18 +1,57 @@
 import logging
 import os
 import secrets
-from abc import ABC
+import sys
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlparse
 
 import tldextract
-from dotenv import load_dotenv
-from inflect import engine
+from dotenv import find_dotenv, load_dotenv
 from pydantic import BaseModel, field_validator, model_validator
 
 _env_logger = logging.getLogger("zephyrex.environment")
 
-load_dotenv()
+
+def _import_inflect_engine() -> Any:
+    """``inflect.engine``, imported without typeguard instrumentation.
+
+    inflect 7.x decorates 22 methods with typeguard 4.x's ``@typechecked``,
+    and each decoration re-reads and re-parses inflect's whole 4,000-line
+    module to instrument one function: 5.5 s of CPU in every process
+    (server workers, test workers, the CLI), about 90% of importing this
+    module (58133, 2026-12-05). The decorator is an identity function for
+    this one import only. Should anything have imported inflect first, it
+    is used as it is; without typeguard, inflect is imported normally. The
+    cost of either is speed, never behaviour.
+    """
+    if "inflect" in sys.modules:
+        return sys.modules["inflect"].engine
+    try:
+        import typeguard
+    except ImportError:
+        from inflect import engine as plain_engine
+
+        return plain_engine
+
+    def passthrough(target: Any = None, **_: Any) -> Any:
+        return target if target is not None else (lambda inner: inner)
+
+    original = typeguard.typechecked
+    setattr(typeguard, "typechecked", passthrough)
+    try:
+        from inflect import engine as fast_engine
+    finally:
+        setattr(typeguard, "typechecked", original)
+    return fast_engine
+
+
+engine = _import_inflect_engine()
+
+# The project's .env: searched from the working directory upward, never from
+# the installed package's directory (that found a consumer's .env only when
+# its venv sat inside the project, and loaded any .env above site-packages).
+# The process environment always wins over the file (override=False).
+load_dotenv(find_dotenv(usecwd=True), override=False)
 
 inflection = engine()
 
@@ -193,6 +232,11 @@ class AppSettings(BaseModel):
     # event loop has not answered for this many seconds (0 turns it off).
     LOOP_STALL_WARN_SECONDS: str = "2"
     LOOP_WATCHDOG_INTERVAL_SECONDS: str = "0.5"
+    # zephyrex.logic.BackgroundWork: how long shutdown and dispose wait for
+    # in-flight background work (non-blocking hooks, mail, timed-out cache
+    # calls) before cancelling it. uvicorn's graceful-shutdown timeout must be
+    # longer. A value that is not a number of seconds, 0 or more, means 10.
+    BACKGROUND_DRAIN_SECONDS: str = "10"
 
     @field_validator("DATABASE_NAME", "DATABASE_USER", mode="before")
     @classmethod
@@ -429,20 +473,63 @@ def _edit_distance(a: str, b: str) -> int:
     return prev[-1]
 
 
+_NEAR_MISS_DISTANCE = 2
+
+
+def _within_edit_distance(a: str, b: str, limit: int = _NEAR_MISS_DISTANCE) -> bool:
+    """Whether ``a`` and ``b`` are at most ``limit`` edits apart.
+
+    Only the diagonal band ``|i - j| <= limit`` can stay within the limit,
+    and the answer is no as soon as a whole row exceeds it, so a pair costs
+    O(len * limit) at most and usually a row or two."""
+    if abs(len(a) - len(b)) > limit:
+        return False
+    big = limit + 1
+    prev = [j if j <= limit else big for j in range(len(b) + 1)]
+    for i in range(1, len(a) + 1):
+        lo, hi = max(1, i - limit), min(len(b), i + limit)
+        curr = [big] * (len(b) + 1)
+        if i <= limit:
+            curr[0] = i
+        ca = a[i - 1]
+        for j in range(lo, hi + 1):
+            cost = prev[j - 1] + (ca != b[j - 1])
+            if prev[j] + 1 < cost:
+                cost = prev[j] + 1
+            if curr[j - 1] + 1 < cost:
+                cost = curr[j - 1] + 1
+            curr[j] = cost if cost < big else big
+        if min(curr[max(0, lo - 1) : hi + 1]) > limit:
+            return False
+        prev = curr
+    return prev[len(b)] <= limit
+
+
 def _warn_near_miss_env_vars() -> None:
-    """Log warnings for env vars that look like typos of known fields."""
-    known = set(AppSettings.model_fields.keys())
+    """Log warnings for env vars that look like typos of known fields.
+
+    Runs in every process at import, over the whole environment: fields are
+    bucketed by length and compared with a bounded distance, so the cost
+    stays small however large the environment is."""
+    known = set(AppSettings.model_fields)
+    by_length: Dict[int, List[str]] = {}
+    for field_name in sorted(known):
+        by_length.setdefault(len(field_name), []).append(field_name)
     for var in os.environ:
         if var in known or var.startswith("_"):
             continue
-        for field_name in known:
-            if abs(len(var) - len(field_name)) > 3:
-                continue
-            if _edit_distance(var, field_name) <= 2:
+        for length in range(
+            len(var) - _NEAR_MISS_DISTANCE, len(var) + _NEAR_MISS_DISTANCE + 1
+        ):
+            match = next(
+                (f for f in by_length.get(length, ()) if _within_edit_distance(var, f)),
+                None,
+            )
+            if match is not None:
                 _env_logger.warning(
                     "Unrecognized env var %r is similar to %r — possible typo?",
                     var,
-                    field_name,
+                    match,
                 )
                 break
 
@@ -520,17 +607,38 @@ def graphql_router_options() -> dict:
 
 
 def env(var: str, default: Optional[str] = "") -> str:
-    """
-    Get environment variable with fallback to a provided default value.
+    """The value of ``var``.
 
-    Backwards-compatible: callers that only provide the variable name will get
-    the old behavior (empty string when not present). Callers may provide a
-    second argument to specify a default to return when the variable is not set.
+    A settings field answers from the settings. Any other name answers, in
+    order: the process environment (an empty value counts as set), the
+    caller's ``default`` when one is given, the default an extension or
+    provider declared for it in ``_env``, then ``""``.
     """
     if hasattr(settings, var):
         value = getattr(settings, var)
         return str(value) if value is not None else (default or "")
-    return os.getenv(var, default or "")
+    value = os.environ.get(var)
+    if value is not None:
+        return value
+    if default:
+        return default
+    return _EXTENSION_ENV_DEFAULTS.get(var, "")
+
+
+def env_is_set(var: str) -> bool:
+    """Whether the deployment configured ``var``: a settings field with a
+    non-empty value, or a non-empty process environment variable.
+
+    Unlike :func:`env`, a default an extension or provider declared in
+    ``_env`` does not count. Use this, not ``bool(env(name))``, wherever
+    the question is "did the operator configure it" (readiness, which
+    providers to seed, what a status report calls set): declared defaults
+    answer ``env()`` for every provider, configured or not.
+    """
+    if hasattr(settings, var):
+        value = getattr(settings, var)
+        return value is not None and bool(str(value).strip())
+    return bool(os.environ.get(var, "").strip())
 
 
 def env_bool(var: str, default: bool = False) -> bool:
@@ -619,7 +727,3 @@ def extract_base_domain(uri: str) -> str:
         return hostname  # fallback
 
     return ".".join(part for part in [extracted.domain, extracted.suffix] if part)
-
-
-class AbstractRegistry(ABC):
-    pass

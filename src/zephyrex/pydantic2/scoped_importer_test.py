@@ -124,3 +124,38 @@ def test_an_enabled_extension_no_root_holds_stops_the_boot_naming_it(
     assert "'zz_not_there'" in message
     assert str(tmp_path) in message
     assert "EXTENSIONS_PATH" in message
+
+
+def test_modules_import_scope_by_scope_in_glob_order(
+    extension_tree: Callable[[], str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The order is the enabled extensions' order, and within one extension
+    the files in ``glob`` order. (Package-form modules sort after the flat
+    files, but an extension cannot hold one yet: the extension loader looks
+    only for ``<stem>.py``.) A
+    dependency graph built from each file's imports once sat on top of this
+    and never had an edge (it keyed classes without the ``zephyrex.`` root
+    every import uses), so this order is the one boots have always had.
+    Changing it is a decision, not a side effect."""
+    import glob
+
+    first, second = extension_tree(), extension_tree()
+    for extension in (first, second):
+        for stem in ("zulu", "alpha", "mike"):
+            (tmp_path / extension / f"{FILE_TYPE}_{stem}.py").write_text("VALUE = 1\n")
+    _enable(monkeypatch, f"{second},{first}")
+
+    imported, errors = ScopedModuleImporter({})._scoped_import(
+        file_type=FILE_TYPE, scopes=["extensions"]
+    )
+
+    expected = []
+    for extension in (second, first):
+        root = tmp_path / extension
+        files = glob.glob(str(root / f"{FILE_TYPE}_*.py"))
+        expected += [f"zephyrex.extensions.{extension}.{Path(f).stem}" for f in files]
+    assert errors == []
+    assert imported == expected
+    assert len(imported) == 8  # the fixture's module and three more, twice

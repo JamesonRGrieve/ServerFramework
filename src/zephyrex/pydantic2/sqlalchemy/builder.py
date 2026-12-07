@@ -1,5 +1,4 @@
 import inspect
-import sys
 from typing import (
     Any,
     Dict,
@@ -35,9 +34,11 @@ from zephyrex.pydantic2.sqlalchemy._const import RESERVED_SQLALCHEMY_NAMES, TYPE
 from zephyrex.pydantic2.sqlalchemy.mixins import ParentRelationshipMixin
 
 # A model's access rules that live on its database class: the references
-# through which it inherits access. (create_permission_reference stays on
-# the Pydantic model; the classes that declare it check creates themselves.)
-PERMISSION_CLASS_ATTRIBUTES = ("permission_references",)
+# through which it inherits access, and whether the rows SYSTEM writes are
+# every user's to view (shared_when_system). (create_permission_reference
+# stays on the Pydantic model; the classes that declare it check creates
+# themselves.)
+PERMISSION_CLASS_ATTRIBUTES = ("permission_references", "shared_when_system")
 
 
 def _sanitize_field_name(field_name: str) -> str:
@@ -95,44 +96,53 @@ def clear_registry_cache() -> None:
 # Note: register_model function removed - models now use isolated ModelRegistry from app state
 
 
-def _is_database_model(obj: Any) -> bool:
-    """Check if obj is a database model without triggering DatabaseDescriptor."""
-    return isinstance(obj, type) and issubclass(obj, BaseModel)
+def _reference_target_candidates(entity_name: str) -> List[str]:
+    """Class names a ``<entity_name>_id`` reference may target, most specific
+    first: the whole name (``owner_user`` -> ``OwnerUserModel``), then each
+    shorter tail of it (``UserModel``), so ``owner_user_id`` reaches the user
+    table when no ``OwnerUser`` model exists."""
+    whole = stringcase.pascalcase(entity_name)
+    candidates = [f"{whole}Model", whole, f"{whole}Entity", f"{whole}Table"]
+    segments = entity_name.split("_")
+    for index in range(1, len(segments)):
+        tail = stringcase.pascalcase("_".join(segments[index:]))
+        candidates += [f"{tail}Model", tail]
+    return candidates
 
 
-def get_entity_module_class(
-    entity_class_name: str,
-) -> Tuple[Optional[str], Optional[Type[BaseModel]]]:
-    """
-    Get entity class from modules or calling frame.
-    Returns a tuple of (module_name, class).
+def _bound_reference_target(
+    entity_name: str, bound_models: Dict[str, Type[BaseModel]]
+) -> Optional[Type[BaseModel]]:
+    """The model a reference targets, among the models bound to the registry
+    being built. Only those: a same-named class anywhere else in the process
+    (another app's extension, a test module) has no table here."""
+    for candidate in _reference_target_candidates(entity_name):
+        for name in (candidate, f"{candidate}Model"):
+            model = bound_models.get(name)
+            if model is not None:
+                return model
+    return None
 
-    Note: Global registries removed - this now searches modules directly.
-    """
 
-    # Try to find in calling frame first
-    calling_frame = inspect.currentframe().f_back  # type: ignore[union-attr]
-    if calling_frame:
-        # Check the caller's globals first
-        caller_globals = calling_frame.f_globals
-        if entity_class_name in caller_globals:
-            obj = caller_globals[entity_class_name]
-            if _is_database_model(obj):
-                return obj.__module__, obj
-
-    # Check all loaded modules as a fallback: what each one has defined,
-    # never ``getattr``, which runs a lazy module's ``__getattr__`` and so
-    # imports whatever it fronts (transformers then needs torchvision). A
-    # copy, as an import can change ``sys.modules`` mid-scan.
-    candidates = (entity_class_name, f"{entity_class_name}Model")
-    for module_name, module in list(sys.modules.items()):
-        namespace = vars(module) if module is not None else {}
-        for candidate in candidates:
-            obj = namespace.get(candidate)
-            if _is_database_model(obj):
-                return module_name, obj
-
-    return None, None
+def _declared_reference_target(
+    pydantic_model: Type[BaseModel], entity_name: str
+) -> Optional[Type[BaseModel]]:
+    """The model a reference names itself: ``ShelfModel.Reference`` adds
+    ``shelf_id`` beside ``shelf: Optional[ShelfModel]``, so the target is
+    known before (or without) the registry binding it. A bare ``*_id`` field
+    (``created_by_user_id``) declares none."""
+    field = getattr(pydantic_model, "model_fields", {}).get(entity_name)
+    if field is None:
+        return None
+    pending = [field.annotation]
+    while pending:
+        hint = pending.pop()
+        if isinstance(hint, type):
+            if issubclass(hint, BaseModel):
+                return hint
+            continue
+        pending.extend(get_args(hint))
+    return None
 
 
 def get_relationship_target(entity_class_name: str) -> str:
@@ -538,11 +548,48 @@ def _ensure_pending_relationship_targets(
         )
 
 
+def _reference_hints(model: Type[Any], holder: Type[Any]) -> Dict[str, Any]:
+    """``get_type_hints(holder)`` while collecting ``model``'s references.
+
+    A hint that does not resolve once dropped the holder's fields without a
+    word, so a reference among them got no foreign key: a missing join or
+    permission path far from the cause. It is now an error naming the
+    model, the class and the reference fields at stake. A class whose
+    annotations declare no reference field loses nothing; that is logged as
+    a warning and skipped.
+    """
+    try:
+        return get_type_hints(holder)
+    except Exception as error:
+        declared = [
+            name
+            for cls in getattr(holder, "__mro__", (holder,))
+            for name in vars(cls).get("__annotations__", {})
+        ]
+        at_stake = sorted({name for name in declared if is_reference_field_name(name)})
+        where = getattr(holder, "__qualname__", repr(holder))
+        if at_stake:
+            raise TypeError(
+                f"{model.__name__}: the type hints of {where} do not resolve "
+                f"({error}), so its reference fields {at_stake} would get no "
+                "foreign key"
+            ) from error
+        logger.warning(
+            "{}: skipping the type hints of {}, which do not resolve ({}); "
+            "it declares no reference field",
+            model.__name__,
+            where,
+            error,
+        )
+        return {}
+
+
 def _process_reference_fields(
     pydantic_model: Type[BaseModel],
     class_dict: Dict[str, Any],
     existing_columns: Set[str],
     tablename: str,
+    bound_models: Dict[str, Type[BaseModel]],
 ) -> List[Dict[str, Any]]:
     """Collect reference metadata and inject placeholder columns."""
 
@@ -574,37 +621,34 @@ def _process_reference_fields(
             # foreign key that may not be null. Without this branch only ``.Optional`` references
             # became foreign keys, so ``group_id`` from ``GroupModel.Reference`` was a plain column
             # (16 Worldviews' migration gate, 2026-11-21).
-            try:
-                for field_name, field_type in get_type_hints(base.ID).items():
-                    if field_name not in own_ref_fields and is_reference_field_name(
-                        field_name
-                    ):
-                        all_ref_fields[field_name] = field_type
-            except Exception:
-                pass
+            for field_name, field_type in _reference_hints(
+                pydantic_model, base.ID
+            ).items():
+                if field_name not in own_ref_fields and is_reference_field_name(
+                    field_name
+                ):
+                    all_ref_fields[field_name] = field_type
 
         elif hasattr(base, "__qualname__") and (
             "ReferenceModel.Optional" in base.__qualname__
             or base.__name__.endswith("Optional")
         ):
-            try:
-                ref_fields = get_type_hints(base)
-                for field_name, field_type in ref_fields.items():
-                    if field_name not in own_ref_fields and is_reference_field_name(
-                        field_name
-                    ):
-                        all_ref_fields[field_name] = field_type
-                        all_optional_fields.add(field_name)
-            except Exception:
-                pass
+            ref_fields = _reference_hints(pydantic_model, base)
+            for field_name, field_type in ref_fields.items():
+                if field_name not in own_ref_fields and is_reference_field_name(
+                    field_name
+                ):
+                    all_ref_fields[field_name] = field_type
+                    all_optional_fields.add(field_name)
 
             for parent in getattr(base, "__mro__", ())[1:]:
-                if parent is object:
+                # Only a class that declares a reference itself adds one.
+                if parent is object or not any(
+                    is_reference_field_name(name)
+                    for name in vars(parent).get("__annotations__", {})
+                ):
                     continue
-                try:
-                    parent_fields = get_type_hints(parent)
-                except Exception:
-                    continue
+                parent_fields = _reference_hints(pydantic_model, parent)
 
                 for field_name, field_type in parent_fields.items():
                     if field_name not in own_ref_fields and is_reference_field_name(
@@ -616,21 +660,25 @@ def _process_reference_fields(
         elif hasattr(base, "__qualname__") and base.__qualname__.endswith(
             "ReferenceModel"
         ):
-            try:
-                ref_fields = get_type_hints(base)
-                for field_name, field_type in ref_fields.items():
-                    if field_name not in own_ref_fields and is_reference_field_name(
-                        field_name
-                    ):
-                        all_ref_fields[field_name] = field_type
-                        if hasattr(base, "Optional"):
-                            optional_fields = set(get_type_hints(base.Optional).keys())
-                            if field_name in optional_fields:
-                                all_optional_fields.add(field_name)
-            except Exception:
-                pass
+            ref_fields = _reference_hints(pydantic_model, base)
+            optional_fields = (
+                set(_reference_hints(pydantic_model, base.Optional))
+                if hasattr(base, "Optional")
+                else set()
+            )
+            for field_name, field_type in ref_fields.items():
+                if field_name not in own_ref_fields and is_reference_field_name(
+                    field_name
+                ):
+                    all_ref_fields[field_name] = field_type
+                    if field_name in optional_fields:
+                        all_optional_fields.add(field_name)
 
     reference_configs: List[Dict[str, Any]] = []
+    # The model being built is a target too: ``users.created_by_user_id``
+    # references ``users``, even before (or without) the registry binding
+    # ``UserModel``, as when ``UserModel.DB(base)`` runs on a bare base.
+    targets = {**bound_models, pydantic_model.__name__: pydantic_model}
 
     logger.debug(
         "Collected reference fields for {}: {}",
@@ -647,42 +695,9 @@ def _process_reference_fields(
         entity_class_name_with_model = reference_target_model_name(name)
         is_optional = name in all_optional_fields
 
-        entity_module, entity_class = get_entity_module_class(
-            entity_class_name_with_model
-        )
-
-        if entity_class is None:
-            entity_module, entity_class = get_entity_module_class(entity_class_name)
-
-        if entity_class is None:
-            variations = [
-                entity_class_name,
-                entity_class_name_with_model,
-                f"{entity_class_name}Entity",
-                f"{entity_class_name}Table",
-            ]
-
-            for variation in variations:
-                entity_module, entity_class = get_entity_module_class(variation)
-                if entity_class is not None:
-                    entity_class_name = variation
-                    break
-
-        if entity_class is None and "_" in entity_name:
-            segments = entity_name.split("_")
-            for index in range(1, len(segments)):
-                candidate = stringcase.pascalcase("_".join(segments[index:]))
-                entity_module, entity_class = get_entity_module_class(
-                    f"{candidate}Model"
-                )
-                if entity_class is not None:
-                    entity_class_name = f"{candidate}Model"
-                    break
-
-                entity_module, entity_class = get_entity_module_class(candidate)
-                if entity_class is not None:
-                    entity_class_name = candidate
-                    break
+        entity_class = _bound_reference_target(
+            entity_name, targets
+        ) or _declared_reference_target(pydantic_model, entity_name)
 
         if name in existing_columns:
             logger.debug(
@@ -691,15 +706,17 @@ def _process_reference_fields(
                 entity_class_name_with_model,
             )
 
-        if entity_class and _is_database_model(entity_class):
+        ref_table_name: Optional[str]
+        if entity_class is not None:
             ref_table_name = default_name_processor.generate_resource_name(
                 entity_class.__name__, use_plural=True
             )
             entity_comment_name = entity_class.__name__
         else:
-            ref_table_name = default_name_processor.generate_resource_name(
-                entity_class_name, use_plural=True
-            )
+            # No known model: no foreign key. A table named after the field
+            # (``created_by_user_id`` -> ``created_by_users``) does not exist,
+            # and a foreign key to it fails every create_all on the base.
+            ref_table_name = None
             entity_comment_name = entity_class_name
 
         if entity_name == "parent":
@@ -870,7 +887,11 @@ def create_sqlalchemy_model(
             class_dict[_sanitize_field_name(field_name)] = column
 
     reference_configs = _process_reference_fields(
-        pydantic_model, class_dict, existing_columns, tablename
+        pydantic_model,
+        class_dict,
+        existing_columns,
+        tablename,
+        model_registry._bound_model_names,
     )
 
     try:

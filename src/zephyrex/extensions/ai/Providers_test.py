@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """AI providers: what each sends (as a local server receives it) and how
 it reads the documented answers; refused keys typed as auth failures,
-including the servers that refuse one with a 400; real calls refusing
-bogus keys (xfail when the API is unreachable); and one short live call
-per provider with a real key."""
+including the servers that refuse one with a 400; each API refusing a
+bogus key as it answers one (against a stand-in; for real with
+ZEPHYREX_TEST_LIVE=1); and one short live call per provider with a real
+key."""
 
 import base64
 import json
 
-import httpx
 import pytest
 
 from zephyrex.extensions.ai.PRV_AGInYourPC import PRV_AGInYourPC_AI
@@ -26,6 +26,13 @@ from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
     TransientExternalError,
 )
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    Refusal,
+    carries,
+    for_real,
+    stand_in,
+    stood_in,
+)
 
 JSON = {"Content-Type": "application/json"}
 HELLO = [{"role": "user", "content": "Say hello."}]
@@ -41,18 +48,6 @@ CHAT_REPLY = json.dumps(
         "usage": {"prompt_tokens": 9, "completion_tokens": 2},
     }
 ).encode()
-
-
-def _online(url: str) -> bool:
-    try:
-        httpx.head(url, timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
-
-
-def reachable(url: str) -> pytest.MarkDecorator:
-    return pytest.mark.xfail(not _online(url), reason=f"{url} is unreachable")
 
 
 def body_of(server, index: int = 0):
@@ -267,33 +262,109 @@ class TestRefusals:
 BOGUS = "sk-bogus-0000000000000000000000000000"
 
 
+def chatting(provider):
+    return lambda new: provider.chat(new(provider, api_key=BOGUS), HELLO, max_tokens=5)
+
+
+# Each API's answer to a bogus key: Gemini's and xAI's are a 400.
+REFUSALS = [
+    Refusal(
+        "openai",
+        "api.openai.com",
+        401,
+        {
+            "error": {
+                "message": "Incorrect API key provided: sk-bogus*****0000.",
+                "type": "invalid_request_error",
+                "param": None,
+                "code": "invalid_api_key",
+            }
+        },
+        chatting(PRV_OpenAI_AI),
+    ),
+    Refusal(
+        "anthropic",
+        "api.anthropic.com",
+        401,
+        {
+            "type": "error",
+            "error": {"type": "authentication_error", "message": "invalid x-api-key"},
+        },
+        chatting(PRV_Anthropic_AI),
+    ),
+    Refusal(
+        "google",
+        "generativelanguage.googleapis.com",
+        400,
+        [
+            {
+                "error": {
+                    "code": 400,
+                    "message": "API key not valid. Please pass a valid API key.",
+                    "status": "INVALID_ARGUMENT",
+                    "details": [{"reason": "API_KEY_INVALID"}],
+                }
+            }
+        ],
+        chatting(PRV_Google_AI),
+    ),
+    Refusal(
+        "deepseek",
+        "api.deepseek.com",
+        401,
+        {
+            "error": {
+                "message": "Authentication Fails, Your api key: ****0000 is invalid",
+                "type": "authentication_error",
+            }
+        },
+        chatting(PRV_DeepSeek_AI),
+    ),
+    Refusal(
+        "xai",
+        "api.x.ai",
+        400,
+        {
+            "code": "Client specified an invalid argument",
+            "error": "Incorrect API key provided: sk***00.",
+        },
+        chatting(PRV_XAI_AI),
+    ),
+    Refusal(
+        "huggingface",
+        "router.huggingface.co",
+        401,
+        {"error": "Invalid credentials in Authorization header"},
+        chatting(PRV_HuggingFace_AI),
+    ),
+    Refusal(
+        "elevenlabs",
+        "api.elevenlabs.io",
+        401,
+        {"detail": {"status": "invalid_api_key", "message": "Invalid API key"}},
+        lambda new: PRV_ElevenLabs_AI.speak(
+            new(PRV_ElevenLabs_AI, api_key=BOGUS), "Hello", None
+        ),
+    ),
+]
+
+
 class TestRealRefusals:
     """Each API, given a bogus key, refuses it as a credential failure."""
 
-    @pytest.mark.parametrize(
-        "provider, url",
-        [
-            (PRV_OpenAI_AI, "https://api.openai.com"),
-            (PRV_Anthropic_AI, "https://api.anthropic.com"),
-            (PRV_Google_AI, "https://generativelanguage.googleapis.com"),
-            (PRV_DeepSeek_AI, "https://api.deepseek.com"),
-            (PRV_XAI_AI, "https://api.x.ai"),
-            (PRV_HuggingFace_AI, "https://router.huggingface.co"),
-        ],
-        ids=lambda p: getattr(p, "name", ""),
-    )
-    async def test_chat(self, provider, url, provider_instance):
-        if not _online(url):
-            pytest.xfail(f"{url} is unreachable")
-        instance = provider_instance(provider, api_key=BOGUS)
+    @pytest.mark.parametrize("refusal", stood_in(REFUSALS))
+    async def test_a_refused_key_is_an_auth_failure(
+        self, refusal, provider_instance, stand_in
+    ):
+        stand_in.refusing(refusal)
         with pytest.raises(AuthExternalError):
-            await provider.chat(instance, HELLO, max_tokens=5)
+            await refusal.call(provider_instance)
+        assert any(carries(sent, BOGUS) for sent in stand_in.to(refusal.host))
 
-    @reachable("https://api.elevenlabs.io")
-    async def test_elevenlabs(self, provider_instance):
-        instance = provider_instance(PRV_ElevenLabs_AI, api_key=BOGUS)
+    @pytest.mark.parametrize("refusal", for_real(REFUSALS))
+    async def test_the_api_refuses_a_bogus_key(self, refusal, provider_instance):
         with pytest.raises(AuthExternalError):
-            await PRV_ElevenLabs_AI.speak(instance, "Hello", None)
+            await refusal.call(provider_instance)
 
 
 class TestLive:

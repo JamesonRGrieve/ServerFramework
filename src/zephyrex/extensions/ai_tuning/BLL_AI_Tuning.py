@@ -32,6 +32,7 @@ from typing import (
     Dict,
     Iterator,
     List,
+    NamedTuple,
     Optional,
     Tuple,
     Type,
@@ -41,7 +42,8 @@ from fastapi import HTTPException
 from pydantic import BaseModel as RouteModel
 from pydantic import Field
 
-from zephyrex.database.StaticPermissions import PermissionType, user_has_permission
+from zephyrex.database.StaticPermissions import PermissionType
+from zephyrex.extensions.ai.UsableInstances import holds, usable_instance
 from zephyrex.extensions.ai_tuning.TuningProvider import (
     AbstractTuningProvider,
     checked_dataset,
@@ -58,6 +60,7 @@ from zephyrex.extensions.ExternalErrors import (
     RateLimitExternalError,
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -69,15 +72,10 @@ from zephyrex.logic.AbstractLogicManager.ownership import (
     OWNERSHIP_FIELDS,
     each_created,
     owned_by,
-    server_side,
     without,
 )
 from zephyrex.logic.BLL_Auth import UserModel
-from zephyrex.logic.BLL_Providers import (
-    ProviderInstanceManager,
-    ProviderInstanceModel,
-    ProviderManager,
-)
+from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 from zephyrex.pydantic2.fastapi import RouterMixin
 from zephyrex.pydantic2.fastapi.types import RouteType
 from zephyrex.pydantic2.registry import BaseModel
@@ -95,6 +93,19 @@ MIRRORED = (
     "hyperparameters",
     "finished_at",
 )
+
+
+class _Submission(NamedTuple):
+    """What submit checked, off the loop, before it calls the provider."""
+
+    provider: Type[AbstractTuningProvider]
+    instance: ProviderInstanceModel
+    model: str
+    suffix: Optional[str]
+    hyperparameters: Dict[str, Any]
+    seed: Optional[int]
+    training: bytes
+    validation: Optional[bytes]
 
 
 class TuningJobModel(
@@ -263,32 +274,17 @@ class TuningJobManager(AbstractBLLManager, RouterMixin):
         """An update never moves a job to another owner or team."""
         return super().update(id, **without(kwargs, OWNERSHIP_FIELDS))
 
-    def _holds(self, record_cls: Any, record_id: str, *levels: PermissionType) -> bool:
-        """Whether the requester holds any of ``levels`` on the record."""
-        if server_side(self.requester.id):
-            return True
-        base = self.model_registry.DB.manager.Base
-        session = self.model_registry.DB.session()
-        try:
-            return any(
-                user_has_permission(
-                    self.requester.id,
-                    record_cls.DB(base),
-                    record_id,
-                    session,
-                    level,
-                    declarative_base=base,
-                )
-                for level in levels
-            )
-        finally:
-            session.close()
-
     def editable(self, job_id: str) -> Any:
         """The job ``job_id`` (404 when the requester cannot see it), once
         the requester may edit it (403 otherwise)."""
         record = self.get(id=job_id)
-        if not self._holds(TuningJobModel, job_id, PermissionType.EDIT):
+        if not holds(
+            self.model_registry,
+            self.requester.id,
+            TuningJobModel,
+            job_id,
+            PermissionType.EDIT,
+        ):
             raise HTTPException(
                 status_code=403, detail="Not authorized to change this job"
             )
@@ -301,42 +297,30 @@ class TuningJobManager(AbstractBLLManager, RouterMixin):
         requester can see (404 for one they cannot). With ``spend``, the
         requester must also hold edit or execute (use) access to it (403
         otherwise): seeing an account is not leave to run jobs on it."""
-        ProviderInstanceManager(
-            model_registry=self.model_registry, requester_id=self.requester.id
-        ).get(id=provider_instance_id)
-        if spend and not self._holds(
-            ProviderInstanceModel,
-            provider_instance_id,
-            PermissionType.EDIT,
-            PermissionType.EXECUTE,
-        ):
-            raise HTTPException(
-                status_code=403, detail="Not authorized to use this account"
-            )
-        # Server authority that sees live rows only: a ROOT read outside
-        # live_reads would hand back a deleted account, or a deleted
-        # provider, as if it were live.
-        instance = ProviderInstanceModel.model_validate(
-            ProviderInstanceManager.trusted(self.model_registry).get(
-                id=provider_instance_id
-            ),
-            from_attributes=True,
-        )
-        if instance.enabled is False:
-            raise InvalidInputExternalError("This account is disabled")
-        provider = ProviderManager.trusted(self.model_registry).get(
-            id=instance.provider_id
-        )
         from zephyrex.extensions.ai_tuning.EXT_AI_Tuning import EXT_AI_Tuning
 
-        for candidate in EXT_AI_Tuning.providers:
-            if candidate.name == provider.name and issubclass(
-                candidate, AbstractTuningProvider
-            ):
-                return candidate, instance
-        raise InvalidInputExternalError(
-            f"{provider_instance_id} is not a fine-tuning account"
-        )
+        # The shared rule (visibility, use access, live rows, enabled), with
+        # tuning's own on top: the provider must be a fine-tuning one.
+        tuning = [
+            candidate
+            for candidate in EXT_AI_Tuning.providers
+            if issubclass(candidate, AbstractTuningProvider)
+        ]
+        try:
+            found, instance = usable_instance(
+                self.model_registry,
+                self.requester.id,
+                provider_instance_id,
+                spend=spend,
+                providers=tuning,
+            )
+        except InvalidInputExternalError as refused:
+            if str(refused) == f"{provider_instance_id} is not a usable account":
+                raise InvalidInputExternalError(
+                    f"{provider_instance_id} is not a fine-tuning account"
+                ) from None
+            raise
+        return found, instance
 
     async def submit(
         self,
@@ -351,20 +335,24 @@ class TuningJobManager(AbstractBLLManager, RouterMixin):
         learning_rate_multiplier: Optional[float] = None,
         seed: Optional[int] = None,
     ) -> Any:
-        """Check everything, then upload and start the job: the record."""
-        model = checked_model(base_model)
-        named = checked_suffix(suffix)
-        hyperparameters = checked_hyperparameters(
-            n_epochs, batch_size, learning_rate_multiplier
+        """Check everything, then upload and start the job: the record.
+        The checks (the datasets parsed line by line, up to their cap) and
+        the account lookup run off the event loop."""
+        checked: _Submission = await call_off_loop(
+            self._checked_submission,
+            provider_instance_id,
+            base_model,
+            training_data,
+            validation_data,
+            suffix,
+            n_epochs,
+            batch_size,
+            learning_rate_multiplier,
+            seed,
         )
-        chosen_seed = checked_seed(seed)
-        training = checked_dataset(training_data)
-        validation = (
-            None
-            if validation_data is None
-            else checked_dataset(validation_data, "validation_data")
-        )
-        provider, instance = self.account(provider_instance_id, spend=True)
+        provider, instance = checked.provider, checked.instance
+        model, named = checked.model, checked.suffix
+        training, validation = checked.training, checked.validation
         uploaded = await provider.upload_dataset(instance, training, "training.jsonl")
         validation_file_id = None
         if validation is not None:
@@ -377,10 +365,11 @@ class TuningJobManager(AbstractBLLManager, RouterMixin):
             uploaded["file_id"],
             validation_file_id,
             named,
-            hyperparameters,
-            chosen_seed,
+            checked.hyperparameters,
+            checked.seed,
         )
-        return self.create(
+        return await call_off_loop(
+            self.create,
             **job,
             provider=provider.name,
             provider_instance_id=provider_instance_id,
@@ -396,25 +385,70 @@ class TuningJobManager(AbstractBLLManager, RouterMixin):
             refreshed_at=datetime.now(UTC),
         )
 
-    async def refresh(self, job_id: str) -> Any:
-        record = self.editable(job_id)
-        provider, instance = self.account(record.provider_instance_id)
-        return self.mirror(
-            record, await provider.get_job(instance, record.provider_job_id)
+    def _checked_submission(
+        self,
+        provider_instance_id: str,
+        base_model: str,
+        training_data: str,
+        validation_data: Optional[str],
+        suffix: Optional[str],
+        n_epochs: Optional[int],
+        batch_size: Optional[int],
+        learning_rate_multiplier: Optional[float],
+        seed: Optional[int],
+    ) -> _Submission:
+        """Everything submit checks before it calls the provider."""
+        model = checked_model(base_model)
+        named = checked_suffix(suffix)
+        hyperparameters = checked_hyperparameters(
+            n_epochs, batch_size, learning_rate_multiplier
+        )
+        chosen_seed = checked_seed(seed)
+        training = checked_dataset(training_data)
+        validation = (
+            None
+            if validation_data is None
+            else checked_dataset(validation_data, "validation_data")
+        )
+        provider, instance = self.account(provider_instance_id, spend=True)
+        return _Submission(
+            provider,
+            instance,
+            model,
+            named,
+            hyperparameters,
+            chosen_seed,
+            training,
+            validation,
         )
 
-    async def cancel(self, job_id: str) -> Any:
-        record = self.editable(job_id)
+    def _job_account(
+        self, job_id: str, edit: bool = False
+    ) -> Tuple[Any, Type[AbstractTuningProvider], ProviderInstanceModel]:
+        """The job (one the requester may edit, with ``edit``) and its
+        account's provider and instance."""
+        record = self.editable(job_id) if edit else self.get(id=job_id)
         provider, instance = self.account(record.provider_instance_id)
-        return self.mirror(
-            record, await provider.cancel_job(instance, record.provider_job_id)
+        return record, provider, instance
+
+    async def refresh(self, job_id: str) -> Any:
+        record, provider, instance = await call_off_loop(
+            self._job_account, job_id, edit=True
         )
+        job = await provider.get_job(instance, record.provider_job_id)
+        return await call_off_loop(self.mirror, record, job)
+
+    async def cancel(self, job_id: str) -> Any:
+        record, provider, instance = await call_off_loop(
+            self._job_account, job_id, edit=True
+        )
+        job = await provider.cancel_job(instance, record.provider_job_id)
+        return await call_off_loop(self.mirror, record, job)
 
     async def events(
         self, job_id: str, after: Optional[str], limit: int
     ) -> JobEventsPage:
-        record = self.get(id=job_id)
-        provider, instance = self.account(record.provider_instance_id)
+        record, provider, instance = await call_off_loop(self._job_account, job_id)
         page = await provider.job_events(
             instance, record.provider_job_id, after, checked_limit(limit)
         )
@@ -423,8 +457,7 @@ class TuningJobManager(AbstractBLLManager, RouterMixin):
     async def checkpoints(
         self, job_id: str, after: Optional[str], limit: int
     ) -> JobCheckpointsPage:
-        record = self.get(id=job_id)
-        provider, instance = self.account(record.provider_instance_id)
+        record, provider, instance = await call_off_loop(self._job_account, job_id)
         page = await provider.job_checkpoints(
             instance, record.provider_job_id, after, checked_limit(limit)
         )
@@ -433,7 +466,9 @@ class TuningJobManager(AbstractBLLManager, RouterMixin):
     async def provider_jobs(
         self, provider_instance_id: str, after: Optional[str], limit: int
     ) -> ProviderJobsPage:
-        provider, instance = self.account(provider_instance_id, spend=True)
+        provider, instance = await call_off_loop(
+            self.account, provider_instance_id, spend=True
+        )
         page = await provider.list_jobs(instance, after, checked_limit(limit))
         return ProviderJobsPage.model_validate(page)
 

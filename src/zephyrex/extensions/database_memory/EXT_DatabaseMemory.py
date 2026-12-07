@@ -321,5 +321,9 @@ class EXT_DatabaseMemory(AbstractStaticExtension):
             transport = cls.get_root_instance().build_streams_transport(
                 _stub, consumer_group="zephyrex"
             )
-            set_event_bus(RedisStreamsEventBus(transport=transport))
+            replaced = set_event_bus(RedisStreamsEventBus(transport=transport))
+            # The in-memory bus it replaced is ours to close: its followers
+            # have moved, and anything else still subscribed there is dropped.
+            if isinstance(replaced, InMemoryEventBus):
+                replaced.close_now()
             _wire_logger.info("Valkey: EventBus streams transport wired")

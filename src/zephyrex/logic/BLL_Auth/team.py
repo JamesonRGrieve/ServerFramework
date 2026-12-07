@@ -50,21 +50,7 @@ class TeamModel(
     def user_has_read_access(
         cls, user_id, id, db, referred=False, db_manager=None, model_registry=None
     ):
-        """
-        Check if user has read access to a team.
-        Read access requires VIEW permission.
-
-        Args:
-            user_id: The ID of the user to check
-            id: The team ID to check
-            db: Database session
-            referred: Whether this is a referred check
-            db_manager: Database manager instance (deprecated)
-            model_registry: Model registry instance (preferred)
-
-        Returns:
-            bool: True if read access is granted, False otherwise
-        """
+        """Whether ``user_id`` may read team ``id``: VIEW permission."""
         from zephyrex.database.StaticPermissions import (
             PermissionResult,
             PermissionType,

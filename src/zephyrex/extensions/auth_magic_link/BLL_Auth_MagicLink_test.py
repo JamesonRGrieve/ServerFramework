@@ -17,10 +17,10 @@ from zephyrex.extensions.auth_magic_link.EXT_Auth_MagicLink import (
     EXT_Auth_MagicLink,
 )
 from zephyrex.lib.Environment import env
+from zephyrex.extensions.auth_session.BLL_Session import SessionModel
 from zephyrex.logic.BLL_Auth import (
     InvalidGrantError,
     PasswordlessGrantRegistry,
-    SessionModel,
     UserIdGrantPayload,
     UserManager,
 )
