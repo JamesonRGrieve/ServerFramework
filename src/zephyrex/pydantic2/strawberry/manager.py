@@ -28,7 +28,6 @@ from typing import (
 
 import strawberry
 import stringcase
-from broadcaster import Broadcast
 from graphql import GraphQLError
 from pydantic import BaseModel
 from strawberry.types import Info
@@ -40,6 +39,7 @@ from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.Preconditions import PreconditionError, expect_versions
 from zephyrex.lib.TypeUnions import unwrap_optional
 from zephyrex.pydantic2.fastapi.types import AuthType, RouterMixin, RouteType
+from zephyrex.pydantic2.strawberry.bus import SubscriptionBus, subscription_bus
 from zephyrex.pydantic2.manager_contract import (
     ManagerContract,
     SelfScopedManagerContract,
@@ -238,6 +238,13 @@ class SchemaModelSource(Protocol):
     def action_managers(self) -> List[type]: ...
 
 
+def _credential(params: Dict[str, Any], name: str) -> Optional[str]:
+    """A credential from a connection_init payload: the key as given or in
+    lower case (clients send both), and a string only."""
+    value = params.get(name, params.get(name.lower()))
+    return value if isinstance(value, str) and value else None
+
+
 def _event_channel_base(manager_class: Any) -> str:
     """The broadcast channel prefix for one manager's CRUD events. Publishers
     and subscriptions both use it: they once used three different names (the
@@ -276,7 +283,6 @@ class GraphQLManager(ErrorHandlerMixin):
             raise ValueError("ModelRegistry instance is required")
 
         self.model_registry = model_registry
-        self.broadcast = Broadcast("memory://")
         self._contributions: GraphQLContributionRegistry = (
             contribution_registry or gql_contribution_registry()
         )
@@ -1611,6 +1617,12 @@ class GraphQLManager(ErrorHandlerMixin):
         """
         return any("register" in vars(base) for base in manager_class.__mro__)
 
+    @property
+    def broadcast(self) -> "SubscriptionBus":
+        """The worker's subscription bus (Valkey, or in-process), read on
+        each use: the app's lifespan replaces it when it starts and stops."""
+        return subscription_bus()
+
     def _authenticated_manager(
         self, manager_class: Type[ManagerContract], info: Info
     ) -> Tuple[ManagerContract, str]:
@@ -1664,10 +1676,7 @@ class GraphQLManager(ErrorHandlerMixin):
                     else getattr(result, "id", None)
                 )
             body: Dict[str, Any] = {"action": action, "id": entity_id}
-            await self.broadcast.publish(
-                channel=f"{channel_base}_{action}",
-                message=json.dumps(body),
-            )
+            await self.broadcast.publish(f"{channel_base}_{action}", json.dumps(body))
         except Exception as e:
             logger.log("SQL", f"Failed to broadcast {verb} event: {e}")
 
@@ -1870,21 +1879,60 @@ class GraphQLManager(ErrorHandlerMixin):
         async def resolver(info: Info) -> AsyncGenerator[str, None]:
             # Before subscribing: an unauthenticated request gets an error,
             # not a stream.
-            manager, _ = self._authenticated_manager(manager_class, info)
+            manager, requester_id = self._authenticated_manager(manager_class, info)
             channel = f"{_event_channel_base(manager_class)}_{action}"
-            async with self.broadcast.subscribe(channel=channel) as subscriber:
-                async for event in subscriber:  # type: ignore[union-attr]
-                    message = event.message  # type: ignore[union-attr]
+            async with self.broadcast.subscribe(channel) as messages:
+                async for message in messages:
                     entity_id = _event_entity_id(message)
                     if entity_id is None:
                         continue
                     seen = await call_off_loop(
                         self._event_as_seen_by, manager, action, entity_id
                     )
-                    if seen is not None:
-                        yield json.dumps(seen)
+                    if seen is None:
+                        continue
+                    # The requester was resolved once, when it subscribed: a
+                    # session revoked or an account deactivated since must
+                    # not keep receiving what that user id may read.
+                    live = await call_off_loop(
+                        self._still_authenticated, info, requester_id
+                    )
+                    if not live:
+                        raise GraphQLError(
+                            "Unable to authenticate user for GraphQL "
+                            "subscription - the credentials are no longer valid"
+                        )
+                    yield json.dumps(seen)
 
         self._subscription_fields[field_name] = strawberry.subscription(resolver)
+
+    def _still_authenticated(self, info: Info, requester_id: str) -> bool:
+        """Whether the credentials a subscription connected with still name
+        ``requester_id``: re-checked as at connect (an API key, else the
+        auth provider, which refuses invalid and revoked sessions and
+        inactive or deleted users), from the upgrade's headers or else the
+        connection_init payload. Not the context's cached requester."""
+        ctx = getattr(info, "context", None)
+        if not isinstance(ctx, dict):
+            return False
+        resolved: Optional[str] = None
+        request = ctx.get("request")
+        headers = getattr(request, "headers", None)
+        if headers is not None and (
+            headers.get("authorization") or headers.get("x-api-key")
+        ):
+            resolved = self._requester_from_credentials(
+                headers.get("authorization"), headers.get("x-api-key"), None
+            )
+        else:
+            params = ctx.get("connection_params")
+            if isinstance(params, dict):
+                resolved = self._requester_from_credentials(
+                    _credential(params, "Authorization"),
+                    _credential(params, "X-API-Key"),
+                    None,
+                )
+        return resolved is not None and str(resolved) == str(requester_id)
 
     def _event_as_seen_by(
         self, manager: Any, action: str, entity_id: str
@@ -1961,43 +2009,54 @@ class GraphQLManager(ErrorHandlerMixin):
 
                     # Fallback: try to authenticate from Authorization header or API key
                     elif hasattr(request, "headers"):
-                        auth_header = request.headers.get("authorization")
-                        api_key = request.headers.get("x-api-key")
+                        requester_id = self._requester_from_credentials(
+                            request.headers.get("authorization"),
+                            request.headers.get("x-api-key"),
+                            request,
+                        )
 
-                        # Check for API key first (for system entities)
-                        if api_key:
-                            from zephyrex.lib.InboundSecurity import (
-                                resolve_principal_from_api_key,
-                            )
-
-                            resolved = resolve_principal_from_api_key(api_key)
-                            if resolved is not None:
-                                requester_id = resolved
-                        # Fall back to JWT authentication
-                        elif auth_header:
-                            try:
-                                from zephyrex.lib.AuthProvider import get_auth_provider
-
-                                if self.model_registry:
-                                    # Use the static auth method with model_registry parameter
-                                    user = get_auth_provider().auth(
-                                        model_registry=self.model_registry,
-                                        authorization=auth_header,
-                                        request=request,
-                                    )
-                                    if user and hasattr(user, "id"):
-                                        requester_id = user.id
-                            except Exception as e:
-                                logger.log(
-                                    "SQL",
-                                    f"Failed to authenticate user from GraphQL context: {e}",
-                                )
+            # A websocket's credentials may come in its connection_init
+            # payload instead (browsers cannot set websocket headers),
+            # checked exactly as headers are. Never from a query string.
+            params = ctx.get("connection_params") if isinstance(ctx, dict) else None
+            if not requester_id and isinstance(params, dict):
+                requester_id = self._requester_from_credentials(
+                    _credential(params, "Authorization"),
+                    _credential(params, "X-API-Key"),
+                    None,
+                )
 
         # Set requester_id in context if found
         if requester_id:
             context["requester_id"] = requester_id
 
         return context
+
+    def _requester_from_credentials(
+        self, authorization: Any, api_key: Any, request: Any
+    ) -> Optional[str]:
+        """The requester an API key or an ``Authorization`` value names, or
+        ``None``. An API key is checked first (system entities); a JWT goes
+        through the auth provider, which refuses invalid and revoked tokens."""
+        if api_key:
+            from zephyrex.lib.InboundSecurity import resolve_principal_from_api_key
+
+            resolved = resolve_principal_from_api_key(api_key)
+            return str(resolved) if resolved is not None else None
+        if not authorization or not self.model_registry:
+            return None
+        try:
+            from zephyrex.lib.AuthProvider import get_auth_provider
+
+            user = get_auth_provider().auth(
+                model_registry=self.model_registry,
+                authorization=authorization,
+                request=request,
+            )
+        except Exception as e:
+            logger.log("SQL", f"Failed to authenticate user from GraphQL context: {e}")
+            return None
+        return getattr(user, "id", None) if user else None
 
     def _convert_input_to_dict(self, input_obj: Any) -> Dict[str, Any]:
         """Convert input object to dictionary, converting camelCase keys to snake_case for Python/Pydantic compatibility"""
