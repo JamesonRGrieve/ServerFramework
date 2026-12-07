@@ -21,6 +21,7 @@ from zephyrex.extensions.ExternalErrors import (
 from zephyrex.extensions.maps.EXT_Maps import (
     MAX_RESULTS,
     EXT_Maps,
+    distance_m,
     parse_coordinates,
     result_limit,
 )
@@ -30,18 +31,17 @@ from zephyrex.extensions.maps.PRV_OpenStreetMap import (
     PRV_OpenStreetMap_Maps,
     osrm_instruction,
 )
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    Refusal,
+    for_real,
+    live,
+    stand_in,
+    stood_in,
+)
 
 # The Louvre and the Eiffel Tower.
 LOUVRE = "48.8606,2.3376"
 EIFFEL = "48.8584,2.2945"
-
-
-def _online(url: str) -> bool:
-    try:
-        httpx.head(url, timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
 
 
 def _pem(key: ec.EllipticCurvePrivateKey) -> str:
@@ -52,10 +52,95 @@ def _pem(key: ec.EllipticCurvePrivateKey) -> str:
     ).decode()
 
 
-osm_online = pytest.mark.xfail(
-    not _online("https://nominatim.openstreetmap.org"),
-    reason="OpenStreetMap's servers are unreachable",
+TOUR_EIFFEL = {
+    "osm_type": "way",
+    "osm_id": 5013364,
+    "lat": "48.8582599",
+    "lon": "2.2945006",
+    "name": "Tour Eiffel",
+    "display_name": "Tour Eiffel, 5, Avenue Anatole France, Quartier du"
+    " Gros-Caillou, Paris 7e Arrondissement, Paris, Ile-de-France, 75007, France",
+}
+
+
+def osrm_route(path: str, walking: bool) -> dict:
+    """An OSRM answer between the two waypoints in ``path``: the straight
+    line, a third longer, at walking or driving pace."""
+    waypoints = path.rsplit("/", 1)[1]
+    (lon1, lat1), (lon2, lat2) = (
+        tuple(float(part) for part in point.split(","))
+        for point in waypoints.split(";")
+    )
+    distance = 1.3 * distance_m((lat1, lon1), (lat2, lon2))
+    duration = distance / (1.4 if walking else 11.0)
+    return {
+        "code": "Ok",
+        "routes": [
+            {
+                "distance": distance,
+                "duration": duration,
+                "geometry": {"coordinates": [[lon1, lat1], [lon2, lat2]]},
+                "legs": [
+                    {
+                        "steps": [
+                            {
+                                "maneuver": {"type": "depart", "modifier": "left"},
+                                "name": "Quai Francois Mitterrand",
+                                "distance": distance,
+                                "duration": duration,
+                            },
+                            {"maneuver": {"type": "arrive"}, "name": "", "distance": 0},
+                        ]
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def openstreetmap(request: httpx.Request) -> httpx.Response:
+    """Nominatim, OSRM and Overpass as OpenStreetMap's servers answer: every
+    search finds the Eiffel Tower; a reverse lookup near Paris does too, and
+    elsewhere finds nothing; Overpass finds no places."""
+    host, path = request.url.host, request.url.path
+    if host == "nominatim.openstreetmap.org" and path == "/search":
+        return httpx.Response(200, json=[TOUR_EIFFEL])
+    if host == "nominatim.openstreetmap.org" and path == "/reverse":
+        near_paris = abs(float(request.url.params["lat"]) - 48.86) < 1
+        found = TOUR_EIFFEL if near_paris else {"error": "Unable to geocode"}
+        return httpx.Response(200, json=found)
+    if host == "routing.openstreetmap.de" and "/route/v1/" in path:
+        return httpx.Response(200, json=osrm_route(path, "routed-foot" in path))
+    if host == "overpass-api.de":
+        return httpx.Response(200, json={"elements": []})
+    return httpx.Response(404, json={"error": "not found"})
+
+
+OSM_HOSTS = (
+    "nominatim.openstreetmap.org",
+    "routing.openstreetmap.de",
+    "overpass-api.de",
 )
+
+
+def standing_in_for_openstreetmap(stand_in) -> None:
+    for host in OSM_HOSTS:
+        stand_in.on(host, openstreetmap)
+
+
+GOOGLE_KEY_REFUSAL = {
+    "error": {
+        "code": 400,
+        "message": "API key not valid. Please pass a valid API key.",
+        "status": "INVALID_ARGUMENT",
+        "details": [{"reason": "API_KEY_INVALID", "domain": "googleapis.com"}],
+    }
+}
+GEOCODING_REFUSAL = {
+    "error_message": "The provided API key is invalid. ",
+    "results": [],
+    "status": "REQUEST_DENIED",
+}
 
 
 class TestExtension:
@@ -207,8 +292,7 @@ class TestConfiguration:
         assert not PRV_Apple_Maps.instance_setting("team_id").secret
 
 
-@osm_online
-class TestOpenStreetMap:
+class OpenStreetMapReads:
     async def test_geocode(self, provider_instance):
         found = await PRV_OpenStreetMap_Maps.geocode(
             provider_instance(PRV_OpenStreetMap_Maps), "Eiffel Tower, Paris"
@@ -245,41 +329,78 @@ class TestOpenStreetMap:
             assert route["duration_s"] > 30 * 60
 
 
+class TestOpenStreetMap(OpenStreetMapReads):
+    """Against stand-ins for OpenStreetMap's servers."""
+
+    @pytest.fixture(autouse=True)
+    def _openstreetmap(self, stand_in):
+        standing_in_for_openstreetmap(stand_in)
+
+
+@live("https://nominatim.openstreetmap.org")
+class TestOpenStreetMapLive(OpenStreetMapReads):
+    """Against OpenStreetMap's public servers."""
+
+
+def apple_maps(new):
+    return new(
+        PRV_Apple_Maps,
+        settings={
+            "team_id": "TEAM123456",
+            "key_id": "KEY1234567",
+            "private_key": _pem(ec.generate_private_key(ec.SECP256R1())),
+        },
+    )
+
+
+# Each service's answer to a key it refuses: Geocoding's is a 200 with
+# REQUEST_DENIED, Routes' a 400 with API_KEY_INVALID.
+REFUSALS = [
+    Refusal(
+        "google-geocoding",
+        "maps.googleapis.com",
+        200,
+        GEOCODING_REFUSAL,
+        lambda new: PRV_Google_Maps.geocode(
+            new(PRV_Google_Maps, api_key="not-a-real-key"), "Paris"
+        ),
+    ),
+    Refusal(
+        "google-routes",
+        "routes.googleapis.com",
+        400,
+        GOOGLE_KEY_REFUSAL,
+        lambda new: PRV_Google_Maps.directions(
+            new(PRV_Google_Maps, api_key="not-a-real-key"), LOUVRE, EIFFEL, "driving"
+        ),
+    ),
+    Refusal(
+        "apple",
+        "maps-api.apple.com",
+        401,
+        {"error": {"message": "Not Authorized", "details": []}},
+        lambda new: PRV_Apple_Maps.geocode(apple_maps(new), "Paris"),
+    ),
+]
+
+
 class TestRefusedCredentials:
-    @pytest.mark.xfail(
-        not _online("https://maps.googleapis.com"), reason="Google is unreachable"
-    )
-    async def test_google_geocoding_refuses_a_bad_key(self, provider_instance):
-        instance = provider_instance(PRV_Google_Maps, api_key="not-a-real-key")
+    @pytest.mark.parametrize("refusal", stood_in(REFUSALS))
+    async def test_a_refused_key_is_an_auth_failure(
+        self, refusal, provider_instance, stand_in
+    ):
+        stand_in.refusing(refusal)
         with pytest.raises(AuthExternalError):
-            await PRV_Google_Maps.geocode(instance, "Paris")
+            await refusal.call(provider_instance)
+        assert stand_in.to(refusal.host)
 
-    @pytest.mark.xfail(
-        not _online("https://routes.googleapis.com"), reason="Google is unreachable"
-    )
-    async def test_google_routes_refuses_a_bad_key(self, provider_instance):
-        instance = provider_instance(PRV_Google_Maps, api_key="not-a-real-key")
+    @pytest.mark.parametrize("refusal", for_real(REFUSALS))
+    async def test_the_service_refuses_a_bad_key(self, refusal, provider_instance):
         with pytest.raises(AuthExternalError):
-            await PRV_Google_Maps.directions(instance, LOUVRE, EIFFEL, "driving")
-
-    @pytest.mark.xfail(
-        not _online("https://maps-api.apple.com"), reason="Apple is unreachable"
-    )
-    async def test_apple_refuses_an_unknown_key(self, provider_instance):
-        instance = provider_instance(
-            PRV_Apple_Maps,
-            settings={
-                "team_id": "TEAM123456",
-                "key_id": "KEY1234567",
-                "private_key": _pem(ec.generate_private_key(ec.SECP256R1())),
-            },
-        )
-        with pytest.raises(AuthExternalError):
-            await PRV_Apple_Maps.geocode(instance, "Paris")
+            await refusal.call(provider_instance)
 
 
-@osm_online
-class TestRotation:
+class RotationReads:
     async def test_a_refused_provider_fails_over(
         self, provider_instance, rotation_over, monkeypatch
     ):
@@ -290,3 +411,15 @@ class TestRotation:
         )
         found = await EXT_Maps.geocode("Eiffel Tower, Paris")
         assert found is not None and found["provider"] == "openstreetmap"
+
+
+class TestRotation(RotationReads):
+    @pytest.fixture(autouse=True)
+    def _upstreams(self, stand_in):
+        standing_in_for_openstreetmap(stand_in)
+        stand_in.on("maps.googleapis.com", httpx.Response(200, json=GEOCODING_REFUSAL))
+
+
+@live("https://nominatim.openstreetmap.org")
+class TestRotationLive(RotationReads):
+    pass
