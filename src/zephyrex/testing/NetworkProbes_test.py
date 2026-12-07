@@ -26,7 +26,6 @@ STILL_PROBING = {
     "zephyrex/extensions/cloud/BLL_Cloud_test.py",
     "zephyrex/extensions/cloud/EXT_Cloud_test.py",
     "zephyrex/extensions/local_ai_gguf/EXT_Local_AI_GGUF_test.py",
-    "zephyrex/extensions/local_ai_torch/EXT_Local_AI_Torch_test.py",
     "zephyrex/extensions/maps/BLL_Maps_test.py",
     "zephyrex/extensions/maps/EXT_Maps_test.py",
     "zephyrex/extensions/math/EXT_Math_test.py",
@@ -70,6 +69,7 @@ def test_the_converted_modules_stay_converted():
         "zephyrex/extensions/calendar/EXT_Calendar_test.py",
         "zephyrex/extensions/ecommerce/Providers_test.py",
         "zephyrex/extensions/ai/Providers_test.py",
+        "zephyrex/extensions/local_ai_torch/EXT_Local_AI_Torch_test.py",
     ):
         text = (_SOURCE_ROOT / module).read_text(encoding="utf-8")
         assert "def reachable(" not in text and "def _online(" not in text, module
