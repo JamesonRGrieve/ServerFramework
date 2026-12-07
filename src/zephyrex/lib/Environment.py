@@ -356,15 +356,24 @@ class AppSettings(BaseModel):
         # any ``import`` reference to ``SecretEncryption`` flags the
         # extension as dependent.
         encryption_dependent = _discover_encryption_dependent(loaded_extensions)
+        # The core encrypts secrets too (a provider instance's write-only
+        # settings), whatever extensions are loaded: without the key such a
+        # deployment started and then failed its first secret write.
+        core_encryption = _discover_core_encryption_users()
         # These checks run while this module is first imported (the module-level
         # ``settings``), before ``env()`` below is defined: read os.environ directly.
-        if encryption_dependent:
+        if encryption_dependent or core_encryption:
             fernet_key = (os.environ.get("FRAMEWORK_FERNET_KEY") or "").strip()
-            if not fernet_key:
+            if not fernet_key and encryption_dependent:
                 problems.append(
                     "FRAMEWORK_FERNET_KEY is unset but the loaded extensions "
                     f"include {sorted(encryption_dependent)} "
                     "which require encryption-at-rest"
+                )
+            elif not fernet_key:
+                problems.append(
+                    "FRAMEWORK_FERNET_KEY is unset but the framework core "
+                    f"encrypts secrets at rest ({', '.join(sorted(core_encryption))})"
                 )
         # PostgreSQL ``sslmode=disable`` is unsafe in production: traffic
         # to the DB cluster is unencrypted and unauthenticated. The
@@ -411,6 +420,41 @@ class AppSettings(BaseModel):
             if var_name in cls.model_fields:
                 continue
             _EXTENSION_ENV_DEFAULTS.setdefault(var_name, str(default_value))
+
+
+# The framework's own modules that hold the encryption helper or the settings
+# that check for it: they name it without encrypting anything.
+_ENCRYPTION_HOMES = frozenset({"lib/SecretEncryption.py", "lib/Environment.py"})
+
+
+def _discover_core_encryption_users() -> set:
+    """The core modules (outside ``extensions/``, tests and the testing
+    package) whose source references ``SecretEncryption``, as paths
+    relative to the package: by the same static scan as
+    :func:`_discover_encryption_dependent`. Empty on an unreadable tree."""
+    import pathlib
+
+    try:
+        root = pathlib.Path(__file__).parent.parent
+        sources = list(root.rglob("*.py"))
+    except OSError:
+        return set()
+    users: set = set()
+    for src in sources:
+        relative = src.relative_to(root).as_posix()
+        if (
+            relative.split("/", 1)[0] in ("extensions", "testing")
+            or src.name.endswith("_test.py")
+            or relative in _ENCRYPTION_HOMES
+        ):
+            continue
+        try:
+            text = src.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if "SecretEncryption" in text:
+            users.add(relative)
+    return users
 
 
 def _discover_encryption_dependent(extension_names: set) -> set:

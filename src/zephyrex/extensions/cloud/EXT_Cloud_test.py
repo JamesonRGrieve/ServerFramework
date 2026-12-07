@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The cloud extension: path containment, upload limits, Nextcloud's WebDAV
 listing (and its refusal of an entity bomb), each provider's configuration,
-real calls with refused credentials, and live round trips when a test
+refused credentials (against stand-ins; for real with ZEPHYREX_TEST_LIVE=1),
+and live round trips when a test
 store is configured."""
 
 import uuid
 
-import httpx
 import pytest
 from defusedxml import EntitiesForbidden
 
@@ -21,6 +21,12 @@ from zephyrex.extensions.cloud.PRV_GCS import PRV_GCS_Cloud
 from zephyrex.extensions.cloud.PRV_LocalDisk import PRV_LocalDisk_Cloud
 from zephyrex.extensions.cloud.PRV_Nextcloud import PRV_Nextcloud_Cloud
 from zephyrex.extensions.cloud.PRV_S3 import PRV_S3_Cloud
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    Refusal,
+    for_real,
+    stand_in,
+    stood_in,
+)
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
@@ -45,14 +51,6 @@ PROPFIND = b"""<?xml version="1.0"?>
 ENTITY_BOMB = b"""<?xml version="1.0"?>
 <!DOCTYPE lolz [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;&lol;&lol;&lol;">]>
 <d:multistatus xmlns:d="DAV:"><d:response><d:href>&lol2;</d:href></d:response></d:multistatus>"""
-
-
-def _online(url: str) -> bool:
-    try:
-        httpx.head(url, timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
 
 
 class TestPaths:
@@ -160,26 +158,62 @@ class TestConfiguration:
             await PRV_Azure_Cloud.list(instance, "")
 
 
-class TestRefusedCredentialsLive:
-    @pytest.mark.xfail(
-        not _online("https://s3.amazonaws.com"), reason="AWS unreachable"
-    )
-    async def test_s3(self, provider_instance):
-        instance = provider_instance(
-            PRV_S3_Cloud,
-            api_key="AKIAZEPHYREXTEST0000",
-            settings={"secret_key": "0" * 40, "bucket": "zephyrex-no-such-bucket"},
-        )
-        with pytest.raises(AuthExternalError):
-            await PRV_S3_Cloud.list(instance, "")
+S3_REFUSAL = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    "<Error><Code>InvalidAccessKeyId</Code>"
+    "<Message>The AWS Access Key Id you provided does not exist in our records."
+    "</Message><AWSAccessKeyId>AKIAZEPHYREXTEST0000</AWSAccessKeyId>"
+    "<RequestId>0B1C2D3E4F5A6B7C</RequestId><HostId>aGVsbG8=</HostId></Error>"
+)
 
-    @pytest.mark.xfail(
-        not _online("https://api.dropboxapi.com"), reason="Dropbox unreachable"
-    )
-    async def test_dropbox(self, provider_instance):
-        instance = provider_instance(PRV_Dropbox_Cloud, api_key="not-a-real-token")
+# Each store's answer to credentials it refuses (the S3 SDK sends with
+# botocore, to a bucket host under amazonaws.com; Dropbox's with requests).
+REFUSALS = [
+    Refusal(
+        "s3",
+        "amazonaws.com",
+        403,
+        S3_REFUSAL,
+        lambda new: PRV_S3_Cloud.list(
+            new(
+                PRV_S3_Cloud,
+                api_key="AKIAZEPHYREXTEST0000",
+                settings={"secret_key": "0" * 40, "bucket": "zephyrex-no-such-bucket"},
+            ),
+            "",
+        ),
+    ),
+    Refusal(
+        "dropbox",
+        "api.dropboxapi.com",
+        401,
+        {
+            "error_summary": "invalid_access_token/...",
+            "error": {".tag": "invalid_access_token"},
+        },
+        lambda new: PRV_Dropbox_Cloud.list(
+            new(PRV_Dropbox_Cloud, api_key="not-a-real-token"), ""
+        ),
+    ),
+]
+
+
+class TestRefusedCredentials:
+    @pytest.mark.parametrize("refusal", stood_in(REFUSALS))
+    async def test_refused_credentials_are_an_auth_failure(
+        self, refusal, provider_instance, stand_in
+    ):
+        stand_in.refusing(refusal)
         with pytest.raises(AuthExternalError):
-            await PRV_Dropbox_Cloud.list(instance, "")
+            await refusal.call(provider_instance)
+        assert stand_in.to(refusal.host)
+
+    @pytest.mark.parametrize("refusal", for_real(REFUSALS))
+    async def test_the_store_refuses_bogus_credentials(
+        self, refusal, provider_instance
+    ):
+        with pytest.raises(AuthExternalError):
+            await refusal.call(provider_instance)
 
     async def test_azure_unknown_account_fails_over(self, provider_instance):
         instance = provider_instance(

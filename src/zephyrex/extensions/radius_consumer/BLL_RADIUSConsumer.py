@@ -203,7 +203,10 @@ class RadiusServerModel(ApplicationModel, UpdateMixinModel, metaclass=ModelMeta)
     shared_secret: Optional[str] = Field(
         None,
         exclude=True,
-        description="Shared secret (write-only); over RadSec it defaults to 'radsec'",
+        description=(
+            "Shared secret (write-only, encrypted at rest); over RadSec it "
+            "defaults to 'radsec'"
+        ),
     )
     timeout_seconds: int = Field(
         DEFAULT_TIMEOUT_SECONDS, description="Seconds to wait for each reply"
