@@ -1063,7 +1063,12 @@ def _live_team(team_db_cls: Any, team_id_column: Any) -> Any:
     filters used it four or five times a statement, a cost that grew with
     every team in the database rather than the requester's (17 ms a
     statement at 10k teams, sf-lat-02). Aliased, so it never correlates to
-    a teams table the enclosing query reads."""
+    a teams table the enclosing query reads.
+
+    ``team_id_column`` must belong to the SELECT directly around this
+    EXISTS: SQLAlchemy correlates only to that one, so a column from further
+    out drags its table into the EXISTS's own FROM and the check passes for
+    any live team."""
     live = aliased(team_db_cls)
     return exists().where(and_(live.id == team_id_column, live.deleted_at.is_(None)))
 
@@ -1365,7 +1370,11 @@ def _live_membership_in(
         user_team_db_cls.team_id == team_id_column,
         user_team_db_cls.enabled == True,
         _active(user_team_db_cls),
-        _live_team(team_db_cls, team_id_column),
+        # The membership's own team_id (equal to team_id_column above), not
+        # team_id_column: SQLAlchemy correlates a subquery only to the
+        # SELECT directly around it, so an outer column (roles.team_id)
+        # would pull its table into the EXISTS and match any live team.
+        _live_team(team_db_cls, user_team_db_cls.team_id),
     ]
     if role_ids is not None:
         conditions.append(user_team_db_cls.role_id.in_(select(role_ids.c.id)))

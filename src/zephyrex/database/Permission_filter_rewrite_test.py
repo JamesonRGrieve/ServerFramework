@@ -163,7 +163,8 @@ def _old_get_admin_accessible_team_ids_cte(
             select(parent_alias.id).where(parent_alias.deleted_at.is_(None))
         )
     )
-    return recursive_cte.union(recursive_term)
+    walked: CTE = recursive_cte.union(recursive_term)
+    return walked
 
 
 def _old_live_sub_team_ids_cte(user_id: str, declarative_base: Any) -> CTE:
@@ -408,6 +409,10 @@ def world(server: Any, model_registry: Any) -> Dict[str, Any]:
     dead = team()
     dead_child = team(dead.id)
     role_x = create_role(server, owner.id, mid.id, name=f"rw_{uuid.uuid4().hex[:8]}")
+    # A deleted team's roles: its members must lose them (_live_membership_in).
+    role_dead = create_role(
+        server, owner.id, dead.id, name=f"rw_{uuid.uuid4().hex[:8]}"
+    )
 
     user_role, admin_role = env("USER_ROLE_ID"), env("ADMIN_ROLE_ID")
     add_user_to_team(server, one.id, other.id, user_role)
@@ -434,7 +439,7 @@ def world(server: Any, model_registry: Any) -> Dict[str, Any]:
         requester_id=env("ROOT_ID"), model_registry=model_registry, id=dead.id
     )
 
-    system, root_id = env("SYSTEM_ID"), env("ROOT_ID")
+    system = env("SYSTEM_ID")
     provider = _insert(
         engine,
         t["ProviderModel"],
@@ -443,7 +448,9 @@ def world(server: Any, model_registry: Any) -> Dict[str, Any]:
     )
 
     def instance(**fields: Any) -> str:
-        fields.setdefault("created_by_user_id", root_id)
+        # Written as the owner: a row ROOT writes is the server's, which
+        # would hide every grant on it.
+        fields.setdefault("created_by_user_id", owner.id)
         return _insert(
             engine,
             t["ProviderInstanceModel"],
@@ -490,7 +497,7 @@ def world(server: Any, model_registry: Any) -> Dict[str, Any]:
             t["PermissionModel"],
             resource_type=t["ProviderInstanceModel"].name,
             resource_id=inst[resource],
-            created_by_user_id=root_id,
+            created_by_user_id=owner.id,
             deleted_at=PAST if deleted else None,
             expires_at=PAST if expired else None,
             **levels,
@@ -515,7 +522,7 @@ def world(server: Any, model_registry: Any) -> Dict[str, Any]:
             provider_instance_id=inst[name],
             key=f"rw_{name}",
             value="v",
-            created_by_user_id=root_id,
+            created_by_user_id=owner.id,
         )
         for name in ("owned_by_one", "team_mid", "grant_user", "grant_role_x")
     }
@@ -543,6 +550,7 @@ def world(server: Any, model_registry: Any) -> Dict[str, Any]:
         "instances": inst,
         "settings": settings,
         "provider": provider,
+        "roles": {"x": role_x.id, "dead": role_dead.id},
     }
 
 
@@ -657,6 +665,9 @@ def test_the_rewrite_admits_exactly_what_the_old_filter_did(world, model_registr
     assert {u["deep"], u["admin"], u["nested"]} <= users_nested
     assert u["one"] not in users_nested
     assert new[("users", "alone", "VIEW")] == {u["alone"]}
+    roles = world["roles"]
+    assert roles["x"] in new[("roles", "nested", "VIEW")]
+    assert roles["dead"] not in new[("roles", "gone", "VIEW")]
 
 
 def test_team_member_lists_are_unchanged(world, model_registry):
