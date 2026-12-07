@@ -1651,8 +1651,10 @@ class GraphQLManager(ErrorHandlerMixin):
         """Announce committed writes to ``manager_class``'s table on the
         channels its subscriptions listen on (see ``announce``)."""
         try:
-            base = self.model_registry.database_manager.Base
-            table = manager_class.Model.DB(base).__tablename__  # type: ignore[attr-defined]
+            # Not on SchemaModelSource: a schema can be built from a source
+            # with no database, and then nothing is announced.
+            base = getattr(self.model_registry, "database_manager").Base
+            table = manager_class.Model.DB(base).__tablename__
         except Exception as e:
             logger.debug(f"No table to announce for {manager_class.__name__}: {e}")
             return
