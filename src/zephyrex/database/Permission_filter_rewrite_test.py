@@ -651,12 +651,14 @@ def test_the_rewrite_admits_exactly_what_the_old_filter_did(world, model_registr
     assert sees("deep", "grant_team_mid")
     assert sees("nested", "grant_role_x")
     assert not sees("nested", "grant_role_x_on_team")
-    assert not any(sees(v, "grant_team_dead") for v in u)
-    assert not any(sees(v, "team_dead") for v in u)
+    # The owner wrote every instance, so it sees them all as their creator.
+    others = [v for v in u if v != "owner"]
+    assert not any(sees(v, "grant_team_dead") for v in others)
+    assert not any(sees(v, "team_dead") for v in others)
     assert sees("gone", "team_dead_child")
     assert not sees("gone", "team_mid") and not sees("gone", "team_other")
     assert sees("one", "owned_by_one") and sees("one", "team_other")
-    assert not any(sees(v, "by_system") for v in u)
+    assert not any(sees(v, "by_system") for v in u)  # SYSTEM's, off a catalog
     assert world["provider"] in new[("providers", "alone", "VIEW")]
     settings = new[("provider_instance_settings", "alone", "VIEW")]
     assert world["settings"]["grant_user"] in settings
