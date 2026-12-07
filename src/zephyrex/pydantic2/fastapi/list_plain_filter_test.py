@@ -416,9 +416,17 @@ def built(monkeypatch) -> List[Tuple[Dict[str, Any], int]]:
 
 
 @pytest.mark.parametrize("op", ["eq", "neq", "in"])
-def test_an_operator_on_a_choice_field_filters_on_every_list(wide, built, op) -> None:
+def test_an_operator_on_a_choice_field_filters_on_every_list(
+    wide, built, seen, op
+) -> None:
     """Before, a Literal or enum field was in no category, so
-    ``?<field>__eq=`` produced no filter and the LIST returned every row."""
+    ``?<field>__eq=`` produced no filter and the LIST returned every row.
+
+    A manager whose methods a hook wraps calls the ``build_search_filters``
+    the wrapper captured, which the class-level spy does not see (sf-http-34:
+    ProviderInstance, Session, Book). For those the criterion must reach the
+    manager's query intact; choice_filter_test proves the manager turns it
+    into a filter, and the 422 below proves it is checked."""
     fields = [
         f
         for f in _choice_fields(wide)
@@ -431,11 +439,18 @@ def test_an_operator_on_a_choice_field_filters_on_every_list(wide, built, op) ->
     wrong: List[str] = []
     for path, model, field, choices in fields:
         built.clear()
+        seen.clear()
         response = wide.get(
             path, params={f"{field}__{op}": str(choices[0])}, headers=headers
         )
         applied = [count for params, count in built if field in params]
-        if response.status_code != 200 or not applied or 0 in applied:
+        reached = [
+            call[field]
+            for call in seen
+            if isinstance(call.get(field), dict) and op in call[field]
+        ]
+        filtered = (applied and 0 not in applied) or (not built and reached)
+        if response.status_code != 200 or not filtered:
             wrong.append(
                 f"{model} {path}?{field}__{op} -> {response.status_code} {applied}"
                 f" criteria={[sorted(p) for p, _ in built]} body={response.text[:300]}"
