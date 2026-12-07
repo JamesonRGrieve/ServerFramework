@@ -293,6 +293,9 @@ def test_no_list_route_filters_sorts_or_projects_a_write_only_field(wide) -> Non
                 allowed.append(
                     f"{model.__name__} {path} {params} -> {response.status_code}"
                 )
+            elif field in detail.get("valid_fields", []):
+                # The refusal never offers it back as a field to filter by.
+                allowed.append(f"{model.__name__} {path} {params} lists it as valid")
     assert allowed == []
 
 

@@ -38,7 +38,7 @@ from zephyrex.lib.Environment import inflection, plural_noun
 from zephyrex.lib.InboundSecurity import carry_rate_limit
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop, runs_on_loop
-from zephyrex.lib.WriteOnly import refuse_write_only
+from zephyrex.lib.WriteOnly import refuse_write_only, write_only_fields
 from zephyrex.lib.Preconditions import (
     IF_MATCH_HEADER,
     VERSION_FIELDS,
@@ -1062,7 +1062,13 @@ def _build_list_route(
             # An operator filter names a model field; a reserved parameter
             # (``limit__eq``) or an unknown name is refused here rather than
             # reaching the manager as a clashing or meaningless argument.
-            filterable_fields = set(target_model.model_fields) - reserved_params
+            # A write-only field is no filter field: its 422 names it, and
+            # valid_fields never lists it (lib/WriteOnly).
+            filterable_fields = (
+                set(target_model.model_fields)
+                - reserved_params
+                - write_only_fields(target_model)
+            )
             for raw_key, raw_val in raw_qp.items():
                 if "__" not in raw_key:
                     continue
