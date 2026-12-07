@@ -17,13 +17,24 @@ counted is exactly what the rotation sends."""
 from __future__ import annotations
 
 import asyncio
+import importlib
 from typing import Any, Dict, List, Set, Tuple
 
 import pytest
 from fastapi import HTTPException
 
 from zephyrex.extensions.ai.PRV_OpenAICompatible import PRV_OpenAICompatible_AI
-from zephyrex.logic import ProviderInFlight
+
+# Imported by name, so this module also loads on a tree without the limit,
+# where its tests fail for what that tree lacks.
+try:
+    ProviderInFlight: Any = importlib.import_module("zephyrex.logic.ProviderInFlight")
+except ImportError:
+    ProviderInFlight = None
+
+
+def gates() -> Dict[str, Any]:
+    return ProviderInFlight._gates if ProviderInFlight is not None else {}
 
 
 class Upstream:
@@ -63,7 +74,7 @@ def instance_with(provider_instance: Any, **settings: str) -> Any:
 async def waiting_at(instance: Any, count: int) -> None:
     """Until ``count`` calls wait at ``instance``'s gate."""
     for _ in range(500):
-        gate = ProviderInFlight._gates.get(str(instance.id))
+        gate = gates().get(str(instance.id))
         if gate is not None and gate.waiting == count:
             return
         await asyncio.sleep(0.01)
@@ -101,7 +112,7 @@ async def test_without_a_limit_nothing_waits(provider_instance, rotation_over):
     await asyncio.gather(*(rotation.arotate(upstream, f"call{n}") for n in range(20)))
 
     assert upstream.peak[str(instance.id)] == 20
-    assert str(instance.id) not in ProviderInFlight._gates
+    assert str(instance.id) not in gates()
 
 
 async def test_a_cancelled_waiter_is_never_sent(provider_instance, rotation_over):
@@ -185,7 +196,7 @@ async def test_a_queue_timeout_gives_up_as_a_transient_failure(
 
     upstream.release.set()
     await first
-    assert ProviderInFlight._gates[str(instance.id)].waiting == 0
+    assert gates()[str(instance.id)].waiting == 0
 
 
 def test_a_synchronous_rotation_keeps_the_limit(provider_instance, rotation_over):
