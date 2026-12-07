@@ -54,6 +54,10 @@ class _Manager:
     def _decimal_fields() -> FrozenSet[str]:
         return frozenset()
 
+    @staticmethod
+    def _day_fields() -> FrozenSet[str]:
+        return frozenset()
+
 
 @pytest.fixture
 def engine() -> Iterator[Any]:

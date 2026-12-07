@@ -145,6 +145,40 @@ class TestRotaPlainFilters(ExtensionServerMixin):
         )
         assert self._ids(server, rotas, {"created_at__after": later.isoformat()}) == []
 
+    @pytest.mark.parametrize(
+        "params,expected",
+        [
+            ({"starts_on__eq": "2026-06-01"}, ["first"]),
+            ({"starts_on__on": "2026-06-01"}, ["first"]),
+            ({"starts_on__on": "2026-06-01T10:00:00Z"}, ["first"]),
+            ({"starts_on__before": "2026-06-08"}, ["first"]),
+            ({"starts_on__after": "2026-06-01"}, ["second"]),
+            (
+                {"starts_on__after": "2026-06-07", "starts_on__before": "2026-06-09"},
+                ["second"],
+            ),
+            ({"starts_on__before": "2026-06-01"}, []),
+        ],
+    )
+    def test_a_date_field_compares_as_its_day(self, server, rotas, params, expected):
+        """``starts_on`` holds ``YYYY-MM-DD`` text. Before, the operators
+        compared it with a datetime window: "2026-06-01" sorts before
+        "2026-06-01 00:00:00", so ``__eq`` missed the day's own row and
+        ``__before`` took the bound's own day."""
+        assert self._ids(server, rotas, params) == sorted(
+            rotas[name] for name in expected
+        )
+
+    @pytest.mark.parametrize("op", ["eq", "on", "before", "after"])
+    def test_an_unparseable_day_is_a_422_naming_the_field(self, server, rotas, op):
+        response = server.get(
+            "/v1/rota",
+            params={f"starts_on__{op}": "2026-06-31"},
+            headers=self._headers(rotas["owner"]),
+        )
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"]["invalid_fields"] == ["starts_on"]
+
     @pytest.mark.parametrize("given", ["yesterday", "2026-13-01T00:00:00Z"])
     def test_an_unparseable_timestamp_is_a_422_naming_the_field(
         self, server, rotas, given

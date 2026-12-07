@@ -214,6 +214,15 @@ def _start_of(moment: Union[datetime, date]) -> datetime:
     return datetime.combine(moment, time.min)
 
 
+def _iso_day(field_name: str, value: Any) -> str:
+    """A date field's filter value as the ``YYYY-MM-DD`` text its column
+    holds: a date-time is cut to its (UTC) day, anything unparseable is a
+    422."""
+    moment = parse_datetime_filter(field_name, value)
+    day = moment.date() if isinstance(moment, datetime) else moment
+    return day.isoformat()
+
+
 def _escape_like(v: object) -> str:
     """Escape LIKE/ILIKE wildcard characters (%, _) in user input."""
     s = str(v) if not isinstance(v, str) else v
@@ -789,6 +798,17 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                 found.add(name)
         return frozenset(found)
 
+    def _day_fields(self) -> FrozenSet[str]:
+        """The model's ``date`` fields (Optional of one too), not datetimes:
+        their column holds ``YYYY-MM-DD`` text (TYPE_MAPPING has no date)."""
+        hints = _cached_type_hints(self.model_registry.apply(self.Model))
+        found = set()
+        for name, hint in hints.items():
+            members = non_none_args(hint) if is_union(hint) else [hint]
+            if len(members) == 1 and members[0] is date:
+                found.add(name)
+        return frozenset(found)
+
     def build_search_filters(
         self,
         search_params: Dict[str, Any],
@@ -892,6 +912,27 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                 if conditions:
                     filters.append(and_(*conditions))
                     continue
+
+            # A date field holds ISO ``YYYY-MM-DD`` text, which sorts as the
+            # days do: compare it as that text. A datetime window against it
+            # missed the day's own row ("2026-06-01" < "2026-06-01 00:00:00").
+            elif field_name in date_fields and field_name in self._day_fields():
+                if not isinstance(value, dict):
+                    value = {"eq": value}
+                day_ops = {
+                    "eq": field.__eq__,
+                    "on": field.__eq__,
+                    "before": field.__lt__,
+                    "after": field.__gt__,
+                }
+                conditions = [
+                    compare(_iso_day(field_name, value[op]))
+                    for op, compare in day_ops.items()
+                    if value.get(op) is not None
+                ]
+                if conditions:
+                    filters.append(and_(*conditions))
+                continue
 
             # Handle date field operations
             elif field_name in date_fields and isinstance(value, dict):
