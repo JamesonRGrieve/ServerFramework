@@ -629,6 +629,16 @@ def build_app(model_registry: ModelRegistry):
             except Exception as exc:  # never let a service break worker startup
                 logger.error(f"Failed to start background services: {exc}")
 
+        # GraphQL subscription events: Valkey when configured and answering,
+        # else in-process (never raises). Started last, so nothing after it
+        # can fail before the ``finally`` that stops it.
+        from zephyrex.pydantic2.strawberry.bus import (
+            start_subscription_bus,
+            stop_subscription_bus,
+        )
+
+        subscription_bus = await start_subscription_bus()
+
         try:
             yield
         finally:
@@ -643,6 +653,10 @@ def build_app(model_registry: ModelRegistry):
             await asyncio.to_thread(drain, None, close=False)
             for task in background_tasks:
                 task.cancel()
+            try:
+                await stop_subscription_bus(subscription_bus)
+            except Exception as exc:
+                logger.warning("Stopping the GraphQL subscription bus: %s", exc)
             if extension_registry is not None:
                 extension_registry.stop_extensions()
             await _close_started_event_bus(installed_bus)

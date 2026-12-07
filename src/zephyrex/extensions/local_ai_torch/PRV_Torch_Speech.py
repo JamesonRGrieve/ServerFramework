@@ -45,24 +45,80 @@ class SpeechModel:
     processor: Any
 
 
-def wav_samples(audio: bytes) -> Tuple[Samples, int]:
-    """WAV (PCM) audio as mono samples in [-1, 1], and its sample rate."""
+# The widest PCM a recording plausibly has: a header naming more is refused
+# before a sample is read, since the duration check is frames / rate and a
+# huge rate (or channel count) would otherwise pass any amount of samples.
+MAX_SAMPLE_RATE = 384_000
+MAX_CHANNELS = 8
+# Frames decoded at a time: the decode holds one block of raw samples and
+# the mono float32 result, never a float64 copy of the whole file.
+DECODE_BLOCK_FRAMES = 1 << 18
+
+
+@dataclass(frozen=True)
+class WavAudio:
+    """A WAV file's PCM format, read from its header alone."""
+
+    audio: bytes
+    width: int
+    channels: int
+    rate: int
+    frames: int
+
+    @property
+    def seconds(self) -> float:
+        return self.frames / self.rate
+
+
+def wav_audio(audio: bytes) -> WavAudio:
+    """``audio``'s WAV header, checked: 8, 16 or 32-bit PCM, a sane rate
+    and channel count, and no more frames claimed than the file holds (a
+    truncated or lying header is refused, so the duration it gives is a
+    true bound on what decoding reads). No sample is read."""
     try:
         with wave.open(io.BytesIO(audio)) as reader:
             width, channels = reader.getsampwidth(), reader.getnchannels()
-            rate, frames = reader.getframerate(), reader.readframes(reader.getnframes())
+            rate, frames = reader.getframerate(), reader.getnframes()
     except (wave.Error, EOFError) as exc:
         raise InvalidInputExternalError(
             "local transcription reads WAV (PCM) audio"
         ) from exc
     if width not in _SAMPLE_TYPES or channels < 1 or rate < 1:
         raise InvalidInputExternalError("WAV audio is 8, 16 or 32-bit PCM")
-    raw = np.frombuffer(frames, dtype=_SAMPLE_TYPES[width]).astype(np.float64)
-    if width == 1:
-        raw = raw - 128.0
-    scale = float(2 ** (8 * width - 1))
-    samples = (raw / scale).reshape(-1, channels).mean(axis=1)
-    return samples.astype(np.float32), rate
+    if rate > MAX_SAMPLE_RATE or channels > MAX_CHANNELS:
+        raise InvalidInputExternalError(
+            f"WAV audio is at most {MAX_SAMPLE_RATE} Hz and {MAX_CHANNELS} channels"
+        )
+    if frames * width * channels > len(audio):
+        raise InvalidInputExternalError(
+            "the WAV header claims more audio than the file holds"
+        )
+    return WavAudio(audio, width, channels, rate, frames)
+
+
+def wav_samples(found: WavAudio) -> Samples:
+    """``found``'s audio as mono float32 samples in [-1, 1], decoded a
+    block at a time."""
+    kind = _SAMPLE_TYPES[found.width]
+    scale = np.float32(2 ** (8 * found.width - 1))
+    samples = np.empty(found.frames, dtype=np.float32)
+    done = 0
+    with wave.open(io.BytesIO(found.audio)) as reader:
+        while done < found.frames:
+            block = reader.readframes(min(DECODE_BLOCK_FRAMES, found.frames - done))
+            raw = np.frombuffer(block, dtype=kind)
+            count = len(raw) // found.channels
+            if not count:
+                break
+            values = raw[: count * found.channels].astype(np.float32)
+            if found.width == 1:
+                values -= 128.0
+            values /= scale
+            samples[done : done + count] = values.reshape(-1, found.channels).mean(
+                axis=1
+            )
+            done += count
+    return samples[:done]
 
 
 def resampled(samples: Samples, rate: int, target: int) -> Samples:
@@ -118,9 +174,11 @@ class PRV_Torch_Speech(AbstractTorchProvider):
         filename: str,
         language: Optional[str],
     ) -> Dict[str, Any]:
-        samples, rate = wav_samples(audio)
+        # The header alone is checked here, on the loop; the samples are
+        # decoded in the worker, and only for audio within the limit.
+        found = wav_audio(audio)
         limit = cls.audio_limit(instance)
-        if len(samples) / rate > limit:
+        if found.seconds > limit:
             raise InvalidInputExternalError(f"audio is at most {limit:g} seconds")
         chosen = checked_language(language)
         max_tokens = cls.max_tokens(instance, None)
@@ -131,7 +189,14 @@ class PRV_Torch_Speech(AbstractTorchProvider):
             if not isinstance(value, SpeechModel):
                 raise TypeError(f"{cls.name} holds a {type(value).__name__}")
             return {
-                "text": transcribed(value, samples, rate, chosen, max_tokens, seconds),
+                "text": transcribed(
+                    value,
+                    wav_samples(found),
+                    found.rate,
+                    chosen,
+                    max_tokens,
+                    seconds,
+                ),
                 "model": model_name,
             }
 
