@@ -15,13 +15,23 @@ so the session stall guard must allow it)::
         pytest -n 0 -s src/zephyrex/database/latency_bench.py
 
 BENCH_SCALE (default 10000) sets the rows per busy table; BENCH_REPS
-(default 5) the timed repetitions per measurement."""
+(default 5) the timed repetitions per measurement; BENCH_SECTIONS (default
+all: chronos,sweep,order,whatif,variants,analyze) which sections run after
+the routes and the filter, which always do.
 
+The variants section prototypes rewrites of the permission filter by
+monkeypatching StaticPermissions (the code is untouched): the user's teams
+resolved once and inlined, the live-team checks as EXISTS on the teams
+primary key, and the grant EXISTS as uncorrelated IN; alone and combined,
+each checked to admit exactly the ids the code does."""
+
+import inspect
 import json
 import os
 import random
 import re
 import statistics
+import textwrap
 import time
 import uuid
 from contextlib import contextmanager
@@ -31,6 +41,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, cast
 import pytest
 import sqlalchemy as sa
 from sqlalchemy import event
+from sqlalchemy.orm import aliased
 
 from zephyrex.database import StaticPermissions as SP
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
@@ -133,6 +144,176 @@ def _drop(engine: sa.Engine, name: str) -> None:
 
 def _shape(sql: str) -> str:
     return re.sub(r"\s+", " ", sql)[:200]
+
+
+SECTIONS = os.environ.get(
+    "BENCH_SECTIONS", "chronos,sweep,order,whatif,variants,analyze"
+).split(",")
+
+
+def _want(section: str) -> bool:
+    return section in SECTIONS
+
+
+@contextmanager
+def _patched(patches: Dict[str, Any], base: Any) -> Iterator[None]:
+    """StaticPermissions with ``patches`` in place, its filter cache cleared
+    before and after."""
+    saved = {name: getattr(SP, name) for name in patches}
+    try:
+        for name, fn in patches.items():
+            setattr(SP, name, fn)
+        SP.clear_permission_filter_cache(base)
+        yield
+    finally:
+        for name, fn in saved.items():
+            setattr(SP, name, fn)
+        SP.clear_permission_filter_cache(base)
+
+
+def _literal_cte(rows: List[Any], columns: List[Tuple[str, Any]]) -> Any:
+    """``rows`` as a CTE of literal selects with ``columns``' names."""
+    name = f"acc_{uuid.uuid4().hex[:6]}"
+    if not rows:
+        return (
+            sa.select(*(sa.literal(None, kind).label(col) for col, kind in columns))
+            .where(sa.false())
+            .cte(name)
+        )
+    selects = [
+        sa.select(
+            *(
+                sa.literal(
+                    None if value is None else kind.python_type(value), kind
+                ).label(col)
+                for value, (col, kind) in zip(row, columns)
+            )
+        )
+        for row in rows
+    ]
+    union = selects[0] if len(selects) == 1 else sa.union_all(*selects)
+    return union.cte(name)
+
+
+def _resolve_patches(engine: sa.Engine) -> Dict[str, Any]:
+    """The accessible-teams and live-sub-teams CTEs run at build time and
+    inlined as literal rows."""
+    teams_cte = SP._get_admin_accessible_team_ids_cte
+    sub_teams_cte = SP._live_sub_team_ids_cte
+
+    def accessible(user_id, db, declarative_base, max_depth=5, memberships_only=False):
+        cte = teams_cte(
+            user_id,
+            db,
+            declarative_base,
+            max_depth=max_depth,
+            memberships_only=memberships_only,
+        )
+        with engine.connect() as conn:
+            rows = conn.execute(sa.select(cte.c.id, cte.c.role_id, cte.c.depth)).all()
+        return _literal_cte(
+            list(rows),
+            [("id", sa.String()), ("role_id", sa.String()), ("depth", sa.Integer())],
+        )
+
+    def sub_teams(user_id, declarative_base):
+        cte = sub_teams_cte(user_id, declarative_base)
+        with engine.connect() as conn:
+            rows = conn.execute(sa.select(cte.c.id)).all()
+        return _literal_cte(list(rows), [("id", sa.String())])
+
+    return {
+        "_get_admin_accessible_team_ids_cte": accessible,
+        "_live_sub_team_ids_cte": sub_teams,
+    }
+
+
+_LIVE_IN = re.compile(
+    r"([\w.]+)\.in_\(\s*select\((\w+)\.id\)\.where\(\s*\2\.deleted_at\.is_\(None\)\s*\)\s*\)"
+)
+_LIVE_IN_NAMED = re.compile(r"([\w.]+)\.in_\(live_team_ids\)")
+
+
+def _bench_live(team_db_cls: Any, column: Any) -> Any:
+    """The team ``column`` names exists and is not deleted, as a lookup by
+    its primary key."""
+    live = aliased(team_db_cls)
+    return sa.exists().where(sa.and_(live.id == column, live.deleted_at.is_(None)))
+
+
+def _live_exists_patches() -> Dict[str, Any]:
+    """The accessible-teams and live-sub-teams CTE builders with every
+    ``IN (SELECT id FROM teams WHERE deleted_at IS NULL)`` rewritten as
+    ``_bench_live``: their source, edited and compiled in
+    StaticPermissions' namespace. Refuses (raises) when a builder has no
+    such check, so a changed source cannot pass for a measured rewrite."""
+    patches: Dict[str, Any] = {}
+    for name in ("_get_admin_accessible_team_ids_cte", "_live_sub_team_ids_cte"):
+        source = textwrap.dedent(inspect.getsource(getattr(SP, name)))
+        source, direct = _LIVE_IN.subn(r"_bench_live(team_db_cls, \1)", source)
+        source, named = _LIVE_IN_NAMED.subn(r"_bench_live(team_db_cls, \1)", source)
+        if direct + named == 0:
+            raise RuntimeError(f"{name}: no live-team IN to rewrite")
+        _log("live_exists", name, "rewrote", direct + named)
+        namespace = dict(vars(SP))
+        namespace["_bench_live"] = _bench_live
+        exec(compile(source, f"<bench {name}>", "exec"), namespace)
+        patches[name] = namespace[name]
+    return patches
+
+
+def _grants_in(
+    user_id: str,
+    resource_cls: Any,
+    accessible_team_ids_cte: Any,
+    db: Any,
+    required_permission_level: Any,
+    declarative_base: Any,
+) -> Any:
+    """``_build_direct_permission_filter`` with its three correlated EXISTS
+    written as uncorrelated ``id IN (SELECT resource_id FROM permissions
+    ...)``: the same grants (user, accessible team, role held on an
+    accessible team), each an indexable OR branch."""
+    from zephyrex.database.HookRegistries import _acl_hooks
+    from zephyrex.logic.BLL_Auth import UserTeamModel
+
+    hook = _acl_hooks["permission_db_class"]
+    if hook is None:
+        return sa.literal(False)
+    perm = hook(declarative_base)
+    user_team = UserTeamModel.DB(declarative_base)
+    resource_db_cls = SP._resolve_db_class(resource_cls, declarative_base)
+    field = getattr(perm, required_permission_level.value)
+    common = [
+        perm.resource_type == resource_db_cls.__tablename__,
+        field == True,  # noqa: E712
+        SP._active(perm),
+    ]
+    by_user = sa.select(perm.resource_id).where(perm.user_id == user_id, *common)
+    by_team = sa.select(perm.resource_id).where(
+        perm.team_id.in_(sa.select(accessible_team_ids_cte.c.id)), *common
+    )
+    roles = (
+        sa.select(user_team.role_id)
+        .distinct()
+        .join(
+            accessible_team_ids_cte, user_team.team_id == accessible_team_ids_cte.c.id
+        )
+        .where(user_team.user_id == user_id)
+        .where(user_team.enabled == True)  # noqa: E712
+        .where(SP._active(user_team))
+    )
+    by_role = sa.select(perm.resource_id).where(
+        perm.role_id.in_(roles),
+        perm.user_id.is_(None),
+        perm.team_id.is_(None),
+        *common,
+    )
+    return sa.or_(
+        resource_db_cls.id.in_(by_user),
+        resource_db_cls.id.in_(by_team),
+        resource_db_cls.id.in_(by_role),
+    )
 
 
 class TestBenchLatency(ExtensionServerMixin):
@@ -653,6 +834,71 @@ class TestBenchLatency(ExtensionServerMixin):
                     out.append(entry)
         return out
 
+    def _filter_models(self, registry: Any) -> List[Any]:
+        from zephyrex.extensions.conversations.BLL_Conversations import (
+            ConversationModel,
+            MessageModel,
+        )
+        from zephyrex.logic.BLL_Auth import TeamModel, UserModel
+
+        base = registry.DB.manager.Base
+        return [
+            model.DB(base)
+            for model in (ConversationModel, MessageModel, UserModel, TeamModel)
+        ]
+
+    def _id_sets(
+        self, registry: Any, engine: sa.Engine, s: Dict[str, Any]
+    ) -> Dict[str, frozenset]:
+        """Every id each test user's VIEW filter admits, per table: what a
+        rewrite of the filter must leave unchanged."""
+        base = registry.DB.manager.Base
+        out: Dict[str, frozenset] = {}
+        for db_cls in self._filter_models(registry):
+            for who in ("b0", "b1", "b20"):
+                SP.clear_permission_filter_cache(base)
+                where = SP.generate_permission_filter(
+                    s[who].id, db_cls, cast(Any, None), base, SP.PermissionType.VIEW
+                )
+                with engine.connect() as conn:
+                    found: List[Any] = list(
+                        conn.execute(sa.select(db_cls.id).where(where)).scalars()
+                    )
+                    out[f"{db_cls.__tablename__}/{who}"] = frozenset(map(str, found))
+        return out
+
+    def _resolve_costs(
+        self, registry: Any, engine: sa.Engine, s: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """What resolving a user's teams costs as its own statement: the
+        accessible-teams CTE and the live sub-teams CTE, each selected."""
+        base = registry.DB.manager.Base
+        out: Dict[str, Any] = {}
+        for who in ("b0", "b1", "b20"):
+            for label, cte in (
+                (
+                    "accessible",
+                    SP._get_admin_accessible_team_ids_cte(
+                        s[who].id, None, base, max_depth=5
+                    ),
+                ),
+                ("sub_teams", SP._live_sub_team_ids_cte(s[who].id, base)),
+            ):
+                stmt = sa.select(cte.c.id)
+                times = []
+                rows: List[Any] = []
+                with engine.connect() as conn:
+                    conn.execute(stmt).all()
+                    for _ in range(REPS):
+                        t = time.perf_counter()
+                        rows = list(conn.execute(stmt).all())
+                        times.append((time.perf_counter() - t) * 1000)
+                out[f"{label}/{who}"] = {
+                    "rows": len(rows),
+                    "ms_median": round(statistics.median(times), 3),
+                }
+        return out
+
     def _indexes(self, engine: sa.Engine, tables: Dict[str, str]) -> Dict[str, List]:
         out = {}
         inspector = sa.inspect(engine)
@@ -710,366 +956,6 @@ class TestBenchLatency(ExtensionServerMixin):
         report["routes"] = measure_routes(True)
         save()
 
-        # Chronos's read shape: every page of an owner-scoped list, offset
-        # walked 100 at a time until has_more is false; then the keyset walk.
-        def walk(
-            first: str, next_query: Callable[[Dict[str, Any], int], Optional[str]]
-        ) -> Dict[str, Any]:
-            headers = {"Authorization": f"Bearer {s['b1'].jwt}"}
-            pages: List[Dict[str, Any]] = []
-            statements, rows = 0, 0
-            query: Optional[str] = first
-            start = time.perf_counter()
-            while query is not None and len(pages) < 200:
-                with trace.capture() as seen:
-                    t = time.perf_counter()
-                    response = server.get(f"/v1/conversation?{query}", headers=headers)
-                    ms = (time.perf_counter() - t) * 1000
-                body = response.json() if response.status_code == 200 else {}
-                got = len(body.get("conversations", []) or [])
-                pages.append(
-                    {
-                        "status": response.status_code,
-                        "rows": got,
-                        "ms": round(ms, 2),
-                        "statements": len(seen),
-                        "db_ms": round(sum(r["ms"] for r in seen), 2),
-                    }
-                )
-                statements += len(seen)
-                rows += got
-                if response.status_code != 200:
-                    break
-                query = next_query(body.get("pagination") or {}, rows)
-            return {
-                "pages": len(pages),
-                "rows": rows,
-                "statements": statements,
-                "ms_total": round((time.perf_counter() - start) * 1000, 1),
-                "first_page": pages[0] if pages else None,
-                "last_page": pages[-1] if pages else None,
-                "per_page": pages,
-            }
-
-        chronos: Dict[str, Any] = {}
-        try:
-            chronos["offset walk"] = walk(
-                "offset=0&limit=100",
-                lambda meta, rows: (
-                    f"offset={rows}&limit=100" if meta.get("has_more") else None
-                ),
-            )
-            chronos["cursor walk"] = walk(
-                "cursor=&limit=100",
-                lambda meta, rows: (
-                    f"cursor={meta['next_cursor']}&limit=100"
-                    if meta.get("has_more") and meta.get("next_cursor")
-                    else None
-                ),
-            )
-        except Exception as exc:
-            chronos["walk error"] = f"{type(exc).__name__}: {exc}"[:400]
-        # The hot write: PUT with If-Match on an owned record (then the client
-        # re-reads the list, measured above).
-        try:
-            headers = {"Authorization": f"Bearer {s['b1'].jwt}"}
-            url = f"/v1/conversation/{s['conversation']}"
-            puts = []
-            for rep in range(REPS + 1):
-                match = current_if_match(server, url, headers)
-                with trace.capture() as seen:
-                    t = time.perf_counter()
-                    response = server.put(
-                        url,
-                        headers={**headers, **match},
-                        json={"conversation": {"name": f"renamed {rep}"}},
-                    )
-                    ms = (time.perf_counter() - t) * 1000
-                if rep:
-                    puts.append(
-                        {
-                            "status": response.status_code,
-                            "ms": ms,
-                            "statements": len(seen),
-                            "kinds": dict(
-                                (
-                                    k,
-                                    sum(
-                                        1
-                                        for r in seen
-                                        if r["sql"].split(None, 1)[0].upper() == k
-                                    ),
-                                )
-                                for k in {
-                                    r["sql"].split(None, 1)[0].upper() for r in seen
-                                }
-                            ),
-                            "slowest": (
-                                max(seen, key=lambda r: r["ms"])["sql"][:300]
-                                if seen
-                                else None
-                            ),
-                        }
-                    )
-            chronos["put"] = {
-                "status": puts[-1]["status"],
-                "ms_median": round(statistics.median(p["ms"] for p in puts), 2),
-                "statements": puts[-1]["statements"],
-                "kinds": puts[-1]["kinds"],
-                "slowest": puts[-1]["slowest"],
-            }
-        except Exception as exc:
-            chronos["put error"] = f"{type(exc).__name__}: {exc}"[:400]
-        report["chronos_shape"] = chronos
-
-        # Polling for what changed since t: a plain updated_at > t list, and
-        # the manager's changes() feed (coalesce of the change stamps), with
-        # no index, (updated_at), (user_id, updated_at) and the coalesce
-        # expression. A few rows (some the user's own) changed after t.
-        from zephyrex.extensions.conversations.BLL_Conversations import (
-            ConversationManager,
-        )
-
-        conv_table = s["tables"]["conversations"]
-        later = T0 + timedelta(days=30)
-        touched = s["owned"][-5:]
-        with engine.begin() as conn:
-            conn.execute(
-                sa.text(
-                    f'UPDATE "{conv_table}" SET updated_at = :t WHERE id IN :ids'
-                ).bindparams(sa.bindparam("ids", expanding=True)),
-                {"t": later, "ids": touched},
-            )
-            conn.execute(
-                sa.text(
-                    f'UPDATE "{conv_table}" SET updated_at = :t WHERE id IN '
-                    f'(SELECT id FROM "{conv_table}" ORDER BY created_at DESC LIMIT 20)'
-                ),
-                {"t": later},
-            )
-        since = later - timedelta(seconds=1)
-        manager = ConversationManager(
-            requester_id=s["b1"].id, model_registry=model_registry
-        )
-        db_cls = manager.DB
-        polls: Dict[str, Callable[[], Any]] = {
-            "list updated_at > t": lambda: manager.list(
-                filters=[db_cls.updated_at > since]
-            ),
-            "list updated_at > t, page 100": lambda: manager.list(
-                filters=[db_cls.updated_at > since], limit=100
-            ),
-            "changes(since=t)": lambda: manager.changes(since=since),
-            "GET ?updated_at__after=t": lambda: server.get(
-                "/v1/conversation",
-                params={"updated_at__after": since.isoformat()},
-                headers={"Authorization": f"Bearer {s['b1'].jwt}"},
-            ),
-        }
-        stamps = ", ".join(
-            name
-            for name in ("deleted_at", "updated_at", "created_at")
-            if name in db_cls.__table__.c
-        )
-        poll_indexes = [
-            ("none", None),
-            ("(updated_at)", "updated_at"),
-            ("(user_id, updated_at)", "user_id, updated_at"),
-            ("(coalesce stamps)", f"coalesce({stamps})"),
-            ("(user_id, coalesce stamps)", f"user_id, coalesce({stamps})"),
-        ]
-        polling: Dict[str, Any] = {"touched_own": len(touched), "touched_other": 20}
-        for label, poll_cols in poll_indexes:
-            poll_ix = "bench_poll_" + re.sub(r"\W+", "_", label).strip("_")
-            if poll_cols:
-                with engine.begin() as conn:
-                    conn.exec_driver_sql(
-                        f'CREATE INDEX "{poll_ix}" ON "{conv_table}" ({poll_cols})'
-                    )
-            polling[label] = {}
-            for name, call in polls.items():
-                try:
-                    with trace.capture() as seen:
-                        got = call()
-                    times = []
-                    for _ in range(REPS):
-                        t = time.perf_counter()
-                        call()
-                        times.append((time.perf_counter() - t) * 1000)
-                    slowest = max(seen, key=lambda r: r["ms"]) if seen else None
-                    plan = (
-                        _plan(engine, slowest["sql"], slowest["params"])
-                        if slowest
-                        else []
-                    )
-                    if hasattr(got, "status_code"):
-                        body = got.json() if got.status_code == 200 else {}
-                        rows = (
-                            body.get("conversations") or []
-                            if isinstance(body, dict)
-                            else []
-                        )
-                        if got.status_code != 200:
-                            rows = [f"status {got.status_code}"]
-                    else:
-                        rows = got.changes if hasattr(got, "changes") else got
-                    polling[label][name] = {
-                        "rows": len(rows),
-                        "ms_median": round(statistics.median(times), 2),
-                        "statements": len(seen),
-                        "slowest_ms": round(slowest["ms"], 2) if slowest else None,
-                        "plan": plan,
-                        "flags": _flags(plan),
-                    }
-                    if label == "none":
-                        polling[label][name]["sql"] = (
-                            slowest["sql"] if slowest else None
-                        )
-                except Exception as exc:
-                    polling[label][name] = {
-                        "error": f"{type(exc).__name__}: {exc}"[:300]
-                    }
-            if poll_cols:
-                _drop(engine, poll_ix)
-            polling[f"{label} leftover"] = _bench_indexes(engine)
-            _log(
-                "polling",
-                label,
-                {k: v.get("ms_median") for k, v in polling[label].items()},
-            )
-        report["polling"] = polling
-        save()
-        _log(
-            "chronos shape",
-            {
-                k: (
-                    (v.get("pages"), v.get("ms_total"))
-                    if isinstance(v, dict) and "pages" in v
-                    else v
-                )
-                for k, v in chronos.items()
-                if k != "put"
-            },
-        )
-        save()
-        report["filter"] = self._filter_alone(model_registry, engine, s, trace)
-        save()
-
-        # N+1: statements against page size.
-        sweep: Dict[str, Dict[str, Any]] = {}
-        for label, path in (
-            ("user.list", "/v1/user"),
-            ("team.list", "/v1/team"),
-            ("conversation.list", "/v1/conversation"),
-            ("message.list(hot conv)", f"/v1/message?conversation_id={s['hot']}"),
-            ("permission.list", "/v1/permission"),
-            ("provider_instance.list", "/v1/provider/instance"),
-        ):
-            sweep[label] = {}
-            for size in (1, 10, 50, 100):
-                sep = "&" if "?" in path else "?"
-                for style in ("limit", "page_size"):
-                    q = (
-                        f"{sep}limit={size}"
-                        if style == "limit"
-                        else f"{sep}page=1&page_size={size}"
-                    )
-                    try:
-                        row = self._request(
-                            server, trace, engine, s["b1"], "GET", path + q, plans=False
-                        )
-                        sweep[label][f"{style}={size}"] = {
-                            k: row.get(k)
-                            for k in (
-                                "status",
-                                "rows_returned",
-                                "statements",
-                                "ms_median",
-                                "kinds",
-                            )
-                        }
-                    except Exception as exc:
-                        sweep[label][f"{style}={size}"] = {"error": str(exc)[:200]}
-        report["page_sweep"] = sweep
-        save()
-
-        # Default ORDER BY: the same list sorted by id, and by created_at.
-        order: Dict[str, Dict[str, Any]] = {}
-        for label, path in (
-            ("user.list", "/v1/user"),
-            ("team.list", "/v1/team"),
-            ("conversation.list", "/v1/conversation"),
-            ("message.list(hot conv)", f"/v1/message?conversation_id={s['hot']}"),
-            ("permission.list", "/v1/permission"),
-        ):
-            order[label] = {}
-            for sort in ("", "sort_by=id", "sort_by=created_at"):
-                sep = "&" if "?" in path else "?"
-                full = path + (sep + sort if sort else "")
-                try:
-                    row = self._request(
-                        server, trace, engine, s["b1"], "GET", full, plans=True
-                    )
-                except Exception as exc:
-                    row = {"error": str(exc)[:200]}
-                order[label][sort or "unsorted"] = {
-                    k: row.get(k)
-                    for k in (
-                        "status",
-                        "statements",
-                        "ms_median",
-                        "db_ms_median",
-                        "slowest_ms",
-                        "slowest_flags",
-                        "error",
-                    )
-                }
-        report["order_by"] = order
-        save()
-
-        # Candidate indexes, one at a time, then all together.
-        tn = s["tables"]
-        candidates = [
-            (
-                "permissions(resource_type, resource_id)",
-                tn["permissions"],
-                ["resource_type", "resource_id"],
-            ),
-            (
-                "permissions(user_id, resource_type, resource_id)",
-                tn["permissions"],
-                ["user_id", "resource_type", "resource_id"],
-            ),
-            (
-                "permissions(team_id, resource_type, resource_id)",
-                tn["permissions"],
-                ["team_id", "resource_type", "resource_id"],
-            ),
-            (
-                "memberships(user_id, team_id)",
-                tn["memberships"],
-                ["user_id", "team_id"],
-            ),
-            (
-                "memberships(team_id, user_id)",
-                tn["memberships"],
-                ["team_id", "user_id"],
-            ),
-            ("teams(parent_id, deleted_at)", tn["teams"], ["parent_id", "deleted_at"]),
-            (
-                "messages(conversation_id, created_at)",
-                tn["messages"],
-                ["conversation_id", "created_at"],
-            ),
-            ("messages(created_at)", tn["messages"], ["created_at"]),
-            ("conversations(created_at)", tn["conversations"], ["created_at"]),
-            (
-                "participants(user_id, conversation_id)",
-                tn["participants"],
-                ["user_id", "conversation_id"],
-            ),
-        ]
-
         def timing() -> Dict[str, Any]:
             routes = {}
             for label, user, method, path, body in self._routes(s):
@@ -1096,99 +982,496 @@ class TestBenchLatency(ExtensionServerMixin):
             }
             return {"routes": routes, "filter": filt}
 
-        whatif: Dict[str, Any] = {"baseline": timing()}
-        save()
-        made: List[Tuple[str, str, List[str]]] = []
-        for label, table, cols in candidates:
-            name = "bench_ix_" + re.sub(r"\W+", "_", label).strip("_")[:50]
+        if _want("chronos"):
+            # Chronos's read shape: every page of an owner-scoped list, offset
+            # walked 100 at a time until has_more is false; then the keyset walk.
+            def walk(
+                first: str, next_query: Callable[[Dict[str, Any], int], Optional[str]]
+            ) -> Dict[str, Any]:
+                headers = {"Authorization": f"Bearer {s['b1'].jwt}"}
+                pages: List[Dict[str, Any]] = []
+                statements, rows = 0, 0
+                query: Optional[str] = first
+                start = time.perf_counter()
+                while query is not None and len(pages) < 200:
+                    with trace.capture() as seen:
+                        t = time.perf_counter()
+                        response = server.get(
+                            f"/v1/conversation?{query}", headers=headers
+                        )
+                        ms = (time.perf_counter() - t) * 1000
+                    body = response.json() if response.status_code == 200 else {}
+                    got = len(body.get("conversations", []) or [])
+                    pages.append(
+                        {
+                            "status": response.status_code,
+                            "rows": got,
+                            "ms": round(ms, 2),
+                            "statements": len(seen),
+                            "db_ms": round(sum(r["ms"] for r in seen), 2),
+                        }
+                    )
+                    statements += len(seen)
+                    rows += got
+                    if response.status_code != 200:
+                        break
+                    query = next_query(body.get("pagination") or {}, rows)
+                return {
+                    "pages": len(pages),
+                    "rows": rows,
+                    "statements": statements,
+                    "ms_total": round((time.perf_counter() - start) * 1000, 1),
+                    "first_page": pages[0] if pages else None,
+                    "last_page": pages[-1] if pages else None,
+                    "per_page": pages,
+                }
+
+            chronos: Dict[str, Any] = {}
             try:
-                with engine.begin() as conn:
+                chronos["offset walk"] = walk(
+                    "offset=0&limit=100",
+                    lambda meta, rows: (
+                        f"offset={rows}&limit=100" if meta.get("has_more") else None
+                    ),
+                )
+                chronos["cursor walk"] = walk(
+                    "cursor=&limit=100",
+                    lambda meta, rows: (
+                        f"cursor={meta['next_cursor']}&limit=100"
+                        if meta.get("has_more") and meta.get("next_cursor")
+                        else None
+                    ),
+                )
+            except Exception as exc:
+                chronos["walk error"] = f"{type(exc).__name__}: {exc}"[:400]
+            # The hot write: PUT with If-Match on an owned record (then the client
+            # re-reads the list, measured above).
+            try:
+                headers = {"Authorization": f"Bearer {s['b1'].jwt}"}
+                url = f"/v1/conversation/{s['conversation']}"
+                puts = []
+                for rep in range(REPS + 1):
+                    match = current_if_match(server, url, headers)
+                    with trace.capture() as seen:
+                        t = time.perf_counter()
+                        response = server.put(
+                            url,
+                            headers={**headers, **match},
+                            json={"conversation": {"name": f"renamed {rep}"}},
+                        )
+                        ms = (time.perf_counter() - t) * 1000
+                    if rep:
+                        puts.append(
+                            {
+                                "status": response.status_code,
+                                "ms": ms,
+                                "statements": len(seen),
+                                "kinds": dict(
+                                    (
+                                        k,
+                                        sum(
+                                            1
+                                            for r in seen
+                                            if r["sql"].split(None, 1)[0].upper() == k
+                                        ),
+                                    )
+                                    for k in {
+                                        r["sql"].split(None, 1)[0].upper() for r in seen
+                                    }
+                                ),
+                                "slowest": (
+                                    max(seen, key=lambda r: r["ms"])["sql"][:300]
+                                    if seen
+                                    else None
+                                ),
+                            }
+                        )
+                chronos["put"] = {
+                    "status": puts[-1]["status"],
+                    "ms_median": round(statistics.median(p["ms"] for p in puts), 2),
+                    "statements": puts[-1]["statements"],
+                    "kinds": puts[-1]["kinds"],
+                    "slowest": puts[-1]["slowest"],
+                }
+            except Exception as exc:
+                chronos["put error"] = f"{type(exc).__name__}: {exc}"[:400]
+            report["chronos_shape"] = chronos
+
+            # Polling for what changed since t: a plain updated_at > t list, and
+            # the manager's changes() feed (coalesce of the change stamps), with
+            # no index, (updated_at), (user_id, updated_at) and the coalesce
+            # expression. A few rows (some the user's own) changed after t.
+            from zephyrex.extensions.conversations.BLL_Conversations import (
+                ConversationManager,
+            )
+
+            conv_table = s["tables"]["conversations"]
+            later = T0 + timedelta(days=30)
+            touched = s["owned"][-5:]
+            with engine.begin() as conn:
+                conn.execute(
+                    sa.text(
+                        f'UPDATE "{conv_table}" SET updated_at = :t WHERE id IN :ids'
+                    ).bindparams(sa.bindparam("ids", expanding=True)),
+                    {"t": later, "ids": touched},
+                )
+                conn.execute(
+                    sa.text(
+                        f'UPDATE "{conv_table}" SET updated_at = :t WHERE id IN '
+                        f'(SELECT id FROM "{conv_table}" ORDER BY created_at DESC LIMIT 20)'
+                    ),
+                    {"t": later},
+                )
+            since = later - timedelta(seconds=1)
+            manager = ConversationManager(
+                requester_id=s["b1"].id, model_registry=model_registry
+            )
+            db_cls = manager.DB
+            polls: Dict[str, Callable[[], Any]] = {
+                "list updated_at > t": lambda: manager.list(
+                    filters=[db_cls.updated_at > since]
+                ),
+                "list updated_at > t, page 100": lambda: manager.list(
+                    filters=[db_cls.updated_at > since], limit=100
+                ),
+                "changes(since=t)": lambda: manager.changes(since=since),
+                "GET ?updated_at__after=t": lambda: server.get(
+                    "/v1/conversation",
+                    params={"updated_at__after": since.isoformat()},
+                    headers={"Authorization": f"Bearer {s['b1'].jwt}"},
+                ),
+            }
+            stamps = ", ".join(
+                name
+                for name in ("deleted_at", "updated_at", "created_at")
+                if name in db_cls.__table__.c
+            )
+            poll_indexes = [
+                ("none", None),
+                ("(updated_at)", "updated_at"),
+                ("(user_id, updated_at)", "user_id, updated_at"),
+                ("(coalesce stamps)", f"coalesce({stamps})"),
+                ("(user_id, coalesce stamps)", f"user_id, coalesce({stamps})"),
+            ]
+            polling: Dict[str, Any] = {"touched_own": len(touched), "touched_other": 20}
+            for label, poll_cols in poll_indexes:
+                poll_ix = "bench_poll_" + re.sub(r"\W+", "_", label).strip("_")
+                if poll_cols:
+                    with engine.begin() as conn:
+                        conn.exec_driver_sql(
+                            f'CREATE INDEX "{poll_ix}" ON "{conv_table}" ({poll_cols})'
+                        )
+                polling[label] = {}
+                for name, call in polls.items():
+                    try:
+                        with trace.capture() as seen:
+                            got = call()
+                        times = []
+                        for _ in range(REPS):
+                            t = time.perf_counter()
+                            call()
+                            times.append((time.perf_counter() - t) * 1000)
+                        slowest = max(seen, key=lambda r: r["ms"]) if seen else None
+                        plan = (
+                            _plan(engine, slowest["sql"], slowest["params"])
+                            if slowest
+                            else []
+                        )
+                        if hasattr(got, "status_code"):
+                            body = got.json() if got.status_code == 200 else {}
+                            rows = (
+                                body.get("conversations") or []
+                                if isinstance(body, dict)
+                                else []
+                            )
+                            if got.status_code != 200:
+                                rows = [f"status {got.status_code}"]
+                        else:
+                            rows = got.changes if hasattr(got, "changes") else got
+                        polling[label][name] = {
+                            "rows": len(rows),
+                            "ms_median": round(statistics.median(times), 2),
+                            "statements": len(seen),
+                            "slowest_ms": round(slowest["ms"], 2) if slowest else None,
+                            "plan": plan,
+                            "flags": _flags(plan),
+                        }
+                        if label == "none":
+                            polling[label][name]["sql"] = (
+                                slowest["sql"] if slowest else None
+                            )
+                    except Exception as exc:
+                        polling[label][name] = {
+                            "error": f"{type(exc).__name__}: {exc}"[:300]
+                        }
+                if poll_cols:
+                    _drop(engine, poll_ix)
+                polling[f"{label} leftover"] = _bench_indexes(engine)
+                _log(
+                    "polling",
+                    label,
+                    {k: v.get("ms_median") for k, v in polling[label].items()},
+                )
+            report["polling"] = polling
+            save()
+            _log(
+                "chronos shape",
+                {
+                    k: (
+                        (v.get("pages"), v.get("ms_total"))
+                        if isinstance(v, dict) and "pages" in v
+                        else v
+                    )
+                    for k, v in chronos.items()
+                    if k != "put"
+                },
+            )
+            save()
+        report["filter"] = self._filter_alone(model_registry, engine, s, trace)
+        save()
+
+        if _want("sweep"):
+            # N+1: statements against page size.
+            sweep: Dict[str, Dict[str, Any]] = {}
+            for label, path in (
+                ("user.list", "/v1/user"),
+                ("team.list", "/v1/team"),
+                ("conversation.list", "/v1/conversation"),
+                ("message.list(hot conv)", f"/v1/message?conversation_id={s['hot']}"),
+                ("permission.list", "/v1/permission"),
+                ("provider_instance.list", "/v1/provider/instance"),
+            ):
+                sweep[label] = {}
+                for size in (1, 10, 50, 100):
+                    sep = "&" if "?" in path else "?"
+                    for style in ("limit", "page_size"):
+                        q = (
+                            f"{sep}limit={size}"
+                            if style == "limit"
+                            else f"{sep}page=1&page_size={size}"
+                        )
+                        try:
+                            row = self._request(
+                                server,
+                                trace,
+                                engine,
+                                s["b1"],
+                                "GET",
+                                path + q,
+                                plans=False,
+                            )
+                            sweep[label][f"{style}={size}"] = {
+                                k: row.get(k)
+                                for k in (
+                                    "status",
+                                    "rows_returned",
+                                    "statements",
+                                    "ms_median",
+                                    "kinds",
+                                )
+                            }
+                        except Exception as exc:
+                            sweep[label][f"{style}={size}"] = {"error": str(exc)[:200]}
+            report["page_sweep"] = sweep
+            save()
+
+        if _want("order"):
+            # Default ORDER BY: the same list sorted by id, and by created_at.
+            order: Dict[str, Dict[str, Any]] = {}
+            for label, path in (
+                ("user.list", "/v1/user"),
+                ("team.list", "/v1/team"),
+                ("conversation.list", "/v1/conversation"),
+                ("message.list(hot conv)", f"/v1/message?conversation_id={s['hot']}"),
+                ("permission.list", "/v1/permission"),
+            ):
+                order[label] = {}
+                for sort in ("", "sort_by=id", "sort_by=created_at"):
+                    sep = "&" if "?" in path else "?"
+                    full = path + (sep + sort if sort else "")
+                    try:
+                        row = self._request(
+                            server, trace, engine, s["b1"], "GET", full, plans=True
+                        )
+                    except Exception as exc:
+                        row = {"error": str(exc)[:200]}
+                    order[label][sort or "unsorted"] = {
+                        k: row.get(k)
+                        for k in (
+                            "status",
+                            "statements",
+                            "ms_median",
+                            "db_ms_median",
+                            "slowest_ms",
+                            "slowest_flags",
+                            "error",
+                        )
+                    }
+            report["order_by"] = order
+            save()
+
+        if _want("whatif"):
+            # Candidate indexes, one at a time, then all together.
+            tn = s["tables"]
+            candidates = [
+                (
+                    "permissions(resource_type, resource_id)",
+                    tn["permissions"],
+                    ["resource_type", "resource_id"],
+                ),
+                (
+                    "permissions(user_id, resource_type, resource_id)",
+                    tn["permissions"],
+                    ["user_id", "resource_type", "resource_id"],
+                ),
+                (
+                    "permissions(team_id, resource_type, resource_id)",
+                    tn["permissions"],
+                    ["team_id", "resource_type", "resource_id"],
+                ),
+                (
+                    "memberships(user_id, team_id)",
+                    tn["memberships"],
+                    ["user_id", "team_id"],
+                ),
+                (
+                    "memberships(team_id, user_id)",
+                    tn["memberships"],
+                    ["team_id", "user_id"],
+                ),
+                (
+                    "teams(parent_id, deleted_at)",
+                    tn["teams"],
+                    ["parent_id", "deleted_at"],
+                ),
+                (
+                    "messages(conversation_id, created_at)",
+                    tn["messages"],
+                    ["conversation_id", "created_at"],
+                ),
+                ("messages(created_at)", tn["messages"], ["created_at"]),
+                ("conversations(created_at)", tn["conversations"], ["created_at"]),
+                (
+                    "participants(user_id, conversation_id)",
+                    tn["participants"],
+                    ["user_id", "conversation_id"],
+                ),
+            ]
+
+            whatif: Dict[str, Any] = {"baseline": timing()}
+            save()
+            made: List[Tuple[str, str, List[str]]] = []
+            for label, table, cols in candidates:
+                name = "bench_ix_" + re.sub(r"\W+", "_", label).strip("_")[:50]
+                try:
+                    with engine.begin() as conn:
+                        conn.exec_driver_sql(
+                            f'CREATE INDEX "{name}" ON "{table}" ({", ".join(cols)})'
+                        )
+                except Exception as exc:
+                    whatif[label] = {"error": str(exc)[:200]}
+                    continue
+                whatif[label] = timing()
+                _drop(engine, name)
+                whatif[label]["leftover"] = _bench_indexes(engine)
+                made.append((name, table, cols))
+                _log("whatif", label)
+                report["whatif"] = whatif
+                save()
+            with engine.begin() as conn:
+                for name, table, cols in made:
                     conn.exec_driver_sql(
                         f'CREATE INDEX "{name}" ON "{table}" ({", ".join(cols)})'
                     )
-            except Exception as exc:
-                whatif[label] = {"error": str(exc)[:200]}
-                continue
-            whatif[label] = timing()
-            _drop(engine, name)
-            whatif[label]["leftover"] = _bench_indexes(engine)
-            made.append((name, table, cols))
-            _log("whatif", label)
+            whatif["all candidates"] = timing()
+            for name, table, cols in made:
+                _drop(engine, name)
+            whatif["leftover"] = _bench_indexes(engine)
             report["whatif"] = whatif
             save()
-        with engine.begin() as conn:
-            for name, table, cols in made:
-                conn.exec_driver_sql(
-                    f'CREATE INDEX "{name}" ON "{table}" ({", ".join(cols)})'
-                )
-        whatif["all candidates"] = timing()
-        for name, table, cols in made:
-            _drop(engine, name)
-        whatif["leftover"] = _bench_indexes(engine)
-        report["whatif"] = whatif
-        save()
 
-        # Pre-resolved team ids: the accessible-teams CTE run once per filter
-        # build and inlined as literal rows.
-        original = SP._get_admin_accessible_team_ids_cte
-
-        def preresolved(
-            user_id, db, declarative_base, max_depth=5, memberships_only=False
-        ):
-            cte = original(
-                user_id,
-                db,
-                declarative_base,
-                max_depth=max_depth,
-                memberships_only=memberships_only,
-            )
-            with engine.connect() as conn:
-                rows = conn.execute(
-                    sa.select(cte.c.id, cte.c.role_id, cte.c.depth)
-                ).all()
-            name = f"acc_{uuid.uuid4().hex[:6]}"
-            if not rows:
-                return (
-                    sa.select(
-                        sa.literal(None, sa.String).label("id"),
-                        sa.literal(None, sa.String).label("role_id"),
-                        sa.literal(0, sa.Integer).label("depth"),
-                    )
-                    .where(sa.false())
-                    .cte(name)
-                )
-            selects = [
-                sa.select(
-                    sa.literal(str(r[0]), sa.String).label("id"),
-                    sa.literal(None if r[1] is None else str(r[1]), sa.String).label(
-                        "role_id"
-                    ),
-                    sa.literal(int(r[2]), sa.Integer).label("depth"),
-                )
-                for r in rows
-            ]
-            union = selects[0] if len(selects) == 1 else sa.union_all(*selects)
-            return union.cte(name)
-
-        try:
-            setattr(SP, "_get_admin_accessible_team_ids_cte", preresolved)
-            SP.clear_permission_filter_cache(model_registry.DB.manager.Base)
-            pre = {
-                "routes": measure_routes(True),
-                "filter": self._filter_alone(model_registry, engine, s, trace),
+        # Filter variants (prototypes of the permission-filter rewrites, all
+        # monkeypatched here; the code is untouched):
+        #   resolve: the accessible teams (and live sub-teams) run once per
+        #     filter build and inlined as literal rows (one statement a
+        #     request, if done per request: its cost is in "resolve_ms");
+        #   live_exists: the live-team checks as an EXISTS on the teams
+        #     primary key, in place of IN over every live team;
+        #   grants_in: the three grant EXISTS as uncorrelated IN on
+        #     permissions, so every OR branch can use an index;
+        # alone and combined. Each must find the same ids as the code does,
+        # for every filter query ("ids_equal").
+        if _want("variants") or _want("analyze"):
+            baseline_ids = self._id_sets(model_registry, engine, s)
+            report["resolve_ms"] = self._resolve_costs(model_registry, engine, s)
+            variants: Dict[str, Dict[str, Any]] = {
+                "resolve": _resolve_patches(engine),
+                "grants_in": {"_build_direct_permission_filter": _grants_in},
             }
-            report["preresolved"] = pre
-        except Exception as exc:
-            report["preresolved"] = {"error": f"{type(exc).__name__}: {exc}"[:400]}
-        finally:
-            setattr(SP, "_get_admin_accessible_team_ids_cte", original)
-            SP.clear_permission_filter_cache(model_registry.DB.manager.Base)
-        save()
+            try:
+                variants["live_exists"] = _live_exists_patches()
+            except Exception as exc:
+                report["live_exists_error"] = f"{type(exc).__name__}: {exc}"[:400]
+            combos = [
+                names
+                for names in (
+                    ("resolve",),
+                    ("live_exists",),
+                    ("grants_in",),
+                    ("resolve", "grants_in"),
+                    ("live_exists", "grants_in"),
+                )
+                if all(name in variants for name in names)
+            ]
 
-        with engine.begin() as conn:
-            conn.exec_driver_sql("ANALYZE")
-        report["analyzed"] = timing()
-        save()
+            def run_variant(names: Tuple[str, ...], plans: bool) -> Dict[str, Any]:
+                patches: Dict[str, Any] = {}
+                for name in names:
+                    patches.update(variants[name])
+                with _patched(patches, model_registry.DB.manager.Base):
+                    ids = self._id_sets(model_registry, engine, s)
+                    out: Dict[str, Any] = (
+                        timing()
+                        if not plans
+                        else {
+                            "routes": measure_routes(True),
+                            "filter": self._filter_alone(
+                                model_registry, engine, s, trace
+                            ),
+                        }
+                    )
+                equal = {key: ids[key] == baseline_ids[key] for key in baseline_ids}
+                out["ids_equal"] = equal
+                out["all_ids_equal"] = all(equal.values())
+                return out
+
+            if _want("variants"):
+                found: Dict[str, Any] = {"baseline": timing()}
+                for names in combos:
+                    label = "+".join(names)
+                    try:
+                        found[label] = run_variant(names, plans=True)
+                    except Exception as exc:
+                        found[label] = {"error": f"{type(exc).__name__}: {exc}"[:600]}
+                    _log("variant", label, found[label].get("all_ids_equal"))
+                    report["variants"] = found
+                    save()
+
+            if _want("analyze"):
+                with engine.begin() as conn:
+                    conn.exec_driver_sql("ANALYZE")
+                analyzed: Dict[str, Any] = {"baseline": timing()}
+                for names in combos:
+                    label = "+".join(names)
+                    try:
+                        analyzed[label] = run_variant(names, plans=False)
+                    except Exception as exc:
+                        analyzed[label] = {
+                            "error": f"{type(exc).__name__}: {exc}"[:600]
+                        }
+                    _log("analyzed", label)
+                    report["analyzed"] = analyzed
+                    save()
 
         event.remove(engine, "before_cursor_execute", trace.before)
         event.remove(engine, "after_cursor_execute", trace.after)
