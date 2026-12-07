@@ -364,6 +364,56 @@ def test_a_plain_choice_filter_reaches_the_query_on_every_list(wide, seen) -> No
     assert wrong == []
 
 
+@pytest.fixture
+def built(monkeypatch) -> List[Tuple[Dict[str, Any], int]]:
+    """Every criteria dict the managers turn into filters, with how many
+    filters each produced."""
+    from zephyrex.logic.AbstractLogicManager import AbstractLogicManager
+
+    calls: List[Tuple[Dict[str, Any], int]] = []
+    original = AbstractLogicManager.build_search_filters
+
+    def spy(self: Any, search_params: Dict[str, Any]) -> Any:
+        result = original(self, search_params)
+        calls.append((dict(search_params), len(result)))
+        return result
+
+    monkeypatch.setattr(AbstractLogicManager, "build_search_filters", spy)
+    return calls
+
+
+@pytest.mark.parametrize("op", ["eq", "neq", "in"])
+def test_an_operator_on_a_choice_field_filters_on_every_list(wide, built, op) -> None:
+    """Before, a Literal or enum field was in no category, so
+    ``?<field>__eq=`` produced no filter and the LIST returned every row."""
+    fields = [
+        f
+        for f in _choice_fields(wide)
+        if all(isinstance(c, str) for c in f[3])
+        or all(isinstance(c, int) and not isinstance(c, bool) for c in f[3])
+    ]
+    assert len({model for _, model, _, _ in fields}) >= 3, fields
+
+    headers = _root(wide)
+    wrong: List[str] = []
+    for path, model, field, choices in fields:
+        built.clear()
+        response = wide.get(
+            path, params={f"{field}__{op}": str(choices[0])}, headers=headers
+        )
+        applied = [count for params, count in built if field in params]
+        if response.status_code != 200 or not applied or 0 in applied:
+            wrong.append(
+                f"{model} {path}?{field}__{op} -> {response.status_code} {applied}"
+            )
+        refused = wide.get(
+            path, params={f"{field}__{op}": "zz-not-one-of-them"}, headers=headers
+        )
+        if refused.status_code != 422 or str(choices[0]) not in refused.text:
+            wrong.append(f"{model} {path}?{field}__{op}=zz -> {refused.status_code}")
+    assert wrong == []
+
+
 def test_a_value_outside_the_choices_is_a_422_listing_them(wide) -> None:
     headers = _root(wide)
     wrong: List[str] = []

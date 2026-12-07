@@ -58,6 +58,10 @@ class _Manager:
     def _day_fields() -> FrozenSet[str]:
         return frozenset()
 
+    @staticmethod
+    def _choice_fields() -> Dict[str, Any]:
+        return {}
+
 
 @pytest.fixture
 def engine() -> Iterator[Any]:

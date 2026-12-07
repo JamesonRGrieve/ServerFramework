@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from enum import Enum
 from typing import (
     Any,
     Callable,
@@ -20,6 +21,7 @@ from typing import (
     Generic,
     Iterator,
     List,
+    Literal,
     Optional,
     Protocol,
     Sequence,
@@ -28,9 +30,12 @@ from typing import (
     Type,
     TypeVar,
     Union,
+    get_args,
+    get_origin,
     get_type_hints,
     overload,
 )
+from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -117,6 +122,47 @@ def _in_values(raw: Any, numeric: bool, boolean: bool) -> List[Any]:
                         ) from exc
         values.append(item)
     return values
+
+
+def field_choices(hint: Any) -> Optional[Tuple[Any, ...]]:
+    """The values a Literal or enum field (Optional of one too) stores: a
+    Literal's arguments, an enum's member values. None for any other type."""
+    members = non_none_args(hint) if is_union(hint) else [hint]
+    if len(members) != 1:
+        return None
+    member = members[0]
+    if get_origin(member) is Literal:
+        return tuple(
+            arg.value if isinstance(arg, Enum) else arg for arg in get_args(member)
+        )
+    if isinstance(member, type) and issubclass(member, Enum):
+        return tuple(item.value for item in member)
+    return None
+
+
+def choice_value(field_name: str, choices: Tuple[Any, ...], raw: Any) -> Any:
+    """``raw`` as the allowed value it names (``"1"`` names a Literal's ``1``),
+    or a 422 listing the allowed values."""
+    given = raw.value if isinstance(raw, Enum) else raw
+    for allowed in choices:
+        if given == allowed or str(given) == str(allowed):
+            return allowed
+    raise HTTPException(
+        status_code=422,
+        detail={
+            "error": f"{field_name} must be one of {list(choices)}, not {given!r}",
+            "invalid_fields": [field_name],
+            "allowed_values": list(choices),
+        },
+    )
+
+
+# The operators each kind of field is filtered by. ``in`` is taken on any
+# field the filter can compare.
+STRING_OPS = frozenset({"eq", "neq", "inc", "sw", "ew", "in"})
+NUMERIC_OPS = frozenset({"eq", "neq", "lt", "gt", "lteq", "gteq", "in"})
+DATE_OPS = frozenset({"eq", "on", "before", "after", "in"})
+BOOLEAN_OPS = frozenset({"eq", "in"})
 
 
 # Wide enough for money, explicit because MySQL's bare DECIMAL is (10, 0) and
@@ -776,8 +822,20 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             if is_union(field_info) and non_none_args(field_info):
                 actual_type = non_none_args(field_info)[0]
 
+            # A Literal or enum field filters as what it stores: text, or a
+            # number (a bool member is neither).
+            choices = field_choices(field_info)
+            if choices:
+                if all(isinstance(c, str) for c in choices):
+                    string_fields.append(field_name)
+                elif all(
+                    isinstance(c, int) and not isinstance(c, bool) for c in choices
+                ):
+                    numeric_fields.append(field_name)
+                continue
+
             # Categorize by type
-            if actual_type == str:
+            if actual_type in (str, UUID):
                 string_fields.append(field_name)
             elif actual_type in (int, float):
                 numeric_fields.append(field_name)
@@ -809,6 +867,16 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                 found.add(name)
         return frozenset(found)
 
+    def _choice_fields(self) -> Dict[str, Tuple[Any, ...]]:
+        """The model's Literal and enum fields, each with its allowed values."""
+        hints = _cached_type_hints(self.model_registry.apply(self.Model))
+        found = {}
+        for name, hint in hints.items():
+            choices = field_choices(hint)
+            if choices:
+                found[name] = choices
+        return found
+
     def build_search_filters(
         self,
         search_params: Dict[str, Any],
@@ -817,6 +885,12 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         filters = []
         string_fields, numeric_fields, date_fields, boolean_fields = (
             self.get_field_types()
+        )
+        decimal_fields: FrozenSet[str] = (
+            self._decimal_fields() if search_params else frozenset()
+        )
+        choice_fields: Dict[str, Tuple[Any, ...]] = (
+            self._choice_fields() if search_params else {}
         )
 
         for field_name, value in search_params.items():
@@ -841,8 +915,60 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
 
             field = getattr(self.DB, field_name)
 
+            if isinstance(value, dict):
+                # An operator this field cannot be filtered by, or any
+                # operator on a field in no category (a list, a dict), is a
+                # 422 naming it. Before, it was skipped silently, so a client
+                # asking for some rows got all of them.
+                supported: FrozenSet[str]
+                if field_name in decimal_fields:
+                    supported = NUMERIC_OPS
+                elif field_name in string_fields:
+                    supported = STRING_OPS
+                elif field_name in numeric_fields:
+                    supported = NUMERIC_OPS
+                elif field_name in date_fields:
+                    supported = DATE_OPS
+                elif field_name in boolean_fields:
+                    supported = BOOLEAN_OPS
+                else:
+                    supported = frozenset()
+                given = {op for op, v in value.items() if v is not None}
+                unsupported = sorted(given - supported)
+                if unsupported:
+                    raise HTTPException(
+                        status_code=422,
+                        detail={
+                            "error": (
+                                f"{field_name} cannot be filtered by "
+                                f"{', '.join(unsupported)}"
+                            ),
+                            "invalid_fields": [field_name],
+                            "valid_operators": sorted(supported),
+                        },
+                    )
+                # A Literal or enum value must be one it allows.
+                choices = choice_fields.get(field_name)
+                if choices:
+                    value = dict(value)
+                    for op in ("eq", "neq"):
+                        if value.get(op) is not None:
+                            value[op] = choice_value(field_name, choices, value[op])
+                    if value.get("in") is not None:
+                        raw = value["in"]
+                        items = raw.split(",") if isinstance(raw, str) else raw
+                        value["in"] = [
+                            choice_value(
+                                field_name,
+                                choices,
+                                item.strip() if isinstance(item, str) else item,
+                            )
+                            for item in items
+                            if str(item).strip()
+                        ]
+
             # A Decimal compares as a number, not as the text its column holds.
-            if isinstance(value, dict) and field_name in self._decimal_fields():
+            if isinstance(value, dict) and field_name in decimal_fields:
                 conditions = decimal_conditions(field, value)
                 if conditions:
                     filters.append(and_(*conditions))
@@ -887,6 +1013,10 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
 
                 if "eq" in value and value["eq"] is not None:
                     filters.append(field == value["eq"])
+                    field_processed = True
+
+                if value.get("neq") is not None:
+                    filters.append(field != value["neq"])
                     field_processed = True
 
                 if field_processed:
