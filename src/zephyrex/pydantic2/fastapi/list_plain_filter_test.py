@@ -286,17 +286,40 @@ def _query_model(route: APIRoute) -> Optional[Type[Any]]:
     return cast(Type[Any], model)
 
 
+def _list_routes(wide: Any) -> List[APIRoute]:
+    """Every top-level generated LIST route. None found fails with what the
+    app does hold, so a walk never passes by walking nothing."""
+    found = []
+    seen: List[str] = []
+    for route in wide.app.routes:
+        name = getattr(route, "name", None) or getattr(
+            getattr(route, "endpoint", None), "__name__", ""
+        )
+        seen.append(
+            f"{type(route).__name__} {getattr(route, 'path', '?')} {name} "
+            f"{sorted(getattr(route, 'methods', None) or [])} "
+            f"{getattr(route, 'response_model', None)}"
+        )
+        if not isinstance(route, APIRoute) or "GET" not in (route.methods or set()):
+            continue
+        if name != "list_resources" or "{" in route.path:
+            continue
+        found.append(route)
+    assert found, "no generated LIST route; the app holds:\n" + "\n".join(seen[:60])
+    return found
+
+
 def _lists(wide: Any) -> List[Tuple[str, Type[Any]]]:
     """(path, model) for every top-level generated LIST route."""
     found = []
-    for route in wide.app.routes:
-        if not isinstance(route, APIRoute) or "GET" not in (route.methods or set()):
-            continue
-        if route.endpoint.__name__ != "list_resources" or "{" in route.path:
-            continue
+    unread = []
+    for route in _list_routes(wide):
         model = _listed_model(route)
-        if model is not None:
+        if model is None:
+            unread.append(f"{route.path} {route.response_model}")
+        else:
             found.append((route.path, model))
+    assert found, "no LIST route's model could be read:\n" + "\n".join(unread[:30])
     return found
 
 
@@ -420,18 +443,14 @@ def test_a_value_outside_the_choices_is_a_422_listing_them(wide) -> None:
     for path, model, field, choices in _choice_fields(wide):
         response = wide.get(path, params={field: "zz-not-one-of-them"}, headers=headers)
         if response.status_code != 422 or str(choices[0]) not in response.text:
-            wrong.append(f"{model_name} {path}?{field}= -> {response.status_code}")
+            wrong.append(f"{model} {path}?{field}= -> {response.status_code}")
     assert wrong == []
 
 
 def test_a_field_the_list_cannot_filter_by_is_a_422_naming_it(wide) -> None:
     headers = _root(wide)
     cases: List[Tuple[str, str, str]] = []
-    for route in wide.app.routes:
-        if not isinstance(route, APIRoute) or "GET" not in (route.methods or set()):
-            continue
-        if route.endpoint.__name__ != "list_resources" or "{" in route.path:
-            continue
+    for route in _list_routes(wide):
         model, query = _listed_model(route), _query_model(route)
         if model is None or query is None:
             continue
