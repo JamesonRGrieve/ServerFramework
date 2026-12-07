@@ -14,7 +14,6 @@ from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Auth import TeamModel
 from zephyrex.testing.factories import (
     TEST_PASSWORD,
-    add_user_to_team,
     create_team,
     create_user,
 )
@@ -25,9 +24,8 @@ def test_a_member_of_a_deleted_team_signs_in_without_it(server: Any) -> None:
     member = create_user(server)
     kept = create_team(server, member.id, name="kept on sign-in")
     gone = create_team(server, member.id, name="deleted before sign-in")
-    for team in (kept, gone):
-        add_user_to_team(server, member.id, team.id, env("ADMIN_ROLE_ID"))
-    # The team alone is deleted; the membership stays live.
+    # create_team makes its creator a member; the team alone is deleted,
+    # the membership stays live.
     TeamModel.DB(registry.DB.manager.Base).delete(
         requester_id=env("ROOT_ID"), model_registry=registry, id=gone.id
     )
