@@ -9,10 +9,12 @@ hex character), and a sort ordered rows by it. GraphQL never had the hole
 (its types and filter inputs leave write-only fields out).
 
 Now a filter, sort or projection on a write-only field is a 422 at the
-REST LIST and POST /search routes and, for filters and sorts, in the
-manager (``build_search_filters`` and the shared query), whatever reached
-it. No ``Search`` model declares one. Plain equality lookups by the server
-itself still work.
+REST LIST and POST /search routes, a bare ``?<field>=`` and a bare body
+criterion included (which the query and Search models would have dropped
+silently), and, for filters and sorts, in the manager
+(``build_search_filters`` and the shared query), whatever reached it. No
+``Search`` model, declared or generated, has one. Plain equality lookups by
+the server itself still work.
 
 The LIST case runs over every LIST route the app mounts whose model has a
 write-only field, with every extension that declares one loaded."""
@@ -237,6 +239,7 @@ def test_no_list_route_filters_sorts_or_projects_a_write_only_field(wide) -> Non
     for path, model, field in lists:
         url = _concrete(path)
         for params in (
+            {field: "a"},  # bare equality: refused, not silently dropped
             {f"{field}__sw": "a"},
             {f"{field}__eq": "a"},
             {f"{field}__inc": "a"},
@@ -293,27 +296,63 @@ def test_the_server_s_own_equality_lookup_still_works(wide) -> None:
     assert manager.list(key_hash="no-such-hash") == []
 
 
+def _search_body_key(route: APIRoute) -> Optional[str]:
+    """The key a POST /search body's criteria go under (``{"api_key": {...}}``)."""
+    for param in route.dependant.body_params:
+        fields = list(getattr(param.type_, "model_fields", {}) or {})
+        if len(fields) == 1:
+            return fields[0]
+    return None
+
+
 @pytest.mark.security
 def test_a_search_body_naming_a_write_only_field_is_refused(wide) -> None:
-    """POST /search: the body's criteria reach the manager's filters."""
+    """POST /search: a body criterion on a write-only field, as an operator
+    or as a bare value (which the Search model would have dropped), is a
+    422 naming it."""
     headers = _root(wide)
-    reached = 0
+    reached = set()
+    allowed: List[str] = []
     for route in wide.app.routes:
         if not isinstance(route, APIRoute) or "POST" not in route.methods:
-            continue
-        if not route.path.endswith("/search"):
             continue
         if route.endpoint.__name__ != "search_resources":
             continue
         model = _listed_model(route)
+        key = _search_body_key(route)
         for field in sorted(write_only_fields(model)):
-            reached += 1
-            body_key = route.path.rstrip("/").split("/")[-2].replace("-", "_")
-            response = wide.post(
-                _concrete(route.path),
-                json={body_key: {field: {"sw": "a"}}},
-                headers=headers,
-            )
-            assert response.status_code in (400, 422), (route.path, response.text)
-    if reached == 0:
-        pytest.skip("no mounted /search route serves a write-only model")
+            reached.add(model.__name__)
+            for criterion in ({"sw": "a"}, {"eq": "a"}, "a"):
+                response = wide.post(
+                    _concrete(route.path),
+                    json={key: {field: criterion}},
+                    headers=headers,
+                )
+                detail = response.json().get("detail") if response.content else None
+                if response.status_code != 422 or not (
+                    isinstance(detail, dict)
+                    and field in detail.get("invalid_fields", [])
+                ):
+                    allowed.append(
+                        f"{model.__name__} {route.path} {field}={criterion!r} "
+                        f"-> {response.status_code}"
+                    )
+    assert "APIKeyModel" in reached, sorted(reached)
+    assert allowed == []
+
+
+@pytest.mark.parametrize("module,name", WRITE_ONLY_MODELS, ids=_ids())
+def test_no_network_search_model_declares_a_write_only_field(
+    wide, module: str, name: str
+) -> None:
+    """The body model POST /search parses, the model's own ``Search`` or
+    the one generated for a model without one (built with the app)."""
+    model = _model(module, name)
+    network = getattr(model, "Network", None)
+    search = getattr(network, "SEARCH", None)
+    if search is None:
+        pytest.skip(f"{name} has no network SEARCH model")
+    for info in search.model_fields.values():
+        for candidate in (info.annotation, *get_args(info.annotation)):
+            declared = set(getattr(candidate, "model_fields", {}) or {})
+            assert not declared & write_only_fields(model), candidate

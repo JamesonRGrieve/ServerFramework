@@ -282,6 +282,8 @@ class ModelRegistry:
                 for field_name_inner, field_info in getattr(
                     model, "model_fields", {}
                 ).items()
+                # A write-only field is never searched on (lib/WriteOnly).
+                if not field_info.exclude
             }
             search_model = create_pydantic_model(
                 "Search", __module__=model.__module__, **search_fields

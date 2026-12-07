@@ -1108,8 +1108,13 @@ def _build_list_route(
                     "filter",
                 )
             # A write-only field is never queried: a filter or sort on one
-            # answers through the rows it returns (lib/WriteOnly).
+            # answers through the rows it returns (lib/WriteOnly). A bare
+            # ``?<field>=`` too: the query model ignores it, but it is refused
+            # rather than silently dropped.
             refuse_write_only(target_model, search_params, "filter")
+            refuse_write_only(
+                target_model, [key for key in raw_qp if "__" not in key], "filter"
+            )
             refuse_write_only(target_model, [sort_by_param or ""], "sort_by")
             refuse_write_only(target_model, fields_param or [], "projection")
 
@@ -1959,6 +1964,14 @@ def _build_search_route(
                 )
             if isinstance(search_data, dict):
                 refuse_write_only(target_model, search_data, "filter")
+            # The body as sent: a criterion the Search model does not declare
+            # is dropped before ``search_data``, so it is checked here.
+            raw_body = request.get("body") if isinstance(request, dict) else None
+            if isinstance(raw_body, dict):
+                sent = raw_body.get(resource_name, raw_body.get(resource_name_plural))
+                if not isinstance(sent, dict):
+                    sent = raw_body
+                refuse_write_only(target_model, sent, "filter")
             refuse_write_only(target_model, [actual_sort_by or ""], "sort_by")
             refuse_write_only(target_model, actual_fields or [], "projection")
 
