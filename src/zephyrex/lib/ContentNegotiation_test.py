@@ -235,6 +235,41 @@ class TestEventStreams:
         assert client.post("/events", headers=stream).status_code in (405, 406)
 
 
+class TestOpenAPIDocument:
+    """The suffix rewrite turned ``/openapi.json`` into ``/openapi``: the
+    document answered 404 in every environment."""
+
+    def _client(self, root_path: str = "") -> TestClient:
+        app = FastAPI()
+        app.add_middleware(ContentNegotiationMiddleware)
+
+        @app.get("/items")
+        def items() -> dict:
+            return {"items": [1]}
+
+        return TestClient(app, root_path=root_path)
+
+    @pytest.mark.parametrize("root_path", ["", "/api"])
+    def test_the_openapi_document_is_served(self, root_path: str) -> None:
+        answer = self._client(root_path).get(f"{root_path}/openapi.json")
+        assert answer.status_code == 200
+        assert "/items" in answer.json()["paths"]
+
+    def test_a_json_suffix_still_routes(self) -> None:
+        assert self._client().get("/items.json").json() == {"items": [1]}
+
+    def test_without_an_openapi_url_the_path_is_negotiated(self) -> None:
+        app = FastAPI(openapi_url=None)
+        app.add_middleware(ContentNegotiationMiddleware)
+
+        @app.get("/openapi")
+        def impostor() -> dict:
+            return {"served": "the /openapi route"}
+
+        answer = TestClient(app).get("/openapi.json")
+        assert answer.json() == {"served": "the /openapi route"}
+
+
 class TestFormBodies:
     def test_one_string_per_field(self) -> None:
         body = "grant_type=authorization_code&code=a%2Bb&redirect_uri=&scope=x+y"
@@ -777,3 +812,150 @@ class TestXmlHelpers:
         body, _ = serialize([1, 2, 3], "toml")
         restored = deserialize(body, "toml")
         assert restored["value"] == [1, 2, 3]
+
+
+# ---------------------------------------------------------------------------
+# Hardening: a non-JSON body is held to the body cap and never expands
+# ---------------------------------------------------------------------------
+
+
+# Each level refers to the one before it nine times: a few hundred bytes of
+# YAML that expand to 9**6 strings once re-encoded as JSON. Kept that small so
+# code without the fix answers 200 (expanded) instead of exhausting memory.
+def _alias_bomb(levels: int = 5) -> str:
+    names = [chr(97 + i) for i in range(levels + 1)]
+    lines = [f"{names[0]}: &{names[0]} [{', '.join(['x'] * 9)}]"]
+    for prev, name in zip(names, names[1:]):
+        lines.append(f"{name}: &{name} [{', '.join([f'*{prev}'] * 9)}]")
+    return "\n".join(lines) + "\n"
+
+
+ALIAS_BOMB = _alias_bomb()
+
+
+class TestYamlAliases:
+    def test_an_alias_bomb_is_refused_unexpanded(self, client: TestClient) -> None:
+        resp = client.post(
+            "/echo", content=ALIAS_BOMB, headers={"Content-Type": MIME_YAML}
+        )
+        assert resp.status_code == 422
+        assert resp.json() == {"detail": "Malformed YAML request body"}
+
+    def test_a_single_alias_is_refused(self) -> None:
+        with pytest.raises(yaml.YAMLError):
+            deserialize("a: &x 1\nb: *x\n", "yaml")
+
+    def test_a_merge_key_is_refused(self) -> None:
+        with pytest.raises(yaml.YAMLError):
+            deserialize("base: &b {k: 1}\nchild:\n  <<: *b\n", "yaml")
+
+    def test_plain_yaml_still_parses(self) -> None:
+        assert deserialize("a: 1\nb: [x, y]\nc: {d: true}\n", "yaml") == {
+            "a": 1,
+            "b": ["x", "y"],
+            "c": {"d": True},
+        }
+
+    def test_an_unsafe_tag_is_still_refused(self) -> None:
+        with pytest.raises(yaml.YAMLError):
+            deserialize("!!python/object/apply:os.system ['true']\n", "yaml")
+
+
+def _chunks(total: int, size: int = 64 * 1024):
+    sent = 0
+    yield b"items:\n"
+    while sent < total:
+        yield b"- " + b"x" * (size - 3) + b"\n"
+        sent += size
+
+
+class TestBodyCap:
+    """The middleware reads a non-JSON body itself, so it holds it to the
+    request's body cap even with no body-size middleware outside it, and
+    refuses a body sent without a length as soon as it passes the cap."""
+
+    def test_a_chunked_body_past_the_cap_is_refused(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("MAX_REQUEST_BODY_BYTES", str(256 * 1024))
+        resp = client.post(
+            "/echo",
+            content=_chunks(1024 * 1024),
+            headers={"Content-Type": MIME_YAML},
+        )
+        assert resp.status_code == 413
+        assert resp.json() == {"detail": "Request body exceeds maximum allowed size"}
+
+    def test_a_body_under_the_cap_is_read(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("MAX_REQUEST_BODY_BYTES", str(256 * 1024))
+        resp = client.post(
+            "/echo",
+            content=_chunks(64 * 1024),
+            headers={"Content-Type": MIME_YAML},
+        )
+        assert resp.status_code == 200
+        assert len(resp.json()["items"]) == 1
+
+    def test_a_disabled_cap_reads_any_size(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("MAX_REQUEST_BODY_BYTES", "0")
+        resp = client.post(
+            "/echo",
+            content=_chunks(512 * 1024),
+            headers={"Content-Type": MIME_YAML},
+        )
+        assert resp.status_code == 200
+
+    def test_an_empty_body_reaches_the_route(self) -> None:
+        """A non-JSON request with no body still reaches the route, which
+        reads an empty body rather than waiting for one."""
+        app = FastAPI()
+        app.add_middleware(ContentNegotiationMiddleware)
+
+        @app.post("/raw")
+        async def raw(request: Request) -> dict:
+            return {"length": len(await request.body())}
+
+        resp = TestClient(app).post(
+            "/raw", content=b"", headers={"Content-Type": MIME_YAML}
+        )
+        assert resp.status_code == 200
+        assert resp.json() == {"length": 0}
+
+
+REQUEST_FORMATS = {
+    "json": (MIME_JSON, lambda d: json.dumps(d)),
+    "toon": (MIME_TOON, toon_encode),
+    "yaml": (MIME_YAML, yaml.safe_dump),
+    "toml": (MIME_TOML, tomli_w.dumps),
+    "xml": (MIME_XML, lambda d: serialize(d, "xml")[0]),
+}
+RESPONSE_FORMATS = {
+    "json": (MIME_JSON, json.loads),
+    "toon": (MIME_TOON, toon_decode),
+    "yaml": (MIME_YAML, yaml.safe_load),
+    "toml": (MIME_TOML, tomllib.loads),
+    "xml": (MIME_XML, lambda t: deserialize(t, "xml")),
+}
+
+
+@pytest.mark.parametrize("request_format", sorted(REQUEST_FORMATS))
+@pytest.mark.parametrize("response_format", sorted(RESPONSE_FORMATS))
+def test_every_format_round_trips(
+    client: TestClient, request_format: str, response_format: str
+) -> None:
+    """Characterization: a body in each format comes back, in each format,
+    as what was sent."""
+    mime_in, encode = REQUEST_FORMATS[request_format]
+    mime_out, decode = RESPONSE_FORMATS[response_format]
+    resp = client.post(
+        "/echo",
+        content=encode(SAMPLE_DICT),
+        headers={"Content-Type": mime_in, "Accept": mime_out},
+    )
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith(mime_out)
+    assert decode(resp.text) == SAMPLE_DICT

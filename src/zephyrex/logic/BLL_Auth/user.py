@@ -2,7 +2,18 @@
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Any, ClassVar, Dict, List, Optional, Tuple, Type
+from typing import (
+    Any,
+    ClassVar,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Tuple,
+    Type,
+    Union,
+    cast,
+)
 
 import bcrypt
 from fastapi import HTTPException, Header, Request, Response, status
@@ -396,6 +407,10 @@ class UserModel(
 REGISTRATION_FIELDS = frozenset(UserModel.Create.model_fields)
 
 
+# What a deleted account is told is kept of it, per eraser: when it goes.
+Retained = Union[datetime, Literal["forever"]]
+
+
 class UserManager(AbstractBLLManager, RouterMixin):
     _model = UserModel
     _entity_label: ClassVar[Optional[str]] = "User"
@@ -511,10 +526,15 @@ class UserManager(AbstractBLLManager, RouterMixin):
         {
             "path": "",
             "method": "delete",
-            "function": "delete",
+            "function": "delete_account",
             "summary": "Delete current user",
-            "description": "Marks the current user based on JWT token as deleted. AKA self-deletion.",
-            "status_code": 204,
+            "description": (
+                "Marks the current user based on JWT token as deleted. AKA "
+                "self-deletion. The answer says what retention keeps of the "
+                "account's data and until when: eraser -> ISO time, or "
+                '"forever" ({} when nothing is kept).'
+            ),
+            "status_code": 200,
         },
         {
             "path": "",
@@ -2028,6 +2048,62 @@ class UserManager(AbstractBLLManager, RouterMixin):
             )
         account_deleted(target_id, self.model_registry)
         return deleted_user
+
+    def delete_account(
+        self, id: str | None = None, response: Optional[Response] = None
+    ) -> Dict[str, Any]:
+        """Delete the account (:meth:`delete`, the requester's own unless a
+        server-side caller names another), and say what retention keeps of
+        its data: ``{"retained": {eraser: due}}``, ``due`` an aware UTC time
+        or ``"forever"``. ``DELETE /v1/user`` answers it.
+
+        A user deleting their own account is signed out as a logout signs
+        out: the deletion revokes the sessions, and ``response`` expires the
+        session and CSRF cookies. A server-side caller deleting another
+        account keeps its own cookies."""
+        target_id = id or self.requester.id
+        self.delete(id=id)
+        if response is not None and target_id == self.requester.id:
+            clear_session_cookies(response)
+        return {"retained": self.retained_after_deletion(target_id)}
+
+    def retained_after_deletion(self, user_id: str) -> Dict[str, Retained]:
+        """What retention keeps of deleted ``user_id``'s data, eraser -> when
+        it goes. Read after the deletion commits: the deletion records it.
+
+        Only what the retention policy keeps back is named. A legal hold
+        keeps back every eraser, but a deleted user is never told of a hold,
+        so what it alone keeps is left out, and a held user's answer is the
+        one an unheld user's would be. With ``PRIVACY_ERASURE=off`` nothing
+        is erased (nor recorded): every data eraser the app loaded is kept
+        for good, read from the eraser registry the erasure report is built
+        from. Empty without the privacy extension."""
+        loaded = self.model_registry.loaded_extension_names()
+        if "privacy" not in loaded:
+            return {}
+        from zephyrex.extensions.privacy.BLL_Retention import retained_for
+        from zephyrex.extensions.privacy.Erasure import (
+            registered_erasers,
+            sign_in_erasers,
+        )
+        from zephyrex.extensions.privacy.Retention import (
+            OFF,
+            erasure_mode,
+            retention_for,
+        )
+
+        if erasure_mode() == OFF:
+            signing_out = set(sign_in_erasers())
+            return {
+                name: "forever"
+                for name in registered_erasers()
+                if name in loaded and name not in signing_out
+            }
+        return {
+            eraser: cast(Retained, due)
+            for eraser, due in retained_for(user_id, self.model_registry).items()
+            if retention_for(eraser, user_id) is not None
+        }
 
     def change_password(self, body: Dict[str, Any]):
         """Change the current user's password. The change is the account's

@@ -170,3 +170,60 @@ def test_a_job_s_session_left_in_a_transaction_is_closed(worker):
 
     worker.submit("target-a", lambda: reads()).result(WAIT)
     assert not opened[0].in_transaction()
+
+
+def test_a_stopped_worker_runs_the_next_job():
+    """Regression: ``stop()`` left a latch set that only ``start()`` cleared,
+    so the shared worker, once one app's shutdown stopped it, refused every
+    later job ("The SCIM worker is not running")."""
+
+    async def works() -> str:
+        return "ok"
+
+    worker = SCIMWorker()
+    worker.start()
+    try:
+        worker.stop(timeout=1)
+        assert not worker.running
+        assert worker.submit("target-a", lambda: works()).result(WAIT) == "ok"
+        assert worker.running
+    finally:
+        worker.stop(timeout=1)
+
+
+def test_a_worker_stopped_before_it_started_runs_the_next_job():
+    """The early return (no thread to stop) clears the latch too."""
+
+    async def works() -> str:
+        return "ok"
+
+    worker = SCIMWorker()
+    try:
+        worker.stop(timeout=1)
+        assert worker.submit("target-a", lambda: works()).result(WAIT) == "ok"
+    finally:
+        worker.stop(timeout=1)
+
+
+def test_a_job_submitted_while_stopping_does_not_start_the_loop_again():
+    async def works() -> str:
+        return "ok"
+
+    refused: List[BaseException] = []
+
+    class SubmitsMidStop(SCIMWorker):
+        def _stop(self, loop: Any, thread: Any, timeout: float) -> None:
+            super()._stop(loop, thread, timeout)
+            try:  # the loop has ended; the stop has not returned
+                self.submit("target-a", lambda: works())
+            except RuntimeError as exc:
+                refused.append(exc)
+
+    worker = SubmitsMidStop()
+    worker.start()
+    worker.stop(timeout=1)
+    assert len(refused) == 1
+    assert "not running" in str(refused[0])
+    assert not worker.running
+    assert worker.queued == 0
+    assert worker.restarts == 0

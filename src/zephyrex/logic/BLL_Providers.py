@@ -5,7 +5,6 @@ import asyncio
 import contextvars
 import functools
 import inspect
-import os
 import random
 import time
 import uuid
@@ -96,6 +95,53 @@ class _CallProvider:
     provider_instance: Any
     args: tuple
     kwargs: Dict[str, Any]
+    # The instance's in-flight limit and queue timeout (ProviderInFlight),
+    # read with the instance: None sends the call at once.
+    max_in_flight: Optional[int] = None
+    queue_timeout: Optional[float] = None
+
+
+def _call_provider(
+    registry: Any, provider_instance: Any, args: tuple, kwargs: Dict[str, Any]
+) -> _CallProvider:
+    """The step that calls ``provider_instance``, carrying its in-flight
+    limit (read from ``registry``'s cached settings, not per call)."""
+    from zephyrex.logic import ProviderInFlight
+
+    limit, timeout = ProviderInFlight.limits_of(registry, provider_instance)
+    return _CallProvider(provider_instance, args, kwargs, limit, timeout)
+
+
+def _queue_timed_out(step: _CallProvider) -> Exception:
+    """A call that waited its instance's whole queue timeout: transient, so
+    the rotation retries or moves on as for any transient failure."""
+    from zephyrex.extensions.ExternalErrors import TransientExternalError
+
+    return TransientExternalError(
+        f"waited {step.queue_timeout}s for one of the instance's "
+        f"{step.max_in_flight} in-flight slots",
+        provider=str(getattr(step.provider_instance, "name", "") or "") or None,
+    )
+
+
+def _call_held(step: _CallProvider, callable_func: Callable[..., Any]) -> Any:
+    """Call the step's instance synchronously, within its in-flight limit."""
+    from zephyrex.logic import ProviderInFlight
+
+    gate = ProviderInFlight.gate_for(
+        getattr(step.provider_instance, "id", None), step.max_in_flight
+    )
+    if gate is None:
+        return callable_func(step.provider_instance, *step.args, **step.kwargs)
+    if not gate.acquire_blocking(step.queue_timeout):
+        raise _queue_timed_out(step)
+    slot = ProviderInFlight.slot_of(gate)
+    try:
+        result = callable_func(step.provider_instance, *step.args, **step.kwargs)
+    except BaseException:
+        slot.release()
+        raise
+    return ProviderInFlight.held(result, slot)
 
 
 @dataclass(frozen=True)
@@ -118,9 +164,7 @@ def _drive_rotation(steps: RotationSteps, callable_func: Callable[..., Any]) -> 
                 step = steps.send(None)
                 continue
             try:
-                result = callable_func(
-                    step.provider_instance, *step.args, **step.kwargs
-                )
+                result = _call_held(step, callable_func)
             except Exception as exc:
                 step = steps.throw(exc)
             else:
@@ -175,12 +219,34 @@ async def _adrive_rotation(
         return moved
 
     async def attempt(step: _CallProvider) -> Any:
-        call = (step.provider_instance, *step.args)
+        """The call, within its instance's in-flight limit: over it, the
+        call waits its turn here, and a cancelled wait is never sent."""
+        from zephyrex.logic import ProviderInFlight
+
+        gate = ProviderInFlight.gate_for(
+            getattr(step.provider_instance, "id", None), step.max_in_flight
+        )
+        if gate is None:
+            return await call(step)
+        try:
+            await gate.acquire(step.queue_timeout)
+        except TimeoutError:
+            raise _queue_timed_out(step) from None
+        slot = ProviderInFlight.slot_of(gate)
+        try:
+            result = await call(step)
+        except BaseException:
+            slot.release()
+            raise
+        return ProviderInFlight.held(result, slot)
+
+    async def call(step: _CallProvider) -> Any:
+        arguments = (step.provider_instance, *step.args)
         if runs_on_loop(callable_func):
-            result = context.run(callable_func, *call, **step.kwargs)
+            result = context.run(callable_func, *arguments, **step.kwargs)
         else:
             result = await run_in_threadpool(
-                context.run, functools.partial(callable_func, **step.kwargs), *call
+                context.run, functools.partial(callable_func, **step.kwargs), *arguments
             )
         if inspect.isawaitable(result):
             result = await asyncio.create_task(_awaited(result), context=context)
@@ -701,7 +767,13 @@ class ProviderManager(AbstractBLLManager, RouterMixin):
         write-only secret."""
         provider = self.get(id=provider_id)
         provider_class = provider_class_named(self.model_registry, provider.name)
-        declared = provider_class.instance_settings if provider_class else ()
+        from zephyrex.extensions.AbstractExtensionProvider import DISPATCH_SETTINGS
+
+        declared = (
+            (*provider_class.instance_settings, *DISPATCH_SETTINGS)
+            if provider_class
+            else ()
+        )
         return ProviderSettingsCatalogue(
             provider_id=provider.id,
             provider=provider.name,
@@ -1513,6 +1585,14 @@ class ProviderInstanceSettingModel(
         value: Optional[StringSearchModel] | None = None
 
 
+def _forget_in_flight_limits() -> None:
+    """A settings write: the cached in-flight limits are read again, so a
+    new or changed max_in_flight applies to this process's next call."""
+    from zephyrex.logic import ProviderInFlight
+
+    ProviderInFlight.forget_limits()
+
+
 class ProviderInstanceSettingManager(ProviderInstanceChildManager, RouterMixin):
     _model = ProviderInstanceSettingModel
 
@@ -1590,7 +1670,21 @@ class ProviderInstanceSettingManager(ProviderInstanceChildManager, RouterMixin):
             sealed["value"] = encrypt_secret(fields["value"])
         return sealed
 
+    # Each write clears the cached in-flight limits once it is done
+    # (ProviderInFlight), so a read racing it cannot keep the old value.
+    def delete(self, id: str) -> None:
+        try:
+            super().delete(id)
+        finally:
+            _forget_in_flight_limits()
+
     def create(self, **kwargs: Any) -> Any:
+        try:
+            return self._create_sealed(**kwargs)
+        finally:
+            _forget_in_flight_limits()
+
+    def _create_sealed(self, **kwargs: Any) -> Any:
         if isinstance(kwargs.get("entities"), list):
             kwargs["entities"] = [
                 self._sealed(
@@ -1613,14 +1707,17 @@ class ProviderInstanceSettingManager(ProviderInstanceChildManager, RouterMixin):
             **kwargs,
             "write_only": kwargs.get("write_only") or existing.write_only,
         }
-        return super().update(
-            id,
-            **self._sealed(
-                fields,
-                kwargs.get("provider_instance_id", existing.provider_instance_id),
-                kwargs.get("key", existing.key),
-            ),
-        )
+        try:
+            return super().update(
+                id,
+                **self._sealed(
+                    fields,
+                    kwargs.get("provider_instance_id", existing.provider_instance_id),
+                    kwargs.get("key", existing.key),
+                ),
+            )
+        finally:
+            _forget_in_flight_limits()
 
 
 class ProviderInstanceExtensionAbilityModel(
@@ -2192,7 +2289,9 @@ class RotationManager(AbstractBLLManager, RouterMixin):
             provider_instance, args, kwargs, ability=ability, usd_quota=usd_quota
         )
         try:
-            result = yield _CallProvider(provider_instance, args, kwargs)
+            result = yield _call_provider(
+                self.model_registry, provider_instance, args, kwargs
+            )
         except Exception as exc:
             policy_mod = self._load_rotation_policy_module()
             if policy_mod is not None:
@@ -2363,7 +2462,14 @@ class RotationManager(AbstractBLLManager, RouterMixin):
         sticky_key: Optional[str] = (
             routing_hint.stickiness_key if routing_hint else None
         )
-        ordered_chain = list(rotation_provider_instances)
+        # An instance whose in-flight slots are all taken goes after those
+        # with room (ProviderInFlight): a call waits only when none has any.
+        from zephyrex.logic import ProviderInFlight
+
+        ordered_chain = sorted(
+            rotation_provider_instances,
+            key=lambda rpi: ProviderInFlight.saturated(rpi.provider_instance_id),
+        )
         if sticky_key:
             pinned_pi_id = _sticky_get(sticky_key, ability)
             if pinned_pi_id is not None:
@@ -2561,7 +2667,9 @@ class RotationManager(AbstractBLLManager, RouterMixin):
                         ability=ability,
                         usd_quota=usd_quota,
                     )
-                    result = yield _CallProvider(provider_instance, args, kwargs)
+                    result = yield _call_provider(
+                        self.model_registry, provider_instance, args, kwargs
+                    )
                     # Success metrics — Item 34. Emission is best-effort.
                     elapsed_ms = (time.monotonic() - attempt_started_at) * 1000.0
                     _safe_metric(
@@ -2988,19 +3096,6 @@ def _rotation_has_links(model_registry: Any, rotation_name: str) -> bool:
         session.close()
 
 
-def _set_by_operator(name: str) -> bool:
-    """Whether the operator set ``name``: a settings field with a value, or
-    a non-empty process environment variable. A default a provider declares
-    in ``_env`` answers :func:`env` too, so ``env(name)`` cannot tell a
-    configured provider from one that only declares defaults (a port, a
-    currency): every provider with one counted as configured."""
-    from zephyrex.lib import Environment
-
-    if hasattr(Environment.settings, name):
-        return bool((env(name) or "").strip())
-    return bool((os.environ.get(name) or "").strip())
-
-
 def root_rotation_seed_links(
     ext_name: str, providers: List[Any]
 ) -> List[Dict[str, Any]]:
@@ -3013,9 +3108,7 @@ def root_rotation_seed_links(
     for prv_class in providers:
         try:
             required_env_vars = getattr(prv_class, "_env", {}) or {}
-            has_required_vars = any(
-                _set_by_operator(name) for name in required_env_vars
-            )
+            has_required_vars = any(env_is_set(name) for name in required_env_vars)
             if has_required_vars or getattr(prv_class, "usable_with_defaults", False):
                 configured.append(prv_class)
         except Exception as e:

@@ -19,6 +19,7 @@ unloaded, or until loading another would exceed
 unloaded first.
 """
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -27,10 +28,11 @@ import re
 import threading
 import time
 import uuid
-from collections import OrderedDict
+from collections import OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 from urllib.parse import quote, urljoin
 
 import httpx
@@ -55,6 +57,9 @@ DEFAULT_MAX_LOADED_MODELS = 2
 DEFAULT_MAX_DOWNLOAD_BYTES = 64 * 1024**3
 DOWNLOAD_TIMEOUT_SECONDS = 60.0
 DOWNLOAD_CHUNK_BYTES = 1024 * 1024
+# Chunks a download's writer may fall behind the network: past this the
+# download waits for the disk, so memory stays bounded.
+DOWNLOAD_PENDING_CHUNKS = 4
 MAX_DOWNLOAD_REDIRECTS = 5
 MAX_MODEL_FILES = 64
 HASH_CHUNK_BYTES = 4 * 1024 * 1024
@@ -220,6 +225,64 @@ def _status_error(status: int, where: str, provider: str) -> BaseExternalError:
     )
 
 
+class _ChunkWriter:
+    """Hashes and writes a download's chunks on its own worker thread, in
+    order, at most DOWNLOAD_PENDING_CHUNKS behind: the event loop only
+    hands each chunk over, never hashes or writes it."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._digest = hashlib.sha256()
+        self._out: Optional[Any] = None
+        self._worker = ThreadPoolExecutor(1, thread_name_prefix="model-download")
+        self._pending: Deque["asyncio.Future[None]"] = deque()
+        self._closed = False
+        self._submit(self._open)
+
+    def _submit(self, work: Any, *args: Any) -> None:
+        self._pending.append(asyncio.wrap_future(self._worker.submit(work, *args)))
+
+    def _open(self) -> None:
+        self._out = self._path.open("wb")
+
+    def _write(self, chunk: bytes) -> None:
+        if self._out is None:
+            raise OSError(f"{self._path.name} is not open")
+        self._digest.update(chunk)
+        self._out.write(chunk)
+
+    def _close(self) -> None:
+        if self._out is not None:
+            self._out.close()
+            self._out = None
+
+    async def write(self, chunk: bytes) -> None:
+        self._submit(self._write, chunk)
+        while len(self._pending) > DOWNLOAD_PENDING_CHUNKS:
+            await self._pending.popleft()
+
+    async def finish(self) -> str:
+        """Every chunk written and the file closed: its SHA-256."""
+        while self._pending:
+            await self._pending.popleft()
+        await self.aclose()
+        return self._digest.hexdigest()
+
+    async def aclose(self) -> None:
+        """Closes the file once what was handed over has run (a failed
+        write's error is dropped here: the download already failed)."""
+        if self._closed:
+            return
+        self._closed = True
+        pending = list(self._pending)
+        self._pending.clear()
+        try:
+            await asyncio.gather(*pending, return_exceptions=True)
+            await asyncio.wrap_future(self._worker.submit(self._close))
+        finally:
+            self._worker.shutdown(wait=False)
+
+
 async def download_verified(
     url: str,
     target: Path,
@@ -231,14 +294,15 @@ async def download_verified(
 ) -> None:
     """Stream ``url`` to ``target``, keeping it only when it hashes to
     ``sha256``. Each redirect is checked by the SSRF guard as the first
-    address is; the bearer ``token`` goes to the first address only."""
+    address is; the bearer ``token`` goes to the first address only. The
+    hashing and writing run on a worker thread, not the event loop."""
     target.parent.mkdir(parents=True, exist_ok=True)
     scratch = target.with_name(f".{target.name}.{uuid.uuid4().hex}.partial")
     client = get_async_client(ClientPolicy(timeout=DOWNLOAD_TIMEOUT_SECONDS))
     headers = {"User-Agent": user_agent()}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    current, digest, size = url, hashlib.sha256(), 0
+    current, found, size = url, "", 0
     try:
         for _ in range(MAX_DOWNLOAD_REDIRECTS + 1):
             where = httpx.URL(current).host
@@ -255,7 +319,8 @@ async def download_verified(
                     continue
                 if not 200 <= response.status_code < 300:
                     raise _status_error(response.status_code, where, provider)
-                with scratch.open("wb") as out:
+                writer = _ChunkWriter(scratch)
+                try:
                     async for chunk in response.aiter_bytes(DOWNLOAD_CHUNK_BYTES):
                         size += len(chunk)
                         if size > max_bytes:
@@ -263,15 +328,17 @@ async def download_verified(
                                 f"{target.name} is larger than {max_bytes} bytes",
                                 provider=provider,
                             )
-                        digest.update(chunk)
-                        out.write(chunk)
+                        await writer.write(chunk)
+                    found = await writer.finish()
+                finally:
+                    await writer.aclose()
             break
         else:
             raise PermanentExternalError(
                 f"{url} redirected more than {MAX_DOWNLOAD_REDIRECTS} times",
                 provider=provider,
             )
-        if not hmac.compare_digest(digest.hexdigest(), sha256):
+        if not hmac.compare_digest(found, sha256):
             raise PermanentExternalError(
                 f"{target.name} does not match its SHA-256; discarded",
                 provider=provider,

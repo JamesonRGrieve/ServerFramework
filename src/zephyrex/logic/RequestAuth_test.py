@@ -16,7 +16,7 @@ import os
 import re
 import uuid
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, List
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import pytest
 from fastapi import HTTPException
@@ -169,23 +169,39 @@ def test_a_token_without_jti_is_refused_inside_a_request() -> None:
 
 
 @contextmanager
-def _selects(*tables: str) -> Iterator[Dict[str, int]]:
-    """SELECTs reading each of ``tables``, counted while the block runs."""
+def _selects(
+    *tables: str, requester: Optional[Tuple[str, str]] = None
+) -> Iterator[Dict[str, int]]:
+    """SELECTs reading each of ``tables``, counted while the block runs.
+    With ``requester`` (a table and an id), ``counts["requester"]`` counts
+    the SELECTs from that table bound to that id."""
     patterns = {
         table: re.compile(rf'\bfrom\s+"?{re.escape(table)}"?(\s|$|,)')
         for table in tables
     }
+    if requester is not None:
+        patterns.setdefault(
+            requester[0],
+            re.compile(rf'\bfrom\s+"?{re.escape(requester[0])}"?(\s|$|,)'),
+        )
     counts = {table: 0 for table in tables}
-    counts["all"] = 0
+    counts["all"] = counts["requester"] = 0
 
-    def before(conn: Any, cursor: Any, statement: str, *rest: Any) -> None:
+    def before(
+        conn: Any, cursor: Any, statement: str, parameters: Any, *rest: Any
+    ) -> None:
         lowered = statement.lower().strip()
         counts["all"] += 1
         if not lowered.startswith("select"):
             return
         for table, pattern in patterns.items():
-            if pattern.search(lowered):
+            if not pattern.search(lowered):
+                continue
+            if table in counts:
                 counts[table] += 1
+            if requester is not None and table == requester[0]:
+                if requester[1] in repr(parameters):
+                    counts["requester"] += 1
 
     event.listen(Engine, "before_cursor_execute", before)
     try:
@@ -323,13 +339,14 @@ def _routes(server: Any, admin: Any) -> List[Any]:
 
 
 def _measure(server: Any, model_registry: Any) -> Dict[str, Dict[str, int]]:
-    """``session`` and ``user`` reads, and all statements, per traced route."""
+    """``session`` and ``user`` reads, the reads of the requester's own
+    ``user`` row, and all statements, per traced route."""
     admin = create_user(server)
     sessions, users = _session_table(model_registry), _user_table(model_registry)
     headers = {"Authorization": f"Bearer {admin.jwt}"}
     measured: Dict[str, Dict[str, int]] = {}
     for name, method, path, body in _routes(server, admin):
-        with _selects(sessions, users) as counts:
+        with _selects(sessions, users, requester=(users, str(admin.id))) as counts:
             kwargs: Dict[str, Any] = {"headers": headers}
             if body is not None:
                 kwargs["json"] = body
@@ -338,6 +355,7 @@ def _measure(server: Any, model_registry: Any) -> Dict[str, Dict[str, int]]:
         measured[name] = {
             "session": counts[sessions],
             "user": counts[users],
+            "requester": counts["requester"],
             "all": counts["all"],
         }
     if MEASURE_OUT:
@@ -354,21 +372,31 @@ def test_every_route_checks_its_session(
         assert counts["session"] >= 1, (name, counts)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="app.py's JWT middleware opens request_auth_scope in SF HTTP's "
-    "change; that change removes this marker",
-)
 def test_each_route_checks_its_session_once(
     server: Any, model_registry: Any, no_entity_cache: None
 ) -> None:
-    """The six traced routes: one ``session`` read per request, the ``user``
-    row no more than twice (the auth dependency's own query and the
-    managers' one)."""
+    """The six traced routes: one ``session`` read per request, and the
+    requester's ``user`` row read once, by the auth dependency; the managers
+    reuse the row it read. Two routes read one more ``user`` row, each for a
+    reason of its own:
+
+    - ``POST /v1/team`` reads ROOT's row: the server adds the creator as the
+      team's admin through a manager acting as ROOT.
+    - ``GET /v1/user`` reads the requester's row again as the resource the
+      route returns."""
     measured = _measure(server, model_registry)
-    for name, counts in measured.items():
-        assert counts["session"] == 1, (name, measured)
-        assert counts["user"] <= 2, (name, measured)
+    reads = {
+        name: (counts["session"], counts["user"], counts["requester"])
+        for name, counts in measured.items()
+    }
+    assert reads == {
+        "POST /v1/invitation": (1, 1, 1),
+        "POST /v1/role": (1, 1, 1),
+        "POST /v1/team": (1, 2, 1),
+        "GET /v1/team/{id}": (1, 1, 1),
+        "GET /v1/team": (1, 1, 1),
+        "GET /v1/user": (1, 2, 2),
+    }, measured
 
 
 def test_a_revoked_session_is_refused_on_the_next_request(

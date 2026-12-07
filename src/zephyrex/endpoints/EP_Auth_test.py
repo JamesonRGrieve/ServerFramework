@@ -1876,7 +1876,10 @@ class TestUserAndSessionEndpoints(AbstractEPTest):
         ), f"user_y must not delete user_x's session; got {response.status_code}"
 
     def test_DELETE_204(self, server: Any, admin_a: Any, team_a: Any) -> None:
-        """Test deleting a user with an isolated test user (acts only on that user)."""
+        """Test deleting a user with an isolated test user (acts only on that user).
+
+        Self-deletion answers 200 with what retention keeps (the generic
+        DELETE's 204 has no body): ``{"retained": {...}}``."""
 
         # Create an isolated user for this test only
         from conftest import create_user
@@ -1893,7 +1896,8 @@ class TestUserAndSessionEndpoints(AbstractEPTest):
         response = server.delete(
             endpoint, headers=self._self_save_headers(server, test_user.jwt)
         )
-        self._assert_response_status(response, 204, "DELETE user", endpoint)
+        self._assert_response_status(response, 200, "DELETE user", endpoint)
+        assert isinstance(response.json()["retained"], dict), response.text
 
         # Verify user deletion by attempting to authorize with their credentials
         # This should fail since the user is deleted

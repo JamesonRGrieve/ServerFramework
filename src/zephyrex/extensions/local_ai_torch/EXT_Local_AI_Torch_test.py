@@ -44,6 +44,7 @@ from zephyrex.extensions.local_ai_torch.PRV_Torch_Embedding import (
 from zephyrex.extensions.local_ai_torch.PRV_Torch_Speech import (
     PRV_Torch_Speech,
     resampled,
+    wav_audio,
     wav_samples,
 )
 from zephyrex.extensions.local_ai_torch.PRV_Torch_TextGeneration import (
@@ -358,8 +359,10 @@ class TestAudio:
     def test_wav_samples(self):
         tone = np.sin(np.linspace(0, 20 * np.pi, 800)).astype(np.float32)
         for width in (1, 2, 4):
-            samples, rate = wav_samples(wav(tone, 8000, width, channels=2))
-            assert rate == 8000 and len(samples) == 800
+            found = wav_audio(wav(tone, 8000, width, channels=2))
+            samples = wav_samples(found)
+            assert found.rate == 8000 and len(samples) == 800
+            assert samples.dtype == np.float32
             assert np.allclose(samples, tone, atol=0.02)
 
     def test_resampled(self):
@@ -371,7 +374,7 @@ class TestAudio:
     @pytest.mark.parametrize("audio", [b"ID3 not wav", b"", b"RIFF\x00\x00"])
     def test_only_wav(self, audio):
         with pytest.raises(InvalidInputExternalError, match="WAV"):
-            wav_samples(audio)
+            wav_audio(audio)
 
     async def test_a_language_is_a_code_or_name(self, provider_instance):
         speech = provider_instance(PRV_Torch_Speech, settings=settings(WHISPER))

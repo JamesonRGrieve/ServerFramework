@@ -5,13 +5,17 @@ runs at, and how its files are loaded.
 Files are only ever read from the model's verified directory
 (``local_files_only``), weights only from safetensors (a pickled
 ``.bin`` can run code as it loads), and never with code a repository
-ships (``trust_remote_code`` off)."""
+ships (``trust_remote_code`` off).
+
+torch and transformers are imported where a model is loaded or run, never
+at module import: loading the extension and discovering its providers
+(every app that names it, every test that boots one) must not pay torch's
+import, which on a busy or cold host takes minutes."""
 
 import re
+import sys
 from pathlib import Path
-from typing import Any, ClassVar, Dict, Tuple
-
-import torch
+from typing import TYPE_CHECKING, Any, ClassVar, Dict, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.local_ai.LocalAI import (
@@ -21,6 +25,9 @@ from zephyrex.extensions.local_ai.LocalAI import (
 from zephyrex.extensions.local_ai.LocalModels import misconfigured
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
+
+if TYPE_CHECKING:
+    import torch
 
 TORCH_DEPENDENCIES = Dependencies(
     [
@@ -40,11 +47,7 @@ TORCH_DEPENDENCIES = Dependencies(
 )
 
 _DEVICE = re.compile(r"^(cpu|mps|cuda(:[0-9]{1,2})?)$")
-DTYPES: Dict[str, torch.dtype] = {
-    "float32": torch.float32,
-    "float16": torch.float16,
-    "bfloat16": torch.bfloat16,
-}
+DTYPES: Tuple[str, ...] = ("float32", "float16", "bfloat16")
 # What every from_pretrained call is given: the verified files only, and
 # none of a repository's own code.
 PRETRAINED: Dict[str, Any] = {"local_files_only": True, "trust_remote_code": False}
@@ -62,18 +65,27 @@ class AbstractTorchProvider(AbstractLocalAIProvider):
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = TORCH_SETTINGS
 
     @classmethod
-    def device(cls, instance: ProviderInstanceModel) -> torch.device:
+    def device(cls, instance: ProviderInstanceModel) -> "torch.device":
         chosen = cls.setting(instance, "device") or "cpu"
         if not _DEVICE.match(chosen):
             raise misconfigured("device is cpu, cuda, cuda:N or mps", cls.name)
+        import torch
+
         return torch.device(chosen)
 
     @classmethod
-    def dtype(cls, instance: ProviderInstanceModel) -> torch.dtype:
+    def dtype(cls, instance: ProviderInstanceModel) -> "torch.dtype":
         chosen = cls.setting(instance, "dtype") or "float32"
         if chosen not in DTYPES:
             raise misconfigured(f"dtype is one of {', '.join(DTYPES)}", cls.name)
-        return DTYPES[chosen]
+        import torch
+
+        dtypes: Dict[str, torch.dtype] = {
+            "float32": torch.float32,
+            "float16": torch.float16,
+            "bfloat16": torch.bfloat16,
+        }
+        return dtypes[chosen]
 
     @classmethod
     def pretrained(
@@ -83,6 +95,8 @@ class AbstractTorchProvider(AbstractLocalAIProvider):
         ``auto_class``, from safetensors only, on the instance's device
         for inference. Loaded before the tokenizer or processor, so a
         model refused here reads nothing else."""
+        import torch
+
         device, dtype = cls.device(instance), cls.dtype(instance)
         model = auto_class.from_pretrained(
             directory, dtype=dtype, use_safetensors=True, **PRETRAINED
@@ -94,5 +108,7 @@ class AbstractTorchProvider(AbstractLocalAIProvider):
     @classmethod
     def close_model(cls, value: Any) -> None:
         super().close_model(value)
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        # A model was loaded, so torch is imported; never import it here.
+        loaded = sys.modules.get("torch")
+        if loaded is not None and loaded.cuda.is_available():
+            loaded.cuda.empty_cache()

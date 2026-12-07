@@ -9,6 +9,7 @@ OAuth2 access token; the Google client libraries are optional and guarded.
 from __future__ import annotations
 
 import base64
+import importlib.util
 from decimal import Decimal
 from email.mime.text import MIMEText
 from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple
@@ -33,15 +34,21 @@ from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
-try:
-    from google.oauth2.credentials import Credentials as _GoogleCredentials
-    from googleapiclient.discovery import build as _google_build
+# The Gmail client is imported by the call that uses it, not when the
+# provider is discovered. Importing googleapiclient runs google.api_core's
+# Python-version check, which scans every installed distribution
+# (importlib.metadata.packages_distributions(), 1.7-1.9 s of CPU), and
+# provider discovery imports this module on every boot.
+_GOOGLE_MODULES = ("googleapiclient", "google.oauth2")
 
-    _google_available = True
-except ImportError:  # pragma: no cover - optional driver
-    _GoogleCredentials = None  # type: ignore[assignment,misc]
-    _google_build = None
-    _google_available = False
+
+def _google_available() -> bool:
+    """Whether the Gmail client packages are installed, found without
+    importing them."""
+    try:
+        return all(importlib.util.find_spec(name) for name in _GOOGLE_MODULES)
+    except ImportError:  # the google namespace itself is absent
+        return False
 
 
 class GoogleProvider(AbstractEmailProvider):
@@ -114,7 +121,7 @@ class GoogleProvider(AbstractEmailProvider):
 
     @classmethod
     def validate_config(cls, instance: Optional[ProviderInstanceModel] = None) -> bool:
-        if not _google_available:
+        if not _google_available():
             logger.error("google-api-python-client/google-auth not available")
             return False
         if not cls._access_token(instance):
@@ -124,15 +131,18 @@ class GoogleProvider(AbstractEmailProvider):
 
     @classmethod
     def _build_service(cls, token: str):
-        creds = _GoogleCredentials(token=token)
-        return _google_build("gmail", "v1", credentials=creds, cache_discovery=False)
+        from google.oauth2.credentials import Credentials
+        from googleapiclient.discovery import build
+
+        creds = Credentials(token=token)
+        return build("gmail", "v1", credentials=creds, cache_discovery=False)
 
     @classmethod
     def health_check(cls) -> HealthReport:
         token = cls._access_token()
         if not token:
             return HealthReport(HealthStatus.DOWN, detail="access token not configured")
-        if not _google_available:
+        if not _google_available():
             return HealthReport(HealthStatus.DOWN, detail="google client not installed")
         try:
             service = cls._build_service(token)
@@ -145,7 +155,7 @@ class GoogleProvider(AbstractEmailProvider):
     def bond_instance(
         cls, instance: Optional[ProviderInstanceModel]
     ) -> Optional[AbstractProviderInstance_SDK]:
-        if not _google_available:
+        if not _google_available():
             logger.error("google client not available")
             return None
         token = cls._access_token(instance)
@@ -177,7 +187,7 @@ class GoogleProvider(AbstractEmailProvider):
         if validation_error:
             logger.error(validation_error)
             return validation_error
-        if not _google_available:
+        if not _google_available():
             return "Failed to send email: google client not installed"
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
@@ -208,7 +218,7 @@ class GoogleProvider(AbstractEmailProvider):
         page_size: int = 10,
     ) -> List[Dict[str, Any]]:
         """List recent message metadata via the Gmail REST API."""
-        if not _google_available:
+        if not _google_available():
             return []
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
@@ -259,7 +269,7 @@ class GoogleProvider(AbstractEmailProvider):
         date_range=None,
     ) -> List[Dict[str, Any]]:
         """Search messages using the Gmail query syntax."""
-        if not _google_available:
+        if not _google_available():
             return []
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:

@@ -112,8 +112,7 @@ class TestStaticPermissions:
 
         yield
 
-        # Cleanup: the manager's engines too, or each test leaves its
-        # SQLite files open for the rest of the run.
+        # Cleanup: close the engines before their database files go.
         self.db_manager.dispose_all()
         self._cleanup_test_database()
 
@@ -149,6 +148,8 @@ def db():
         yield session
     finally:
         session.close()
+        # Its engines hold the database file open; the harness's
+        # descriptor guard fails the test that leaves them.
         db_manager.dispose_all()
 
 

@@ -103,3 +103,92 @@ def test_a_bound_model_named_for_the_whole_reference_wins_over_its_tail() -> Non
     registry.bind(ShelfSegProbeModel)
     registry.bind(OwnerShelfSegProbeModel)
     assert _target(registry) == {"owner_shelf_seg_probes.id"}
+
+
+# -- a reference whose type hint does not resolve -----------------------------
+# Collecting references read each base's hints inside ``except Exception:
+# pass``, so a base whose hints did not resolve lost its reference fields,
+# and their foreign keys, without a word.
+
+
+class _UnresolvableReferenceBase:
+    __annotations__ = {"crate_fk_probe_id": "MissingCrateIdType"}
+
+
+class _UnresolvablePlainBase:
+    __annotations__ = {"label": "MissingLabelType"}
+
+
+def test_an_unresolvable_reference_hint_fails_the_build_naming_it() -> None:
+    import pytest
+
+    from zephyrex.pydantic2.sqlalchemy.builder import _reference_hints
+
+    with pytest.raises(TypeError) as raised:
+        _reference_hints(BookFkProbeModel, _UnresolvableReferenceBase)
+    message = str(raised.value)
+    assert "BookFkProbeModel" in message
+    assert "_UnresolvableReferenceBase" in message
+    assert "crate_fk_probe_id" in message
+
+
+def test_an_unresolvable_hint_with_no_reference_is_a_named_warning(
+    monkeypatch,
+) -> None:
+    from zephyrex.pydantic2.sqlalchemy import builder
+
+    warnings = []
+    monkeypatch.setattr(
+        builder.logger, "warning", lambda *args, **kwargs: warnings.append(args)
+    )
+    assert builder._reference_hints(BookFkProbeModel, _UnresolvablePlainBase) == {}
+    assert len(warnings) == 1
+    assert "BookFkProbeModel" in warnings[0] and any(
+        "_UnresolvablePlainBase" in str(arg) for arg in warnings[0]
+    )
+
+
+def test_resolvable_hints_are_returned_as_they_were() -> None:
+    from typing import get_type_hints
+
+    from zephyrex.pydantic2.sqlalchemy.builder import _reference_hints
+
+    holder = ShelfFkProbeModel.Reference.ID
+    assert _reference_hints(BookFkProbeModel, holder) == get_type_hints(holder)
+
+
+# -- a reference whose target is not known ------------------------------------
+# With no bound model to name its table, the builder named one after the
+# field (``created_by_user_id`` -> ``created_by_users``): a foreign key to a
+# table that does not exist, which failed every create_all on the base.
+# ``UserModel.DB(declarative_base())`` (StaticPermissions does this) builds
+# against a fresh, empty registry and hit exactly that.
+
+
+def test_an_unknown_reference_target_gets_no_invented_foreign_key() -> None:
+    built = create_sqlalchemy_model(
+        CrateSegProbeModel, ModelRegistry(), base_model=declarative_base()
+    )
+    column = built.__table__.columns["owner_shelf_seg_probe_id"]
+    assert not column.foreign_keys
+    assert "target unresolved" in (column.comment or "")
+
+
+def test_a_model_on_a_bare_base_references_its_own_table() -> None:
+    from sqlalchemy import create_engine
+
+    from zephyrex.logic.BLL_Auth.user import UserModel
+
+    base = declarative_base()
+    users = UserModel.DB(base)
+    targets = {
+        fk.target_fullname
+        for fk in users.__table__.columns["created_by_user_id"].foreign_keys
+    }
+    assert targets == {"users.id"}
+
+    engine = create_engine("sqlite://")
+    try:
+        base.metadata.create_all(engine)  # raised NoReferencedTableError
+    finally:
+        engine.dispose()

@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel as RouteModel
 from pydantic import Field
 
+from zephyrex.database.AbstractDatabaseEntity import live_reads
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -40,7 +41,14 @@ from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
 
 MAX_PROMPT_CHARACTERS = 200_000
+#: The most a build may make: five prompts' worth. Without it a prompt of
+#: ``{A}`` repeated and one long value built hundreds of megabytes.
+MAX_BUILT_CHARACTERS = 5 * MAX_PROMPT_CHARACTERS
 VARIABLE = re.compile(r"\{([A-Z_][A-Z0-9_]*)\}")
+
+
+class BuiltTooLong(ValueError):
+    """The text a fill would make passes its limit."""
 
 
 def variables_in(content: str) -> List[str]:
@@ -48,14 +56,21 @@ def variables_in(content: str) -> List[str]:
     return list(dict.fromkeys(VARIABLE.findall(content)))
 
 
-def fill(content: str, values: Dict[str, Any]) -> str:
-    """``content`` with each ``{VARIABLE}`` it has a value for replaced."""
-    return VARIABLE.sub(
-        lambda match: (
-            str(values[match.group(1)]) if match.group(1) in values else match.group(0)
-        ),
-        content,
-    )
+def fill(content: str, values: Dict[str, Any], limit: Optional[int] = None) -> str:
+    """``content`` with each ``{VARIABLE}`` it has a value for replaced, in
+    one pass (a value is never read as a variable). Raises BuiltTooLong,
+    before making the text, when it would pass ``limit`` characters."""
+    text = {name: str(value) for name, value in values.items()}
+    if limit is not None:
+        size = len(content)
+        for match in VARIABLE.finditer(content):
+            if match.group(1) in text:
+                size += len(text[match.group(1)]) - len(match.group(0))
+        if size > limit:
+            raise BuiltTooLong(
+                f"The built prompt would be {size} characters; at most {limit}"
+            )
+    return VARIABLE.sub(lambda match: text.get(match.group(1), match.group(0)), content)
 
 
 class PromptModel(
@@ -124,6 +139,10 @@ class BuiltPrompt(RouteModel):
 
 
 class PromptManager(AbstractBLLManager, RouterMixin):
+    """Building or syncing a prompt reads live rows only, ROOT's included:
+    ROOT's plain reads are audit reads, which would build a deleted prompt
+    or fill one from a deleted argument's default."""
+
     _model = PromptModel
 
     prefix: ClassVar[Optional[str]] = "/v1/prompt"
@@ -153,27 +172,36 @@ class PromptManager(AbstractBLLManager, RouterMixin):
 
     def build(self, prompt_id: str, variables: Dict[str, Any]) -> Dict[str, Any]:
         """The prompt filled from ``variables``, then its arguments'
-        defaults: ``{text, missing}``."""
-        prompt = self.get(id=prompt_id)
-        values = {
-            name: default
-            for name, default in self.defaults(prompt_id).items()
-            if default is not None
-        }
+        defaults: ``{text, missing}``. 422 when the text would pass
+        MAX_BUILT_CHARACTERS."""
+        with live_reads():
+            prompt = self.get(id=prompt_id)
+            values = {
+                name: default
+                for name, default in self.defaults(prompt_id).items()
+                if default is not None
+            }
         values.update(variables)
+        try:
+            text = fill(prompt.content, values, MAX_BUILT_CHARACTERS)
+        except BuiltTooLong as refused:
+            raise HTTPException(status_code=422, detail=str(refused)) from refused
         return {
-            "text": fill(prompt.content, values),
+            "text": text,
             "missing": [v for v in variables_in(prompt.content) if v not in values],
         }
 
     def sync_arguments(self, prompt_id: str) -> List[str]:
         """Add an argument for each variable the content uses and lacks one;
         the names added."""
-        prompt = self.get(id=prompt_id)
-        existing = set(self.defaults(prompt_id))
-        added = [v for v in variables_in(prompt.content) if v not in existing]
-        for name in added:
-            self.arguments.create(prompt_id=prompt_id, name=name, default_value=None)
+        with live_reads():
+            prompt = self.get(id=prompt_id)
+            existing = set(self.defaults(prompt_id))
+            added = [v for v in variables_in(prompt.content) if v not in existing]
+            for name in added:
+                self.arguments.create(
+                    prompt_id=prompt_id, name=name, default_value=None
+                )
         return added
 
     @custom_route(

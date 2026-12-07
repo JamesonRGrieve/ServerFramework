@@ -1409,6 +1409,24 @@ class InstanceSetting:
     multiline: bool = False
 
 
+# Settings every provider instance reads, whatever its provider: how many
+# calls this process sends it at once (zephyrex.logic.ProviderInFlight).
+DISPATCH_SETTINGS: Tuple[InstanceSetting, ...] = (
+    InstanceSetting(
+        "max_in_flight",
+        "The most calls this server process sends the instance at once; "
+        "the rest wait their turn, first come first served. Per process: N "
+        "workers send up to N times this. Unset: no limit.",
+    ),
+    InstanceSetting(
+        "queue_timeout_seconds",
+        "With max_in_flight, how long a call waits for a free slot before it "
+        "gives up as a transient failure, so the rotation tries its next "
+        "instance. Unset: it waits until a slot frees or its caller goes.",
+    ),
+)
+
+
 class AbstractProviderInstance(ABC):
     """Item 26 — typed contract for bonded provider instances.
 
@@ -1585,7 +1603,7 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
 
     @classmethod
     def instance_setting(cls, key: str) -> InstanceSetting:
-        for declared in cls.instance_settings:
+        for declared in (*cls.instance_settings, *DISPATCH_SETTINGS):
             if declared.key == key:
                 return declared
         raise KeyError(f"{cls.name} declares no instance setting {key!r}")
