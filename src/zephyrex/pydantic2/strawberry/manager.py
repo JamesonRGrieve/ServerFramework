@@ -39,6 +39,7 @@ from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.Preconditions import PreconditionError, expect_versions
 from zephyrex.lib.TypeUnions import unwrap_optional
 from zephyrex.pydantic2.fastapi.types import AuthType, RouterMixin, RouteType
+from zephyrex.pydantic2.strawberry.announce import announce_table, event_message
 from zephyrex.pydantic2.strawberry.bus import SubscriptionBus, subscription_bus
 from zephyrex.pydantic2.manager_contract import (
     ManagerContract,
@@ -792,6 +793,7 @@ class GraphQLManager(ErrorHandlerMixin):
                     self._add_subscription_resolver(
                         f"{model_name_camel}{event}", manager_class, event.lower()
                     )
+                self._announce_writes(manager_class)
 
             logger.log("SQL", f"Generated GraphQL components for {model_name}")
 
@@ -1645,6 +1647,17 @@ class GraphQLManager(ErrorHandlerMixin):
         )
         return manager, requester_id
 
+    def _announce_writes(self, manager_class: Type[ManagerContract]) -> None:
+        """Announce committed writes to ``manager_class``'s table on the
+        channels its subscriptions listen on (see ``announce``)."""
+        try:
+            base = self.model_registry.database_manager.Base
+            table = manager_class.Model.DB(base).__tablename__  # type: ignore[attr-defined]
+        except Exception as e:
+            logger.debug(f"No table to announce for {manager_class.__name__}: {e}")
+            return
+        announce_table(table, _event_channel_base(manager_class))
+
     async def _publish_mutation_event(
         self,
         channel_base: str,
@@ -1654,9 +1667,11 @@ class GraphQLManager(ErrorHandlerMixin):
         result: Any = _UNSET,
         entity_id: Any = _UNSET,
     ) -> None:
-        """Publish one CRUD mutation event on the broadcast bus.
+        """Publish one CRUD mutation event on the broadcast bus, now.
 
-        Shared by the create/update/delete resolvers. The event is published on
+        The resolvers no longer call it: writes are announced when they
+        commit (``announce``), so a rolled-back write announces nothing. It
+        stays for publishing an event directly. The event is published on
         ``f"{channel_base}_{action}"`` with ``action`` the past-tense verb
         (``created``/``updated``/``deleted``) echoed in the message body; ``verb``
         is the present-tense verb used only in the failure log line. The body
@@ -1675,8 +1690,9 @@ class GraphQLManager(ErrorHandlerMixin):
                     if isinstance(result, dict)
                     else getattr(result, "id", None)
                 )
-            body: Dict[str, Any] = {"action": action, "id": entity_id}
-            await self.broadcast.publish(f"{channel_base}_{action}", json.dumps(body))
+            await self.broadcast.publish(
+                f"{channel_base}_{action}", event_message(action, entity_id)
+            )
         except Exception as e:
             logger.log("SQL", f"Failed to broadcast {verb} event: {e}")
 
@@ -1701,13 +1717,6 @@ class GraphQLManager(ErrorHandlerMixin):
                     )
                 else:
                     result = manager.create(**data)
-
-                await self._publish_mutation_event(
-                    _event_channel_base(manager_class),
-                    "created",
-                    "create",
-                    result=result,
-                )
 
                 return self._apply_field_acl(manager, result)  # type: ignore[no-any-return]
             except Exception as e:
@@ -1742,13 +1751,6 @@ class GraphQLManager(ErrorHandlerMixin):
                     with _mutation_precondition(manager, requester_id, if_match):
                         result = manager.update(requester_id, **data)
 
-                    await self._publish_mutation_event(
-                        _event_channel_base(manager_class),
-                        "updated",
-                        "update",
-                        result=result,
-                    )
-
                     return self._apply_field_acl(manager, result)  # type: ignore[no-any-return]
                 except Exception as e:
                     logger.error(f"Error in {field_name} resolver: {e}")
@@ -1772,13 +1774,6 @@ class GraphQLManager(ErrorHandlerMixin):
                     # Call manager.update with same signature as REST API
                     with _mutation_precondition(manager, id, if_match):
                         result = manager.update(id, **data)
-
-                    await self._publish_mutation_event(
-                        _event_channel_base(manager_class),
-                        "updated",
-                        "update",
-                        result=result,
-                    )
 
                     return self._apply_field_acl(manager, result)  # type: ignore[no-any-return]
                 except Exception as e:
@@ -1808,13 +1803,6 @@ class GraphQLManager(ErrorHandlerMixin):
                     with _mutation_precondition(manager, requester_id, if_match):
                         manager.delete(id=requester_id)
 
-                    await self._publish_mutation_event(
-                        _event_channel_base(manager_class),
-                        "deleted",
-                        "delete",
-                        entity_id=requester_id,
-                    )
-
                     return True
                 except GraphQLError:
                     # A refused precondition is an error, not a quiet false.
@@ -1837,13 +1825,6 @@ class GraphQLManager(ErrorHandlerMixin):
                     # Call manager.delete with same signature as REST API
                     with _mutation_precondition(manager, id, if_match):
                         manager.delete(id=id)
-
-                    await self._publish_mutation_event(
-                        _event_channel_base(manager_class),
-                        "deleted",
-                        "delete",
-                        entity_id=id,
-                    )
 
                     return True
                 except GraphQLError:
