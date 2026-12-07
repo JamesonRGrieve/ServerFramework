@@ -224,8 +224,10 @@ async def test_a_decremented_generation_does_not_bring_back_a_retired_entry(
     with caplog.at_level("WARNING"):
         now = await _key(cache)
 
-    assert now != retired
+    # Checked first: on a cache without the repair this is the retired
+    # entry, signed under its own key, served again.
     assert await cache.get(now) is None
+    assert now != retired
     assert int(store.data[GEN]) > 1
     assert "went back" in caplog.text
 
