@@ -672,6 +672,24 @@ def _error_envelope(
     return envelope
 
 
+def conflict_response(err: BaseException) -> Optional[HTTPException]:
+    """A unique or primary-key violation as a 409, naming the columns when
+    the driver does; None for any other error. The database's message (the
+    statement, the values) is never passed on."""
+    from zephyrex.lib.DbConflict import conflict_of
+
+    conflict = conflict_of(err)
+    if conflict is None:
+        return None
+    extra: Dict[str, Any] = {"fields": conflict.fields} if conflict.fields else {}
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=_error_envelope(
+            "Conflicts with an existing record", code="conflict", **extra
+        ),
+    )
+
+
 def handle_resource_operation_error(err: Exception) -> None:
     """Handle resource operation errors and raise appropriate HTTP exceptions."""
     if isinstance(err, ValidationError):
@@ -697,6 +715,10 @@ def handle_resource_operation_error(err: Exception) -> None:
         if isinstance(err.detail, str):
             err.detail = _error_envelope(err.detail)  # type: ignore[assignment]
         raise err
+
+    conflict = conflict_response(err)
+    if conflict is not None:
+        raise conflict
 
     try:
         from zephyrex.extensions.ExternalErrors import TransientExternalError

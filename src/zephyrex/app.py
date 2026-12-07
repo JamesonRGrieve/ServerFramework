@@ -990,6 +990,20 @@ def build_app(model_registry: ModelRegistry):
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):
         from zephyrex.lib.Logging import get_error_reporter
+        from zephyrex.pydantic2.fastapi.resource import conflict_response
+
+        # A unique or primary-key violation a custom route let through is a
+        # conflict, as on the generated routes: a 409, not a server error.
+        conflict = conflict_response(exc)
+        if conflict is not None:
+            logger.info(
+                f"Conflict in {request.method} {request.url.path}: "
+                f"{type(exc).__name__}"
+            )
+            return JSONResponse(
+                status_code=conflict.status_code,
+                content={"detail": conflict.detail},
+            )
 
         logger.error(
             f"Unhandled exception in {request.method} {request.url.path}: {exc}",
