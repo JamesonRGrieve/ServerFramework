@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The calendar extension: times and ranges, event field checks, the
 free-time computation (buffers, busy spans, a daylight-saving day),
-each provider's request bodies and answers, Calendly's refusals, real
-calls refusing a bogus token, and read-only live checks."""
+each provider's request bodies and answers, Calendly's refusals, each
+service refusing a bogus token as it answers one (against a stand-in; for
+real with ZEPHYREX_TEST_LIVE=1), and read-only live checks."""
 
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-import httpx
 import pytest
 
 from zephyrex.extensions.ExternalErrors import (
@@ -40,6 +40,13 @@ from zephyrex.extensions.calendar.PRV_Microsoft import (
     PRV_Microsoft_Calendar,
     graph_time,
 )
+from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
+    Refusal,
+    carries,
+    for_real,
+    stand_in,
+    stood_in,
+)
 
 BOGUS = "not-a-real-token"
 DAY = date(2026, 10, 5)  # a Monday
@@ -48,18 +55,6 @@ HALF_HOUR = timedelta(minutes=30)
 
 def at(hour: int, minute: int = 0, day: date = DAY) -> datetime:
     return datetime.combine(day, time(hour, minute), UTC)
-
-
-def _online(url: str) -> bool:
-    try:
-        httpx.head(url, timeout=5)
-        return True
-    except httpx.HTTPError:
-        return False
-
-
-def reachable(url: str) -> pytest.MarkDecorator:
-    return pytest.mark.xfail(not _online(url), reason=f"{url} is unreachable")
 
 
 class TestTimes:
@@ -373,50 +368,86 @@ class TestCalDAV:
             resources("<html><body>Sign in")
 
 
+GOOGLE_REFUSAL = {
+    "error": {
+        "code": 401,
+        "message": "Request had invalid authentication credentials. Expected OAuth"
+        " 2 access token, login cookie or other valid authentication credential.",
+        "status": "UNAUTHENTICATED",
+    }
+}
+GRAPH_REFUSAL = {
+    "error": {
+        "code": "InvalidAuthenticationToken",
+        "message": "IDX14100: JWT is not well formed, there are no dots (.).",
+    }
+}
+
+# Each service's answer to a bogus token.
+REFUSALS = [
+    Refusal(
+        "google",
+        "www.googleapis.com",
+        401,
+        GOOGLE_REFUSAL,
+        lambda make: PRV_Google_Calendar.list_events(
+            make(PRV_Google_Calendar, api_key=BOGUS), at(9), at(10), 5
+        ),
+    ),
+    Refusal(
+        "microsoft",
+        "graph.microsoft.com",
+        401,
+        GRAPH_REFUSAL,
+        lambda make: PRV_Microsoft_Calendar.list_events(
+            make(PRV_Microsoft_Calendar, api_key=BOGUS), at(9), at(10), 5
+        ),
+    ),
+    Refusal(
+        "caldav",
+        "caldav.icloud.com",
+        401,
+        "",
+        lambda make: PRV_CalDAV_Calendar.list_events(
+            make(
+                PRV_CalDAV_Calendar,
+                api_key=BOGUS,
+                settings={
+                    "username": "nobody@example.com",
+                    "calendar_url": "https://caldav.icloud.com/",
+                },
+            ),
+            at(9),
+            at(10),
+            5,
+        ),
+    ),
+    Refusal(
+        "calendly",
+        "api.calendly.com",
+        401,
+        {"title": "Unauthenticated", "message": "The access token is invalid"},
+        lambda make: PRV_Calendly_Calendar.list_events(
+            make(PRV_Calendly_Calendar, api_key=BOGUS), at(9), at(10), 5
+        ),
+    ),
+]
+
+
 class TestRefusedTokens:
-    @reachable("https://www.googleapis.com")
-    async def test_google(self, provider_instance):
+    @pytest.mark.parametrize("refusal", stood_in(REFUSALS))
+    async def test_a_refused_token_is_an_auth_failure(
+        self, refusal, provider_instance, stand_in
+    ):
+        stand_in.refusing(refusal)
         with pytest.raises(AuthExternalError):
-            await PRV_Google_Calendar.list_events(
-                provider_instance(PRV_Google_Calendar, api_key=BOGUS), at(9), at(10), 5
-            )
+            await refusal.call(provider_instance)
+        assert any(carries(sent, BOGUS) for sent in stand_in.to(refusal.host))
 
-    @reachable("https://graph.microsoft.com")
-    async def test_microsoft(self, provider_instance):
+    @pytest.mark.parametrize("refusal", for_real(REFUSALS))
+    async def test_the_service_refuses_a_bogus_token(self, refusal, provider_instance):
         with pytest.raises(AuthExternalError):
-            await PRV_Microsoft_Calendar.list_events(
-                provider_instance(PRV_Microsoft_Calendar, api_key=BOGUS),
-                at(9),
-                at(10),
-                5,
-            )
-
-    @reachable("https://caldav.icloud.com")
-    async def test_caldav(self, provider_instance):
-        with pytest.raises(AuthExternalError):
-            await PRV_CalDAV_Calendar.list_events(
-                provider_instance(
-                    PRV_CalDAV_Calendar,
-                    api_key=BOGUS,
-                    settings={
-                        "username": "nobody@example.com",
-                        "calendar_url": "https://caldav.icloud.com/",
-                    },
-                ),
-                at(9),
-                at(10),
-                5,
-            )
-
-    @reachable("https://api.calendly.com")
-    async def test_calendly(self, provider_instance):
-        with pytest.raises(AuthExternalError):
-            await PRV_Calendly_Calendar.list_events(
-                provider_instance(PRV_Calendly_Calendar, api_key=BOGUS),
-                at(9),
-                at(10),
-                5,
-            )
+            await refusal.call(provider_instance)
 
 
 class TestLive:
