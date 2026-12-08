@@ -153,11 +153,6 @@ class PRV_CardDAV_Contacts(AbstractContactsProvider):
     description: ClassVar[str] = (
         "Any CardDAV address book: iCloud, Fastmail, Nextcloud, Radicale"
     )
-    _env: ClassVar[Dict[str, Any]] = {
-        "CARDDAV_ADDRESSBOOK_URL": "",
-        "CARDDAV_USERNAME": "",
-        "CARDDAV_PASSWORD": "",
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "addressbook_url",

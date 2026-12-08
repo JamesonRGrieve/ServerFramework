@@ -188,6 +188,7 @@ def client_settings(
             "Comma-separated redirect URIs registered at the provider, matched "
             "exactly (default: <APP_URI>/user/close/<provider>)",
             "OAUTH_CONSUMER_REDIRECT_URIS",
+            optional=True,
         ),
     )
 

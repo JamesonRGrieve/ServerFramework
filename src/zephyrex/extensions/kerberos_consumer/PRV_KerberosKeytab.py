@@ -146,12 +146,14 @@ class PRV_KerberosKeytab(AbstractStaticProvider):
             "The service principal clients ask tickets for "
             "(HTTP/sso.example.com@EXAMPLE.COM); empty accepts any in the keytab",
             env="KERBEROS_CONSUMER_SERVICE_PRINCIPAL",
+            optional=True,
         ),
         InstanceSetting(
             "allowed_realms",
             "Realms whose users may sign in, comma-separated (EXAMPLE.COM, "
             "CORP.EXAMPLE.COM); empty means only the service principal's realm",
             env="KERBEROS_CONSUMER_ALLOWED_REALMS",
+            optional=True,
         ),
         InstanceSetting(
             "channel_binding_certificate",
@@ -159,6 +161,7 @@ class PRV_KerberosKeytab(AbstractStaticProvider):
             "channel bindings must match it (RFC 5929 tls-server-end-point)",
             env="KERBEROS_CONSUMER_CHANNEL_BINDING_CERTIFICATE",
             multiline=True,
+            optional=True,
         ),
     )
 

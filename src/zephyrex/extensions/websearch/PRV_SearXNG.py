@@ -19,7 +19,6 @@ class PRV_SearXNG_Websearch(AbstractWebsearchProvider):
     name: ClassVar[str] = "searxng"
     friendly_name: ClassVar[str] = "SearXNG"
     description: ClassVar[str] = "A SearXNG metasearch server"
-    _env: ClassVar[Dict[str, Any]] = {"SEARXNG_URL": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "base_url",

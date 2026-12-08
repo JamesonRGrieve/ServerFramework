@@ -20,7 +20,6 @@ class PRV_Facebook_Messaging(AbstractMessagingProvider):
     name: ClassVar[str] = "messenger"
     friendly_name: ClassVar[str] = "Facebook Messenger"
     description: ClassVar[str] = "Facebook Messenger, as a Page"
-    _env: ClassVar[Dict[str, Any]] = {"MESSENGER_PAGE_TOKEN": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key(
             "Facebook Page access token", env="MESSENGER_PAGE_TOKEN"

@@ -18,6 +18,7 @@ from typing import (
     Callable,
     ClassVar,
     Dict,
+    FrozenSet,
     List,
     Optional,
     Sequence,
@@ -28,7 +29,6 @@ from typing import (
 
 from fastapi import HTTPException, status
 from zephyrex.lib.OrderedSet import OrderedSet
-from pydantic import BaseModel
 
 try:
     import pytest
@@ -1258,6 +1258,9 @@ class AbstractStaticExtensionSystemComponent(ABC):
     description: ClassVar[str] = "Abstract extension base class"
     # Environment variables that this extension needs
     _env: ClassVar[Dict[str, Any]] = {}
+    # The variables of settings declared optional: is_configured never
+    # requires them (derived from instance_settings).
+    _optional_env: ClassVar[FrozenSet[str]] = frozenset()
 
     @classmethod
     def get_env_value(cls, key: str, default: Any = None) -> Any:
@@ -1269,11 +1272,6 @@ class AbstractStaticExtensionSystemComponent(ABC):
         from zephyrex.lib.Environment import env
 
         return env(key, default)
-
-    # Item 37 — typed settings and env schema. Optional; when present the
-    # framework prefers `Settings`/`EnvSchema` over the legacy `_env` dict.
-    Settings: ClassVar[Optional[Type[BaseModel]]] = None
-    EnvSchema: ClassVar[Optional[Type[BaseModel]]] = None
 
     # Unified dependencies of this extension using the Dependencies class
     dependencies: ClassVar[Dependencies] = Dependencies([])
@@ -1327,45 +1325,23 @@ class AbstractStaticExtensionSystemComponent(ABC):
             cls._abilities = set(cls._abilities)
         if "_env" not in cls.__dict__:
             cls._env = dict(cls._env)
-
-        # Item 37: validate that Settings/EnvSchema, when declared, are BaseModel.
-        for attr_name in ("Settings", "EnvSchema"):
-            schema = cls.__dict__.get(attr_name)
-            if schema is not None and not (
-                isinstance(schema, type) and issubclass(schema, BaseModel)
-            ):
-                raise TypeError(
-                    f"{cls.__name__}.{attr_name} must inherit from pydantic.BaseModel"
-                )
+        # A provider's environment variables are the ones its settings read,
+        # plus any its _env names itself; its own entry wins on the default.
+        declared_settings = getattr(cls, "instance_settings", ()) or ()
+        for declared in declared_settings:
+            if declared.env and declared.env not in cls._env:
+                cls._env[declared.env] = declared.default or ""
+        cls._optional_env = frozenset(
+            declared.env
+            for declared in declared_settings
+            if declared.env and declared.optional
+        )
 
         # Discover and register abilities from this class with validation
         cls._discover_static_abilities_with_validation()
 
         # Register environment variables
         cls._register_env_vars()
-
-    @classmethod
-    def get_setting(cls, name: str, default: Any = None) -> Any:
-        """Item 37 — typed setting accessor.
-
-        Consults `Settings` (Pydantic) when available so callers get
-        typed values; falls back to the legacy `_env` dict otherwise.
-        """
-        if cls.Settings is not None:
-            try:
-                instance = cls.Settings()
-                if hasattr(instance, name):
-                    return getattr(instance, name)
-            except Exception as exc:
-                logger.debug(
-                    "Settings construction failed for %s: %s", cls.__name__, exc
-                )
-        return cls._env.get(name, default) if isinstance(cls._env, dict) else default
-
-    @classmethod
-    def get_env_schema(cls) -> Optional[Type[BaseModel]]:
-        """Return the declared `EnvSchema` Pydantic model, or None."""
-        return cls.EnvSchema
 
     @classmethod
     def _discover_static_abilities_with_validation(cls) -> None:
@@ -1402,24 +1378,8 @@ class AbstractStaticExtensionSystemComponent(ABC):
             # Base classes like AbstractStaticProvider don't need env var registration
             return
 
-        # Register environment variables based on type
-        if ExtensionType.EXTERNAL in ext_types:
-            # External extensions need API keys and external service configuration
-            provider_prefix = cls.name.upper()
-            cls._env[f"{provider_prefix}_API_KEY"] = ""
-            cls._env[f"{provider_prefix}_SECRET_KEY"] = ""
-            cls._env[f"{provider_prefix}_WEBHOOK_SECRET"] = ""
-            cls._env[f"{provider_prefix}_CURRENCY"] = "USD"
-            cls._env[f"{provider_prefix}_TIMEOUT"] = "30"
-            cls._env[f"{provider_prefix}_RETRY_COUNT"] = "3"
-        elif ExtensionType.DATABASE in ext_types:
-            # Database extensions may need connection strings, migration settings
-            provider_prefix = cls.name.upper()
-            cls._env[f"{provider_prefix}_DB_CONNECTION"] = ""
-            cls._env[f"{provider_prefix}_MIGRATION_ENABLED"] = "true"
-        # Internal extensions typically don't need special env vars
-
-        # Register the accumulated environment variables
+        # Its settings are the ones it declares (_env and instance_settings):
+        # nothing is added for it by type.
         if cls._env:
             try:
                 from zephyrex.lib.Environment import register_extension_env_vars
@@ -1441,7 +1401,10 @@ class InstanceSetting:
     ``field`` column, such as ``api_key``), else (for the operator's
     instances only) the ``env`` variable, else ``default``. A ``secret`` one is stored encrypted and never returned
     once written. A ``multiline`` value spans lines (a PEM key, a JSON
-    credentials file), so a form offers a text area for it."""
+    credentials file), so a form offers a text area for it. An ``optional``
+    one has no default because the provider works without it (an S3
+    endpoint empty for AWS, a webhook secret only webhooks need): it never
+    makes the provider unconfigured."""
 
     key: str
     description: str
@@ -1450,12 +1413,23 @@ class InstanceSetting:
     secret: bool = False
     field: Optional[str] = None
     multiline: bool = False
+    optional: bool = False
 
     @classmethod
-    def api_key(cls, description: str, env: Optional[str] = None) -> "InstanceSetting":
+    def api_key(
+        cls, description: str, env: Optional[str] = None, *, optional: bool = False
+    ) -> "InstanceSetting":
         """The instance's API key or access token: its ``api_key`` column,
-        else (operator instances) ``env``. Always secret."""
-        return cls("api_key", description, env=env, secret=True, field="api_key")
+        else (operator instances) ``env``. Always secret. ``optional`` when
+        the provider works without one (public repositories only)."""
+        return cls(
+            "api_key",
+            description,
+            env=env,
+            secret=True,
+            field="api_key",
+            optional=optional,
+        )
 
 
 # Settings every provider instance reads, whatever its provider: how many
@@ -1801,7 +1775,12 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
 
     @classmethod
     def is_configured(cls) -> bool:
-        """All required environment variables present and non-empty.
+        """The deployment configured this provider: every environment
+        variable it declares with no default is set, and at least one it
+        declares is set. An unset variable with a default is optional, but
+        defaults alone are no configuration (a default host plus nothing
+        else names a server no one chose). A provider that declares no
+        variable is configured.
 
         Used for startup / admin readiness reporting. NOT a liveness check —
         see `health_check` for upstream-validated liveness.
@@ -1809,7 +1788,18 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
         # Set by the deployment, not answered by a declared default: since
         # declared defaults answer env(), every provider would look ready.
         env_dict = cls._env if isinstance(cls._env, dict) else {}
-        return all(env_is_set(var_name) for var_name in env_dict.keys())
+        if not env_dict:
+            return True
+        set_names = {name for name in env_dict if env_is_set(name)}
+        # getattr: a provider-shaped class built without __init_subclass__
+        # (a test's stand-in borrowing this method) declares none optional.
+        optional: FrozenSet[str] = getattr(cls, "_optional_env", frozenset())
+        required = {
+            name
+            for name, default in env_dict.items()
+            if default in ("", None) and name not in optional
+        }
+        return bool(set_names) and required <= set_names
 
     @classmethod
     def health_check(cls) -> HealthReport:

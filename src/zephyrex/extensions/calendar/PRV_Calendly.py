@@ -33,7 +33,6 @@ class PRV_Calendly_Calendar(AbstractCalendarProvider):
     name: ClassVar[str] = "calendly"
     friendly_name: ClassVar[str] = "Calendly"
     description: ClassVar[str] = "Calendly scheduled events (list and cancel)"
-    _env: ClassVar[Dict[str, Any]] = {"CALENDLY_TOKEN": ""}
     api_url: ClassVar[str] = API_URL
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key("Personal access token", env="CALENDLY_TOKEN"),

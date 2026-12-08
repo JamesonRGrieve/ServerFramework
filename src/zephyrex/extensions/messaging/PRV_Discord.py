@@ -20,7 +20,6 @@ class PRV_Discord_Messaging(AbstractMessagingProvider):
     name: ClassVar[str] = "discord"
     friendly_name: ClassVar[str] = "Discord"
     description: ClassVar[str] = "Discord, as a bot"
-    _env: ClassVar[Dict[str, Any]] = {"DISCORD_BOT_TOKEN": ""}
     auth_scheme: ClassVar[str] = "Bot"
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key("Discord bot token", env="DISCORD_BOT_TOKEN"),

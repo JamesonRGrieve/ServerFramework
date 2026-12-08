@@ -9,7 +9,7 @@ be listed in ``EGRESS_ALLOWED_HOSTS`` like any other outbound address."""
 
 import math
 from dataclasses import dataclass
-from typing import Any, ClassVar, Dict, FrozenSet, Optional, Set, Tuple
+from typing import ClassVar, FrozenSet, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from zephyrex.extensions.AbstractExtensionProvider import (
@@ -89,7 +89,6 @@ class PRV_Upstream_ProxyAuthProvider(AbstractStaticProvider):
         "authenticating proxy"
     )
     _abilities: ClassVar[Set[str]] = set()
-    _env: ClassVar[Dict[str, Any]] = {}
     dependencies: ClassVar[Dependencies] = Dependencies([])
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(

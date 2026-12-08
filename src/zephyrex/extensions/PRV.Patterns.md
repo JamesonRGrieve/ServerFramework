@@ -98,7 +98,8 @@ Providers are automatically discovered by their parent extension through filesys
 
 ### AbstractStaticProvider (Base Class)
 The foundation for all providers, providing static functionality:
-- Environment variable management with class-level access via `get_env_value()`
+- Per-instance settings (`instance_settings`, read with `setting()`, `required()`, `token()`)
+- One authenticated call path for an HTTP API (`api()`, `api_url`, `auth_headers()`)
 - Static ability tracking with registration methods (`register_ability()`, `has_ability()`)
 - Static dependency management through unified Dependencies class
 - Configuration validation framework (`validate_config()`, `is_configured()`)
@@ -162,26 +163,12 @@ class PRV_MyProvider_MyExtension(EXT_MyExtension.AbstractProvider):
         return len(input_data) > 0
 ```
 
-### Environment Variable Auto-Registration
-```python
-# Environment variables are automatically registered based on extension type
-# External extensions (those with PRV files or external models) get standard API-related env vars
-
-class EXT_MyExtension(AbstractStaticExtension):
-    name = "my_extension"
-    # If extension has ExtensionType.EXTERNAL in its types:
-    # These are automatically registered:
-    # MY_EXTENSION_API_KEY, MY_EXTENSION_SECRET_KEY, MY_EXTENSION_WEBHOOK_SECRET, 
-    # MY_EXTENSION_CURRENCY, MY_EXTENSION_TIMEOUT, MY_EXTENSION_RETRY_COUNT
-
-class PRV_MyProvider_MyExtension(EXT_MyExtension.AbstractProvider):
-    name: str = "my_provider"
-    
-    # Provider-specific env vars can be added
-    _env: Dict[str, Any] = {
-        "MY_PROVIDER_CUSTOM_SETTING": "default_value"
-    }
-```
+### Settings
+A provider's configuration is its `instance_settings`: a tuple of
+`InstanceSetting(key, description, env=..., default=..., secret=..., field=...)`.
+Each instance holds its own values; a root instance also reads `env`.
+Nothing is registered for a provider by extension type: its environment
+variables are its settings' `env` names (see "Provider Settings" below).
 
 ## Provider Rotation System
 
@@ -488,103 +475,56 @@ class CustomExternalAPIClient(AbstractExternalAPIClient):
 
 ## Provider Configuration
 
-### Static Configuration Management
-Configuration is handled at the class level:
+### Provider Settings
+A provider declares what each of its instances needs as `instance_settings`:
 
 ```python
-from typing import ClassVar, Dict, Any
-from zephyrex.lib.Environment import env
-
-class PRV_MyProvider_MyExtension(AbstractProvider_MyExtension):
-    # Environment variables  
-    _env: ClassVar[Dict[str, Any]] = {
-        "MY_PROVIDER_API_KEY": "",
-        "MY_PROVIDER_REGION": "us-east-1",
-        "MY_PROVIDER_RETRY_COUNT": "3"
-    }
-    
-    @classmethod
-    def get_env_value(cls, env_var_name: str) -> str:
-        """Get environment variable value."""
-        return env(env_var_name, cls._env.get(env_var_name, ""))
-    
-    @classmethod
-    def get_configuration(cls) -> Dict[str, Any]:
-        """Access configuration."""
-        return {
-            "api_key": cls.get_env_value("MY_PROVIDER_API_KEY"),
-            "region": cls.get_env_value("MY_PROVIDER_REGION"),
-            "retry_count": int(cls.get_env_value("MY_PROVIDER_RETRY_COUNT"))
-        }
+instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
+    InstanceSetting.api_key("Chirp bot token", env="CHIRP_BOT_TOKEN"),
+    InstanceSetting("region", "API region", env="CHIRP_REGION", default="eu"),
+)
 ```
 
-### Configuration Validation
-```python
-@classmethod
-def validate_config(cls) -> bool:
-    """Validate provider configuration with API-specific checks."""
-    # Check basic configuration
-    if not cls.get_env_value("MY_PROVIDER_API_KEY"):
-        logger.warning(f"{cls.name}: No API key configured")
-        return False
-        
-    api_uri = cls.get_env_value("MY_PROVIDER_BASE_URL")
-    if api_uri and not api_uri.startswith(("http://", "https://")):
-        logger.error(f"{cls.name}: Invalid API URI format")
-        return False
-        
-    return True
+- `key` names the setting; `field` maps it to an instance column
+  (`api_key`, `model_name`) instead of a setting row.
+- `env` is the environment variable a root (or system) instance falls back
+  to. A user's or team's instance never reads the operator's environment.
+- `default` answers when nothing else does; `secret=True` keeps the value
+  out of every listing. `InstanceSetting.api_key(label, env)` is the secret
+  `api_key` column, the one most providers need.
+- Read a setting with `cls.setting(instance, key)`. `cls.required(instance,
+  key)` and `cls.token(instance)` (the `api_key`) raise
+  `NotConfiguredExternalError` when it is empty, which rotation treats as an
+  account to skip, at once and without retries.
 
-@classmethod
-def is_configured(cls) -> bool:
-    """Check if provider has minimum required configuration."""
-    for env_var_name, default_value in cls.env.items():
-        # If no default is provided (empty string), it's required
-        if not default_value:
-            current_value = cls.get_env_value(env_var_name)
-            if not current_value or current_value.strip() == "":
-                return False
-    return True
-```
+A provider's environment variables, its `_env`, are derived from these
+`env` names (with each default). Declare `_env` only for a variable no
+setting reads; an entry there wins on its default.
+
+### Configuration and readiness
+`is_configured()` answers whether the deployment configured the provider:
+every variable it declares with no default is set, unless its setting is
+declared `optional=True`, and at least one it declares is set. A setting is
+optional when the provider works without it: the code has a path for it
+unset (S3's endpoint, empty for AWS; a webhook secret only webhooks need;
+a token without which only public repositories are read). An unset variable
+with a default is optional too, but defaults alone are no configuration (a
+default host plus nothing else names a server no one chose). A provider
+that declares no variable is configured. The root status shows each
+setting's `optional` flag. `required()` refuses an unset setting, so it
+never reads an optional one, except in `verify_webhook`.
+`validate_config()` adds provider-specific checks.
 
 ### Root provider status
 
 `GET /v1/provider/root/status` (root only) reports every loaded provider as `{provider, extension, configured, settings, health}`. Each setting is `{key, secret, set, value}`: a plain setting shows its value, a secret only whether it is set. `?extension=<name>` narrows the list to one extension's providers. `?health=true` adds `health: {status: "ok"|"degraded"|"down"|"not_configured", detail}` from each provider's `cached_health_check()` (a live upstream call, cached per provider class); without it `health` is null, so the plain list never calls an upstream. A provider without credentials reports `not_configured` and calls nobody (a declared default host, such as Yahoo's IMAP server, is no account). A health check that raises reports `down` with only the exception's type, never its message, and no check's detail carries an exception's text. Admin pages for provider-backed extensions (the secret vault among them) read this rather than a bespoke status route.
 
 ## Environment Variables
-
-### Static Variable Management
-Environment variables are handled at the class level:
-
-```python
-class PRV_MyProvider_MyExtension(AbstractProvider_MyExtension):
-    # Environment variables using ClassVar
-    _env: ClassVar[Dict[str, Any]] = {
-        "MY_PROVIDER_API_KEY": "",
-        "MY_PROVIDER_REGION": "us-east-1",
-        "MY_PROVIDER_RETRY_COUNT": "3"
-    }
-    
-    @classmethod
-    def get_env_value(cls, env_var_name: str) -> str:
-        """Get environment variable value."""
-        return env(env_var_name, cls._env.get(env_var_name, ""))
-```
-
-### Variable Registration and Access
-```python
-# Environment variables are automatically cached when first accessed
-api_key = MyProvider.get_env_value("MY_PROVIDER_API_KEY")
-timeout = int(MyProvider.get_env_value("MY_PROVIDER_TIMEOUT"))
-
-# Configuration validation without instantiation
-if MyProvider.is_configured():
-    # Provider has all required configuration
-    pass
-
-# Register environment variables with the system
-MyProvider.register_env_vars()
-```
+Read a provider's configuration through its settings (`cls.setting`), not
+`env()`: a setting resolves the instance's own value first and reads the
+environment only for an operator's instance. `env_is_set(name)` says
+whether the deployment set a variable, as opposed to `env()` answering with
+a declared default.
 
 ## Ability Management
 
@@ -700,36 +640,8 @@ def get_providers_with_ability(cls, ability: str) -> List[Type[AbstractExtension
 ## Provider Integration
 
 ### Service Integration with Static Methods
-```python
-# Concrete provider implementation with static methods
-class ExternalServiceProvider(AbstractExtensionProvider):
-    name = "external_service_provider"
-    extension = EXT_MyExtension  # Link to parent extension
-    
-    env = {
-        "EXTERNAL_SERVICE_API_KEY": "",
-        "EXTERNAL_SERVICE_ENDPOINT": "https://api.service.com"
-    }
-    
-    abilities = {"data_processing", "file_conversion"}
-    
-    @classmethod
-    def process_data(cls, data: Dict[str, Any]) -> Dict[str, Any]:
-        """Process data using external service."""
-        if not cls.is_configured():
-            raise ValueError("Provider not configured")
-            
-        api_key = cls.get_env_value("EXTERNAL_SERVICE_API_KEY")
-        endpoint = cls.get_env_value("EXTERNAL_SERVICE_ENDPOINT")
-        
-        # Implementation here
-        return {"processed": True, "data": data}
-    
-    @classmethod
-    def validate_config(cls) -> bool:
-        """Validate provider configuration."""
-        return bool(cls.get_env_value("EXTERNAL_SERVICE_API_KEY"))
-```
+Providers are used through class methods, with the instance passed in: see
+the example in "Creating Providers", step 2, for a complete one.
 
 ### Dependency Management Integration
 ```python
@@ -802,42 +714,83 @@ class EXT_MyExtension(AbstractStaticExtension):
 ```
 
 ### Step 2: Create Concrete Provider
-Create a provider implementation file:
+A provider for an HTTP API declares its settings and its API root, and writes
+only its endpoint methods. This one is the whole of a working messaging
+provider; `PRV_Patterns_example_test.py` runs it from this page.
 
+<!-- example: PRV_Chirp_Messaging -->
 ```python
-# extensions/my_extension/PRV_MyService_MyExtension.py  
-from typing import Dict, Any, Set
-from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
-from zephyrex.extensions.my_extension.EXT_MyExtension import EXT_MyExtension
+# extensions/messaging/PRV_Chirp.py
+from typing import Any, ClassVar, Dict, List, Tuple
 
-class PRV_MyService_MyExtension(EXT_MyExtension.AbstractProvider):
-    name: str = "my_service"
-    
-    dependencies: ClassVar[Dependencies] = Dependencies([
-        PIP_Dependency(name="requests", semver=">=2.28.0", reason="HTTP requests")
-    ])
-    
-    _env: ClassVar[Dict[str, Any]] = {
-        "MY_SERVICE_API_KEY": "",
-        "MY_SERVICE_ENDPOINT": "https://api.myservice.com"
-    }
-    
-    _abilities: Set[str] = set()  # Auto-populated from @ability decorators
-    
+from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
+from zephyrex.extensions.messaging.EXT_Messaging import AbstractMessagingProvider
+from zephyrex.lib.ProviderHTTPClient import path_segment
+from zephyrex.logic.BLL_Providers import ProviderInstanceModel
+
+
+class PRV_Chirp_Messaging(AbstractMessagingProvider):
+    name: ClassVar[str] = "chirp"
+    friendly_name: ClassVar[str] = "Chirp"
+    description: ClassVar[str] = "Chirp, as a bot"
+    api_url: ClassVar[str] = "https://api.chirp.example/v1"
+    instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
+        InstanceSetting.api_key("Chirp bot token", env="CHIRP_BOT_TOKEN"),
+    )
+
     @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        """Bond a provider instance for API operations."""
-        return MyServiceProviderInstance(instance)
-    
-    def process_data(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        """Implement the abstract process_data ability."""
-        # Use self._instance to access bonded instance
-        return self._instance.api_process(data)
-        
-    def upload_file(self, file_path: str) -> bool:
-        """Implement the abstract upload_file ability."""
-        return self._instance.upload(file_path)
+    def _channel(cls, recipient: str) -> str:
+        return f"/channels/{path_segment(recipient, 'Chirp channel')}/messages"
+
+    @classmethod
+    async def send_message(
+        cls, instance: ProviderInstanceModel, recipient: str, text: str
+    ) -> Dict[str, Any]:
+        sent = await cls.api(
+            instance, "POST", cls._channel(recipient), json={"text": text}
+        )
+        return {"message_id": sent["id"], "recipient": recipient, "provider": cls.name}
+
+    @classmethod
+    async def get_message_history(
+        cls, instance: ProviderInstanceModel, recipient: str, limit: int
+    ) -> List[Dict[str, Any]]:
+        found = await cls.api(
+            instance, "GET", cls._channel(recipient), params={"limit": limit}
+        )
+        return [
+            {"id": m["id"], "author": m["author"], "text": m["text"],
+             "timestamp": m["sent_at"]}
+            for m in found["messages"]
+        ]
+
+    @classmethod
+    async def delete_message(
+        cls, instance: ProviderInstanceModel, recipient: str, message_id: str
+    ) -> Dict[str, Any]:
+        path = f"{cls._channel(recipient)}/{path_segment(message_id, 'message')}"
+        await cls.api(instance, "DELETE", path)
+        return {"deleted": True, "message_id": message_id, "provider": cls.name}
 ```
+<!-- /example -->
+
+What it inherits rather than writes:
+
+- **Settings.** `InstanceSetting.api_key(label, env)` is the instance's secret
+  `api_key` column, read from `CHIRP_BOT_TOKEN` for a root instance. The
+  provider's environment variables (its `_env`, which the root status
+  lists) are derived from its settings' `env` names; declare `_env` only for
+  a variable no setting reads.
+- **Authentication.** `api()` joins a relative path to `api_url` and sends
+  `auth_headers(instance)`: `Authorization: <auth_scheme> <api_key>`, with
+  `auth_scheme` `"Bearer"` unless the class sets another (Discord's `"Bot"`).
+  Override `auth_headers` for another header, or to add one.
+- **Typed errors.** `api()` goes through `http()`, the SSRF-guarded
+  `ProviderHTTPClient`: a non-2xx answer is the typed error that drives
+  rotation. An instance with no key raises `NotConfiguredExternalError`
+  before any call, so rotation moves to the next account at once.
+- **Bonding.** `bond_instance` defaults to the instance itself; override it
+  only to bond an SDK client.
 
 ### Step 3: Access Provider (Automatic)
 ```python
@@ -916,14 +869,13 @@ Provider Test Environment:
 6. **Dependency Management**: Use the unified Dependencies system
 7. **Extension Types**: Extensions are typed as ENDPOINTS, DATABASE, or EXTERNAL based on components
 
-### Environment Variable Management
-1. **Type Declaration**: Use `_env: Dict[str, Any]` for environment variables
-2. **Direct Access**: Use `env()` function directly for environment variable access
-3. **Clear Naming**: Use consistent naming patterns for environment variables
-4. **Default Values**: Provide sensible defaults where appropriate in the `_env` dictionary
-5. **Auto-Registration**: External extensions automatically register API-related env vars
-6. **Error Handling**: Handle missing configuration gracefully with appropriate defaults
-7. **Extension Types**: Extensions with ExtensionType.EXTERNAL get standard API env vars
+### Settings Management
+1. **Declare settings**: every value an instance needs is an `InstanceSetting`
+2. **Secrets**: mark credentials `secret=True` (`InstanceSetting.api_key` does)
+3. **Environment**: give a setting `env=` when a root instance may take it from
+   the environment; `_env` is derived from those names
+4. **Defaults**: a default makes a setting optional for `is_configured`
+5. **Missing values**: `required()` / `token()` raise `NotConfiguredExternalError`
 
 ### Static Method Design
 1. **No State**: Providers should be stateless - all state comes from environment/configuration
@@ -985,17 +937,29 @@ The bonded `_instance` is typed via `AbstractProviderInstance` (an `abc.ABC` wit
 ### Manager constructor consistency
 Every BLL manager accepts `model_registry` as its first positional parameter (`(model_registry, requester_id, target_id=None, target_team_id=None, parent=None)`). `RotationManager` honors the same shape. A registry-finalize pass at startup walks `inspect.signature(cls.__init__)` for every manager class and fails fast if the first parameter is not `model_registry`.
 
-### Pluggable authentication strategies
-`ProviderInstanceModel.auth_strategy_name: str` plus an opaque credentials blob; the strategy registry hydrates one of `APIKeyAuth`, `OAuth2Auth`, `AWSSigV4Auth`, `JWTBearerAuth`, `MTLSAuth`. The strategy contract is `headers_for(requester) -> dict`, `params_for(requester) -> dict`, `body_modifier(requester, body) -> body`, `refresh_if_needed()`. Outbound calls route every auth header through the strategy; rotation of refresh-bearing tokens hot-swaps without re-bonding the entire instance.
-
-### Typed `Settings` and ability declarations
-Each abstract provider declares `Settings` as an inner Pydantic model with typed fields, defaults, validators, and `Secret` markers. `_env` is replaced by an `EnvSchema` Pydantic model. Abilities are typed callables with Pydantic-validated input/output models; the string-set abilities registry is derived from typed declarations. A startup test walks every concrete provider's `Settings` and verifies the inheritance chain is non-narrowing on required fields.
+### Authentication
+An HTTP provider authenticates through `auth_headers(instance)`, which
+`api()` sends on every call: by default `Authorization: <auth_scheme>
+<api_key>`, with `auth_scheme = "Bearer"` unless the class sets another.
+Override `auth_headers` for another header (Azure's `api-key`) or to add one
+(Kanka's `Accept`). The email providers and `AbstractGraphQLProvider` use
+the strategy registry in `extensions.AuthStrategy` (`auth_strategy_name`,
+`build_auth_strategy`) for schemes beyond a key: basic, OAuth2 and others.
 
 ### Rate limits and quotas
-Providers declare `rate_limit: ClassVar[Optional[RateLimit]]` with steady-state `rps` and `burst`. The framework's per-provider token bucket (Postgres-or-Redis backed by `DistributedCounter`) acquires a token before issuing; `Retry-After`-style signals pause that provider rather than rotating. Quota tracking is a different dimension and applies independently.
+A provider may set `rate_limit: ClassVar[Optional[RateLimit]]` (and
+`concurrency_limit`). It is optional, and it is honoured where a client is
+built with it: `AbstractGraphQLProvider`'s and the email send path. The base
+`http()` does not apply it. A `Retry-After` from the upstream raises
+`RateLimitExternalError`, which pauses on the same provider rather than
+rotating. Quota tracking is a different dimension and applies independently.
 
 ### `is_configured` vs `health_check`
-`is_configured() -> bool` reflects "all required env vars present" — startup readiness. `health_check() -> HealthStatus` performs a live, lightweight call (`OK` / `DEGRADED` / `DOWN`, or `NOT_CONFIGURED` without calling out when the provider has no credentials) cached with a configurable TTL (default 60s). Rotation skips `DOWN` providers without consuming a retry slot.
+`is_configured() -> bool` is startup readiness (see "Configuration and
+readiness"). `health_check() -> HealthReport` performs a live, lightweight
+call (`OK` / `DEGRADED` / `DOWN`, or `NOT_CONFIGURED` without calling out when
+the provider has no credentials) cached with a configurable TTL (default
+60s). Rotation skips `DOWN` providers without consuming a retry slot.
 
 ### Sticky-session routing
 `RotationManager.rotate` accepts an optional `RoutingHint(stickiness_key: Optional[str])`. With a key, the rotation system pins repeated calls within that key to the first provider that succeeded for it (LLM conversation memory, partial outputs) until the provider becomes unhealthy or the sticky-session TTL expires. Canary routing is HAProxy's job — not duplicated inside rotation.

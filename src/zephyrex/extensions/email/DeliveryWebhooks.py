@@ -51,6 +51,7 @@ def webhook_secret_setting(env: str) -> InstanceSetting:
         "The secret the provider signs its delivery webhooks with",
         env=env,
         secret=True,
+        optional=True,
     )
 
 

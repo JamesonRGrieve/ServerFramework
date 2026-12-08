@@ -57,13 +57,6 @@ class PRV_S3_Cloud(AbstractCloudProvider):
     name: ClassVar[str] = "s3"
     friendly_name: ClassVar[str] = "Amazon S3"
     description: ClassVar[str] = "Amazon S3 or an S3-compatible store"
-    _env: ClassVar[Dict[str, Any]] = {
-        "S3_ACCESS_KEY_ID": "",
-        "S3_SECRET_ACCESS_KEY": "",
-        "S3_BUCKET": "",
-        "S3_REGION": DEFAULT_REGION,
-        "S3_ENDPOINT_URL": "",
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key("Access key id", env="S3_ACCESS_KEY_ID"),
         InstanceSetting(
@@ -75,6 +68,7 @@ class PRV_S3_Cloud(AbstractCloudProvider):
             "endpoint_url",
             "Endpoint of an S3-compatible store (empty for AWS)",
             env="S3_ENDPOINT_URL",
+            optional=True,
         ),
     )
     dependencies: ClassVar[Dependencies] = Dependencies(

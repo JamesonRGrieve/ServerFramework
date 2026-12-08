@@ -42,7 +42,6 @@ class PRV_Slack_Messaging(AbstractMessagingProvider):
     name: ClassVar[str] = "slack"
     friendly_name: ClassVar[str] = "Slack"
     description: ClassVar[str] = "Slack, as a bot"
-    _env: ClassVar[Dict[str, Any]] = {"SLACK_BOT_TOKEN": ""}
     api_url: ClassVar[str] = SLACK_API
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key("Slack bot token (xoxb-…)", env="SLACK_BOT_TOKEN"),

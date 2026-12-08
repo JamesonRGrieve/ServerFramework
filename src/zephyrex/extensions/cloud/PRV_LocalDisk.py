@@ -35,7 +35,6 @@ class PRV_LocalDisk_Cloud(AbstractCloudProvider):
     # Its instances read and write the server's own disk: no user or team
     # holds one.
     operator_scopes_only: ClassVar[bool] = True
-    _env: ClassVar[dict[str, Any]] = {"CLOUD_LOCAL_DIRECTORY": ""}
     instance_settings: ClassVar[tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "directory",

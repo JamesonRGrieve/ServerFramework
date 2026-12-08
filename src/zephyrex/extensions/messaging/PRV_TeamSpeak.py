@@ -35,11 +35,6 @@ class PRV_TeamSpeak_Messaging(AbstractMessagingProvider):
     name: ClassVar[str] = "teamspeak"
     friendly_name: ClassVar[str] = "TeamSpeak"
     description: ClassVar[str] = "TeamSpeak 3, through WebQuery"
-    _env: ClassVar[Dict[str, Any]] = {
-        "TEAMSPEAK_API_URL": "",
-        "TEAMSPEAK_API_KEY": "",
-        "TEAMSPEAK_SERVER_ID": "1",
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key("WebQuery API key", env="TEAMSPEAK_API_KEY"),
         InstanceSetting(

@@ -19,7 +19,6 @@ class PRV_Wikipedia_Wiki(AbstractWikiProvider):
     name: ClassVar[str] = "wikipedia"
     friendly_name: ClassVar[str] = "Wikipedia"
     description: ClassVar[str] = "Wikipedia, any language edition"
-    _env: ClassVar[Dict[str, Any]] = {"WIKIPEDIA_LANGUAGE": DEFAULT_LANGUAGE}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "language",

@@ -46,7 +46,6 @@ class PRV_Google_Contacts(AbstractContactsProvider):
     name: ClassVar[str] = "google_contacts"
     friendly_name: ClassVar[str] = "Google Contacts"
     description: ClassVar[str] = "Google Contacts"
-    _env: ClassVar[Dict[str, Any]] = {"GOOGLE_CONTACTS_TOKEN": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key(
             "OAuth access token (contacts)", env="GOOGLE_CONTACTS_TOKEN"

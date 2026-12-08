@@ -45,7 +45,6 @@ class PRV_GCS_Cloud(AbstractCloudProvider):
     name: ClassVar[str] = "gcs"
     friendly_name: ClassVar[str] = "Google Cloud Storage"
     description: ClassVar[str] = "A Google Cloud Storage bucket"
-    _env: ClassVar[Dict[str, Any]] = {"GCS_BUCKET": "", "GCS_CREDENTIALS_JSON": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting("bucket", "Bucket name", env="GCS_BUCKET"),
         InstanceSetting(
@@ -54,6 +53,7 @@ class PRV_GCS_Cloud(AbstractCloudProvider):
             env="GCS_CREDENTIALS_JSON",
             secret=True,
             multiline=True,
+            optional=True,
         ),
     )
     dependencies: ClassVar[Dependencies] = Dependencies(

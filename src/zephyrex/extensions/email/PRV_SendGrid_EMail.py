@@ -295,6 +295,7 @@ class SendgridProvider(AbstractEmailProvider):
             WEBHOOK_PUBLIC_KEY_SETTING,
             "The PEM public key SendGrid's Event Webhook signs with",
             env="SENDGRID_WEBHOOK_PUBLIC_KEY",
+            optional=True,
         ),
         webhook_secret_setting("SENDGRID_WEBHOOK_SECRET"),
     )

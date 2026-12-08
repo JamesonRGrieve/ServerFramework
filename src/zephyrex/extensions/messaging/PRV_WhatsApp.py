@@ -24,10 +24,6 @@ class PRV_WhatsApp_Messaging(AbstractMessagingProvider):
     name: ClassVar[str] = "whatsapp"
     friendly_name: ClassVar[str] = "WhatsApp"
     description: ClassVar[str] = "WhatsApp Business Cloud API"
-    _env: ClassVar[Dict[str, Any]] = {
-        "WHATSAPP_ACCESS_TOKEN": "",
-        "WHATSAPP_PHONE_NUMBER_ID": "",
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key(
             "WhatsApp Cloud API access token", env="WHATSAPP_ACCESS_TOKEN"
