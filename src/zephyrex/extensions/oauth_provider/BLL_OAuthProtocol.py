@@ -160,6 +160,7 @@ class OauthProtocolManager(AbstractBLLManager, RouterMixin):
     @custom_route(
         method="POST",
         path="/authorize/requests/{request_id}/decision",
+        step_up=True,
         input_model=AuthorizationDecision,
         output_model=AuthorizationRedirect,
         authentication_type="jwt",
