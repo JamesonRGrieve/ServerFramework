@@ -23,7 +23,7 @@ from zephyrex.extensions.ExternalErrors import (
     TransientExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
-from zephyrex.lib.ProviderHTTPClient import SSRFGuardError, checked_async_backend
+from zephyrex.lib.ProviderHTTPClient import SSRFGuardError, pinned_async_transport2
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 DEFAULT_RPC_URL = "https://api.mainnet-beta.solana.com"
@@ -34,20 +34,10 @@ def pinned_session() -> Any:
     addresses the SSRF guard checked: solana-py's own would resolve the
     node's name again, past endpoint()'s check, so the name could answer
     that check one address and the connection another."""
-    import httpcore2
     import httpx2
 
-    transport = httpx2.AsyncHTTPTransport()
-    limits = httpx2.Limits()
-    transport._pool = httpcore2.AsyncConnectionPool(
-        ssl_context=httpx2.create_ssl_context(),
-        max_connections=limits.max_connections,
-        max_keepalive_connections=limits.max_keepalive_connections,
-        keepalive_expiry=limits.keepalive_expiry,
-        network_backend=checked_async_backend(httpcore2),
-    )
     return httpx2.AsyncClient(
-        transport=transport,
+        transport=pinned_async_transport2(),
         timeout=httpx2.Timeout(CRYPTO_REQUEST_TIMEOUT_SECONDS),
         trust_env=False,
     )
@@ -77,7 +67,7 @@ class PRV_Solana_Crypto(AbstractCryptoProvider):
                 name="httpcore2",
                 friendly_name="HTTPCore2",
                 semver=">=2.13",
-                reason="The connection pool, connecting only to guard-checked addresses",
+                reason="The connection pool, connecting only to guard-checked addresses (pinned_async_transport2)",
             ),
             PIP_Dependency(
                 name="httpx2",
