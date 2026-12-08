@@ -12,10 +12,10 @@ from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractProviderInstance_SDK,
 )
 from zephyrex.extensions.email.EXT_EMail import (
+    AbstractEmailProvider,
     Attachment,
     EmailAddress,
     EmailMessage,
-    EXT_EMail,
 )
 from zephyrex.extensions.email.PRV_SMTP2Go_EMail import Smtp2goProvider
 
@@ -56,7 +56,9 @@ def smtp2go(monkeypatch) -> RecordingClient:
 
 @pytest.mark.parametrize("path", ["/etc/passwd", "/srv/app/.env"])
 def test_a_path_is_not_an_attachment(path):
-    refused = EXT_EMail._validate_send_inputs("b@example.org", "Hi", "Hello", [path])
+    refused = AbstractEmailProvider._validate_send_inputs(
+        "b@example.org", "Hi", "Hello", [path]
+    )
     assert refused and "attachment" in refused
 
 
