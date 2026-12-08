@@ -216,19 +216,25 @@ class TestAStaleAgreementWritesNothing(ExtensionServerMixin):
         real = bll.root_delete
         calls = {"n": 0}
 
-        def stops_after_the_agreement(*args: Any, **kwargs: Any) -> int:
+        def stops_after_the_agreement(*args: Any, **kwargs: Any) -> Any:
             calls["n"] += 1
             if calls["n"] == 2:
                 raise RuntimeError("the erase stopped here")
             return real(*args, **kwargs)
 
         monkeypatch.setattr(bll, "root_delete", stops_after_the_agreement)
-        with pytest.raises(RuntimeError):
-            server.post(
+        # The client either re-raises the server's error or, where the
+        # resource layer answers it, gets the 500.
+        try:
+            stopped = server.post(
                 f"/v1/agreements/{held['id']}/remove",
                 json={},
                 headers=self._headers(people["owner"], _as_read(held)),
             )
+        except RuntimeError:
+            pass
+        else:
+            assert stopped.status_code == 500, stopped.text
         monkeypatch.setattr(bll, "root_delete", real)
 
         def left(model: Any) -> int:
