@@ -82,6 +82,8 @@ def embeddings_server(request):
 
 class TestMemories(ExtensionServerMixin):
     extension_class = EXT_AI_Memories
+    # The optional integration under test: recall by meaning embeds through the ai extension.
+    with_optional_extensions = ("ai",)
 
     @pytest.fixture(scope="module")
     def extension_app(self, server):
