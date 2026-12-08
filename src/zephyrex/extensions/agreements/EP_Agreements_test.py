@@ -3,6 +3,7 @@
 them writes it; a change to its terms asks everyone to confirm again; only
 its owner adds people or deletes it, and anyone may leave."""
 
+import uuid
 from types import SimpleNamespace
 from typing import Any, Dict
 
@@ -16,7 +17,8 @@ from zephyrex.extensions.agreements.BLL_Agreements import (
     term_kinds,
 )
 from zephyrex.extensions.agreements.EXT_Agreements import EXT_Agreements
-from zephyrex.testing.factories import create_user
+from zephyrex.lib.Environment import env
+from zephyrex.testing.factories import add_user_to_team, create_team, create_user
 
 
 @pytest.fixture
@@ -64,7 +66,44 @@ class TestAgreements(ExtensionServerMixin):
     @pytest.fixture(scope="class")
     def people(self, server) -> Dict[str, Any]:
         owner, alex, sam, stranger = (create_user(server) for _ in range(4))
+        # The household shares a team, so each can name the others; the
+        # stranger is in none of theirs.
+        team = create_team(server, owner.id, name=f"Household {uuid.uuid4().hex[:8]}")
+        for member in (alex, sam):
+            add_user_to_team(server, member.id, team.id, env("USER_ROLE_ID"))
         return {"owner": owner, "alex": alex, "sam": sam, "stranger": stranger}
+
+    def test_no_one_is_put_in_an_agreement_by_a_stranger(self, server, people):
+        owner, stranger = people["owner"], people["stranger"]
+        before = server.get("/v1/agreements/mine", headers=self._headers(owner))
+        for unseen in (stranger.id, str(uuid.uuid4())):
+            started = server.post(
+                "/v1/agreements",
+                json={
+                    "title": "Sneaky",
+                    "revisit_on": "2027-01-01",
+                    "party_user_ids": [people["alex"].id, unseen],
+                },
+                headers=self._headers(owner),
+            )
+            assert started.status_code == 404, started.text
+        # A refused start leaves nothing behind, for the owner or the stranger.
+        after = server.get("/v1/agreements/mine", headers=self._headers(owner))
+        assert after.json() == before.json()
+        theirs = server.get("/v1/agreements/mine", headers=self._headers(stranger))
+        assert theirs.json()["agreements"] == []
+
+        made = self._start(server, owner, people["alex"])
+        for unseen in (stranger.id, str(uuid.uuid4())):
+            added = server.post(
+                f"/v1/agreements/{made['id']}/parties",
+                json={"user_id": unseen},
+                headers=self._headers(owner),
+            )
+            assert added.status_code == 404, added.text
+        shown = server.get("/v1/agreements/mine", headers=self._headers(owner))
+        entry = next(a for a in shown.json()["agreements"] if a["id"] == made["id"])
+        assert len(entry["parties"]) == 2
 
     def test_only_the_people_in_it_see_it(self, server, people):
         made = self._start(server, people["owner"], people["alex"])
