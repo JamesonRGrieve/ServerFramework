@@ -43,6 +43,7 @@ from zephyrex.database.StaticPermissions import (
     check_permission,
     generate_permission_filter,
     inherits_access,
+    referenced_class,
 )
 from zephyrex.lib.Environment import env
 
@@ -128,9 +129,11 @@ def _plain_value(column: Any) -> Any:
     return text[:limit] if limit else text
 
 
-def _needs_value(column: Any) -> bool:
+def _needs_value(column: Any, not_null: FrozenSet[str]) -> bool:
+    """Whether the row must carry ``column``: the database (not the model,
+    which can say less) holds it NOT NULL and nothing supplies it."""
     return not (
-        column.nullable
+        (column.nullable and column.name not in not_null)
         or column.default is not None
         or column.server_default is not None
         or column.primary_key
@@ -145,9 +148,20 @@ class RowFactory:
     base: Any
     session_factory: Callable[[], Any]
     defaults: Dict[str, str] = field(default_factory=dict)
-    # Rows written for a foreign key, by target table, so each parent is
-    # written once per placement.
-    _parents: Dict[Tuple[str, str, str], str] = field(default_factory=dict)
+    _not_null: Dict[str, FrozenSet[str]] = field(default_factory=dict)
+
+    def not_null(self, table: str) -> FrozenSet[str]:
+        """The columns the database itself holds NOT NULL."""
+        if table not in self._not_null:
+            session = self.session_factory()
+            try:
+                columns = sa.inspect(session.get_bind()).get_columns(table)
+            finally:
+                session.close()
+            self._not_null[table] = frozenset(
+                c["name"] for c in columns if not c["nullable"]
+            )
+        return self._not_null[table]
 
     def classes(self) -> Dict[str, Any]:
         return {
@@ -172,16 +186,31 @@ class RowFactory:
         columns = db_cls.__table__.columns
         if "id" in columns:
             row["id"] = str(uuid.uuid4())
+        # A permission reference's parent, written as the record's, whether
+        # or not its column declares a foreign key (provider_instance_id on
+        # usages and extension abilities does not).
         references = (
-            {f"{name}_id" for name in db_cls.permission_references}
+            {f"{name}_id": name for name in db_cls.permission_references}
             if inherits_access(db_cls)
-            else set()
+            else {}
         )
+        for column_name, ref_name in references.items():
+            if column_name in values:
+                continue
+            parent = referenced_class(db_cls, ref_name).__tablename__
+            row[column_name] = self.write(
+                parent,
+                self.parent_placement(parent, creator, team),
+                creator,
+                team,
+                _seen | {table},
+            )
+        not_null = self.not_null(table)
         for column in columns:
             name = column.name
             if name in values or name in row:
                 continue
-            if not (_needs_value(column) or name in references):
+            if not (_needs_value(column, not_null) or name in references):
                 continue
             row[name] = self._value(column, creator, team, _seen | {table})
         row.update(values)
@@ -210,16 +239,11 @@ class RowFactory:
             if column.nullable:
                 return None
             raise RuntimeError(f"a required cycle through {target}")
-        key = (target, creator, team or "")
-        if key not in self._parents:
-            self._parents[key] = self.write(
-                target,
-                self.parent_placement(target, creator, team),
-                creator,
-                team,
-                seen,
-            )
-        return self._parents[key]
+        # A fresh parent each time: a table keyed on its parents (one
+        # provider per extension) takes no second row under the same ones.
+        return self.write(
+            target, self.parent_placement(target, creator, team), creator, team, seen
+        )
 
     def parent_placement(
         self, table: str, creator: str, team: Optional[str]

@@ -115,6 +115,22 @@ WORLD_TABLES = frozenset({"users", "teams", "user_teams", "invitations", "invite
 # user_teams: TestOwnMembership. invitations: every field its Update takes
 # (code, max_uses, expires_at) is one an invitation's reach rests on.
 EDIT_ASKED_ELSEWHERE = frozenset({"user_teams", "invitations"})
+# Manager cells that cannot be asked, and why.
+MANAGER_NOT_ASKED: Dict[Tuple[str, str], str] = {
+    **{
+        (table, "EDIT"): "its Update takes no field that grants nothing"
+        for table in (
+            "failed_login_attempts",
+            "invitees",
+            "permissions",
+            "provider_extension_abilities",
+            "provider_instance_extension_abilities",
+            "rotation_provider_instances",
+            "user_credentials",
+        )
+    },
+    ("failed_login_attempts", "DELETE"): "its manager has no delete",
+}
 
 # Every governed table of the core test server, and its rule. A new table
 # fails TestCoverage until it is declared here.
@@ -152,8 +168,149 @@ EXPECTED: Dict[str, Rule] = {
     "rotation_provider_instances": TEAM_RECORD,  # rotations
 }
 
-# Cells that disagree on main today: (table, path, level, actor) -> reason.
-FINDINGS: Dict[Tuple[str, str, str, str], str] = {}
+# The findings (Zephyrex Server's numbering, 2026-12-08), each owned by
+# the model's owner; StaticPermissions' are SF Logic's. "Fixed at" names a
+# commit not yet on main whose run turns the cells green.
+FINDING_TEXT: Dict[int, str] = {
+    1: "HIGH: a pending invitation grants EDIT, DELETE and SHARE on the team "
+    "and its invitations (the view-set CTE counts invitations at every "
+    "level); fixed at SF Logic 3c3315fa",
+    2: "HIGH: plain and sub-team members EDIT, DELETE and SHARE the team and "
+    "its invitations; fixed at SF Logic 3c3315fa",
+    3: "MEDIUM: the invitee EDITs, DELETEs and SHAREs their own invitees row "
+    "(user_id ownership); fixed at SF Logic 3c3315fa",
+    4: "MEDIUM: check_permission refuses every server-written membership "
+    "the filter grants (its ROOT-created branch has no memberships "
+    "exemption); to fix together with 7",
+    5: "MEDIUM: T's admins reach no invitees row (the filter's branch named "
+    "'Invitees'); fixed at SF Logic 3c3315fa",
+    6: "MEDIUM: a pending invitee VIEWs the team's records and memberships "
+    "(the view-set CTE counts invitations for record VIEW); the team row "
+    "alone is theirs to view",
+    7: "LOW: a membership's holder SHAREs it (user_id ownership); admins only",
+    8: "MEDIUM: the filter and check grant T's admins DELETE on T's records, "
+    "the delete path refuses anyone but the creator ('Only the creator can "
+    "delete this record'); one of the two is the rule",
+}
+
+# Cells that disagree on main today, by finding: table-path-level-actor.
+FINDING_CELLS = {
+    1: (
+        "invitations-check-DELETE-invitee",
+        "invitations-check-EDIT-invitee",
+        "invitations-check-SHARE-invitee",
+        "invitations-filter-DELETE-invitee",
+        "invitations-filter-EDIT-invitee",
+        "invitations-filter-SHARE-invitee",
+        "teams-check-DELETE-invitee",
+        "teams-check-EDIT-invitee",
+        "teams-check-SHARE-invitee",
+        "teams-filter-DELETE-invitee",
+        "teams-filter-EDIT-invitee",
+        "teams-filter-SHARE-invitee",
+    ),
+    2: (
+        "invitations-check-DELETE-member",
+        "invitations-check-DELETE-sub_member",
+        "invitations-check-EDIT-member",
+        "invitations-check-EDIT-sub_member",
+        "invitations-check-SHARE-member",
+        "invitations-check-SHARE-sub_member",
+        "invitations-filter-DELETE-member",
+        "invitations-filter-DELETE-sub_member",
+        "invitations-filter-EDIT-member",
+        "invitations-filter-EDIT-sub_member",
+        "invitations-filter-SHARE-member",
+        "invitations-filter-SHARE-sub_member",
+        "teams-check-DELETE-member",
+        "teams-check-DELETE-sub_member",
+        "teams-check-EDIT-member",
+        "teams-check-EDIT-sub_member",
+        "teams-check-SHARE-member",
+        "teams-check-SHARE-sub_member",
+        "teams-filter-DELETE-member",
+        "teams-filter-DELETE-sub_member",
+        "teams-filter-EDIT-member",
+        "teams-filter-EDIT-sub_member",
+        "teams-filter-SHARE-member",
+        "teams-filter-SHARE-sub_member",
+        "teams-manager-EDIT-member",
+    ),
+    3: (
+        "invitees-check-DELETE-invitee",
+        "invitees-check-EDIT-invitee",
+        "invitees-check-SHARE-invitee",
+        "invitees-filter-DELETE-invitee",
+        "invitees-filter-EDIT-invitee",
+        "invitees-filter-SHARE-invitee",
+    ),
+    4: (
+        "user_teams-check-DELETE-admin",
+        "user_teams-check-DELETE-creator",
+        "user_teams-check-EDIT-admin",
+        "user_teams-check-EDIT-creator",
+        "user_teams-check-SHARE-admin",
+        "user_teams-check-VIEW-admin",
+        "user_teams-check-VIEW-creator",
+        "user_teams-check-VIEW-member",
+        "user_teams-check-VIEW-sub_member",
+    ),
+    5: (
+        "invitees-check-DELETE-admin",
+        "invitees-check-EDIT-admin",
+        "invitees-check-SHARE-admin",
+        "invitees-check-VIEW-admin",
+        "invitees-filter-DELETE-admin",
+        "invitees-filter-EDIT-admin",
+        "invitees-filter-SHARE-admin",
+        "invitees-filter-VIEW-admin",
+        "invitees-manager-VIEW-admin",
+    ),
+    6: (
+        "metadata-check-VIEW-invitee",
+        "metadata-filter-VIEW-invitee",
+        "metadata-manager-VIEW-invitee",
+        "permissions-check-VIEW-invitee",
+        "permissions-filter-VIEW-invitee",
+        "permissions-manager-VIEW-invitee",
+        "provider_instance_settings-check-VIEW-invitee",
+        "provider_instance_settings-filter-VIEW-invitee",
+        "provider_instance_settings-manager-VIEW-invitee",
+        "provider_instances-check-VIEW-invitee",
+        "provider_instances-filter-VIEW-invitee",
+        "provider_instances-manager-VIEW-invitee",
+        "rotation_provider_instances-check-VIEW-invitee",
+        "rotation_provider_instances-filter-VIEW-invitee",
+        "rotation_provider_instances-manager-VIEW-invitee",
+        "rotations-check-VIEW-invitee",
+        "rotations-filter-VIEW-invitee",
+        "rotations-manager-VIEW-invitee",
+        "user_teams-filter-VIEW-invitee",
+        "user_teams-manager-VIEW-invitee",
+    ),
+    7: ("user_teams-filter-SHARE-creator",),
+    8: (
+        "metadata-manager-DELETE-admin",
+        "permissions-manager-DELETE-admin",
+        "provider_instance_settings-manager-DELETE-admin",
+        "provider_instances-manager-DELETE-admin",
+        "roles-manager-DELETE-admin",
+        "rotation_provider_instances-manager-DELETE-admin",
+        "rotations-manager-DELETE-admin",
+    ),
+}
+
+
+def _cell(cell: str) -> Tuple[str, str, str, str]:
+    table, path, level, actor = cell.split("-")
+    return table, path, level, actor
+
+
+FINDINGS: Dict[Tuple[str, str, str, str], str] = {
+    _cell(cell): f"finding {number}: {FINDING_TEXT[number]}"
+    for number, listed in FINDING_CELLS.items()
+    for cell in listed
+}
 
 
 def _cells() -> List[Any]:
@@ -167,6 +324,8 @@ def _cells() -> List[Any]:
                     if level == "DELETE" and table in WORLD_TABLES:
                         continue
                     if level == "EDIT" and table in EDIT_ASKED_ELSEWHERE:
+                        continue
+                    if (table, level) in MANAGER_NOT_ASKED:
                         continue
                 for actor in ACTORS:
                     want = GRANTED if actor in expected[level] else REFUSED
