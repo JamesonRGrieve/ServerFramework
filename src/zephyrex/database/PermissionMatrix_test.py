@@ -97,9 +97,10 @@ USER_TEAMS = rule(
 )
 # SF Logic's rules (improve/logic, landing as a19f84c0).
 PENDING_SF_LOGIC = "pending SF Logic a19f84c0"
-# teams (T, written by the creator): its viewers, and the creator and T's
-# admins change it.
-TEAMS = rule(view=TEAM_VIEWERS, edit={"creator", "admin"})
+# teams (T, written by the creator): its viewers, and a pending invitee (to
+# see what they are accepting; Zephyrex Server); the creator and T's admins
+# change it.
+TEAMS = rule(view=TEAM_VIEWERS | {"invitee"}, edit={"creator", "admin"})
 # invitations (the invitee's pending invitation to T, written by the
 # creator): T's viewers and the invitee read it; the creator and T's admins
 # change it, not the invitee.
