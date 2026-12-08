@@ -15,7 +15,7 @@ plus DELETE (revocation). Issue and rotate are surfaced through
 must run server-side and return the secret exactly once. ``key_hash`` is
 not in any client-facing input model (see ``APIKeyModel.Create``) and is
 write-only on output. Issued keys authenticate requests as their owning
-user through core's ``_api_key_hooks["resolve_principal"]``.
+user through core's ``resolve_api_key_principal_slot``.
 """
 
 import hmac
@@ -504,7 +504,7 @@ def validate_api_key(raw: str, model_registry: Any) -> Optional[APIKeyModel]:
 
 
 def resolve_api_key_principal(raw: str, model_registry: Any) -> Optional[str]:
-    """``_api_key_hooks["resolve_principal"]`` implementation.
+    """``resolve_api_key_principal_slot`` implementation.
 
     Returns the ``user_id`` a live issued key authenticates as. Team-only
     keys (no ``user_id``) authenticate no user and resolve to None.

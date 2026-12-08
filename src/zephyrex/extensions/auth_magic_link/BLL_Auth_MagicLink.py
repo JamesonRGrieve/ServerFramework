@@ -219,14 +219,7 @@ class MagicLinkManager(AbstractBLLManager, RouterMixin):
             return existing
         if not self._signup_allowed(email):
             raise InvalidGrantError(detail="Sign-up is not open")
-        UserDB = UserModel.DB(self.model_registry.DB.manager.Base)
-        user: UserModel = UserDB.create(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            override_dto=self.model_registry.apply(UserModel),
-            return_type="dto",
-            email=email,
-        )
+        user = UserManager.store_external(self.model_registry, email=email)
         return str(user.id)
 
     def _send_magic_link(

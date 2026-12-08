@@ -295,6 +295,9 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
         precise_expiry = datetime.now(UTC) + timedelta(seconds=ttl)
 
         DB = DevicePairingRequestModel.DB(self.model_registry.DB.manager.Base)
+        # Direct write (no manager hooks): an unauthenticated device
+        # starts the pairing as SYSTEM; the code hash and binding are
+        # server-held.
         created = DB.create(
             requester_id=env("SYSTEM_ID"),
             model_registry=self.model_registry,
@@ -351,6 +354,8 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
 
         now = datetime.now(UTC)
         DB = DevicePairingRequestModel.DB(self.model_registry.DB.manager.Base)
+        # Direct write (no manager hooks): server-owned pairing
+        # state, written as ROOT once the token is checked.
         DB.update(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
@@ -385,6 +390,8 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
             override_dto=SessionDB_cls,
         )
         if session_rows:
+            # Direct write (no manager hooks): server-owned session
+            # and pairing state, written as ROOT after the approval above.
             # The new device signed in by the approver's proof, not its own:
             # its sign-in time (auth_time, what step-up and OIDC max_age
             # judge) is the approver's, so pairing never refreshes it.
@@ -421,6 +428,8 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
 
         now = datetime.now(UTC)
         DB = DevicePairingRequestModel.DB(self.model_registry.DB.manager.Base)
+        # Direct write (no manager hooks): server-owned pairing
+        # state, written as ROOT once the token is checked.
         DB.update(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
@@ -472,6 +481,8 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
         if row.pending_session_id is None:
             return None
         DB = DevicePairingRequestModel.DB(self.model_registry.DB.manager.Base)
+        # Direct write (no manager hooks): server-owned pairing
+        # state, written as ROOT once the token is checked.
         DB.update(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,

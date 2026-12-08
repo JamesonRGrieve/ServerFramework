@@ -34,7 +34,6 @@ from zephyrex.extensions.radius_provider import RADIUSPackets as wire
 from zephyrex.extensions.radius_provider.BLL_RADIUSProvider import (
     RadiusClientManager,
     RadiusClientModel,
-    root_manager,
 )
 from zephyrex.extensions.radius_provider.RADIUSAuthenticator import (
     REJECT,
@@ -112,9 +111,7 @@ class RequestHandler:
         source = ipaddress.ip_address(host.split("%", 1)[0])
         if isinstance(source, ipaddress.IPv6Address) and source.ipv4_mapped:
             source = source.ipv4_mapped
-        clients: RadiusClientManager = root_manager(
-            RadiusClientManager, self.model_registry
-        )
+        clients: RadiusClientManager = RadiusClientManager.as_root(self.model_registry)
         covering = [
             (ipaddress.ip_network(c.address), c)
             for c in clients.enabled()

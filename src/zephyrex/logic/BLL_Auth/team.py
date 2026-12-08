@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-from typing import Any, ClassVar, Dict, List, Optional, Type
+from typing import TYPE_CHECKING, Any, ClassVar, Dict, List, Optional, Type
 
 from fastapi import HTTPException
 
 from pydantic import Field, field_validator
 
+from zephyrex.logic.AbstractLogicManager import child_manager
 from zephyrex.lib.Environment import env
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.logic.AbstractLogicManager import (
@@ -17,7 +18,6 @@ from zephyrex.logic.AbstractLogicManager import (
     StringSearchModel,
     UpdateMixinModel,
 )
-from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.logic.BLL_Auth._shared import (
     BaseModel,
     _invitation_hooks,
@@ -128,6 +128,25 @@ class TeamModel(
         ImageMixinModel.Search,
     ):
         description: Optional[StringSearchModel] | None = None
+
+
+if TYPE_CHECKING:
+    from zephyrex.logic.BLL_Auth.role import RoleManager
+    from zephyrex.logic.BLL_Auth.user_team import UserTeamManager
+
+
+def _user_team_manager() -> Type["UserTeamManager"]:
+    # Imported when first used: user_team imports this module.
+    from zephyrex.logic.BLL_Auth.user_team import UserTeamManager
+
+    return UserTeamManager
+
+
+def _role_manager() -> Type["RoleManager"]:
+    # Imported when first used: role imports this module.
+    from zephyrex.logic.BLL_Auth.role import RoleManager
+
+    return RoleManager
 
 
 class TeamManager(AbstractBLLManager, RouterMixin):
@@ -248,8 +267,6 @@ class TeamManager(AbstractBLLManager, RouterMixin):
             model_registry=model_registry,
         )
         self._team_metadata = None
-        self._user_teams = None
-        self._roles = None
         self._invitations = None
 
     @property
@@ -274,32 +291,11 @@ class TeamManager(AbstractBLLManager, RouterMixin):
                 )
         return self._team_metadata
 
-    @property
-    def user_teams(self):
-        if self._user_teams is None:
-            from zephyrex.logic.BLL_Auth.user_team import UserTeamManager
+    user_teams = child_manager(
+        _user_team_manager, target_id="target_user_id", parent=True
+    )
 
-            self._user_teams = UserTeamManager(
-                requester_id=self.requester.id,
-                target_id=self.target_user_id,
-                target_team_id=self.target_team_id,
-                parent=self,
-                model_registry=self.model_registry,
-            )
-        return self._user_teams
-
-    @property
-    def roles(self):
-        if self._roles is None:
-            from zephyrex.logic.BLL_Auth.role import RoleManager
-
-            self._roles = RoleManager(
-                requester_id=self.requester.id,
-                target_team_id=self.target_team_id,
-                parent=self,
-                model_registry=self.model_registry,
-            )
-        return self._roles
+    roles = child_manager(_role_manager, target_id=None, parent=True)
 
     @property
     def invitations(self):
@@ -358,40 +354,16 @@ class TeamManager(AbstractBLLManager, RouterMixin):
 
             # A team's creator is its first admin: the server grants that,
             # as root, since no one administers the team yet.
-            UserTeamManager(
-                requester_id=env("ROOT_ID"), model_registry=self.model_registry
-            ).create(
+            UserTeamManager.as_root(self.model_registry).create(
                 team_id=team.id, user_id=self.requester.id, role_id=env("ADMIN_ROLE_ID")
             )
 
         return team
 
     def update(self, id: str, **kwargs):
-        """Update a team with metadata"""
-        if not server_side(self.requester.id):
-            db_session = self.model_registry.DB.session()
-            try:
-                team_db = TeamModel.DB(self.model_registry.DB.manager.Base)
-                team = db_session.query(team_db).filter(team_db.id == id).first()
-                if team is None:
-                    raise HTTPException(status_code=404, detail="Team not found")
-                is_creator = team.created_by_user_id == self.requester.id
-                from zephyrex.logic.BLL_Auth.user_team import UserTeamModel
-
-                ut_db = UserTeamModel.DB(self.model_registry.DB.manager.Base)
-                is_member = (
-                    db_session.query(ut_db)
-                    .filter(ut_db.team_id == id, ut_db.user_id == self.requester.id)
-                    .first()
-                    is not None
-                )
-                if not is_creator and not is_member:
-                    raise HTTPException(
-                        status_code=403, detail="Not a member of this team"
-                    )
-            finally:
-                db_session.close()
-
+        """Update a team with metadata. Who may is the core EDIT rule alone,
+        applied by the base update: a team the requester can't change answers
+        404 whether or not it exists, as a read does."""
         # Extract metadata fields (non-model fields)
         metadata_fields = {}
         model_fields = {}

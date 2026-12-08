@@ -85,9 +85,11 @@ class TestWhoMayLabel(ExtensionServerMixin):
         refused = self._attach(server, user_b, label, "user", person)
         assert refused.status_code == 404, refused.text
         assert self._link(server, user_b, label, "user", person).status_code == 404
-        # A member edits the team itself, so labels it.
+        # A plain member views the team but does not edit it (its admins do),
+        # so does not label it either.
         member = self._attach(server, user_b, label, "team", city)
-        assert member.status_code in (200, 201), member.text
+        assert not can_edit(registry, user_b.id, "team", city)
+        assert member.status_code == 404, member.text
 
     def test_an_outsider_gets_the_answer_for_no_record(self, server, admin_b, city):
         label = self._label(server, admin_b)

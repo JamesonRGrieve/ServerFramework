@@ -3336,6 +3336,15 @@ class TestInvitationEndpoints(AbstractEPTest):
             if invitees:
                 invitee_id = invitees[0].id
 
+        # An address names no account (account emails are not verified);
+        # the row answers by id only when it names the account, as a direct
+        # invitation's does. Name it here as the inviter picking the user.
+        with InviteeManager(
+            requester_id=env("ROOT_ID"),
+            model_registry=server.app.state.model_registry,
+        ) as root_invitees:
+            root_invitees.update(id=invitee_id, user_id=new_user.id)
+
         # Accept via invitee_id (not invitation_code)
         payload = {"invitation": {"invitee_id": invitee_id}}
 
@@ -3451,6 +3460,15 @@ class TestInvitationEndpoints(AbstractEPTest):
             if invitees:
                 invitee_id = invitees[0].id
 
+        # An address names no account (account emails are not verified);
+        # the row answers by id only when it names the account, as a direct
+        # invitation's does. Name it here as the inviter picking the user.
+        with InviteeManager(
+            requester_id=env("ROOT_ID"),
+            model_registry=server.app.state.model_registry,
+        ) as root_invitees:
+            root_invitees.update(id=invitee_id, user_id=new_user.id)
+
         # Decline via invitee_id (not invitation_code)
         payload = {"invitation": {"invitee_id": invitee_id, "action": "decline"}}
 
@@ -3517,7 +3535,9 @@ class TestInvitationEndpoints(AbstractEPTest):
     def test_POST_201_user_with_invitation_id_direct_email_invite(
         self, server: Any, admin_a: Any, team_a: Any
     ) -> None:
-        """Test user registration with invitation_id when they were directly invited by email (scenario 3)."""
+        """Registration with the invitation_id of an invitation sent to the
+        registering email creates the account and admits it to no team: the
+        email is not verified (scenario 3)."""
         # First create an invitation
         invitation = self._create_team_invitation_auto_code(server, admin_a, team_a)
 
@@ -3585,32 +3605,11 @@ class TestInvitationEndpoints(AbstractEPTest):
                     f"No team membership found for user {user['id']} in team {team_a.id}"
                 )
 
-        # Verify user was added to the team by checking team membership via API
-        user_jwt = generate_jwt_for_user(user, server=server)
-
-        team_users_response = server.get(
-            f"/v1/team/{team_a.id}/user",
-            headers=self._get_appropriate_headers(user_jwt),
-        )
-        self._assert_response_status(
-            team_users_response, 200, "GET team users", f"/v1/team/{team_a.id}/user"
-        )
-
-        team_users = team_users_response.json()["user_teams"]
-        user_in_team = [
-            ut
-            for ut in team_users
-            if ut.get("user_id") == user["id"] or (ut.get("email") == user["email"])
-        ]
-        logger.debug(
-            f"Found {len(user_in_team)} team users matching email {user['email']}"
-        )
-        logger.debug(f"Total team users: {len(team_users)}")
-
-        # Check the direct database result first
-        assert (
-            len(team_memberships) == 1
-        ), f"User should be added to team automatically via BLL. Found {len(team_memberships)} memberships."
+        # The account is created (open registration) but not admitted: an
+        # invitation id is no secret, and the registering email is not
+        # verified, so the address's invitation does not apply to it. The
+        # address joins with the invitation's code.
+        assert team_memberships == []
 
     def test_DELETE_204_team_invitations(self, server: Any, db: Any) -> None:
         """Test deleting all invitations for a team with isolated fixtures."""
@@ -3908,8 +3907,10 @@ class TestInvitationEndpoints(AbstractEPTest):
     def test_GET_user_invitations_lists_only_pending_ones_for_the_caller(
         self, server: Any, admin_a: Any, team_a: Any
     ) -> None:
-        """Pending, unexpired, unrevoked invitations addressed to the caller,
-        including one sent before they registered."""
+        """Pending, unexpired, unrevoked invitations addressed to the caller.
+        An invitation sent to an address only is not the account's (account
+        emails are not verified) until a row names the account, as a direct
+        invitation's does."""
         from conftest import create_user
         from zephyrex.testing.factories import create_team
 
@@ -3938,6 +3939,28 @@ class TestInvitationEndpoints(AbstractEPTest):
             email=[f"someone_else_{uuid.uuid4().hex[:8]}@example.com"],
         )
         user = create_user(server, email=email)
+
+        def listed_ids() -> list:
+            response = server.get(
+                "/v1/user/invitation", headers=self._get_appropriate_headers(user.jwt)
+            )
+            assert response.status_code == 200, response.text
+            return [i["id"] for i in response.json()["invitations"]]
+
+        # Sent to the address only: none of them is the account's.
+        assert listed_ids() == []
+
+        # Each row named for the account, as a direct invitation's is.
+        from zephyrex.extensions.auth_invitations.BLL_Invitations import (
+            InviteeManager,
+        )
+
+        with InviteeManager(
+            requester_id=env("ROOT_ID"),
+            model_registry=server.app.state.model_registry,
+        ) as root_invitees:
+            for row in root_invitees.list(email=email):
+                root_invitees.update(id=row.id, user_id=user.id)
         self._revoke(server, admin_a, revoked_team, revoked["id"])
         declined_response = self._patch(
             server,
@@ -4109,21 +4132,43 @@ class TestInvitationEndpoints(AbstractEPTest):
         )
         assert response.status_code == 404, response.text
 
+    def test_POST_422_an_app_level_invitation_to_an_address_only(
+        self, server: Any, admin_a: Any
+    ) -> None:
+        """An app-level invitation has no code, and an account whose email
+        matches an address is not trusted as its invitee (account emails are
+        not verified), so one sent only to an address could never be
+        answered: it is refused until email verification exists."""
+        response = server.post(
+            "/v1/invitation",
+            json={"invitation": {"email": [f"app_{uuid.uuid4().hex[:8]}@example.com"]}},
+            headers=self._get_appropriate_headers(admin_a.jwt),
+        )
+        assert response.status_code == 422, response.text
+        # The API wraps a 422 detail as {"message": ...}.
+        assert response.json()["detail"] == {
+            "message": "app-level invitations must name a user until email "
+            "verification exists"
+        }
+
     def test_PATCH_declining_an_app_level_invitation_does_not_accept_it(
         self, server: Any, admin_a: Any
     ) -> None:
         from conftest import create_user
+        from zephyrex.testing.factories import add_user_to_team, create_team
 
-        email = f"app_level_{uuid.uuid4().hex[:8]}@example.com"
+        # An app-level invitation names its user; the inviter must see them.
+        user = create_user(server)
+        shared = create_team(server, admin_a.id, name=f"app {uuid.uuid4().hex[:8]}")
+        add_user_to_team(server, user.id, shared.id, env("USER_ROLE_ID"))
         created = server.post(
             "/v1/invitation",
-            json={"invitation": {"email": [email]}},
+            json={"invitation": {"user_id": user.id}},
             headers=self._get_appropriate_headers(admin_a.jwt),
         )
         assert created.status_code == 201, created.text
         invitation_id = self._extract_invitation_from_response(created)["id"]
-        user = create_user(server, email=email)
-        invitee_id = self._invitee_id(server, invitation_id, email)
+        invitee_id = self._invitee_id(server, invitation_id, user.email)
 
         response = self._patch(
             server, user, invitation_id, invitee_id=invitee_id, action="decline"
