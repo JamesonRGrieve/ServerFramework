@@ -623,19 +623,28 @@ def _provider_env_settings(provider_cls: Any) -> Dict[str, bool]:
     """Each environment variable a provider reads, mapped to whether its value
     is a secret. A typed ``Settings`` model (Item 90) is authoritative: its
     ``SecretStr`` fields are secret. Otherwise the legacy ``_env`` dict names
-    the variables. Either way a credential-like name is also treated as
-    secret, so a mis-typed field can't print its value."""
+    the variables. Either way a variable an ``InstanceSetting(secret=True)``
+    reads is secret, and a credential-like name is too, so a mis-typed field
+    can't print its value."""
     from pydantic import SecretStr
 
     from zephyrex.lib.Credentials import is_secret_setting
     from zephyrex.lib.TypeUnions import unwrap_optional
 
+    # A variable the provider itself declares secret is secret whatever its
+    # name: the name check alone misses an AppID or a webhook URL.
+    declared_secret = {
+        declared.env
+        for declared in getattr(provider_cls, "instance_settings", ()) or ()
+        if declared.secret and declared.env
+    }
     settings_model = getattr(provider_cls, "Settings", None)
     env_field_map = getattr(settings_model, "env_field_map", None)
     if settings_model is not None and callable(env_field_map) and env_field_map():
         fields = settings_model.model_fields
         return {
-            env_name: is_secret_setting(env_name)
+            env_name: env_name in declared_secret
+            or is_secret_setting(env_name)
             or (
                 field_name in fields
                 and unwrap_optional(fields[field_name].annotation) is SecretStr
@@ -643,7 +652,10 @@ def _provider_env_settings(provider_cls: Any) -> Dict[str, bool]:
             for field_name, env_name in env_field_map().items()
         }
     legacy_env = getattr(provider_cls, "_env", None) or {}
-    return {key: is_secret_setting(key) for key in dict.keys(legacy_env)}
+    return {
+        key: key in declared_secret or is_secret_setting(key)
+        for key in dict.keys(legacy_env)
+    }
 
 
 def _provider_health(provider_cls: Any) -> RootProviderHealth:

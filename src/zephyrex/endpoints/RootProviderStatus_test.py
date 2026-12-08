@@ -5,11 +5,16 @@ provider, root only, with secret values never returned."""
 import os
 from typing import Any, Callable, Dict, List, Tuple
 
+import pytest
+
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.AbstractExtensionProvider import HealthReport, HealthStatus
 from zephyrex.extensions.email.EXT_EMail import EXT_EMail
 from zephyrex.extensions.email.PRV_IMAP_EMail import IMAPProvider
+from zephyrex.extensions.math.PRV_WolframAlpha import PRV_WolframAlpha_Math
+from zephyrex.extensions.messaging.PRV_Microsoft import PRV_Microsoft_Messaging
 from zephyrex.extensions.secret_vault.EXT_Secret_Vault import EXT_Secret_Vault
+from zephyrex.logic.BLL_Providers import root_provider_status
 
 STATUS = "/v1/provider/root/status"
 
@@ -235,3 +240,31 @@ class TestSecretVaultStatus(ExtensionServerMixin):
         }
         # The address does not resolve: a live check, reported, not raised.
         assert provider["health"]["status"] in ("down", "degraded")
+
+
+@pytest.mark.parametrize(
+    "provider_cls, variable, value",
+    [
+        (
+            PRV_Microsoft_Messaging,
+            "TEAMS_WEBHOOK_URL",
+            "https://example.invalid/workflows/zx-probe-teams-hook",
+        ),
+        (PRV_WolframAlpha_Math, "WOLFRAM_ALPHA_APPID", "ZX-PROBE-APPID"),
+    ],
+)
+def test_a_declared_secret_is_reported_only_as_set_whatever_its_name(
+    monkeypatch, provider_cls, variable, value
+):
+    """The provider declares the setting secret; its variable's name looks
+    harmless to the name check (no KEY, TOKEN, SECRET…). Its value must
+    still never be returned."""
+    monkeypatch.setenv(variable, value)
+
+    response = root_provider_status({"probe": [provider_cls]})
+    assert value not in response.model_dump_json()
+    (provider,) = response.providers
+    (reported,) = [s for s in provider.settings if s.key == variable]
+    assert reported.secret is True
+    assert reported.set is True
+    assert reported.value is None
