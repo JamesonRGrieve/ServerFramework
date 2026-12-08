@@ -172,19 +172,16 @@ class LabelManager(AbstractBLLManager, RouterMixin):
         existing = self._visible_links(label_id, target_type, target_id)
         if not existing:
             return False
-        LinkDB = LabelLinkModel.DB(self.model_registry.DB.manager.Base)
         # The route names the link by its label and target; it is held to
-        # the link row's version, answered as the requester sees it.
+        # the link row's version, answered as the requester sees it. The
+        # link goes through its manager, so its checks and hooks run as for
+        # DELETE /v1/label-links/{id}.
         links = LabelLinkManager(
             requester_id=self.requester.id, model_registry=self.model_registry
         )
         for row in existing:
             with expect_route_record(links, row.id):
-                LinkDB.delete(
-                    requester_id=self.requester.id,
-                    model_registry=self.model_registry,
-                    id=row.id,
-                )
+                links.delete(id=row.id)
         return True
 
     @custom_route(
@@ -195,9 +192,9 @@ class LabelManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Labels",),
         summary="Attach a label to an entity (polymorphic)",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
-    async def attach_route(
+    def attach_route(
         self,
         label_id: str,
         target_type: str,
@@ -220,9 +217,9 @@ class LabelManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Labels",),
         summary="Detach a label from an entity (polymorphic)",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
-    async def detach_route(
+    def detach_route(
         self, label_id: str, target_type: str, target_id: str
     ) -> LabelDetachResponse:
         detached = self._detach(label_id, target_type, target_id)

@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import email as _email
 import imaplib
-import os
 from decimal import Decimal
 from email.header import decode_header
 from email.mime.application import MIMEApplication
@@ -28,14 +27,20 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.extensions.billing.BLL_CostModel import ConstantCostModel
 from zephyrex.extensions.email.EXT_EMail import (
-    FROM_EMAIL_SETTING,
     AbstractEmailProvider,
+    Attachment,
     Capability,
+    FROM_EMAIL_SETTING,
     from_email_setting,
 )
 from zephyrex.extensions.email.InboundIMAP import IMAP_INBOUND_SETTINGS
 from zephyrex.extensions.email.PinnedMail import GUARDED, imap_class, smtp_class
-from zephyrex.extensions.ExternalErrors import DegradationPolicy, fail_fast
+from zephyrex.extensions.ExternalErrors import (
+    BaseExternalError,
+    DegradationPolicy,
+    TransientExternalError,
+    fail_fast,
+)
 from zephyrex.extensions.RateLimit import RateLimit
 from zephyrex.lib.Dependencies import Dependencies
 from zephyrex.lib.Logging import logger
@@ -255,7 +260,7 @@ class IMAPProvider(AbstractEmailProvider):
         recipient: str,
         subject: str,
         body: str,
-        attachments: Optional[List[str]] = None,
+        attachments: Optional[List[Attachment]] = None,
         importance: str = "normal",
     ) -> str:
         """Send an email over SMTP submission."""
@@ -268,13 +273,20 @@ class IMAPProvider(AbstractEmailProvider):
 
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
-            return f"Failed to send email: could not bond {cls.get_platform_name()}"
+            raise TransientExternalError(
+                f"Failed to send email: could not bond {cls.get_platform_name()}",
+                provider=cls.name,
+            )
         cfg = bonded.sdk
         from_email = cfg.get("from_email")
         if not from_email:
-            return "Failed to send email: from_email not configured"
+            raise TransientExternalError(
+                "Failed to send email: from_email not configured", provider=cls.name
+            )
         if not cfg.get("smtp_host"):
-            return "Failed to send email: SMTP host not configured"
+            raise TransientExternalError(
+                "Failed to send email: SMTP host not configured", provider=cls.name
+            )
 
         try:
             message = MIMEMultipart()
@@ -284,14 +296,10 @@ class IMAPProvider(AbstractEmailProvider):
             subtype = "html" if "<html" in body.lower() else "plain"
             message.attach(MIMEText(body, subtype))
             if attachments:
-                for path in attachments:
-                    if not os.path.exists(path):
-                        logger.warning(f"Attachment file not found: {path}")
-                        continue
-                    with open(path, "rb") as fh:
-                        part = MIMEApplication(fh.read(), Name=os.path.basename(path))
-                    part["Content-Disposition"] = (
-                        f'attachment; filename="{os.path.basename(path)}"'
+                for attached in attachments:
+                    part = MIMEApplication(attached.content)
+                    part.add_header(
+                        "Content-Disposition", "attachment", filename=attached.filename
                     )
                     message.attach(part)
 
@@ -306,9 +314,74 @@ class IMAPProvider(AbstractEmailProvider):
 
             await asyncio.to_thread(deliver)
             return f"Email sent successfully to {recipient}"
+        except BaseExternalError:
+            raise
         except Exception as e:  # noqa: BLE001
             logger.error(f"Error sending {cls.get_platform_name()} email: {e}")
-            return f"Failed to send email: {e}"
+            # The reason is logged; the answer names only the kind of
+            # failure, never a server's or library's text.
+            raise TransientExternalError(
+                f"Failed to send email: {type(e).__name__}", provider=cls.name
+            ) from e
+
+    @classmethod
+    def _read_messages(
+        cls,
+        cfg: Dict[str, Any],
+        folder_name: str,
+        text: Optional[str],
+        max_emails: int,
+    ) -> List[Dict[str, Any]]:
+        """The newest ``max_emails`` messages of ``folder_name`` (those whose
+        text holds ``text``, when given), as summaries. Blocking: run it off
+        the event loop. The folder is one quoted IMAP string and the text a
+        literal, so neither can add to the command."""
+        try:
+            mailbox = imap_quoted(folder_name)
+        except ValueError as refused:
+            logger.error(f"{cls.get_platform_name()} folder refused: {refused}")
+            return []
+        try:
+            conn = cls._imap_connect(cfg)
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"Error connecting to {cls.get_platform_name()} IMAP: {e}")
+            return []
+        try:
+            conn.select(mailbox)
+            if text is None:
+                typ, data = conn.search(None, "ALL")
+            else:
+                conn.literal = text.encode("utf-8")
+                typ, data = conn.search("UTF-8", "TEXT")
+            if typ != "OK":
+                return []
+            ids = data[0].split()
+            ids = ids[-max_emails:] if max_emails else ids
+            out: List[Dict[str, Any]] = []
+            for msg_id in reversed(ids):
+                typ, msg_data = conn.fetch(msg_id, "(RFC822)")
+                if typ != "OK" or not msg_data or not msg_data[0]:
+                    continue
+                msg = _email.message_from_bytes(msg_data[0][1])
+                summary = {
+                    "id": msg_id.decode(),
+                    "from": _decode_header_value(msg.get("From")),
+                    "to": _decode_header_value(msg.get("To")),
+                    "subject": _decode_header_value(msg.get("Subject")),
+                    "date": _decode_header_value(msg.get("Date")),
+                }
+                if text is not None:
+                    del summary["to"]
+                out.append(summary)
+            return out
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"Error reading {cls.get_platform_name()} emails: {e}")
+            return []
+        finally:
+            try:
+                conn.logout()
+            except Exception:
+                pass
 
     @classmethod
     def _read_messages(

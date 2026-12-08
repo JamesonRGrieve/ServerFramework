@@ -53,6 +53,7 @@ from zephyrex.extensions.ai_agents.AbilityInvoker import (
     ability_to_tool_schema,
     coerce_arguments,
 )
+from zephyrex.extensions.ai_agents.ManagerAccess import ManagerAccess
 from zephyrex.extensions.ai_agents.BLL_AI_Agents import (
     EXTENSION_NAME,
     AbilityGrant,
@@ -194,7 +195,7 @@ class TurnContext:
         return None
 
 
-class AgentTurnExecutor:
+class AgentTurnExecutor(ManagerAccess):
     """Runs turns as ``requester_id``, who must see the turn's instance."""
 
     def __init__(
@@ -213,14 +214,6 @@ class AgentTurnExecutor:
         # IN_BAND passes none and parses ```tool JSON blocks from the text,
         # for models without native function-calling.
         self.tool_mode = tool_mode
-
-    def _as(self, manager_class: Any, requester_id: str) -> Any:
-        return manager_class(
-            requester_id=requester_id, model_registry=self.model_registry
-        )
-
-    def _bookkeeping(self, manager_class: Any) -> Any:
-        return self._as(manager_class, env("ROOT_ID"))
 
     async def run(self, invocation_instance_id: str) -> Dict[str, Any]:
         """Run the turn and return a summary. A failed turn is recorded on

@@ -229,6 +229,37 @@ def audit_reads() -> Iterator[None]:
         _audit_reads.reset(token)
 
 
+_deleted_on_behalf_of: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "deleted_on_behalf_of", default=None
+)
+
+
+@contextmanager
+def deleted_on_behalf_of(user_id: str) -> Iterator[None]:
+    """Within the block, a delete ROOT or SYSTEM runs is stamped with
+    ``user_id`` as ``deleted_by_user_id``: the server removes a row with its
+    own authority, after the caller's own check has allowed the requester
+    (a grantee leaving, a SHARE holder revoking a grant it did not make),
+    and the record still names who did it. Anyone else's deletes are
+    stamped with themselves, so the block cannot misattribute their own."""
+    token = _deleted_on_behalf_of.set(user_id)
+    try:
+        yield
+    finally:
+        _deleted_on_behalf_of.reset(token)
+
+
+def _deleted_by(requester_id: str) -> str:
+    """Who a delete by ``requester_id`` is recorded as (see
+    ``deleted_on_behalf_of``)."""
+    from zephyrex.database.StaticPermissions import is_root_id, is_system_id
+
+    acting_for = _deleted_on_behalf_of.get()
+    if acting_for and (is_root_id(requester_id) or is_system_id(requester_id)):
+        return acting_for
+    return requester_id
+
+
 @contextmanager
 def live_reads() -> Iterator[None]:
     """Kept for callers written when ROOT's reads included tombstones: every
@@ -346,7 +377,7 @@ def _delete_each(cls, db: Session, requester_id: str, conditions, hooks) -> int:
         if hasattr(cls, "deleted_at"):
             row.deleted_at = now
         if hasattr(cls, "deleted_by_user_id"):
-            row.deleted_by_user_id = requester_id
+            row.deleted_by_user_id = _deleted_by(requester_id)
     db.commit()
     for row in rows:
         for hook in hooks.get("after") or ():
@@ -1977,7 +2008,7 @@ class UpdateMixin(SoftDeleteMixin):
 
             setattr(entity, "deleted_at", datetime.now(timezone.utc))
         if hasattr(cls, "deleted_by_user_id"):
-            setattr(entity, "deleted_by_user_id", requester_id)
+            setattr(entity, "deleted_by_user_id", _deleted_by(requester_id))
 
         # Commit changes
         db.commit()
@@ -2056,7 +2087,7 @@ class UpdateMixin(SoftDeleteMixin):
         if hasattr(cls, "deleted_at"):
             values["deleted_at"] = datetime.now(timezone.utc)
         if hasattr(cls, "deleted_by_user_id"):
-            values["deleted_by_user_id"] = requester_id
+            values["deleted_by_user_id"] = _deleted_by(requester_id)
         statement = (
             update(cls)
             .where(*conditions)

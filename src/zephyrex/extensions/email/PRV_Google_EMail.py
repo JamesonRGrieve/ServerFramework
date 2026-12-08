@@ -24,12 +24,18 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.extensions.billing.BLL_CostModel import ConstantCostModel
 from zephyrex.extensions.email.EXT_EMail import (
-    FROM_EMAIL_SETTING,
     AbstractEmailProvider,
+    Attachment,
     Capability,
+    FROM_EMAIL_SETTING,
     from_email_setting,
 )
-from zephyrex.extensions.ExternalErrors import DegradationPolicy, fail_fast
+from zephyrex.extensions.ExternalErrors import (
+    BaseExternalError,
+    DegradationPolicy,
+    TransientExternalError,
+    fail_fast,
+)
 from zephyrex.extensions.RateLimit import RateLimit
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
 from zephyrex.lib.Logging import logger
@@ -178,7 +184,7 @@ class GoogleProvider(AbstractEmailProvider):
         recipient: str,
         subject: str,
         body: str,
-        attachments: Optional[List[str]] = None,
+        attachments: Optional[List[Attachment]] = None,
         importance: str = "normal",
     ) -> str:
         """Send an email via the Gmail REST API."""
@@ -189,10 +195,15 @@ class GoogleProvider(AbstractEmailProvider):
             logger.error(validation_error)
             return validation_error
         if not _google_available():
-            return "Failed to send email: google client not installed"
+            raise TransientExternalError(
+                "Failed to send email: google client not installed", provider=cls.name
+            )
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
-            return "Failed to send email: could not bond Google instance"
+            raise TransientExternalError(
+                "Failed to send email: could not bond Google instance",
+                provider=cls.name,
+            )
         cfg = bonded.sdk
         from_email = cfg.get("from_email")
         try:
@@ -210,9 +221,36 @@ class GoogleProvider(AbstractEmailProvider):
 
             await asyncio.to_thread(deliver)
             return f"Email sent successfully to {recipient}"
+        except BaseExternalError:
+            raise
         except Exception as e:  # noqa: BLE001
             logger.error(f"Error sending Gmail email: {e}")
-            return f"Failed to send email: {e}"
+            # The reason is logged; the answer names only the kind of
+            # failure, never a server's or library's text.
+            raise TransientExternalError(
+                f"Failed to send email: {type(e).__name__}", provider=cls.name
+            ) from e
+
+    @classmethod
+    def _list_messages(
+        cls, token: str, listing: Dict[str, Any], fields: Tuple[str, ...]
+    ) -> List[Dict[str, Any]]:
+        """The messages ``listing`` (``messages.list`` arguments) names, as
+        summaries holding ``fields``. Blocking: run it off the event loop."""
+        service = cls._build_service(token)
+        messages = service.users().messages()
+        results = messages.list(userId="me", **listing).execute()
+        out: List[Dict[str, Any]] = []
+        for ref in results.get("messages", []):
+            msg = messages.get(userId="me", id=ref["id"], format="metadata").execute()
+            headers = {
+                h["name"].lower(): h["value"]
+                for h in msg.get("payload", {}).get("headers", [])
+            }
+            summary = {"id": ref["id"], "snippet": msg.get("snippet", "")}
+            summary.update({name: headers.get(name, "") for name in fields})
+            out.append(summary)
+        return out
 
     @classmethod
     def _list_messages(

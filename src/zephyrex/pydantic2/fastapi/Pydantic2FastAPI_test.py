@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import sys
 from typing import Any, ClassVar, Dict, List, Optional, Type
 

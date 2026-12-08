@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for `lib.InboundSecurity` (Item 71)."""
 
 from __future__ import annotations
@@ -1351,28 +1352,29 @@ class TestEmailUpdateValidation:
         ), f"Invalid email on update should be rejected, got {response.status_code}"
 
 
-class TestAttachmentFilenameSanitization:
-    """Email attachment filenames stripped of path separators."""
+class TestAttachmentsAreBytes:
+    """An email attachment is its bytes and its name; a path on the server
+    is no attachment, so a send cannot mail out a file the server holds."""
 
-    def test_basename_used_for_suffix(self):
-        import inspect
-
+    def test_a_path_is_refused(self):
         from zephyrex.extensions.email.EXT_EMail import AbstractEmailProvider
 
-        source = inspect.getsource(AbstractEmailProvider)
-        assert (
-            "os.path.basename" in source
-        ), "Attachment filename should use os.path.basename"
+        refused = AbstractEmailProvider._validate_send_inputs(
+            "b@example.org", "Hi", "Hello", ["/etc/passwd"]
+        )
+        assert refused and "attachment" in refused
 
-    def test_temp_files_cleaned_up(self):
-        import inspect
+    def test_a_name_cannot_break_a_header(self):
+        from zephyrex.extensions.email.EXT_EMail import (
+            AbstractEmailProvider,
+            Attachment,
+        )
 
-        from zephyrex.extensions.email.EXT_EMail import AbstractEmailProvider
-
-        source = inspect.getsource(AbstractEmailProvider)
-        assert (
-            "os.unlink" in source or "finally" in source
-        ), "Temp attachment files should be cleaned up"
+        named = Attachment(filename="a\r\nBcc: x@example.org", content=b"x")
+        refused = AbstractEmailProvider._validate_send_inputs(
+            "b@example.org", "Hi", "Hello", [named]
+        )
+        assert refused and "CRLF" in refused
 
 
 async def test_an_event_stream_goes_out_as_it_is_written():

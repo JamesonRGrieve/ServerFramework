@@ -25,7 +25,6 @@ from zephyrex.extensions.backup_restore.BLL_Backup import (
     DrillReport,
     LocalFilesystemBackupTarget,
     RestoreDrillService,
-    S3BackupTarget,
     get_backup_metrics,
     get_tables_for_class,
     register_backup_class,
@@ -139,19 +138,6 @@ def test_local_target_list_keys_prefix_filtering(tmp_path):
     assert target.list_keys(prefix="alpha/") == ["alpha/1.bin"]
     assert target.list_keys(prefix="beta/") == ["beta/1.bin"]
     assert sorted(target.list_keys()) == ["alpha/1.bin", "beta/1.bin"]
-
-
-# ---------------------------------------------------------------------------
-# S3BackupTarget stub
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.unit
-def test_s3_target_is_stub_with_actionable_error():
-    target = S3BackupTarget(bucket="b", prefix="p")
-    with pytest.raises(NotImplementedError) as exc:
-        target.upload(io.BytesIO(b"x"), "k")
-    assert "Item 43" in str(exc.value)
 
 
 # ---------------------------------------------------------------------------

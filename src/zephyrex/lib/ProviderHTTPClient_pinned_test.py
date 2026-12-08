@@ -34,6 +34,7 @@ from zephyrex.lib.ProviderHTTPClient import (
     _shared_sync_clients,
     _shared_unbound_clients,
     pinned_async_transport,
+    pinned_async_transport2,
 )
 
 # A documentation range, made "public" for these tests by taking it off the
@@ -142,6 +143,26 @@ async def test_a_name_answering_a_private_address_is_refused_at_connect(
     Resolver(monkeypatch, {"private.test": ["127.0.0.1"]})
     with pytest.raises(InvalidInputExternalError, match="blocked address"):
         await get(f"http://private.test:{port}/", sync)
+    assert server.requests == []
+
+
+async def test_the_httpx2_transport_is_refused_a_private_address_at_connect(
+    monkeypatch, local_http_server
+):
+    """pinned_async_transport2, the same pool on the httpx2 and httpcore2
+    forks (the MCP SDK's and solana-py's clients), checks at connect too."""
+    httpx2 = pytest.importorskip("httpx2")
+    httpcore2 = pytest.importorskip("httpcore2")
+    server = local_http_server({"/": (200, JSON, b"{}")}, allow=False)
+    port = server.base_url.rsplit(":", 1)[1]
+    Resolver(monkeypatch, {"private.test": ["127.0.0.1"]})
+    async with httpx2.AsyncClient(
+        transport=pinned_async_transport2(httpx2, httpcore2),
+        trust_env=False,
+        timeout=1.0,
+    ) as client:
+        with pytest.raises(Exception, match="blocked address"):
+            await client.get(f"http://private.test:{port}/")
     assert server.requests == []
 
 

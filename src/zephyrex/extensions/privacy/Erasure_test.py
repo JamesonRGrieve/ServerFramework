@@ -92,7 +92,8 @@ class TestErasureOnAccountDeletion(ExtensionServerMixin):
         base = registry.DB.manager.Base
         for model in (SessionModel, UserCredentialModel):
             db = model.DB(base)
-            # ROOT sees deleted rows too: count only the live ones.
+            # Count only the live ones (ROOT's reads are live; the filter is
+            # kept as a guard).
             live = db.list(
                 requester_id=env("ROOT_ID"),
                 model_registry=registry,

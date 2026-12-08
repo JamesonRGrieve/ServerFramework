@@ -35,9 +35,9 @@ is the abstract DB-engine-specific dump/restore primitive. ``BackupService``
 schedule. ``RestoreDrillService`` performs the restore-and-verify drill
 non-destructively into a scratch DB.
 
-This module's S3 target is a stub that points to Item 43 (object-storage
-abstract) for the production implementation; the local-filesystem target is
-the reference implementation usable in tests and self-hosted deployments.
+The local-filesystem target is the one implementation: for tests,
+self-hosted deployments and the restore drill. An object-storage target is a
+``BackupTarget`` a deployment supplies.
 """
 
 from __future__ import annotations
@@ -199,39 +199,6 @@ class LocalFilesystemBackupTarget(BackupTarget):
             target.unlink()
 
 
-class S3BackupTarget(BackupTarget):
-    """Stub that defers to Item 43's object-storage abstract.
-
-    This class exists so callers can declare their intent today, but every
-    method raises :class:`NotImplementedError`. When Item 43 lands, this
-    stub will be replaced with a thin adapter over the framework's
-    object-storage interface.
-    """
-
-    def __init__(self, bucket: str, prefix: str = "") -> None:
-        self.bucket = bucket
-        self.prefix = prefix
-
-    def _not_yet(self) -> NotImplementedError:
-        return NotImplementedError(
-            "S3BackupTarget is a stub; concrete object-storage support lands "
-            "with Item 43 (object-storage abstract). Use "
-            "LocalFilesystemBackupTarget for now or wire Item 43's adapter."
-        )
-
-    def upload(self, stream: IO[bytes], key: str) -> str:  # pragma: no cover - stub
-        raise self._not_yet()
-
-    def download(self, key: str) -> IO[bytes]:  # pragma: no cover - stub
-        raise self._not_yet()
-
-    def list_keys(self, prefix: str = "") -> List[str]:  # pragma: no cover - stub
-        raise self._not_yet()
-
-    def delete(self, key: str) -> None:  # pragma: no cover - stub
-        raise self._not_yet()
-
-
 # ---------------------------------------------------------------------------
 # BackupCommand
 # ---------------------------------------------------------------------------
@@ -258,9 +225,44 @@ class BackupCommand(ABC):
     def restore(self, artifact: bytes, target_db: str) -> None:
         """Restore ``artifact`` into ``target_db`` (a scratch database identifier)."""
 
+    def restore_stream(self, stream: IO[bytes], target_db: str) -> None:
+        """Restore the artifact ``stream`` reads into ``target_db``
+        (memory-safe). The default buffers via :meth:`restore`; the engine
+        commands pipe the stream to their client, so a large snapshot is
+        never held whole in memory (the mirror of :meth:`dump_stream`)."""
+        self.restore(stream.read(), target_db)
+
     @abstractmethod
     def smoke_test(self, target_db: str) -> bool:
         """Run a minimal post-restore query. Return True on success."""
+
+
+def _pipe_into(cmd: List[str], stream: IO[bytes], **popen: Any) -> None:
+    """Run ``cmd`` with ``stream`` copied to its stdin a chunk at a time;
+    CalledProcessError (with its stderr) when it fails."""
+    proc = subprocess.Popen(  # noqa: S603 - explicit args, no shell
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        **popen,
+    )
+    assert proc.stdin is not None
+    try:
+        shutil.copyfileobj(stream, proc.stdin)
+    except BrokenPipeError:  # it exited early: its return code says why
+        pass
+    finally:
+        try:
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+    stderr = proc.stderr.read() if proc.stderr else b""
+    if proc.stderr:
+        proc.stderr.close()
+    rc = proc.wait()
+    if rc != 0:
+        raise subprocess.CalledProcessError(rc, cmd, stderr=stderr)
 
 
 def libpq_connection(database_url: str) -> Tuple[str, Dict[str, str]]:
@@ -344,6 +346,10 @@ class PgDumpBackupCommand(BackupCommand):
             env=environment,
         )
 
+    def restore_stream(self, stream: IO[bytes], target_db: str) -> None:
+        url, environment = libpq_connection(target_db)
+        _pipe_into([self.psql_path, url], stream, env=environment)
+
     def smoke_test(self, target_db: str) -> bool:
         url, environment = libpq_connection(target_db)
         result = subprocess.run(  # noqa: S603
@@ -403,6 +409,11 @@ class SqliteBackupCommand(BackupCommand):
             check=True,
             capture_output=True,
         )
+
+    def restore_stream(self, stream: IO[bytes], target_db: str) -> None:
+        if os.path.exists(target_db):
+            os.remove(target_db)
+        _pipe_into([self.sqlite3_path, target_db], stream)
 
     def smoke_test(self, target_db: str) -> bool:
         result = subprocess.run(  # noqa: S603
@@ -582,9 +593,9 @@ class RestoreDrillService(_BackupServiceBase):  # type: ignore[misc, valid-type]
             if key is None:
                 report.error = "no backup keys present at target"
                 return report
+            # Streamed: a snapshot is never held whole in memory.
             with active_target.download(key) as stream:
-                artifact = stream.read()
-            self.command.restore(artifact, self.scratch_db)
+                self.command.restore_stream(stream, self.scratch_db)
             smoke = self.command.smoke_test(self.scratch_db)
             report.smoke_test_pass = smoke
             report.success = bool(smoke)
@@ -629,7 +640,6 @@ __all__ = [
     "get_tables_for_class",
     "BackupTarget",
     "LocalFilesystemBackupTarget",
-    "S3BackupTarget",
     "BackupCommand",
     "PgDumpBackupCommand",
     "libpq_connection",
