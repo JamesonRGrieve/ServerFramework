@@ -30,8 +30,8 @@ class TestWhoMayLabel(ExtensionServerMixin):
 
     @pytest.fixture
     def city(self, server: Any, admin_a: Any, user_b: Any) -> str:
-        """admin_a's team (admin_a edits it), user_b a member who views it
-        but can't edit it."""
+        """admin_a's team, user_b a member. Members edit the team; through it
+        user_b views admin_a's own user record, which only admin_a edits."""
         team = create_team(server, admin_a.id, name=f"Vell {uuid.uuid4().hex[:8]}")
         add_user_to_team(server, user_b.id, team.id, env("USER_ROLE_ID"))
         return str(team.id)
@@ -73,11 +73,16 @@ class TestWhoMayLabel(ExtensionServerMixin):
         again = self._attach(server, admin_a, label, "team", city)
         assert again.json()["link_id"] == attached.json()["link_id"]
 
-    def test_a_viewer_who_cannot_edit_cannot_label(self, server, user_b, city):
+    def test_a_viewer_who_cannot_edit_cannot_label(self, server, admin_a, user_b, city):
         label = self._label(server, user_b)
-        refused = self._attach(server, user_b, label, "team", city)
+        person = str(admin_a.id)
+        assert server.get(f"/v1/user/{person}", headers=auth(user_b)).status_code == 200
+        refused = self._attach(server, user_b, label, "user", person)
         assert refused.status_code == 404, refused.text
-        assert self._link(server, user_b, label, "team", city).status_code == 404
+        assert self._link(server, user_b, label, "user", person).status_code == 404
+        # A member edits the team itself, so labels it.
+        member = self._attach(server, user_b, label, "team", city)
+        assert member.status_code in (200, 201), member.text
 
     def test_an_outsider_gets_the_answer_for_no_record(self, server, admin_b, city):
         label = self._label(server, admin_b)
