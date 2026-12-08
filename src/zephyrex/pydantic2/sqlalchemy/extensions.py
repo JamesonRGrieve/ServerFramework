@@ -38,6 +38,7 @@ NESTED_CLASS_NAMES = ("Create", "Update", "Search", "Reference", "Optional")
 # added its fields, it lacked them: an app that loaded the extension after
 # one that did not stored the fields but never returned them.
 NETWORK = "Network"
+ATTRIBUTES = "attributes"
 _ABSENT = object()
 
 
@@ -54,10 +55,21 @@ def _derived_state(model: Type[BaseModel]) -> Dict[str, object]:
                 dict(getattr(cls, "__annotations__", {})),
                 dict(getattr(cls, "model_fields", {})),
             )
-    return {"nested": nested, NETWORK: vars(model).get(NETWORK, _ABSENT)}
+    return {
+        "nested": nested,
+        NETWORK: vars(model).get(NETWORK, _ABSENT),
+        # Filled as extensions set class attributes on ``model`` (a field's
+        # default, a copied descriptor, the applied-fields record).
+        ATTRIBUTES: set(),
+    }
 
 
 def _restore_derived(model: Type[BaseModel], state: Dict[str, object]) -> None:
+    # Only what an extension set: other code sets class attributes after a
+    # snapshot too (the registry's Manager), and those stay.
+    for name in cast(set, state[ATTRIBUTES]):
+        if name in vars(model):
+            delattr(model, name)
     nested = cast(Dict[str, Tuple[Any, bool, dict, dict]], state["nested"])
     for name in NESTED_CLASS_NAMES:
         if name not in nested:
@@ -288,6 +300,7 @@ def _apply_model_extension(
             "model_cls": target_model,
             "derived": _derived_state(target_model),
         }
+    attributes_before = set(vars(target_model))
 
     # Get extension fields via reflection
     extension_annotations = getattr(extension_class, "__annotations__", {})
@@ -458,6 +471,18 @@ def _apply_model_extension(
                     f"Fallback model extension failed for {target_model.__name__}: {fallback_e}"
                 )
 
+    # The class attributes this extension set, for a reset to take away. A
+    # dunder is pydantic's own (a rebuild refreshes those), and the nested
+    # classes and Network are restored from their own snapshots.
+    set_here = set(vars(target_model)) - attributes_before
+    cast(set, _MODEL_SNAPSHOTS[snap_key]["derived"][ATTRIBUTES]).update(
+        name
+        for name in set_here
+        if not name.startswith("__")
+        and name not in NESTED_CLASS_NAMES
+        and name != NETWORK
+    )
+
     # Apply extensions to nested classes (Create, Update, Search, etc.)
     _apply_nested_model_extensions(target_model, extension_class)
     _forget_network(target_model)
@@ -586,20 +611,13 @@ def reset_extension_system() -> None:
         # model would shadow its subclasses' own fields.
         _put_back(vars(model_cls).get("__annotations__"), snap["annotations"])
         _put_back(getattr(model_cls, "model_fields", None), snap["model_fields"])
-        # Remove class-level attributes that were added by extensions
-        orig_attrs = set(snap["annotations"].keys())
-        for attr in list(vars(model_cls)):
-            if attr not in orig_attrs and not attr.startswith("_"):
-                if attr in ("external_payment_id", "stripe_customer"):
-                    try:
-                        delattr(model_cls, attr)
-                    except (AttributeError, TypeError):
-                        pass
+        # Before the rebuild: a field's default left on the class without its
+        # annotation is a non-annotated attribute to pydantic.
+        _restore_derived(model_cls, snap["derived"])
         try:
             model_cls.model_rebuild(force=True)
         except Exception:
             pass
-        _restore_derived(model_cls, snap["derived"])
         logger.debug(f"Restored model {snap_key} to pre-extension state")
 
     _MODEL_SNAPSHOTS.clear()
