@@ -293,6 +293,42 @@ def close_pools() -> None:
     client._shared_clients.clear()
 
 
+# What a stand-in host resolves to for the SSRF guard's request-time check:
+# a public address (RFC 7526's retired 6to4 relay, on no blocked list), so
+# the check passes as it would for the real host. Nothing connects to it:
+# the transports are stood in, and the offline guard would refuse it.
+STAND_IN_ADDRESS = "192.88.99.1"
+
+
+def _stand_in_for_lookups(monkeypatch: pytest.MonkeyPatch, server: StandIn) -> None:
+    """The guard's check of a URL looks its host up before the request
+    leaves, even when a stand-in will answer it: a real DNS query from a
+    test (2026-12-08). A host a route of ``server`` covers resolves to
+    :data:`STAND_IN_ADDRESS` instead; any other name, a test's own resolver
+    included, is looked up as before."""
+    import socket
+
+    from zephyrex.lib import ProviderHTTPClient as guard
+
+    real, real_async = guard._resolve, guard._resolve_async
+
+    def stood_in(host: str, port: int) -> Any:
+        if any(_under(host, routed) for routed, _path, _answer in server.routes):
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", (STAND_IN_ADDRESS, port))
+            ]
+        return None
+
+    def resolve(host: str, port: int) -> Any:
+        return stood_in(host, port) or real(host, port)
+
+    async def resolve_async(host: str, port: int) -> Any:
+        return stood_in(host, port) or await real_async(host, port)
+
+    monkeypatch.setattr(guard, "_resolve", resolve)
+    monkeypatch.setattr(guard, "_resolve_async", resolve_async)
+
+
 @pytest.fixture
 def stand_in(monkeypatch: pytest.MonkeyPatch) -> Iterator[StandIn]:
     """Every request an httpx, httpx2, requests or botocore transport would
@@ -318,6 +354,7 @@ def stand_in(monkeypatch: pytest.MonkeyPatch) -> Iterator[StandIn]:
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(name.upper(), raising=False)
     close_pools()
+    _stand_in_for_lookups(monkeypatch, server)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async)
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
     _stand_in_for_httpx2(monkeypatch, server)
