@@ -2248,11 +2248,21 @@ class RotationManager(AbstractBLLManager, RouterMixin):
         if settle is not None and cost_dec is not None:
             # The call has already run, so a failed true-up cannot undo it;
             # the estimate held for it stays charged (never less than held).
+            held = getattr(usd_quota, "held", None)
             try:
                 settle(cost_dec)
             except Exception:
+                requester = self.optional_requester
                 logger.exception(
-                    "quota: settling a call's cost failed; its estimate stays charged"
+                    "quota: settling a call's cost failed; its estimate stays "
+                    "charged (requester=%s ability=%s provider=%s model=%s "
+                    "estimate_usd=%s actual_usd=%s)",
+                    getattr(requester, "id", None),
+                    ability,
+                    getattr(provider_instance, "name", None),
+                    kwargs.get("model") if isinstance(kwargs, dict) else None,
+                    held,
+                    cost_dec,
                 )
 
     def _emit_health_for(self, provider_instance) -> None:
