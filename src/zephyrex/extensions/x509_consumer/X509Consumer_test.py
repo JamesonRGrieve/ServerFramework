@@ -880,6 +880,10 @@ class TestCertificateSignIn(ExtensionServerMixin):
             team_id=team_a.id,
         )
         assert len(memberships) == 1
+        # #94: an anchor trusted for email proves the address.
+        from zephyrex.logic.BLL_Auth.email_verified import email_is_verified_for
+
+        assert email_is_verified_for(response.json()["user_id"], email, registry)
 
     def test_a_ca_trusted_for_email_signs_in_to_the_account_with_it(
         self, server, proxied, pki, anchor

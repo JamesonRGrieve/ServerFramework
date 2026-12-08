@@ -323,6 +323,10 @@ class TestMagicLink(ExtensionServerMixin):
         assert result.user_id == created
         assert result.grant_type == "magic_link"
         assert result.token
+        # #94: the clicked link proves the address.
+        from zephyrex.logic.BLL_Auth.email_verified import email_is_verified_for
+
+        assert email_is_verified_for(created, email, model_registry)
 
     def test_an_invited_signup_joins_the_invited_team(
         self, model_registry, captured_emails, admin_a, team_a, set_env

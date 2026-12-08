@@ -282,7 +282,11 @@ class TestProxySignIn(ExtensionServerMixin):
         assert response.status_code == 200, response.text
         assert response.json()["user_id"] == user.id
 
-    def test_a_trusted_email_gives_a_new_account_its_email(self, proxied, set_env):
+    def test_a_trusted_email_gives_a_new_account_its_email(
+        self, server, proxied, set_env
+    ):
+        from zephyrex.logic.BLL_Auth.email_verified import email_is_verified_for
+
         set_env("PROXY_AUTH_CONSUMER_TRUST_EMAIL", "true")
         email = generate_test_email("proxy_new")
         response = self.login(
@@ -290,6 +294,10 @@ class TestProxySignIn(ExtensionServerMixin):
         )
         assert response.status_code == 200, response.text
         assert response.json()["user"]["email"] == email
+        # #94: a proxy trusted for email proves the address.
+        assert email_is_verified_for(
+            response.json()["user"]["id"], email, server.app.state.model_registry
+        )
 
     def test_a_malformed_trusted_email_is_refused(self, proxied, set_env):
         set_env("PROXY_AUTH_CONSUMER_TRUST_EMAIL", "true")

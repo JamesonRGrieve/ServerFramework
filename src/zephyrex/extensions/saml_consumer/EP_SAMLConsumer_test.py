@@ -624,6 +624,10 @@ class TestSAMLSignIn(ExtensionServerMixin):
             team_id=team_a.id,
         )
         assert len(memberships) == 1
+        # #94: an IdP declared emails_verified proves the address.
+        from zephyrex.logic.BLL_Auth.email_verified import email_is_verified_for
+
+        assert email_is_verified_for(str(user.id), email, registry)
 
     def test_a_transient_name_id_identifies_no_one(
         self, server: TestClient, idp: LocalIdP

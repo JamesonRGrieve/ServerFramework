@@ -88,3 +88,30 @@ def test_nobody_sets_it_by_editing_the_account(server) -> None:
 
     assert refused.status_code == 403, refused.text
     assert _me(server, user.jwt)["email_verified"] is False
+
+
+def test_is_email_verified_names_the_proved_address_only(server) -> None:
+    """The one comparison the invitation vouching (SF Logic) reads: set,
+    and for exactly the account's current address."""
+    from zephyrex.lib.Environment import env
+    from zephyrex.logic.BLL_Auth import UserModel
+    from zephyrex.logic.BLL_Auth.email_verified import (
+        email_is_verified_for,
+        is_email_verified,
+    )
+
+    registry = server.app.state.model_registry
+    user = _user(server)
+    UserDB = UserModel.DB(registry.DB.manager.Base)
+
+    def row() -> Any:
+        return UserDB.get(
+            requester_id=env("ROOT_ID"), model_registry=registry, id=user.id
+        )
+
+    assert not is_email_verified(row(), user.email)
+    mark_email_verified(user.id, user.email, registry)
+    assert is_email_verified(row(), user.email.upper())
+    assert not is_email_verified(row(), "someone-else@example.com")
+    assert email_is_verified_for(user.id, user.email, registry)
+    assert not email_is_verified_for(user.id, "someone-else@example.com", registry)

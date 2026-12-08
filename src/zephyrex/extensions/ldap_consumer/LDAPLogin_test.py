@@ -756,6 +756,12 @@ class TestAccounts:
             team_id=team.id,
         )
         assert len(memberships) == 1
+        # #94: a directory declared emails_verified proves the address.
+        from zephyrex.logic.BLL_Auth.email_verified import email_is_verified_for
+
+        assert email_is_verified_for(
+            admitted.json()["user"]["id"], alicia.mail, registry
+        )
 
     def test_an_account_without_email_is_not_created(
         self, server: TestClient, directory: Directory, ldaps: Dict[str, Any]

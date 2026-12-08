@@ -738,6 +738,12 @@ class TestAccounts(OAuthCase):
         user = flow.user_by_email(str(idp.account.email))[0]
         assert (user.first_name, user.last_name) == ("Ada", "Lovelace")
         assert user.username == idp.account.preferred_username
+        # #94: the provider's email_verified proves the address.
+        from zephyrex.logic.BLL_Auth.email_verified import email_is_verified_for
+
+        assert email_is_verified_for(
+            str(user.id), str(idp.account.email), flow.registry
+        )
 
     def test_a_provider_username_that_is_another_users_email_is_not_taken(
         self, flow, idp, set_env
