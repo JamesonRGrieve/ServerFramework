@@ -25,14 +25,28 @@ def _sentry_before_send(event: Any, hint: Any) -> Any:
     falling back to the secrets-only redactor otherwise."""
     try:
         from zephyrex.lib.Credentials import redact
+        from zephyrex.lib.Logging import scrub_query, scrub_text
 
-        msg = event.get("message")
-        if isinstance(msg, str):
-            event["message"] = redact(msg)
+        def clean(text: Any) -> Any:
+            # Registered secrets, then inline ones (a URL's ?token=…).
+            return scrub_text(redact(text)) if isinstance(text, str) else text
+
+        if "message" in event:
+            event["message"] = clean(event["message"])
+        request = event.get("request")
+        if isinstance(request, dict):
+            if "url" in request:
+                request["url"] = clean(request["url"])
+            if "query_string" in request:
+                request["query_string"] = scrub_query(request["query_string"])
         for crumb in event.get("breadcrumbs", {}).get("values", []) or []:
-            m = crumb.get("message")
-            if isinstance(m, str):
-                crumb["message"] = redact(m)
+            if "message" in crumb:
+                crumb["message"] = clean(crumb["message"])
+            data = crumb.get("data")
+            if isinstance(data, dict):
+                for key in ("url", "http.query", "http.fragment"):
+                    if key in data:
+                        data[key] = clean(data[key])
     except Exception:
         return event
     # Delegate richer PII pattern coverage to the ``privacy`` extension via the
