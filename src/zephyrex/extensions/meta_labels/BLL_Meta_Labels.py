@@ -203,7 +203,7 @@ class LabelManager(AbstractBLLManager, RouterMixin):
         summary="Attach a label to an entity (polymorphic)",
         expose_in=(ExposeIn.REST,),
     )
-    async def attach_route(
+    def attach_route(
         self,
         label_id: str,
         target_type: str,
@@ -228,7 +228,7 @@ class LabelManager(AbstractBLLManager, RouterMixin):
         summary="Detach a label from an entity (polymorphic)",
         expose_in=(ExposeIn.REST,),
     )
-    async def detach_route(
+    def detach_route(
         self, label_id: str, target_type: str, target_id: str
     ) -> LabelDetachResponse:
         detached = self._detach(label_id, target_type, target_id)
