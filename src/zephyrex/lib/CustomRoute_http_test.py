@@ -11,6 +11,7 @@ end-to-end through their extension servers.
 
 from __future__ import annotations
 
+import json
 from typing import Any, ClassVar, Dict, Iterator, List, Optional
 
 import pytest
@@ -53,6 +54,12 @@ class ProbeOutput(BaseModel):
     limit: Optional[int] = None
 
 
+class WiderOutput(ProbeOutput):
+    """A subclass carrying a field the route's declared model does not."""
+
+    secret: str
+
+
 class CustomRouteProbeManager(AbstractBLLManager):
     """A hook-wrapped manager whose routes echo what dispatch handed them."""
 
@@ -68,6 +75,15 @@ class CustomRouteProbeManager(AbstractBLLManager):
     )
     def echo(self, body: ProbeInput) -> ProbeOutput:
         return ProbeOutput(text=body.text, requester_id=self.requester_id)
+
+    @custom_route(
+        method="GET",
+        path="/wider",
+        output_model=ProbeOutput,
+        authentication_type="none",
+    )
+    def wider(self) -> ProbeOutput:
+        return WiderOutput(text="shown", secret="not declared")
 
     @custom_route(
         method="POST",
@@ -164,7 +180,7 @@ def probe(model_registry: Any) -> TestClient:
     app = FastAPI()
     app.state.model_registry = model_registry
     router = APIRouter(prefix=PROBE)
-    assert register_custom_routes(router, CustomRouteProbeManager) == 10
+    assert register_custom_routes(router, CustomRouteProbeManager) == 11
     app.include_router(router)
     return TestClient(app)
 
@@ -353,6 +369,45 @@ class TestCustomRouteDispatch:
             f"{PROBE}/echo", json={"text": "x"}, headers=_bearer(admin_a.jwt)
         )
         assert response.status_code == 403, response.text
+
+
+class TestTheDeclaredModelIsTheResponse:
+    """A route's output_model is its FastAPI response_model: the OpenAPI
+    document names the body, and only the model's fields go out."""
+
+    def test_the_document_names_the_body(self, probe):
+        operation = probe.app.openapi()["paths"][f"{PROBE}/echo"]["post"]
+        schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+        assert schema == {"$ref": "#/components/schemas/ProbeOutput"}
+
+    def test_a_field_the_model_does_not_declare_is_not_sent(self, probe):
+        response = probe.get(f"{PROBE}/wider")
+        assert response.status_code == 200, response.text
+        assert response.json()["text"] == "shown"
+        assert "secret" not in response.json()
+
+    def test_a_response_class_route_keeps_its_own_response(self, probe):
+        operation = probe.app.openapi()["paths"][f"{PROBE}/raw"]["get"]
+        assert "$ref" not in json.dumps(operation["responses"])
+
+    def test_the_audit_records_a_dropped_key(self, probe, tmp_path, monkeypatch):
+        from zephyrex.lib.CustomRoute import RESPONSE_DROP_LOG_ENV
+
+        monkeypatch.setenv(RESPONSE_DROP_LOG_ENV, str(tmp_path))
+        assert probe.get(f"{PROBE}/wider").status_code == 200
+        assert probe.get(f"{PROBE}/public").status_code == 200
+        entries = [
+            json.loads(line)
+            for log in tmp_path.glob("drops-*.jsonl")
+            for line in log.read_text().splitlines()
+        ]
+        assert entries == [
+            {
+                "dropped": ["secret"],
+                "path": "GET /wider",
+                "route": "CustomRouteProbeManager.wider",
+            }
+        ]
 
 
 class TestRegistrationContract:
