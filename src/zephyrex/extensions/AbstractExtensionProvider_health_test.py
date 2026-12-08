@@ -20,6 +20,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
     health_from_status,
 )
 from zephyrex.lib.ProviderHTTPClient import tls_verification
+from zephyrex.testing.network import stand_in  # noqa: F401 - a fixture
 
 URL = "https://api.example.com/v1/status"
 
@@ -159,8 +160,8 @@ class TestTlsVerify:
             "certificates (tls_verify is false)"
         ]
         other = SimpleNamespace(id="instance-2")
-        SelfSignedProvider._warn_unverified(other)  # type: ignore[arg-type]
-        SelfSignedProvider._warn_unverified(other)  # type: ignore[arg-type]
+        SelfSignedProvider._warn_unverified(other)
+        SelfSignedProvider._warn_unverified(other)
         assert len(warnings.seen) == 2 and "instance-2" in warnings.seen[1]
         assert all("://" not in message for message in warnings.seen)
 
