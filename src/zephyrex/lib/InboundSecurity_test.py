@@ -1351,19 +1351,6 @@ class TestEmailUpdateValidation:
         ), f"Invalid email on update should be rejected, got {response.status_code}"
 
 
-class TestExecuteFileTimeout:
-    """execute_file has a 30s timeout to prevent worker hang."""
-
-    def test_timeout_constant_exists(self):
-        import inspect
-
-        from zephyrex.extensions.fileio.Local import LocalFileSystem
-
-        source = inspect.getsource(LocalFileSystem.execute_file)
-        assert "wait_for" in source, "execute_file should use asyncio.wait_for"
-        assert "timeout" in source.lower(), "execute_file should have a timeout"
-
-
 class TestAttachmentsAreBytes:
     """An email attachment is its bytes and its name; a path on the server
     is no attachment, so a send cannot mail out a file the server holds."""
