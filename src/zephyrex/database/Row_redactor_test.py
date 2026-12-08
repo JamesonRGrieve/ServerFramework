@@ -48,7 +48,7 @@ def seen_readers(monkeypatch: pytest.MonkeyPatch) -> List[Optional[str]]:
 def test_the_redactor_runs_on_its_rows_nested_ones_included(seen_readers) -> None:
     row = _Row(id="r1", secret="s1", child=_Row(id="r2", secret="s2"))
 
-    converted = db_to_return_type(row, "dict", reader=("reader-1", object()))
+    converted: Any = db_to_return_type(row, "dict", reader=("reader-1", object()))
 
     assert converted["secret"] is None
     assert converted["child"]["secret"] is None

@@ -895,11 +895,11 @@ class InviteeManager(AbstractBLLManager):
             raise HTTPException(
                 status_code=409, detail="Invitation grants no team membership"
             )
-        _take_use(invitation.id, self.model_registry, limited=True)
+        _take_use(str(invitation.id), self.model_registry, limited=True)
         try:
             return self._accept_with_use(invitation, user_id)
         except BaseException:
-            _give_back_use(invitation.id, self.model_registry)
+            _give_back_use(str(invitation.id), self.model_registry)
             raise
 
     def _accept_with_use(self, invitation: Any, user_id: str) -> Dict[str, Any]:

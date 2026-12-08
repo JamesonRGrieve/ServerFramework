@@ -586,10 +586,12 @@ def db_to_return_type(
 ) -> Union[T, DtoT, ModelT, List[Union[T, DtoT, ModelT]]]:
     """:func:`_db_to_return_type` for ``reader`` (``(requester_id,
     model_registry)``): row redactors decide each row's fields for them."""
+    # The same rows go through: typed loosely so the inner TypeVars bind.
+    rows: Any = entity
     if reader is None:
-        return _db_to_return_type(entity, return_type, dto_type, fields)
+        return _db_to_return_type(rows, return_type, dto_type, fields)
     with reading_as(*reader):
-        return _db_to_return_type(entity, return_type, dto_type, fields)
+        return _db_to_return_type(rows, return_type, dto_type, fields)
 
 
 def _db_to_return_type(

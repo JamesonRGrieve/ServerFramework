@@ -4126,9 +4126,11 @@ class TestInvitationEndpoints(AbstractEPTest):
             headers=self._get_appropriate_headers(admin_a.jwt),
         )
         assert response.status_code == 422, response.text
-        assert response.json()["detail"] == (
-            "app-level invitations must name a user until email verification exists"
-        )
+        # The API wraps a 422 detail as {"message": ...}.
+        assert response.json()["detail"] == {
+            "message": "app-level invitations must name a user until email "
+            "verification exists"
+        }
 
     def test_PATCH_declining_an_app_level_invitation_does_not_accept_it(
         self, server: Any, admin_a: Any
