@@ -23,6 +23,7 @@ class PRV_GitHub_Source(GitHubStyleProvider):
         InstanceSetting.api_key(
             "Personal access token (empty: public repositories only)",
             env="GITHUB_TOKEN",
+            optional=True,
         ),
         InstanceSetting(
             "api_url",

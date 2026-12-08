@@ -62,6 +62,7 @@ class PRV_Helcim_Payment(AbstractPaymentProvider):
             "The webhook verifier token",
             env="HELCIM_VERIFIER_TOKEN",
             secret=True,
+            optional=True,
         ),
         InstanceSetting("api_base", "API address", default="https://api.helcim.com"),
     )

@@ -56,6 +56,7 @@ class PRV_Amazon_SMS(AbstractSMSProvider):
             "sender_id",
             "SMS sender id (1-11 letters or digits)",
             env="SNS_SMS_SENDER_ID",
+            optional=True,
         ),
     )
     dependencies: ClassVar[Dependencies] = Dependencies(

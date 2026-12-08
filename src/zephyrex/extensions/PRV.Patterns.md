@@ -503,10 +503,16 @@ setting reads; an entry there wins on its default.
 
 ### Configuration and readiness
 `is_configured()` answers whether the deployment configured the provider:
-every variable it declares with no default is set, and at least one it
-declares is set. An unset variable with a default is optional, but defaults
-alone are no configuration (a default host plus nothing else names a server
-no one chose). A provider that declares no variable is configured.
+every variable it declares with no default is set, unless its setting is
+declared `optional=True`, and at least one it declares is set. A setting is
+optional when the provider works without it: the code has a path for it
+unset (S3's endpoint, empty for AWS; a webhook secret only webhooks need;
+a token without which only public repositories are read). An unset variable
+with a default is optional too, but defaults alone are no configuration (a
+default host plus nothing else names a server no one chose). A provider
+that declares no variable is configured. The root status shows each
+setting's `optional` flag. `required()` refuses an unset setting, so it
+never reads an optional one, except in `verify_webhook`.
 `validate_config()` adds provider-specific checks.
 
 ### Root provider status

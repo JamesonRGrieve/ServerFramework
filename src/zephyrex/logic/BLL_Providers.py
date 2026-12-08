@@ -539,6 +539,8 @@ class RootProviderSetting(BaseModel):
     secret: bool
     set: bool
     value: Optional[str] = None
+    # The provider works without it: it never makes the provider unconfigured.
+    optional: bool = False
 
 
 class RootProviderHealth(BaseModel):
@@ -574,6 +576,9 @@ class InstanceSettingInfo(BaseModel):
     )
     multiline: bool = Field(
         False, description="The value spans lines (a PEM key, a JSON credentials file)"
+    )
+    optional: bool = Field(
+        False, description="The provider works without it (no default needed)"
     )
 
 
@@ -664,6 +669,7 @@ def root_provider_status(
             continue
         for provider_cls in providers:
             settings = []
+            optional = getattr(provider_cls, "_optional_env", frozenset())
             for key, secret in sorted(_provider_env_settings(provider_cls).items()):
                 raw = env(key)
                 value = None if raw is None else str(raw)
@@ -674,6 +680,7 @@ def root_provider_status(
                         # Set by the deployment; a declared default is not.
                         set=env_is_set(key),
                         value=None if secret else value,
+                        optional=key in optional,
                     )
                 )
             statuses.append(
@@ -783,6 +790,7 @@ class ProviderManager(AbstractBLLManager, RouterMixin):
                     write_only=setting.secret,
                     field=setting.field,
                     multiline=setting.multiline,
+                    optional=setting.optional,
                 )
                 for setting in declared
             ],

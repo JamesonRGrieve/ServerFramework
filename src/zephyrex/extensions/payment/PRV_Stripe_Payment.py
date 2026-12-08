@@ -121,6 +121,7 @@ class PRV_Stripe_Payment(AbstractPaymentProvider):
             "The webhook endpoint's signing secret (whsec_…)",
             env="STRIPE_WEBHOOK_SECRET",
             secret=True,
+            optional=True,
         ),
         InstanceSetting("api_base", "API address", default="https://api.stripe.com"),
     )

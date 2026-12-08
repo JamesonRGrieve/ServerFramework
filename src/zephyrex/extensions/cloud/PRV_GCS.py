@@ -53,6 +53,7 @@ class PRV_GCS_Cloud(AbstractCloudProvider):
             env="GCS_CREDENTIALS_JSON",
             secret=True,
             multiline=True,
+            optional=True,
         ),
     )
     dependencies: ClassVar[Dependencies] = Dependencies(

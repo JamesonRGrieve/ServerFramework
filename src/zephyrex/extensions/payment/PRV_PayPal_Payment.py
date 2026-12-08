@@ -109,16 +109,19 @@ class PRV_PayPal_Payment(AbstractPaymentProvider):
             "webhook_id",
             "The webhook's id (as PayPal lists it)",
             env="PAYPAL_WEBHOOK_ID",
+            optional=True,
         ),
         InstanceSetting(
             "return_url",
             "Where the payer returns after approving",
             env="PAYPAL_RETURN_URL",
+            optional=True,
         ),
         InstanceSetting(
             "cancel_url",
             "Where the payer returns after declining",
             env="PAYPAL_CANCEL_URL",
+            optional=True,
         ),
         InstanceSetting(
             "api_base",

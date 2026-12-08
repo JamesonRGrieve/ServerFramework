@@ -18,6 +18,7 @@ from typing import (
     Callable,
     ClassVar,
     Dict,
+    FrozenSet,
     List,
     Optional,
     Sequence,
@@ -1257,6 +1258,9 @@ class AbstractStaticExtensionSystemComponent(ABC):
     description: ClassVar[str] = "Abstract extension base class"
     # Environment variables that this extension needs
     _env: ClassVar[Dict[str, Any]] = {}
+    # The variables of settings declared optional: is_configured never
+    # requires them (derived from instance_settings).
+    _optional_env: ClassVar[FrozenSet[str]] = frozenset()
 
     @classmethod
     def get_env_value(cls, key: str, default: Any = None) -> Any:
@@ -1323,9 +1327,15 @@ class AbstractStaticExtensionSystemComponent(ABC):
             cls._env = dict(cls._env)
         # A provider's environment variables are the ones its settings read,
         # plus any its _env names itself; its own entry wins on the default.
-        for declared in getattr(cls, "instance_settings", ()) or ():
+        declared_settings = getattr(cls, "instance_settings", ()) or ()
+        for declared in declared_settings:
             if declared.env and declared.env not in cls._env:
                 cls._env[declared.env] = declared.default or ""
+        cls._optional_env = frozenset(
+            declared.env
+            for declared in declared_settings
+            if declared.env and declared.optional
+        )
 
         # Discover and register abilities from this class with validation
         cls._discover_static_abilities_with_validation()
@@ -1391,7 +1401,10 @@ class InstanceSetting:
     ``field`` column, such as ``api_key``), else (for the operator's
     instances only) the ``env`` variable, else ``default``. A ``secret`` one is stored encrypted and never returned
     once written. A ``multiline`` value spans lines (a PEM key, a JSON
-    credentials file), so a form offers a text area for it."""
+    credentials file), so a form offers a text area for it. An ``optional``
+    one has no default because the provider works without it (an S3
+    endpoint empty for AWS, a webhook secret only webhooks need): it never
+    makes the provider unconfigured."""
 
     key: str
     description: str
@@ -1400,12 +1413,23 @@ class InstanceSetting:
     secret: bool = False
     field: Optional[str] = None
     multiline: bool = False
+    optional: bool = False
 
     @classmethod
-    def api_key(cls, description: str, env: Optional[str] = None) -> "InstanceSetting":
+    def api_key(
+        cls, description: str, env: Optional[str] = None, *, optional: bool = False
+    ) -> "InstanceSetting":
         """The instance's API key or access token: its ``api_key`` column,
-        else (operator instances) ``env``. Always secret."""
-        return cls("api_key", description, env=env, secret=True, field="api_key")
+        else (operator instances) ``env``. Always secret. ``optional`` when
+        the provider works without one (public repositories only)."""
+        return cls(
+            "api_key",
+            description,
+            env=env,
+            secret=True,
+            field="api_key",
+            optional=optional,
+        )
 
 
 # Settings every provider instance reads, whatever its provider: how many
@@ -1767,7 +1791,11 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
         if not env_dict:
             return True
         set_names = {name for name in env_dict if env_is_set(name)}
-        required = {name for name, default in env_dict.items() if default in ("", None)}
+        required = {
+            name
+            for name, default in env_dict.items()
+            if default in ("", None) and name not in cls._optional_env
+        }
         return bool(set_names) and required <= set_names
 
     @classmethod

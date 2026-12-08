@@ -68,6 +68,7 @@ class PRV_S3_Cloud(AbstractCloudProvider):
             "endpoint_url",
             "Endpoint of an S3-compatible store (empty for AWS)",
             env="S3_ENDPOINT_URL",
+            optional=True,
         ),
     )
     dependencies: ClassVar[Dependencies] = Dependencies(

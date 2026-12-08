@@ -49,6 +49,7 @@ class PRV_Bitbucket_Source(AbstractSourceProvider):
         InstanceSetting.api_key(
             "API or access token (empty: public repositories only)",
             env="BITBUCKET_TOKEN",
+            optional=True,
         ),
     )
 

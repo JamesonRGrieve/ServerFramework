@@ -179,12 +179,14 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
             "smtp_username",
             "The SMTP AUTH user, when the relay asks for one",
             env="PMG_SMTP_USERNAME",
+            optional=True,
         ),
         InstanceSetting(
             "smtp_password",
             "The SMTP AUTH password",
             env="PMG_SMTP_PASSWORD",
             secret=True,
+            optional=True,
         ),
         InstanceSetting(
             "use_tls",
@@ -196,6 +198,7 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
             "api_url",
             "The REST API's address (https://<host>:8006/api2/json)",
             env="PMG_API_URL",
+            optional=True,
         ),
         InstanceSetting(
             "api_token",
@@ -203,6 +206,7 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
             env="PMG_API_TOKEN",
             secret=True,
             field="api_key",
+            optional=True,
         ),
         InstanceSetting(
             "api_node",
