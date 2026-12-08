@@ -14,7 +14,6 @@ from typing import Any, ClassVar, Dict, List, Optional, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.crypto.EXT_Crypto import (
-    CRYPTO_REQUEST_TIMEOUT_SECONDS,
     AbstractCryptoProvider,
     from_units,
     to_units,
@@ -66,6 +65,24 @@ ERC20_ABI = [
 ]
 
 
+class GuardedPosts:
+    """web3's HTTP session manager for one provider, replaced: each JSON-RPC
+    post goes through a ``ProviderHTTPClient``, whose pinned connect checks
+    the address the node's name resolves to, which follows no redirect, and
+    whose failures are typed."""
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    async def async_make_post_request(
+        self, endpoint_uri: Any, data: Any, **kwargs: Any
+    ) -> bytes:
+        response = await self._client.post(
+            str(endpoint_uri), content=data, headers=kwargs.get("headers"), raw=True
+        )
+        return bytes(response.content)
+
+
 class PRV_Ethereum_Crypto(AbstractCryptoProvider):
     name: ClassVar[str] = "ethereum"
     friendly_name: ClassVar[str] = "Ethereum"
@@ -105,10 +122,11 @@ class PRV_Ethereum_Crypto(AbstractCryptoProvider):
     def _web3(cls, instance: ProviderInstanceModel) -> Any:
         from web3 import AsyncWeb3
 
-        provider = AsyncWeb3.AsyncHTTPProvider(
-            cls.endpoint(instance, "rpc_url"),
-            request_kwargs={"timeout": CRYPTO_REQUEST_TIMEOUT_SECONDS},
-        )
+        provider = AsyncWeb3.AsyncHTTPProvider(cls.endpoint(instance, "rpc_url"))
+        # web3 posts with aiohttp, which would resolve the node's name again
+        # past endpoint()'s check, and follow a redirect anywhere: its posts
+        # go through this provider's client instead (GuardedPosts).
+        provider._request_session_manager = GuardedPosts(cls.http())
         # No CCIP Read (EIP-3668): a token contract is the caller's to name,
         # and its OffchainLookup would have web3 fetch any URL the contract
         # gives, past the SSRF guard (CVE-2026-40072). ERC-20 reads never
