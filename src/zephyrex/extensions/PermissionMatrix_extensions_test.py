@@ -864,15 +864,20 @@ def test_a_departed_author_keeps_nothing(worlds, extension, table, path, level):
 
 
 # The team-key routes beside generic CRUD (SF Identity, 1e978b05): a key with
-# a team_id is a team admin's to issue, rotate and revoke; its holder may
-# still revoke it after losing admin; ROOT may do all of it.
+# a team_id is a team admin's to issue, rotate and revoke; a key held by a
+# user is theirs alone, which they may still revoke after losing admin; ROOT
+# may do all of it.
 TEAM_KEY_ROUTES: Dict[str, frozenset] = {
     "issue_for_team": frozenset({"admin", "root"}),
     "issue_for_self_on_team": frozenset({"admin", "root"}),
     "rotate_team_key": frozenset({"admin", "root"}),
     "revoke_team_key": frozenset({"admin", "root"}),
-    "rotate_held_team_key": frozenset({"admin", "root"}),
-    "revoke_held_team_key": frozenset({"creator", "admin", "root"}),
+    # A key with a user_id is that user's alone (ROOT aside), before any team
+    # check: a team admin may neither rotate nor revoke a member's own team
+    # key (SF Identity, 2026-12-08: whether they should is a feature question
+    # with Zephyrex Server), and its plain-member holder may not rotate it.
+    "rotate_held_team_key": frozenset({"root"}),
+    "revoke_held_team_key": frozenset({"creator", "root"}),
 }
 
 
