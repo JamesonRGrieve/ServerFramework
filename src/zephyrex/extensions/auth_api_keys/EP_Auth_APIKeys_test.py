@@ -28,7 +28,7 @@ from zephyrex.extensions.auth_api_keys.BLL_Auth_APIKeys import (
 )
 from zephyrex.extensions.auth_api_keys.EXT_Auth_APIKeys import EXT_Auth_APIKeys
 from zephyrex.lib.Environment import env
-from zephyrex.logic.BLL_Auth import UserManager, _api_key_hooks
+from zephyrex.logic.BLL_Auth import UserManager, resolve_api_key_principal_slot
 from zephyrex.testing.factories import current_if_match
 
 API_KEYS = "/v1/auth/api-keys"
@@ -557,7 +557,7 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
     # -- issued keys authenticate requests ---------------------------------
 
     def test_extension_registers_core_resolver(self):
-        assert _api_key_hooks["resolve_principal"] is not None
+        assert resolve_api_key_principal_slot
 
     def test_core_resolver_maps_issued_key_and_ignores_jwts(
         self, model_registry, admin_a

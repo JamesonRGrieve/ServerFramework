@@ -56,7 +56,7 @@ from zephyrex.logic.BLL_Auth._shared import (
     PasswordlessGrantRegistry,
     _BCRYPT_ROUNDS,
     _DUMMY_BCRYPT_HASH,
-    _api_key_hooks,
+    resolve_api_key_principal_slot,
     _invitation_hooks,
     _lockout_hooks,
     _metadata_hooks,
@@ -1385,13 +1385,13 @@ class UserManager(AbstractBLLManager, RouterMixin):
     ) -> Optional[str]:
         """Resolve the first issued API key among ``candidates`` to its user id.
 
-        Dispatches through ``_api_key_hooks["resolve_principal"]`` (registered
+        Dispatches through ``resolve_api_key_principal_slot`` (registered
         by the auth_api_keys extension); returns ``None`` when the extension is
         not loaded or no candidate is a live user-bound key. JWT-shaped values
         are skipped: an issued key is opaque (no ``.`` separators), so a JWT
         can never match and hashing it would cost a lookup on every request.
         """
-        resolve_principal = _api_key_hooks["resolve_principal"]
+        resolve_principal = resolve_api_key_principal_slot.provider
         if resolve_principal is None:
             return None
         seen: set[str] = set()
