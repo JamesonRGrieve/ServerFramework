@@ -156,10 +156,12 @@ def _arg_list(operation: Operation) -> str:
 
 def _path_expr(resource: ResourceDescriptor, operation: Operation) -> str:
     path = resource.endpoint + operation.path_suffix
-    if "{id}" in path:
-        fmt = path.replace("{id}", "{}")
-        return f'&format!("{fmt}", id)'
-    return f'"{path}"'
+    names = operation.placeholders()
+    if not names:
+        return f'"{path}"'
+    for name in names:
+        path = path.replace(f"{{{name}}}", "{}")
+    return f'&format!("{path}", {", ".join(names)})'
 
 
 def _body(resource: ResourceDescriptor, operation: Operation) -> Tuple[str, str]:

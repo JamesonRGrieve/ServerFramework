@@ -141,9 +141,11 @@ def _version_arg(operation: Operation) -> Optional[str]:
 
 
 def _path_literal(resource: ResourceDescriptor, operation: Operation) -> str:
-    """Template literal for the request path, interpolating ``${id}`` if needed."""
+    """Template literal for the request path, interpolating each path
+    parameter (``${id}``, or a custom route's ``${conversationId}``)."""
     path = resource.endpoint + operation.path_suffix
-    path = path.replace("{id}", "${id}")
+    for name in operation.placeholders():
+        path = path.replace(f"{{{name}}}", f"${{{_arg_name(name)}}}")
     return f"`{path}`"
 
 

@@ -192,7 +192,7 @@ class LabelManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Labels",),
         summary="Attach a label to an entity (polymorphic)",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def attach_route(
         self,
@@ -217,7 +217,7 @@ class LabelManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Labels",),
         summary="Detach a label from an entity (polymorphic)",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def detach_route(
         self, label_id: str, target_type: str, target_id: str
