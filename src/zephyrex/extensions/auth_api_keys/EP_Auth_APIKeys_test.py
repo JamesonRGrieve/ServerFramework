@@ -607,6 +607,79 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
         as_owner.revoke_key(issued.id)
         assert not self._is_valid(model_registry, issued.key)
 
+    def _members_team_key(self, server: Any, model_registry: Any, admin: Any) -> Any:
+        """A team ``admin`` administers, a plain member of it, and a key of
+        the member's own on the team (ROOT mints it, standing in for one
+        minted while they were an admin)."""
+        team, member = self._team_with_member(server, admin)
+        issued = self._issue(
+            model_registry, env("ROOT_ID"), user_id=member.id, team_id=team.id
+        )
+        assert self._is_valid(model_registry, issued.key)
+        return team, member, issued
+
+    def test_a_team_admin_may_revoke_but_not_rotate_a_members_team_key(
+        self, server, model_registry, admin_a
+    ):
+        """Revoking only gives authority up, so the team's admin may revoke
+        a member's key on the team; rotating mints, so it stays with the
+        holder. Another plain member may do neither."""
+        from zephyrex.testing.factories import add_user_to_team, create_user
+
+        team, _, issued = self._members_team_key(server, model_registry, admin_a)
+        other = create_user(server)
+        add_user_to_team(server, other.id, team.id, env("USER_ROLE_ID"))
+        as_admin = self._manager(model_registry, admin_a.id)
+
+        with pytest.raises(HTTPException) as by_member:
+            self._manager(model_registry, other.id).revoke_key(issued.id)
+        with pytest.raises(HTTPException) as rotating:
+            as_admin.rotate_key(issued.id)
+        assert by_member.value.status_code == 403
+        assert rotating.value.status_code == 403
+        assert self._is_valid(model_registry, issued.key)
+
+        revoked = server.delete(f"{API_KEYS}/{issued.id}", headers=_bearer(admin_a.jwt))
+        assert revoked.status_code in (200, 204), revoked.text
+        assert not self._is_valid(model_registry, issued.key)
+
+    @staticmethod
+    def _set_membership(
+        model_registry: Any, user_id: str, team_id: str, enabled: bool
+    ) -> None:
+        from zephyrex.logic.BLL_Auth import UserTeamModel
+
+        db = UserTeamModel.DB(model_registry.DB.manager.Base)
+        with model_registry.DB.manager._get_db_session() as session:
+            session.query(db).filter(
+                db.user_id == user_id, db.team_id == team_id
+            ).update({db.enabled: enabled}, synchronize_session=False)
+
+    def test_a_members_team_key_stops_speaking_for_the_team_when_they_leave(
+        self, server, model_registry, admin_a
+    ):
+        """A user's key on a team validates only while they belong to it:
+        once they leave, ``/validate`` and the bearer path refuse it at once,
+        with no one revoking it; re-added, it is theirs again."""
+        team, member, issued = self._members_team_key(server, model_registry, admin_a)
+        assert server.get("/v1/user", headers=_bearer(issued.key)).status_code == 200
+
+        self._set_membership(model_registry, member.id, team.id, enabled=False)
+        assert not self._is_valid(model_registry, issued.key)
+        assert server.get("/v1/user", headers=_bearer(issued.key)).status_code == 401
+
+        self._set_membership(model_registry, member.id, team.id, enabled=True)
+        assert self._is_valid(model_registry, issued.key)
+
+    def test_a_revoked_key_stays_revoked_when_its_user_is_re_added(
+        self, server, model_registry, admin_a
+    ):
+        team, member, issued = self._members_team_key(server, model_registry, admin_a)
+        self._set_membership(model_registry, member.id, team.id, enabled=False)
+        self._manager(model_registry, admin_a.id).revoke_key(issued.id)
+        self._set_membership(model_registry, member.id, team.id, enabled=True)
+        assert not self._is_valid(model_registry, issued.key)
+
     # -- direct CRUD creation ----------------------------------------------
 
     def test_direct_crud_post_has_no_route(self, server, admin_a):
