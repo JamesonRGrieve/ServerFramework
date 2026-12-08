@@ -283,6 +283,14 @@ try:
             None, description="ID of the prompt used to generate this message"
         )
 
+        # A message is posted with its prompt: without this the field is on
+        # the record but not on the create body, so a posted prompt_id was
+        # dropped and every message read back with none.
+        class Create(RouteModel):
+            prompt_id: Optional[str] = Field(
+                None, description="ID of the prompt used to generate this message"
+            )
+
     del MessageModel
 except ImportError:
     pass
