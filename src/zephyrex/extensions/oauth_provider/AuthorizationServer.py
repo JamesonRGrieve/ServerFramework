@@ -38,7 +38,7 @@ the URL to send the browser to.
 
 import hashlib
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import jwt
@@ -347,7 +347,7 @@ class SigningKeys:
 
 
 class SignedInUser:
-    """A user signed in to the framework, and when that session began."""
+    """A user signed in to the framework, and when they last proved it."""
 
     def __init__(self, user_id: str, auth_time: datetime) -> None:
         self.user_id = user_id
@@ -430,8 +430,10 @@ class AuthorizationServer:
         return found if found is not None and found.active is not False else None
 
     def signed_in(self, authorization: Optional[str]) -> Optional[SignedInUser]:
-        """The framework user a bearer session token names, and when that
-        session signed in; None without a live session."""
+        """The framework user a bearer session token names, and when they
+        last signed in: the token's ``iat`` (a token is minted only on a
+        proof: sign-in, or reauthentication renewing the same session), else
+        the session's start. None without a live session."""
         from zephyrex.extensions.auth_session.BLL_Session import SessionModel
         from zephyrex.logic.BLL_Auth import UserManager
 
@@ -451,7 +453,13 @@ class AuthorizationServer:
         )
         if session is None or session.created_at is None or self.user(user_id) is None:
             return None
-        return SignedInUser(user_id, ensure_utc(session.created_at))
+        issued_at = payload.get("iat")
+        auth_time = (
+            datetime.fromtimestamp(int(issued_at), timezone.utc)
+            if isinstance(issued_at, (int, float))
+            else ensure_utc(session.created_at)
+        )
+        return SignedInUser(user_id, auth_time)
 
     def _grant(self, user_id: str, client_id: str) -> Optional[OauthGrantModel]:
         found: Optional[OauthGrantModel] = self.grants.first(
@@ -613,6 +621,19 @@ class AuthorizationServer:
             auth_time=signed_in.auth_time,
         )
 
+    def _sign_in_again(self, signed_in: SignedInUser, max_age: int) -> HTTPException:
+        """Approving needs a sign-in within ``max_age`` seconds (0: one
+        after the request, for prompt=login): step_up_required, naming the
+        user's own ways to reauthenticate."""
+        from zephyrex.logic.BLL_Auth import sign_in_methods
+        from zephyrex.logic.BLL_Auth.recent_auth import step_up_refusal
+
+        return step_up_refusal(
+            "approve this sign-in request",
+            max_age,
+            sign_in_methods(signed_in.user_id, self.model_registry),
+        )
+
     @staticmethod
     def _too_old(signed_in: SignedInUser, max_age: Optional[int]) -> bool:
         if max_age is None:
@@ -746,9 +767,11 @@ class AuthorizationServer:
                 request.created_at
             )
             if not fresh or self._too_old(signed_in, request.max_age):
-                raise HTTPException(
-                    status_code=401,
-                    detail="login_required: sign in again to approve this request",
+                # The session is good; only this approval wants a fresher
+                # sign-in (OIDC login_required), so it is step-up's 401: a
+                # browser keeps its cookies and reauthenticates in place.
+                raise self._sign_in_again(
+                    signed_in, 0 if not fresh else int(request.max_age or 0)
                 )
             if not granted or not set(granted) <= set(requested):
                 raise HTTPException(
