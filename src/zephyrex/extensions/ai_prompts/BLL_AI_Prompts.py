@@ -25,10 +25,13 @@ from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
     DescriptionMixinModel,
+    HookContext,
+    HookTiming,
     ModelMeta,
     NameMixinModel,
     StringSearchModel,
     UpdateMixinModel,
+    hook_bll,
 )
 from zephyrex.logic.AbstractLogicManager.ownership import (
     OWNERSHIP_FIELDS,
@@ -269,12 +272,16 @@ class PromptArgumentManager(AbstractBLLManager, RouterMixin):
 
 
 # Messages record the prompt they were generated from, when the
-# conversations extension is loaded. The name MessageModel must not stay in
-# this module: model binding scans each BLL module's names and would bind
-# conversations' MessageModel (and its foreign key to conversations) into an
-# app that loaded ai_prompts without conversations, which then cannot start.
+# conversations extension is loaded. The names MessageModel and
+# MessageManager must not stay in this module: model binding scans each BLL
+# module's names and would bind conversations' MessageModel (and its foreign
+# key to conversations) into an app that loaded ai_prompts without
+# conversations, which then cannot start.
 try:
-    from zephyrex.extensions.conversations.BLL_Conversations import MessageModel
+    from zephyrex.extensions.conversations.BLL_Conversations import (
+        MessageManager,
+        MessageModel,
+    )
     from zephyrex.pydantic2.sqlalchemy import extension_model
 
     @extension_model(MessageModel)
@@ -291,6 +298,32 @@ try:
                 None, description="ID of the prompt used to generate this message"
             )
 
-    del MessageModel
+    # A message names only a prompt its poster can see. A prompt that is
+    # missing or not the poster's to see answers 404, as a missing one does,
+    # so the answer never says which prompts exist. No prompt (null) is fine.
+    @hook_bll(MessageManager.create, timing=HookTiming.BEFORE)
+    @hook_bll(MessageManager.update, timing=HookTiming.BEFORE)
+    def message_prompt_is_visible(context: HookContext) -> None:
+        manager = context.manager
+        registry = getattr(manager.model_registry, "extension_registry", None)
+        if registry is None or "ai_prompts" not in registry.extension_names:
+            return
+        kwargs = context.kwargs
+        entities = kwargs.get("entities")
+        named = [
+            dict(each).get("prompt_id")
+            for each in (entities if isinstance(entities, list) else [kwargs])
+        ]
+        if not any(named):
+            return
+        prompts = PromptManager(
+            requester_id=manager.requester.id, model_registry=manager.model_registry
+        )
+        with live_reads():
+            for prompt_id in named:
+                if prompt_id:
+                    prompts.get(id=prompt_id)
+
+    del MessageModel, MessageManager
 except ImportError:
     pass
