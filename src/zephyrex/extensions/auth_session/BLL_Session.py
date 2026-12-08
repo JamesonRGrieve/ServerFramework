@@ -19,6 +19,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, ClassVar, Dict, List, Literal, Optional, Type
 
+from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.lib.DateTimeUtils import ensure_utc
 
 from fastapi import HTTPException
@@ -157,6 +158,15 @@ class SessionModel(
 
     table_comment: ClassVar[str] = (
         "Active user authentication sessions and related metadata"
+    )
+    # The list reads this table serves, matched to their filter (SF Data,
+    # created_at index plan); its migration builds them CONCURRENTLY.
+    table_indexes: ClassVar[tuple[TableIndex, ...]] = (
+        TableIndex(
+            name="ix_sessions_user_created_live",
+            columns=("user_id", "created_at", "id"),
+            where="deleted_at IS NULL",
+        ),
     )
 
     @classmethod
