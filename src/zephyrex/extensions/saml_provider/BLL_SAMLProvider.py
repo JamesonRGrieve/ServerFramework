@@ -64,6 +64,7 @@ from pydantic import Field
 from saml2 import BINDING_HTTP_POST, BINDING_HTTP_REDIRECT, saml, samlp
 from saml2.server import Server
 
+from zephyrex.lib.DateTimeUtils import utc_now
 from zephyrex.database.StaticPermissions import is_any_internal_id
 from zephyrex.extensions.saml_provider import IdP
 from zephyrex.extensions.saml_provider.IdP import (
@@ -137,10 +138,6 @@ PURGE_INTERVAL = timedelta(minutes=1)
 # verifying XML and parking a row: limited per IP, as generously as a
 # mutating route is (an office signs in through one NAT address).
 FLOW_RATE_LIMIT = DEFAULT_MUTATING_RATE_LIMIT
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _root() -> str:
@@ -741,7 +738,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         force_authn: bool = False,
         is_passive: bool = False,
     ) -> RedirectResponse:
-        now = _now()
+        now = utc_now()
         pending = self._pending()
         pending.purge_expired(now)
         ticket = secrets.token_urlsafe(TICKET_BYTES)
@@ -827,7 +824,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
                 lambda server: IdP.parse_authn_request(server, encoded, binding),
                 want_signed_post_requests=registration.require_signed_requests,
             )
-            IdP.check_issue_instant(request, _now())
+            IdP.check_issue_instant(request, utc_now())
         except SignatureRefused as exc:
             raise _forbidden(str(exc)) from None
         except RefusedMessage as exc:
@@ -982,7 +979,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
     def continue_route(self, request: Request, ticket: str) -> Response:
         pending_requests = self._pending()
         found = pending_requests.by_ticket(ticket)
-        now = _now()
+        now = utc_now()
         if (
             found is None
             or found.consumed_at is not None

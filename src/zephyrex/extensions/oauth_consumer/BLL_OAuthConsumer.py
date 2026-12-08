@@ -36,12 +36,10 @@ never returned over the API; the ``oauth_access_token`` ability hands its
 owner a current access token.
 """
 
-import hashlib
-import hmac
 import re
 import secrets
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import (
     Any,
     Awaitable,
@@ -59,6 +57,8 @@ from pydantic import BaseModel as RouteModel
 from pydantic import Field
 from sqlalchemy import delete, update
 
+from zephyrex.lib.DateTimeUtils import utc_now
+from zephyrex.lib.SecretDigest import digest_matches, secret_digest
 from zephyrex.extensions.IdentityLink import register_identity_link
 from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
@@ -125,21 +125,6 @@ _UNVERIFIED_EMAIL = (
 )
 
 Result = TypeVar("Result")
-
-
-def _digest(secret: str) -> str:
-    """SHA-256 of a random secret: what is stored in its place."""
-    return hashlib.sha256(secret.encode()).hexdigest()
-
-
-def _same_digest(stored: Optional[str], secret: Optional[str]) -> bool:
-    return bool(stored and secret) and hmac.compare_digest(
-        str(stored), _digest(str(secret))
-    )
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 # ---------------------------------------------------------------------------
@@ -598,7 +583,7 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
         StateDB = self._StateDB
         session = self.model_registry.DB.session()
         try:
-            session.execute(delete(StateDB).where(StateDB.expires_at < _now()))
+            session.execute(delete(StateDB).where(StateDB.expires_at < utc_now()))
             session.commit()
         finally:
             session.close()
@@ -612,7 +597,7 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
             filters=[
-                StateDB.state_hash == _digest(state),
+                StateDB.state_hash == secret_digest(state),
                 StateDB.consumed_at.is_(None),
                 StateDB.deleted_at.is_(None),
             ],
@@ -626,7 +611,7 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
             claimed = session.execute(
                 update(StateDB)
                 .where(StateDB.id == rows[0].id, StateDB.consumed_at.is_(None))
-                .values(consumed_at=_now())
+                .values(consumed_at=utc_now())
             ).rowcount
             session.commit()
         finally:
@@ -695,14 +680,14 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
             model_registry=self.model_registry,
             return_type="dto",
             override_dto=OAuthLoginStateModel,
-            state_hash=_digest(state),
-            binding_hash=_digest(binding),
+            state_hash=secret_digest(state),
+            binding_hash=secret_digest(binding),
             provider_instance_id=str(configured.instance.id),
             redirect_uri=redirect_uri,
             code_verifier=encrypt_secret(verifier),
             nonce=nonce,
             link_user_id=link_user_id,
-            expires_at=_now() + timedelta(seconds=STATE_TTL_SECONDS),
+            expires_at=utc_now() + timedelta(seconds=STATE_TTL_SECONDS),
         )
 
     async def finish(
@@ -749,11 +734,11 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
         redirect_uri = self._redirect_uri(configured, body.provider, body.redirect_uri)
         if (
             pending is None
-            or ensure_utc(pending.expires_at) <= _now()
+            or ensure_utc(pending.expires_at) <= utc_now()
             or pending.provider_instance_id != str(configured.instance.id)
             or pending.redirect_uri != redirect_uri
             or pending.link_user_id != link_user_id
-            or not _same_digest(pending.binding_hash, binding)
+            or not digest_matches(binding, pending.binding_hash)
         ):
             raise HTTPException(status_code=400, detail=_INVALID_STATE)
         return pending, configured, redirect_uri
@@ -781,7 +766,7 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
             "access_token": encrypt_secret(tokens.access_token),
             "token_expires_at": tokens.expires_at,
             "scopes": tokens.scope,
-            "last_login_at": _now(),
+            "last_login_at": utc_now(),
         }
         if tokens.refresh_token is not None:
             fields["refresh_token"] = encrypt_secret(tokens.refresh_token)
@@ -1115,7 +1100,7 @@ async def current_access_token(
     expires_at = (
         ensure_utc(identity.token_expires_at) if identity.token_expires_at else None
     )
-    if stored is not None and (expires_at is None or expires_at > _now()):
+    if stored is not None and (expires_at is None or expires_at > utc_now()):
         return OAuthAccessToken(
             access_token=stored, expires_at=expires_at, scopes=identity.scopes
         )

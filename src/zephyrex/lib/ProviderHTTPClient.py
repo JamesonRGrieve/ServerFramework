@@ -158,6 +158,17 @@ def _allowed_hosts() -> List[str]:
     return [p.strip().lower() for p in raw.split(",") if p.strip()]
 
 
+def is_egress_allow_listed(host: Optional[str], port: Optional[int] = None) -> bool:
+    """Whether the operator listed ``host`` (or ``host:port``) in
+    EGRESS_ALLOWED_HOSTS: the one reading of that list for a caller that
+    must decide something else by it (a plain-HTTP fetch it would
+    otherwise refuse)."""
+    if not host:
+        return False
+    names = {host.lower()} | ({f"{host.lower()}:{port}"} if port else set())
+    return bool(names & set(_allowed_hosts()))
+
+
 def _ip_is_blocked(addr: str) -> bool:
     try:
         ip = ipaddress.ip_address(addr)

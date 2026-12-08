@@ -40,8 +40,6 @@ email with a pending invitation, ``closed`` makes none. An account made
 for an IdP whose emails are not vouched for carries no email.
 """
 
-import hashlib
-import os
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -54,6 +52,8 @@ from pydantic import BaseModel as RouteModel
 from pydantic import Field
 from sqlalchemy.exc import IntegrityError
 
+from zephyrex.lib.DateTimeUtils import utc_now
+from zephyrex.lib.SecretDigest import secret_digest
 from zephyrex.extensions.IdentityLink import register_identity_link, sign_in_user
 from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
@@ -83,7 +83,11 @@ from zephyrex.lib.InboundSecurity import (
 )
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
-from zephyrex.lib.ProviderHTTPClient import ClientPolicy, ProviderHTTPClient
+from zephyrex.lib.ProviderHTTPClient import (
+    ClientPolicy,
+    ProviderHTTPClient,
+    is_egress_allow_listed,
+)
 from zephyrex.lib.SecretEncryption import decrypt_secret, encrypt_secret
 from zephyrex.lib.StableSubject import (
     NAMEID_FORMAT_PERSISTENT,
@@ -133,14 +137,6 @@ _REDIRECT_STATUS = 303
 # same IdP at nine o'clock, and a forged response gets nowhere however
 # often it is tried, so the cap only bounds the signature-checking work.
 SIGN_IN_RATE_LIMIT = DEFAULT_READ_RATE_LIMIT
-
-
-def _sha256(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _bad_request(exc: BaseExternalError) -> HTTPException:
@@ -690,14 +686,8 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
         parts = urlsplit(url)
         if parts.scheme == "https":
             return True
-        allowed = [
-            h.strip().lower()
-            for h in (os.environ.get("EGRESS_ALLOWED_HOSTS") or "").split(",")
-            if h.strip()
-        ]
-        host = (parts.hostname or "").lower()
-        return parts.scheme == "http" and (
-            host in allowed or parts.netloc.lower() in allowed
+        return parts.scheme == "http" and is_egress_allow_listed(
+            parts.hostname, parts.port
         )
 
     # -- the SP for an IdP ---------------------------------------------------
@@ -749,8 +739,8 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
             request_id=request.request_id,
             identity_provider_id=str(idp.id),
             return_to=destination,
-            browser_key_hash=_sha256(browser_key),
-            expires_at=_now() + timedelta(seconds=REQUEST_TTL_SECONDS),
+            browser_key_hash=secret_digest(browser_key),
+            expires_at=utc_now() + timedelta(seconds=REQUEST_TTL_SECONDS),
         )
         redirect = RedirectResponse(request.location, status_code=_REDIRECT_STATUS)
         # The IdP's POST back is cross-site: only SameSite=None reaches it.
@@ -777,13 +767,13 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
             model_registry=self.model_registry,
             filters=[
                 RequestDB.identity_provider_id == idp_id,
-                RequestDB.browser_key_hash == _sha256(browser_key),
+                RequestDB.browser_key_hash == secret_digest(browser_key),
                 RequestDB.deleted_at.is_(None),
             ],
             return_type="dto",
             override_dto=SamlAuthnRequestModel,
         )
-        live = [row for row in rows if _aware(row.expires_at) > _now()]
+        live = [row for row in rows if _aware(row.expires_at) > utc_now()]
         return live[0] if live else None
 
     def _spend(self, spent_key: str, expires_at: datetime) -> None:
@@ -1212,7 +1202,7 @@ class SamlAccounts:
             subject=subject,
             subject_format=subject_format,
             asserted_email=email,
-            last_login_at=_now(),
+            last_login_at=utc_now(),
         )
 
     def _touch(self, linked: SamlIdentityModel, email: Optional[str]) -> None:
@@ -1220,7 +1210,7 @@ class SamlAccounts:
             requester_id=self.root_id,
             model_registry=self.model_registry,
             id=linked.id,
-            new_properties={"last_login_at": _now(), "asserted_email": email},
+            new_properties={"last_login_at": utc_now(), "asserted_email": email},
         )
 
 

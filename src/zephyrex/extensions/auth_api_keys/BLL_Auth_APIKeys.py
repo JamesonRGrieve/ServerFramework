@@ -18,12 +18,12 @@ write-only on output. Issued keys authenticate requests as their owning
 user through core's ``_api_key_hooks["resolve_principal"]``.
 """
 
-import hashlib
 import hmac
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, ClassVar, List, Optional, Type
 
+from zephyrex.lib.SecretDigest import secret_digest
 from zephyrex.lib.DateTimeUtils import ensure_utc
 
 from fastapi import HTTPException
@@ -49,13 +49,6 @@ from zephyrex.logic.BLL_Auth import (
     register_api_key_hooks,
     require_team_membership,
 )
-
-
-def _hash_key(raw: str) -> str:
-    """SHA-256 hex digest of the raw API key. The raw key is high-entropy
-    random so a per-key salt buys nothing material; using a uniform hash
-    keeps the lookup index simple."""
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 class APIKeyModel(
@@ -253,7 +246,7 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
     ) -> APIKeyIssueResponse:
         """Generate and persist a key. Callers authorize before minting."""
         raw = secrets.token_urlsafe(32)
-        key_hash = _hash_key(raw)
+        key_hash = secret_digest(raw)
         record = self.DB.create(
             requester_id=self.requester.id,
             model_registry=self.model_registry,
@@ -451,7 +444,7 @@ def validate_api_key(raw: str, model_registry: Any) -> Optional[APIKeyModel]:
     """
     if not raw:
         return None
-    candidate_hash = _hash_key(raw)
+    candidate_hash = secret_digest(raw)
     KeyDB = APIKeyModel.DB(model_registry.DB.manager.Base)
     rows: List[APIKeyModel] = (
         KeyDB.list(

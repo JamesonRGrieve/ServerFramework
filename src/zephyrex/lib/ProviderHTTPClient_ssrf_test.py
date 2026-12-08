@@ -10,6 +10,8 @@ deployments).
 
 from __future__ import annotations
 
+from typing import Optional
+
 import pytest
 
 
@@ -162,3 +164,32 @@ class TestAsyncValidation:
         asyncio.run(validate_outbound_url_async("https://93.184.216.34/"))
         with pytest.raises(SSRFGuardError):
             asyncio.run(validate_outbound_url_async("http://127.0.0.1/"))
+
+
+@pytest.mark.parametrize(
+    "allowed, host, port, listed",
+    [
+        ("idp.internal", "idp.internal", None, True),
+        ("IdP.Internal", "idp.internal", 8080, True),
+        ("idp.internal:8080", "idp.internal", 8080, True),
+        ("idp.internal:8080", "idp.internal", 9090, False),
+        ("idp.internal:8080", "idp.internal", None, False),
+        ("other.internal", "idp.internal", None, False),
+        ("", "idp.internal", None, False),
+        ("idp.internal", None, None, False),
+    ],
+)
+def test_the_egress_allow_list_is_read_one_way(
+    monkeypatch: pytest.MonkeyPatch,
+    allowed: str,
+    host: Optional[str],
+    port: Optional[int],
+    listed: bool,
+) -> None:
+    """Every caller deciding by EGRESS_ALLOWED_HOSTS (the SSRF guard, the
+    SAML consumer's plain-HTTP metadata fetch) reads it through one
+    function: a host, or host:port, case-insensitively."""
+    from zephyrex.lib.ProviderHTTPClient import is_egress_allow_listed
+
+    monkeypatch.setenv("EGRESS_ALLOWED_HOSTS", allowed)
+    assert is_egress_allow_listed(host, port) is listed
