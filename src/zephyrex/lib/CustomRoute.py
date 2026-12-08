@@ -487,6 +487,9 @@ def register_custom_routes(router, manager_cls) -> int:
         options: Dict[str, Any] = {}
         if spec.response_class is not None:
             options["response_class"] = spec.response_class
+            # The method builds its own Response: no model describes it, and
+            # FastAPI refuses one on a bodiless status (a 204) at boot.
+            options["response_model"] = None
         if spec.status_code is not None:
             options["status_code"] = spec.status_code
         route_method(

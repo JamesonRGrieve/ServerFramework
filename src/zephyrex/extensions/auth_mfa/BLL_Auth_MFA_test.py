@@ -226,7 +226,7 @@ class TestMultifactorMethodManager(AbstractBLLTest, ExtensionServerMixin):
 
         def issuer() -> str:
             uri = self._enrolled_totp(manager)[1]["provisioning_uri"]
-            return parse_qs(urlsplit(uri).query)["issuer"][0]
+            return str(parse_qs(urlsplit(uri).query)["issuer"][0])
 
         set_env("MFA_ISSUER_NAME", "")
         set_env("APP_NAME", "Acme Portal")
