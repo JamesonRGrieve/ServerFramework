@@ -5,6 +5,7 @@ Provides automatic transaction management with commit-on-success and rollback-on
 Consolidated database configuration and declarative base management.
 """
 
+import importlib.util
 import os
 import tempfile
 import threading
@@ -13,7 +14,7 @@ from enum import Enum
 from os import makedirs, path
 from dataclasses import dataclass, field
 from threading import local
-from typing import AsyncGenerator, Dict, Generator, Iterator, List, Optional
+from typing import AsyncGenerator, Dict, Generator, Iterator, List, Optional, Tuple
 from weakref import WeakSet
 
 from sqlalchemy import UUID, String, create_engine, event
@@ -173,7 +174,7 @@ def get_database_info(db_prefix: str = ""):
 
     Returns:
         dict: A dictionary containing database configuration with keys:
-            - type: Database type (sqlite/postgresql)
+            - type: Database type (one of SUPPORTED_DATABASE_TYPES)
             - name: Database name
             - url: Full database URL
             - file_path: Full path to database file (for SQLite only)
@@ -193,7 +194,8 @@ def get_database_info(db_prefix: str = ""):
         db_name = original_db_name
 
     if db_type != "sqlite":
-        # PostgreSQL connection setup
+        # A server database: the URL takes the type's own scheme
+        # (postgresql://, mysql://, ...), never another engine's.
         db_user = os.getenv("DATABASE_USER") or env("DATABASE_USER")
         db_pass = os.getenv("DATABASE_PASSWORD") or env("DATABASE_PASSWORD")
         db_host = os.getenv("DATABASE_HOST") or env("DATABASE_HOST")
@@ -207,7 +209,7 @@ def get_database_info(db_prefix: str = ""):
                 f"{db_user}:{db_pass}@{db_host}:{db_port}/{db_name}?sslmode={db_ssl}"
             )
 
-        db_url = f"postgresql://{login_uri}"
+        db_url = f"{db_type}://{login_uri}"
         return {"type": db_type, "name": db_name, "url": db_url, "file_path": None}
     else:
         # SQLite connection setup
@@ -314,6 +316,38 @@ def _dispose_async_engine(async_engine: AsyncEngine) -> None:
             async_engine.sync_engine.dispose(close=False)
         except Exception as exc:  # noqa: BLE001
             logger.debug("async engine dispose failed: %s", exc)
+
+
+SUPPORTED_DATABASE_TYPES = ("sqlite", "postgresql", "mysql", "mariadb", "mssql")
+
+# The drivers a server DATABASE_TYPE's sync and async URLs load, as
+# (import name, package to install). SQLAlchemy picks the sync driver from
+# the bare scheme; _sync_to_async_url names the async one.
+_SERVER_DRIVERS: Dict[str, Tuple[Tuple[str, str], ...]] = {
+    "postgresql": (("psycopg2", "psycopg2-binary"), ("asyncpg", "asyncpg")),
+    "mysql": (("MySQLdb", "mysqlclient"), ("aiomysql", "aiomysql")),
+    "mariadb": (("MySQLdb", "mysqlclient"), ("aiomysql", "aiomysql")),
+    "mssql": (("pyodbc", "pyodbc"), ("aioodbc", "aioodbc")),
+}
+
+
+def require_database_type(database_type: str) -> None:
+    """Refuse at startup a DATABASE_TYPE the server cannot run on: one it
+    does not know, or a server database whose drivers are not installed
+    (the requirement is named, so the failure says what to install rather
+    than surfacing later as an import error inside a connection)."""
+    if database_type not in SUPPORTED_DATABASE_TYPES:
+        raise ValueError(f"Unsupported database type: {database_type}")
+    missing = [
+        package
+        for module, package in _SERVER_DRIVERS.get(database_type, ())
+        if importlib.util.find_spec(module) is None
+    ]
+    if missing:
+        raise ValueError(
+            f"DATABASE_TYPE={database_type} is not supported: no driver "
+            f"installed (missing {', '.join(missing)})"
+        )
 
 
 def _sync_to_async_url(sync_url: str) -> str:
@@ -433,6 +467,7 @@ class DatabaseManager:
         db_info = get_database_info(db_prefix)
         database_uri = db_info["url"]
         database_type = db_info["type"]
+        require_database_type(database_type)
 
         # Store database configuration
         self._database_type = database_type
@@ -480,10 +515,6 @@ class DatabaseManager:
                 "max_overflow": 2,
                 "pool_recycle": 3600,
             }
-
-        # Validate database type
-        if database_type not in ["sqlite", "postgresql", "mysql", "mariadb", "mssql"]:
-            raise ValueError(f"Unsupported database type: {database_type}")
 
         # Item 54 — parse DB_REPLICA_URLS into the per-instance replica list.
         # Empty (default) means no replicas; reads always bind primary.

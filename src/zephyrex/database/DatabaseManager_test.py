@@ -307,6 +307,72 @@ class TestDatabaseManager:
 
             assert manager.PK_TYPE == UUID
 
+    @pytest.mark.parametrize("database_type", ["mysql", "mariadb", "mssql"])
+    def test_a_server_database_url_takes_its_own_scheme(self, database_type):
+        """Every non-SQLite type had a postgresql:// URL, so DATABASE_TYPE=mysql
+        connected to whatever spoke Postgres on that host and port."""
+        env = {
+            "DATABASE_TYPE": database_type,
+            "DATABASE_NAME": "app",
+            "DATABASE_USER": "user",
+            "DATABASE_PASSWORD": "pass",
+            "DATABASE_HOST": "db.example",
+            "DATABASE_PORT": "3306",
+            "DATABASE_SSL": "disable",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            info = get_database_info()
+        assert info["url"] == f"{database_type}://user:pass@db.example:3306/app"
+
+    @pytest.mark.parametrize(
+        "database_type, packages",
+        [
+            ("mysql", "mysqlclient, aiomysql"),
+            ("mariadb", "mysqlclient, aiomysql"),
+            ("mssql", "pyodbc, aioodbc"),
+            ("postgresql", "psycopg2-binary, asyncpg"),
+        ],
+    )
+    def test_a_server_database_without_its_drivers_fails_at_startup(
+        self, database_type, packages, monkeypatch
+    ):
+        """No driver installed: startup refuses and names what to install,
+        before any engine is built."""
+        import importlib.util
+
+        from zephyrex.database import DatabaseManager as module
+
+        real_find_spec = importlib.util.find_spec
+        drivers = {m for m, _ in module._SERVER_DRIVERS[database_type]}
+        monkeypatch.setattr(
+            module.importlib.util,
+            "find_spec",
+            lambda name, *a: None if name in drivers else real_find_spec(name, *a),
+        )
+        env = {
+            "DATABASE_TYPE": database_type,
+            "DATABASE_NAME": "app",
+            "DATABASE_USER": "user",
+            "DATABASE_PASSWORD": "pass",
+            "DATABASE_HOST": "db.example",
+            "DATABASE_PORT": "5432",
+            "DATABASE_SSL": "disable",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            with pytest.raises(ValueError) as raised:
+                DatabaseManager("test.static")
+        assert str(raised.value) == (
+            f"DATABASE_TYPE={database_type} is not supported: no driver "
+            f"installed (missing {packages})"
+        )
+
+    def test_an_unknown_database_type_still_fails_at_startup(self):
+        with patch.dict(
+            os.environ, {"DATABASE_TYPE": "oracle", "DATABASE_NAME": "app"}, clear=True
+        ):
+            with pytest.raises(ValueError, match="Unsupported database type: oracle"):
+                DatabaseManager("test.static")
+
     def test_declarative_base_creation(self):
         """Test that declarative base is created properly."""
         manager = DatabaseManager("test.static")
