@@ -378,10 +378,16 @@ class TestAttachments(ExtensionServerMixin):
         )
 
     def test_a_users_files_are_held_to_a_quota(
-        self, server: Any, admin_a: Any, user_b: Any, monkeypatch: pytest.MonkeyPatch
+        self, server: Any, admin_a: Any, user_b: Any, set_env: Any
     ) -> None:
-        from zephyrex.extensions.attachments import BLL_Attachments
-        from zephyrex.extensions.attachments.BLL_Attachments import AssetManager
+        """The operator's ATTACHMENTS_USER_QUOTA_BYTES, set here just above
+        what admin_a holds."""
+        from zephyrex.extensions.attachments.BLL_Attachments import (
+            DEFAULT_USER_QUOTA_BYTES,
+            USER_QUOTA_SETTING,
+            AssetManager,
+            user_quota_bytes,
+        )
 
         def stored(user: Any) -> int:
             return AssetManager(
@@ -390,9 +396,9 @@ class TestAttachments(ExtensionServerMixin):
 
         # Room for two more pictures than admin_a holds already.
         held, others = stored(admin_a), stored(user_b)
-        monkeypatch.setattr(
-            BLL_Attachments, "MAX_USER_ASSET_BYTES", held + 2 * len(PNG)
-        )
+        assert user_quota_bytes() == DEFAULT_USER_QUOTA_BYTES
+        set_env(USER_QUOTA_SETTING, str(held + 2 * len(PNG)))
+        assert user_quota_bytes() == held + 2 * len(PNG)
         first = self._upload(server, admin_a).json()["asset"]
         assert self._upload(server, admin_a).status_code == 201
         assert self._upload(server, admin_a).status_code == 413

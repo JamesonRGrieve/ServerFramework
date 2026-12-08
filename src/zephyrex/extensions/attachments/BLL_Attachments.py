@@ -7,7 +7,7 @@
   ``GET /v1/asset/{asset_id}/content``. Its uploader reads and deletes it; anyone who can view a
   record it is attached to can read its content too, so a picture shows wherever its record does.
   An upload's bytes must be what its ``Content-Type`` says (415), and one user's uploads hold at
-  most ``MAX_USER_ASSET_BYTES`` together (413). Its content comes back sandboxed: a picture shown
+  most ``ATTACHMENTS_USER_QUOTA_BYTES`` together (413; 512 MiB unless the operator sets it). Its content comes back sandboxed: a picture shown
   in place, anything else as a download, under its name.
 - ``/v1/attachment``: an asset attached to a record by ``target_entity_type`` (the snake-case
   name of the record's model, e.g. ``location`` for ``LocationModel``), ``target_entity_id`` and a
@@ -54,8 +54,16 @@ ALLOWED_CONTENT_TYPES = frozenset(
     {"image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf"}
 )
 MAX_NAME = 200
-# The most one user's uploads may hold, all together.
-MAX_USER_ASSET_BYTES = 512 * 1024 * 1024
+# The most one user's uploads may hold, all together: the operator's
+# ATTACHMENTS_USER_QUOTA_BYTES (EXT_Attachments._env), else this.
+USER_QUOTA_SETTING = "ATTACHMENTS_USER_QUOTA_BYTES"
+DEFAULT_USER_QUOTA_BYTES = 512 * 1024 * 1024
+
+
+def user_quota_bytes() -> int:
+    return int(env(USER_QUOTA_SETTING) or DEFAULT_USER_QUOTA_BYTES)
+
+
 # How each allowed type's bytes begin: an upload's bytes must be what its
 # Content-Type says, so a page or script cannot be stored as a "picture".
 SIGNATURES: Dict[str, Tuple[bytes, ...]] = {
@@ -167,10 +175,11 @@ class AssetManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=415, detail=f"The file is not a {content_type} file"
             )
-        if self.stored_bytes() + len(content) > MAX_USER_ASSET_BYTES:
+        quota = user_quota_bytes()
+        if self.stored_bytes() + len(content) > quota:
             raise HTTPException(
                 status_code=413,
-                detail=f"Your files may hold at most {MAX_USER_ASSET_BYTES} bytes "
+                detail=f"Your files may hold at most {quota} bytes "
                 "together; delete one to upload another",
             )
         from zephyrex.extensions.cloud.EXT_Cloud import EXT_Cloud
