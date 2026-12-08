@@ -16,8 +16,14 @@ An ability without a ``requester_id`` does not act for a user: it runs with
 the server's own authority (its root rotation, its keys). Only ROOT or SYSTEM
 may grant one of those to an agent (:func:`may_grant`), checked when the
 grant is made and again at every use, so a grant made by anyone else, before
-this rule or since, is refused. :data:`OPEN_SERVER_ABILITIES` lists the few
-that only read public data or compute, which anyone may grant.
+this rule or since, is refused. An ability marked ``authority="open"`` only
+reads public data or computes, and anyone may grant it.
+
+Each extension says on its own ``@ability`` what an agent may do with it:
+``authority="open"``, ``server_only=(...)`` parameters and
+``agent_invocable=False``. The sets below are the fallback from before the
+markers; AbilityMarkers_test shows every entry is now declared by its
+extension.
 """
 
 import inspect
@@ -41,8 +47,11 @@ from zephyrex.extensions.ai_agents.BLL_AI_Agents import IN_AGENT_ABILITY, Abilit
 from zephyrex.extensions.AbstractExtensionProvider import (
     USER_AUTHORITY,
     ability_authority,
+    agent_invocable,
+    is_open_ability,
     is_stream,
     loaded_ability,
+    server_only_parameters,
 )
 from zephyrex.database.StaticPermissions import is_root_id, is_system_id
 from zephyrex.extensions.ExternalErrors import BaseExternalError
@@ -133,6 +142,12 @@ def _json_type(annotation: Any) -> Tuple[str, bool]:
     return _JSON_TYPE_OF.get(annotation, "string"), False
 
 
+def hidden_parameters(method: Callable[..., Any]) -> frozenset:
+    """Parameters of ``method`` never the model's: its calling convention,
+    the fallback SERVER_ONLY, and those it marks ``server_only``."""
+    return CALLING_CONVENTION | SERVER_ONLY | server_only_parameters(method)
+
+
 def ability_to_tool_schema(
     name: str, method: Callable[..., Any], description: Optional[str] = None
 ) -> Dict[str, Any]:
@@ -145,7 +160,7 @@ def ability_to_tool_schema(
     properties: Dict[str, Any] = {}
     required: List[str] = []
     for param_name, param in inspect.signature(method).parameters.items():
-        if param_name in CALLING_CONVENTION | SERVER_ONLY or param.kind in (
+        if param_name in hidden_parameters(method) or param.kind in (
             inspect.Parameter.VAR_POSITIONAL,
             inspect.Parameter.VAR_KEYWORD,
         ):
@@ -188,7 +203,7 @@ def may_grant(
     ROOT's or SYSTEM's of one that acts with the server's authority."""
     if method is None or acts_for_user(method):
         return True
-    if (extension, ability) in OPEN_SERVER_ABILITIES:
+    if (extension, ability) in OPEN_SERVER_ABILITIES or is_open_ability(method):
         return True
     return granted_by is not None and (
         is_root_id(granted_by) or is_system_id(granted_by)
@@ -251,7 +266,11 @@ class AbilityInvoker:
         tool: not a stream (a tool call cannot consume one), and its grant
         permits it. Every tool list (build_tools, a turn's schemas) asks
         this, so none offers what invoke would refuse."""
-        return not is_stream(method) and self.grant_permits(grant, method)
+        return (
+            not is_stream(method)
+            and agent_invocable(method)
+            and self.grant_permits(grant, method)
+        )
 
     def build_tools(self, allowed: Mapping[str, AbilityGrant]) -> List[Dict[str, Any]]:
         """Schemas for the granted tools the agent may use and that resolve."""
@@ -282,6 +301,10 @@ class AbilityInvoker:
         if is_stream(method):
             # A tool call cannot consume a stream, whatever it is named.
             raise AbilityAccessDenied(f"The agent may not use {tool!r}: it streams")
+        if not agent_invocable(method):
+            raise AbilityAccessDenied(
+                f"The agent may not use {tool!r}: its extension allows no agent to"
+            )
         if not self.grant_permits(grant, method):
             logger.warning(
                 "Agent %s refused %s.%s for %s: it acts with the server's "
@@ -297,9 +320,8 @@ class AbilityInvoker:
                 "authority, and only an administrator may grant it"
             )
         call = coerce_arguments(arguments)
-        call.pop(REQUESTER, None)
-        for server_only in SERVER_ONLY:
-            call.pop(server_only, None)
+        for hidden in hidden_parameters(method) - {"cls", "self"}:
+            call.pop(hidden, None)
         signature = inspect.signature(method)
         if REQUESTER in signature.parameters:
             call[REQUESTER] = self.requester_id

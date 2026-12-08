@@ -200,7 +200,7 @@ class EXT_Math(AbstractStaticExtension):
     }
 
     @classmethod
-    @ability("calculate_expression")
+    @ability("calculate_expression", authority="open")
     async def calculate_expression(cls, expression: str) -> Dict[str, Any]:
         """The value of a numeric expression, exact and as a decimal."""
         result: Dict[str, Any] = await cls.rotate_provider(
@@ -209,7 +209,7 @@ class EXT_Math(AbstractStaticExtension):
         return result
 
     @classmethod
-    @ability("solve_equation")
+    @ability("solve_equation", authority="open")
     async def solve_equation(
         cls, equation: str, variable: Optional[str] = None
     ) -> Dict[str, Any]:
@@ -222,7 +222,7 @@ class EXT_Math(AbstractStaticExtension):
         return result
 
     @classmethod
-    @ability("differentiate")
+    @ability("differentiate", authority="open")
     async def differentiate(
         cls, expression: str, variable: str = "x", order: int = 1
     ) -> Dict[str, Any]:
@@ -238,7 +238,7 @@ class EXT_Math(AbstractStaticExtension):
         return result
 
     @classmethod
-    @ability("integrate")
+    @ability("integrate", authority="open")
     async def integrate(
         cls,
         expression: str,
@@ -260,13 +260,13 @@ class EXT_Math(AbstractStaticExtension):
         return result
 
     @classmethod
-    @ability("analyze_statistics")
+    @ability("analyze_statistics", authority="open")
     async def analyze_statistics(cls, data: List[float]) -> Dict[str, Any]:
         """Count, sum, mean, median, extremes and spread of ``data``."""
         return describe(data)
 
     @classmethod
-    @ability("create_graph")
+    @ability("create_graph", authority="open")
     async def create_graph(
         cls, x_data: List[float], y_data: List[float], title: str = "Graph"
     ) -> Dict[str, Any]:
