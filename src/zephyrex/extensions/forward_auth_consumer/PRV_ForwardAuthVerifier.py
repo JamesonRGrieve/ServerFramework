@@ -315,7 +315,8 @@ class PRV_ForwardAuthVerifier(AbstractStaticProvider):
         InstanceSetting(
             "original_url",
             "The public URL the verifier is told is being reached (its access "
-            "rules match it); empty means the sign-in request's own URL",
+            "rules match it); empty means SERVER_URI's scheme and host with "
+            "the sign-in request's path (never the client's Host header)",
             env="FORWARD_AUTH_CONSUMER_ORIGINAL_URL",
         ),
     )
