@@ -3888,8 +3888,10 @@ class TestInvitationEndpoints(AbstractEPTest):
     def test_GET_user_invitations_lists_only_pending_ones_for_the_caller(
         self, server: Any, admin_a: Any, team_a: Any
     ) -> None:
-        """Pending, unexpired, unrevoked invitations addressed to the caller,
-        including one sent before they registered."""
+        """Pending, unexpired, unrevoked invitations addressed to the caller.
+        An invitation sent to an address only is not the account's (account
+        emails are not verified) until a row names the account, as a direct
+        invitation's does."""
         from conftest import create_user
         from zephyrex.testing.factories import create_team
 
@@ -3918,6 +3920,28 @@ class TestInvitationEndpoints(AbstractEPTest):
             email=[f"someone_else_{uuid.uuid4().hex[:8]}@example.com"],
         )
         user = create_user(server, email=email)
+
+        def listed_ids() -> list:
+            response = server.get(
+                "/v1/user/invitation", headers=self._get_appropriate_headers(user.jwt)
+            )
+            assert response.status_code == 200, response.text
+            return [i["id"] for i in response.json()["invitations"]]
+
+        # Sent to the address only: none of them is the account's.
+        assert listed_ids() == []
+
+        # Each row named for the account, as a direct invitation's is.
+        from zephyrex.extensions.auth_invitations.BLL_Invitations import (
+            InviteeManager,
+        )
+
+        with InviteeManager(
+            requester_id=env("ROOT_ID"),
+            model_registry=server.app.state.model_registry,
+        ) as root_invitees:
+            for row in root_invitees.list(email=email):
+                root_invitees.update(id=row.id, user_id=user.id)
         self._revoke(server, admin_a, revoked_team, revoked["id"])
         declined_response = self._patch(
             server,
@@ -4104,15 +4128,31 @@ class TestInvitationEndpoints(AbstractEPTest):
         invitation_id = self._extract_invitation_from_response(created)["id"]
         user = create_user(server, email=email)
         invitee_id = self._invitee_id(server, invitation_id, email)
+        from zephyrex.extensions.auth_invitations.BLL_Invitations import (
+            InviteeManager,
+            InviteeModel,
+        )
+
+        model_registry = server.app.state.model_registry
+
+        # Sent to the address only, the row is not the account's (account
+        # emails are not verified): not found for it.
+        hidden = self._patch(
+            server, user, invitation_id, invitee_id=invitee_id, action="decline"
+        )
+        assert hidden.status_code == 404, hidden.text
+
+        # Named for the account, as a direct invitation's row is.
+        with InviteeManager(
+            requester_id=env("ROOT_ID"), model_registry=model_registry
+        ) as root_invitees:
+            root_invitees.update(id=invitee_id, user_id=user.id)
 
         response = self._patch(
             server, user, invitation_id, invitee_id=invitee_id, action="decline"
         )
         assert response.status_code == 200, response.text
         assert "declined" in response.json()["message"]
-        from zephyrex.extensions.auth_invitations.BLL_Invitations import InviteeModel
-
-        model_registry = server.app.state.model_registry
         invitee = InviteeModel.DB(model_registry.DB.manager.Base).get(
             requester_id=env("ROOT_ID"), model_registry=model_registry, id=invitee_id
         )

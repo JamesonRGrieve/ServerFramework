@@ -1806,7 +1806,7 @@ class TestInvitationManager(AbstractBLLTest):
         assert team_memberships[0].role_id == env("USER_ROLE_ID")
         assert team_memberships[0].enabled is True
 
-        # Verify the invitee record shows acceptance using a fresh manager
+        # The code admitted the account; the address record is left as it was
         invitee_manager = InviteeManager(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
@@ -1815,8 +1815,8 @@ class TestInvitationManager(AbstractBLLTest):
             email=existing_user_email, invitation_id=invitation_id
         )
         assert len(updated_invitees) == 1
-        assert updated_invitees[0].accepted_at is not None
-        assert updated_invitees[0].user_id == existing_user_id
+        assert updated_invitees[0].accepted_at is None
+        assert updated_invitees[0].user_id is None
 
     def test_invitation_list_invitees_bad_invitation_id(
         self, admin_a, server, model_registry
@@ -2642,20 +2642,12 @@ class TestInviteeManager(AbstractBLLTest):
         from zephyrex.extensions.auth_invitations.BLL_Invitations import (
             InvitationManager,
         )
-        from zephyrex.logic.BLL_Auth import TeamManager, UserManager
+        from zephyrex.logic.BLL_Auth import TeamManager
 
-        # Create a simple invitation manually to avoid complex parent entity dependencies
-        test_user_data = {
-            "email": f"test_invitee_user_{uuid.uuid4().hex[:8]}@example.com",
-            "username": f"test_invitee_user_{uuid.uuid4().hex[:8]}",
-            "display_name": "Test Invitee User",
-            "password": "TestPassword123!",
-        }
-        test_user = UserManager.register(test_user_data, model_registry)
-
-        team_manager = TeamManager(
-            requester_id=test_user.id, model_registry=model_registry
-        )
+        # The requester's own team and invitation: invitee rows answer to the
+        # invitation's team admins and its creator, not to whoever wrote
+        # the row, so the requester tests them as the inviter.
+        team_manager = TeamManager(requester_id=user_id, model_registry=model_registry)
         test_team = team_manager.create(
             name=f"Test Invitee Team {uuid.uuid4().hex[:8]}",
             description="Team for invitation invitee testing",
@@ -2663,7 +2655,7 @@ class TestInviteeManager(AbstractBLLTest):
 
         # Create invitation
         invitation_manager = InvitationManager(
-            requester_id=test_user.id,
+            requester_id=user_id,
             target_team_id=test_team.id,
             model_registry=model_registry,
         )
@@ -2671,7 +2663,6 @@ class TestInviteeManager(AbstractBLLTest):
             "code": f"TESTINVITEE_{uuid.uuid4().hex[:8].upper()}",
             "team_id": test_team.id,
             "role_id": env("USER_ROLE_ID"),
-            "user_id": test_user.id,
             "max_uses": 5,
         }
         invitation = invitation_manager.create(**invitation_data)

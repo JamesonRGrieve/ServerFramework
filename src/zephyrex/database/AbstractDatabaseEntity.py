@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import contextlib
 import contextvars
 import functools
 import uuid
@@ -564,6 +565,18 @@ def current_reader() -> Optional[Reader]:
     return _reader.get()
 
 
+@contextlib.contextmanager
+def reading_as(requester_id: str, model_registry: Any) -> Iterator[Reader]:
+    """Convert rows for ``requester_id`` inside the block: row redactors
+    decide each row's fields for them. The reader is reset on leaving, after
+    a failure too."""
+    token = _reader.set(Reader(requester_id, model_registry))
+    try:
+        yield _reader.get()  # type: ignore[misc]
+    finally:
+        _reader.reset(token)
+
+
 def db_to_return_type(
     entity: Union[T, List[T]],
     return_type: Literal["db", "dict", "dto", "model"] = "dict",
@@ -575,11 +588,8 @@ def db_to_return_type(
     model_registry)``): row redactors decide each row's fields for them."""
     if reader is None:
         return _db_to_return_type(entity, return_type, dto_type, fields)
-    token = _reader.set(Reader(*reader))
-    try:
+    with reading_as(*reader):
         return _db_to_return_type(entity, return_type, dto_type, fields)
-    finally:
-        _reader.reset(token)
 
 
 def _db_to_return_type(
