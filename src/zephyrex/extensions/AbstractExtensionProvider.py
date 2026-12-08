@@ -27,7 +27,7 @@ from typing import (
 )
 
 from fastapi import HTTPException, status
-from ordered_set import OrderedSet
+from zephyrex.lib.OrderedSet import OrderedSet
 from pydantic import BaseModel
 
 try:
