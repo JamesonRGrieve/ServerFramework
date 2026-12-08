@@ -137,7 +137,7 @@ def _install() -> None:
     original_info = dbm.get_database_info
 
     def get_database_info(db_prefix: str = "") -> Dict[str, Any]:
-        info = original_info(db_prefix)
+        info: Dict[str, Any] = original_info(db_prefix)
         if info["type"] != "postgresql":
             return info
         name = server_name(info["name"])
