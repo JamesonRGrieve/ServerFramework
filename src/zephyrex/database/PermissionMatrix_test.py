@@ -287,6 +287,9 @@ FINDING_CELLS = {
         "rotations-check-VIEW-invitee",
         "rotations-filter-VIEW-invitee",
         "rotations-manager-VIEW-invitee",
+        "teams_parent-check-VIEW-invitee",
+        "teams_parent-filter-VIEW-invitee",
+        "teams_parent-manager-VIEW-invitee",
         "user_teams-filter-VIEW-invitee",
         "user_teams-manager-VIEW-invitee",
     ),
@@ -405,6 +408,48 @@ def test_cell(world, records, managers, table, path, level, actor, want):
         record = fresh_record(world, table) if level == "DELETE" else records(table)
         got = ask_manager(world, manager, table, record, actor, level)
     assert got == want, f"{actor} {level} {table} via {path}: {got}, declared {want}"
+
+
+# Who views T's parent team P: members of P and of every team below it
+# (their reach walks up); a pending invitee to T sees T alone (Zephyrex
+# Server), not the teams above it.
+PARENT_TEAM_VIEWERS = frozenset(
+    {"creator", "admin", "member", "sub_member", "parent_member", "root"}
+)
+
+
+def _parent_team_cells() -> List[Any]:
+    cells = []
+    for path in ("filter", "check", "manager"):
+        for actor in ACTORS:
+            cell = f"teams_parent-{path}-VIEW-{actor}"
+            reason = FINDINGS.get(_cell(cell))
+            cells.append(
+                pytest.param(
+                    path,
+                    actor,
+                    GRANTED if actor in PARENT_TEAM_VIEWERS else REFUSED,
+                    id=cell,
+                    marks=(
+                        [pytest.mark.xfail(strict=True, reason=reason)]
+                        if reason
+                        else []
+                    ),
+                )
+            )
+    return cells
+
+
+@pytest.mark.parametrize("path, actor, want", _parent_team_cells())
+def test_parent_team_view(world, managers, path, actor, want):
+    record = world.parent_team
+    if path == "filter":
+        got = ask_filter(world, "teams", record, actor, "VIEW")
+    elif path == "check":
+        got = ask_check(world, "teams", record, actor, "VIEW")
+    else:
+        got = ask_manager(world, managers["teams"], "teams", record, actor, "VIEW")
+    assert got == want, f"{actor} VIEW of T's parent via {path}: {got}, declared {want}"
 
 
 class TestOwnMembership:
