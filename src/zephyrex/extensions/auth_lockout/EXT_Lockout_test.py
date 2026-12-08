@@ -3,7 +3,7 @@
 
 Covers:
 - Canonical FailedLoginAttempt classes live at the extension path.
-- Importing ``BLL_Lockout`` registers its hooks in ``BLL_Auth._lockout_hooks``.
+- Importing ``BLL_Lockout`` registers its hooks in ``BLL_Auth.lockout_slots``.
 - Core's ``UserManager.login`` consults the per-user threshold via the hook
   (no direct FailedLoginAttempt access from core anymore).
 - The IP-keyed in-memory ``LockoutTracker`` keeps working without the
@@ -33,13 +33,16 @@ class TestCanonicalClassLocation:
 
 class TestExtensionLifecycle:
     def setup_method(self):
-        self._snapshot = dict(BLL_Auth._lockout_hooks)
-        for k in BLL_Auth._lockout_hooks:
-            BLL_Auth._lockout_hooks[k] = None
+        slots = BLL_Auth.lockout_slots.all()
+        self._snapshot = {k: slot.provider for k, slot in slots.items()}
+        for slot in slots.values():
+            slot.clear()
 
     def teardown_method(self):
-        for k, v in self._snapshot.items():
-            BLL_Auth._lockout_hooks[k] = v
+        slots = BLL_Auth.lockout_slots.all()
+        for k, provider in self._snapshot.items():
+            if provider is not None:
+                slots[k].register(provider)
 
     def test_models_returns_failed_login_model(self):
         assert FailedLoginAttemptModel in AuthLockoutExtension.models
@@ -54,7 +57,7 @@ class TestImportRegistersHooks:
         }
         for key, implementation in expected.items():
             assert (
-                BLL_Auth._lockout_hooks[key] is implementation
+                BLL_Auth.lockout_slots.all()[key].provider is implementation
             ), f"hook {key!r} is not the BLL_Lockout implementation"
 
 

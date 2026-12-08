@@ -312,11 +312,36 @@ def make_user_id_grant_validator(
 
 # Hook callables — populated by extensions at registration time. None when
 # the extension isn't loaded; core code falls back to a safe default.
-_lockout_hooks: dict = {
-    "assert_within_threshold": None,  # (user_id, model_registry) -> None | raises
-    "record_failure": None,  # (user_id, ip, model_registry) -> None
-    "manager_factory": None,  # (*, requester_id, target_id, model_registry) -> manager
-}
+class LockoutSlots:
+    """The auth_lockout extension's per-user lockout, when it is loaded.
+
+    - ``assert_within_threshold(user_id, model_registry)``: raises (429)
+      when the user has failed too often; answers nothing otherwise.
+    - ``record_failure(user_id, ip_address, model_registry)``: counts one
+      failed sign-in.
+    - ``manager_factory(*, requester_id, target_id, model_registry)``: the
+      failed-login records' manager."""
+
+    def __init__(self) -> None:
+        self.assert_within_threshold: ExtensionSlot[[str, Any], None] = ExtensionSlot(
+            "auth_lockout.assert_within_threshold"
+        )
+        self.record_failure: ExtensionSlot[[str, Optional[str], Any], None] = (
+            ExtensionSlot("auth_lockout.record_failure")
+        )
+        self.manager_factory: ExtensionSlot[..., Any] = ExtensionSlot(
+            "auth_lockout.manager_factory"
+        )
+
+    def all(self) -> Dict[str, ExtensionSlot[..., Any]]:
+        return {
+            "assert_within_threshold": self.assert_within_threshold,
+            "record_failure": self.record_failure,
+            "manager_factory": self.manager_factory,
+        }
+
+
+lockout_slots = LockoutSlots()
 
 
 def register_lockout_hooks(
@@ -327,11 +352,11 @@ def register_lockout_hooks(
 ) -> None:
     """Called when `auth_lockout.BLL_Lockout` is imported."""
     if assert_within_threshold is not None:
-        _lockout_hooks["assert_within_threshold"] = assert_within_threshold
+        lockout_slots.assert_within_threshold.register(assert_within_threshold)
     if record_failure is not None:
-        _lockout_hooks["record_failure"] = record_failure
+        lockout_slots.record_failure.register(record_failure)
     if manager_factory is not None:
-        _lockout_hooks["manager_factory"] = manager_factory
+        lockout_slots.manager_factory.register(manager_factory)
 
 
 # auth_session extension hooks — populated when ``auth_session.BLL_Session`` is

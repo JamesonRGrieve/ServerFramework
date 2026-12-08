@@ -58,7 +58,7 @@ from zephyrex.logic.BLL_Auth._shared import (
     _DUMMY_BCRYPT_HASH,
     resolve_api_key_principal_slot,
     _invitation_hooks,
-    _lockout_hooks,
+    lockout_slots,
     _metadata_hooks,
     _session_hooks,
     mfa_login_methods,
@@ -749,7 +749,7 @@ class UserManager(AbstractBLLManager, RouterMixin):
         core only knows that login failures should be tracked, not how
         to durably record them."""
         if self._failed_logins is None:
-            factory = _lockout_hooks["manager_factory"]
+            factory = lockout_slots.manager_factory.provider
             if factory is None:
                 raise HTTPException(
                     status_code=503,
@@ -1849,13 +1849,13 @@ class UserManager(AbstractBLLManager, RouterMixin):
 
         # Per-user threshold gate (auth_lockout extension when loaded).
         # The IP-keyed in-memory lockout above is the always-on defense.
-        if _lockout_hooks["assert_within_threshold"] is not None:
-            _lockout_hooks["assert_within_threshold"](user["id"], model_registry)
+        lockout_slots.assert_within_threshold.call_or(None, user["id"], model_registry)
 
         # Check if user account is active
         if not user["active"]:
-            if _lockout_hooks["record_failure"] is not None:
-                _lockout_hooks["record_failure"](user["id"], ip_address, model_registry)
+            lockout_slots.record_failure.call_or(
+                None, user["id"], ip_address, model_registry
+            )
             raise HTTPException(status_code=401, detail="Invalid credentials")
 
         # Handle password-based login
@@ -1913,10 +1913,9 @@ class UserManager(AbstractBLLManager, RouterMixin):
                         detail="Invalid credentials",
                     )
                 else:
-                    if _lockout_hooks["record_failure"] is not None:
-                        _lockout_hooks["record_failure"](
-                            user["id"], ip_address, model_registry
-                        )
+                    lockout_slots.record_failure.call_or(
+                        None, user["id"], ip_address, model_registry
+                    )
                     # H-8 — record IP-keyed failure too.
                     UserManager._lockout_tracker.record_failure(
                         lockout_key, "password_login"
@@ -2122,8 +2121,9 @@ class UserManager(AbstractBLLManager, RouterMixin):
         password = str((body or {}).get("password") or "")
         if not UserManager._password_is_current(user_id, password, model_registry):
             UserManager._lockout_tracker.record_failure(lockout_key, "password_login")
-            if _lockout_hooks["record_failure"] is not None:
-                _lockout_hooks["record_failure"](user_id, ip_address, model_registry)
+            lockout_slots.record_failure.call_or(
+                None, user_id, ip_address, model_registry
+            )
             UserManager._within_reauthentication_threshold(
                 user_id, session_key, model_registry
             )
@@ -2141,7 +2141,7 @@ class UserManager(AbstractBLLManager, RouterMixin):
     ) -> None:
         """The per-user lockout's verdict (auth_lockout, when loaded); a
         refusal revokes the session it was asked from, then is raised."""
-        assert_within = _lockout_hooks["assert_within_threshold"]
+        assert_within = lockout_slots.assert_within_threshold.provider
         if assert_within is None:
             return
         try:

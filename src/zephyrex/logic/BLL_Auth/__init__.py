@@ -4,7 +4,7 @@ from zephyrex.logic.BLL_Auth._shared import (
     _acl_hooks as _acl_hooks,
     resolve_api_key_principal_slot as resolve_api_key_principal_slot,
     _invitation_hooks as _invitation_hooks,
-    _lockout_hooks as _lockout_hooks,
+    lockout_slots as lockout_slots,
     _metadata_hooks as _metadata_hooks,
     _pii_hooks as _pii_hooks,
     _registry_hooks as _registry_hooks,
