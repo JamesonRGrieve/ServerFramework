@@ -83,8 +83,11 @@ def test_a_success_on_one_worker_clears_every_worker(shared: SharedBackend) -> N
     worker_1, worker_2 = LockoutTracker(POLICY), LockoutTracker(POLICY)
     for _ in range(POLICY.failures_per_window - 1):
         worker_1.record_failure("user-1", FLOW)
+    # The success lands on the other worker; worker_1's count must reset
+    # too, or its next failure would trip the lockout.
     worker_2.clear("user-1", FLOW)
     worker_1.record_failure("user-1", FLOW)
+    assert not worker_1.is_locked("user-1", FLOW)
     assert not worker_2.is_locked("user-1", FLOW)
 
 
