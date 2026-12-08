@@ -1321,6 +1321,29 @@ def role_extends_admin(db: Session, declarative_base: Any, role_id: str) -> bool
     return found.first() is not None
 
 
+def administers_a_team(db: Session, declarative_base: Any, user_id: str) -> bool:
+    """Whether ``user_id`` administers any live team: an enabled, unexpired,
+    undeleted membership of an undeleted team under the admin role or one
+    that extends it (``admin_role_ids``)."""
+    from zephyrex.logic.BLL_Auth import TeamModel
+
+    team_db_cls = TeamModel.DB(declarative_base)
+    found = db.execute(
+        select(team_db_cls.id)
+        .where(
+            team_db_cls.deleted_at.is_(None),
+            _live_membership_in(
+                team_db_cls.id,
+                user_id,
+                declarative_base,
+                admin_role_ids(declarative_base),
+            ),
+        )
+        .limit(1)
+    )
+    return found.first() is not None
+
+
 def _live_membership_in(
     team_id_column: Any,
     user_id: str,

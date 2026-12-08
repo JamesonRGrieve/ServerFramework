@@ -528,6 +528,17 @@ async def _close_started_event_bus(installed: Any) -> None:
         logger.warning("Event bus close at shutdown failed: %s", exc)
 
 
+def credentials_hash(credential: str) -> str:
+    """A fingerprint of a request's credential (its bearer token or API key)
+    that tells requesters apart without carrying the credential: empty for
+    none."""
+    if not credential:
+        return ""
+    import hashlib
+
+    return hashlib.sha256(credential.encode("utf-8")).hexdigest()
+
+
 def build_app(model_registry: ModelRegistry):
     """
     FastAPI application factory function with ModelRegistry.
@@ -1353,10 +1364,11 @@ def build_app(model_registry: ModelRegistry):
 
                 # The requester's credentials hash anchors the cache so two
                 # distinct requesters never share cached upstream results.
-                cred_hash = api_key or auth_header or ""
-                context["federation_credentials_hash"] = cred_hash
-
-                logger.debug(f"GraphQL context: Final context={context}")
+                # A hash: the context reaches resolvers and extensions, and
+                # the raw credential must not.
+                context["federation_credentials_hash"] = credentials_hash(
+                    api_key or auth_header or ""
+                )
                 return context
 
             from zephyrex.lib.Environment import graphql_router_options
