@@ -287,3 +287,20 @@ def _deleted_by(model_registry: Any, grant_id: str) -> Any:
         )
     assert row.deleted_at is not None
     return row.deleted_by_user_id
+
+
+def test_a_user_with_nothing_on_a_record_cannot_grant_on_it(shared, model_registry):
+    """The management check never ran before this fix (it keyed on a class
+    name the generated class does not have, and its resource lookup found no
+    table), so anyone could grant on any record."""
+    rotation, u = shared
+    _refused(_grant, model_registry, u["other"], rotation, u["other"], *FLAGS)
+
+
+def test_the_resource_lookup_finds_a_real_table(model_registry):
+    from zephyrex.database.StaticPermissions import _mapped_class_for_table
+    from zephyrex.logic.BLL_Providers import RotationModel
+
+    base = model_registry.DB.manager.Base
+    assert _mapped_class_for_table(base, "rotations") is RotationModel.DB(base)
+    assert _mapped_class_for_table(base, "no_such_table") is None

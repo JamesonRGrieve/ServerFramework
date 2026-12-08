@@ -213,6 +213,7 @@ class PermissionManager(AbstractBLLManager, RouterMixin):
                     session,
                     "update",
                     flags=granted_flags(kwargs),
+                    declarative_base=self.model_registry.DB.manager.Base,
                 )
             if not allowed:
                 raise HTTPException(status_code=403, detail=reason)
@@ -255,6 +256,7 @@ class PermissionManager(AbstractBLLManager, RouterMixin):
                     grant.resource_id,
                     session,
                     "delete",
+                    declarative_base=self.model_registry.DB.manager.Base,
                 )
             if not allowed:
                 self.get(id=id)  # 404 when the requester cannot see the grant

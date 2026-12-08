@@ -385,6 +385,12 @@ def _is_permission_class(cls: Any) -> bool:
     hook = _acl_hooks["permission_db_class"]
     if hook is None or not isinstance(cls, type):
         return False
+    # Only a class already mapped to the permissions table is asked about:
+    # the hook builds the Permission class on the base it is given, which on
+    # a base without that table (a minimal test registry) would map a class
+    # with no table behind it.
+    if getattr(cls, "__tablename__", None) != "permissions":
+        return False
     try:
         permission_db_cls = hook(declarative_base_of(cls))
     except ValueError:  # not a mapped class
@@ -395,6 +401,16 @@ def _is_permission_class(cls: Any) -> bool:
 def granted_flags(kwargs: Dict[str, Any]) -> List["PermissionType"]:
     """The permission levels a Permission's fields set (``can_view`` ...)."""
     return [level for level in PermissionType if kwargs.get(level.value)]
+
+
+def _mapped_class_for_table(declarative_base: Any, table_name: str) -> Any:
+    """The class ``declarative_base``'s registry maps to ``table_name``, or
+    None."""
+    for mapper in declarative_base.registry.mappers:
+        mapped = mapper.class_
+        if getattr(mapped, "__tablename__", None) == table_name:
+            return mapped
+    return None
 
 
 def check_permission_table_access(user_id, cls, db, operation=None, **kwargs):
@@ -439,6 +455,7 @@ def check_permission_table_access(user_id, cls, db, operation=None, **kwargs):
         db,
         operation,
         flags=granted_flags(kwargs),
+        declarative_base=declarative_base_of(cls),
     )
 
 
@@ -588,6 +605,7 @@ def can_manage_permissions(
     db,
     operation_type=None,
     flags: Sequence["PermissionType"] = (),
+    declarative_base: Any = None,
 ):
     """
     Check if a user can manage permissions for a resource: SHARE on it, and
@@ -643,7 +661,16 @@ def can_manage_permissions(
                 f"zephyrex.extensions.{ext_name}.BLL_{stringcase.pascalcase(ext_name)}"
             )
 
-    model_class = _resource_type_model_map(tuple(bll_modules)).get(resource_type)
+    # The resource's mapped class, from the declarative registry the grant
+    # lives in. The module scan below is the fallback for a caller with no
+    # base; it reads ``obj.DB`` as a mapped class, which a model's ``DB`` (a
+    # classmethod taking the base) never is, so on its own it found nothing
+    # and every grant a user made was refused as an unknown resource type.
+    model_class = (
+        _mapped_class_for_table(declarative_base, resource_type)
+        if declarative_base is not None
+        else None
+    ) or _resource_type_model_map(tuple(bll_modules)).get(resource_type)
 
     if not model_class:
         return (False, f"Could not find model class for resource type: {resource_type}")
