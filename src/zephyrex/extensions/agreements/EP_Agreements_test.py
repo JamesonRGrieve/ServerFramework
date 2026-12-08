@@ -244,6 +244,37 @@ class TestAgreements(ExtensionServerMixin):
         after = server.get("/v1/agreements/mine", headers=self._headers(people["sam"]))
         assert made["id"] not in [a["id"] for a in after.json()["agreements"]]
 
+    def test_a_delete_that_fails_midway_leaves_the_agreement_whole(
+        self, server, people, monkeypatch
+    ):
+        """Terms, parties and the agreement go in one unit of work: when the
+        last delete fails, the parties deleted before it come back."""
+        from zephyrex.extensions.agreements import BLL_Agreements as agreements
+        from zephyrex.logic.RootAccess import live_rows
+
+        made = self._start(server, people["owner"], people["alex"])
+        registry = server.app.state.model_registry
+        real_delete = agreements.root_delete
+
+        def fail_on_the_agreement(model: Any, *args: Any, **kwargs: Any) -> int:
+            if model is agreements.AgreementModel:
+                raise RuntimeError("the database went away")
+            return real_delete(model, *args, **kwargs)
+
+        monkeypatch.setattr(agreements, "root_delete", fail_on_the_agreement)
+        with pytest.raises(RuntimeError, match="went away"):
+            agreements.erase_agreement(made["id"], registry)
+        monkeypatch.undo()
+
+        parties = live_rows(
+            agreements.AgreementPartyModel,
+            registry,
+            where=lambda db: [db.agreement_id == made["id"]],
+        )
+        assert len(parties) == 2
+        mine = server.get("/v1/agreements/mine", headers=self._headers(people["alex"]))
+        assert made["id"] in [a["id"] for a in mine.json()["agreements"]]
+
     def test_anyone_may_leave_but_the_owner_deletes_instead(self, server, people):
         made = self._start(server, people["owner"], people["alex"], people["sam"])
         others = server.post(

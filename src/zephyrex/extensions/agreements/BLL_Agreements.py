@@ -619,35 +619,41 @@ AgreementTermModel.Manager = AgreementTermManager
 
 
 def erase_agreement(agreement_id: str, model_registry: Any) -> None:
-    """An agreement goes, with its parties and terms."""
-    root_delete(
-        AgreementTermModel,
-        model_registry,
-        where=lambda db: [db.agreement_id == agreement_id],
-    )
-    root_delete(
-        AgreementPartyModel,
-        model_registry,
-        where=lambda db: [db.agreement_id == agreement_id],
-    )
-    root_delete(
-        AgreementModel, model_registry, where=lambda db: [db.id == agreement_id]
-    )
+    """An agreement goes, with its parties and terms, in one unit of work:
+    all of it or none."""
+    with model_registry.database_manager.unit_of_work():
+        root_delete(
+            AgreementTermModel,
+            model_registry,
+            where=lambda db: [db.agreement_id == agreement_id],
+        )
+        root_delete(
+            AgreementPartyModel,
+            model_registry,
+            where=lambda db: [db.agreement_id == agreement_id],
+        )
+        root_delete(
+            AgreementModel, model_registry, where=lambda db: [db.id == agreement_id]
+        )
 
 
 def erase_agreements(user_id: str, model_registry: Any) -> None:
     """A deleted account's agreements go, for everyone in them; it leaves
     other people's. Terms it wrote in those stay: they belong to the
-    agreement. Safe to run twice."""
-    for agreement in live_rows(
-        AgreementModel,
-        model_registry,
-        where=lambda db: [db.created_by_user_id == user_id],
-    ):
-        erase_agreement(agreement.id, model_registry)
-    root_delete(
-        AgreementPartyModel, model_registry, where=lambda db: [db.user_id == user_id]
-    )
+    agreement. One unit of work, so a failure leaves nothing half-erased;
+    safe to run twice."""
+    with model_registry.database_manager.unit_of_work():
+        for agreement in live_rows(
+            AgreementModel,
+            model_registry,
+            where=lambda db: [db.created_by_user_id == user_id],
+        ):
+            erase_agreement(agreement.id, model_registry)
+        root_delete(
+            AgreementPartyModel,
+            model_registry,
+            where=lambda db: [db.user_id == user_id],
+        )
 
 
 def export_agreements(user_id: str, model_registry: Any) -> Dict[str, Any]:
