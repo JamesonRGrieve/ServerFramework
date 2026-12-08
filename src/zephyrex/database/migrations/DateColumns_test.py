@@ -17,7 +17,7 @@ import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
-from zephyrex.database.migrations.ColumnTypes import ensure_date
+from zephyrex.database.migrations.ColumnTypes import ensure_date, ensure_integer
 from zephyrex.testing import fixtures
 from zephyrex.testing.apps import boot
 
@@ -43,6 +43,13 @@ def _is_date(connection: Any, table: str, column: str) -> bool:
         # SQLite reports the declared type name.
         return str(kind).upper() == "DATE"
     return isinstance(kind, sa.Date) and not isinstance(kind, sa.DateTime)
+
+
+def _is_integer(connection: Any, table: str, column: str) -> bool:
+    found = next(
+        c for c in sa.inspect(connection).get_columns(table) if c["name"] == column
+    )
+    return isinstance(found["type"], sa.Integer)
 
 
 def _migration(extension: str, filename: str) -> ModuleType:
@@ -80,6 +87,23 @@ def test_the_date_columns_are_dates_and_the_migration_round_trips(
             with engine.connect() as connection:
                 for table, column in columns:
                     assert _is_date(connection, table, column), (table, column)
+    finally:
+        fixtures.dispose_test_app(app)
+
+
+def test_activity_state_is_an_integer_and_its_migration_round_trips(
+    tmp_path: Path,
+) -> None:
+    app = boot("ai_agents", tmp_path, "statecol", migrated_only=True)
+    try:
+        engine = app.state.model_registry.DB.manager.engine
+        metadata = app.state.model_registry.DB.manager.Base.metadata
+        assert isinstance(metadata.tables["activities"].c["state"].type, sa.Integer)
+        module = _migration("ai_agents", "005_activity_state_integer.py")
+        for step in (module.downgrade, module.upgrade):
+            _run(engine, step)
+            with engine.connect() as connection:
+                assert _is_integer(connection, "activities", "state")
     finally:
         fixtures.dispose_test_app(app)
 
@@ -127,6 +151,36 @@ def test_a_model_built_varchar_column_becomes_a_date_on_postgresql(
             assert not _is_date(connection, "dc_probe", "d")  # nothing lost
             count = connection.execute(sa.text("SELECT count(*) FROM dc_probe"))
             assert count.scalar() == 2
+    finally:
+        with engine.begin() as connection:
+            connection.execute(sa.text("DROP TABLE IF EXISTS dc_probe"))
+        fixtures.dispose_test_app(app)
+
+
+@pytest.mark.skipif(
+    os.environ.get("DATABASE_TYPE") != "postgresql",
+    reason="only PostgreSQL holds a VARCHAR state apart from an INTEGER",
+)
+def test_a_model_built_varchar_state_becomes_an_integer_on_postgresql(
+    tmp_path: Path,
+) -> None:
+    app = boot("agreements", tmp_path, "dcprobeint", migrated_only=True)
+    engine = app.state.model_registry.DB.manager.engine
+    try:
+        _probe(engine, [("a", "0"), ("b", "2")])
+        _run(engine, lambda: ensure_integer("dc_probe", "d"))
+        with engine.connect() as connection:
+            assert _is_integer(connection, "dc_probe", "d")
+            values = dict(
+                connection.execute(sa.text("SELECT id, d FROM dc_probe")).tuples().all()
+            )
+        assert values == {"a": 0, "b": 2}
+
+        _probe(engine, [("a", "0"), ("bad", "warning")])
+        with pytest.raises(sa.exc.DataError):
+            _run(engine, lambda: ensure_integer("dc_probe", "d"))
+        with engine.connect() as connection:
+            assert not _is_integer(connection, "dc_probe", "d")
     finally:
         with engine.begin() as connection:
             connection.execute(sa.text("DROP TABLE IF EXISTS dc_probe"))
