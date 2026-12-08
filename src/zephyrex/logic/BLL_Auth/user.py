@@ -125,6 +125,9 @@ MFA_CHALLENGE_TTL_SECONDS = 300
 # User fields only root may change (see UserManager.update).
 ACCOUNT_STATE_FIELDS = frozenset({"active", "mfa_count"})
 
+# Set only by a proof of the address (logic/BLL_Auth/email_verified.py).
+EMAIL_VERIFIED_FIELD = "email_verified_at"
+
 # The database's guarantee of one live account per email.
 USERS_EMAIL_UNIQUE_INDEX = "uq_users_email_live"
 
@@ -147,6 +150,18 @@ def _remember_for_managers(user_db: Any, row: Any) -> None:
         for attr in sa_inspect(user_db).mapper.column_attrs
     }
     remember_requester(str(columns["id"]), user_db(**columns))
+
+
+def _stored_email(user_id: str, model_registry: Any) -> Optional[str]:
+    """The email ``user_id``'s row holds now (None for none, or no row)."""
+    UserDB = UserModel.DB(model_registry.DB.manager.Base)
+    row = UserDB.get(
+        requester_id=env("ROOT_ID"),
+        model_registry=model_registry,
+        id=user_id,
+        allow_nonexistent=True,
+    )
+    return None if row is None else row["email"]
 
 
 def refuse_email_like_username(username: Optional[str]) -> None:
@@ -211,6 +226,14 @@ class UserModel(
     )
     timezone: Optional[str] = Field(description="User's timezone")
     language: Optional[str] = Field(description="User's language")
+    email_verified_at: Optional[datetime] = Field(
+        None,
+        description=(
+            "When the account's current email was last proved its owner's "
+            "(single sign-on vouching for it, a magic link or a verify link "
+            "to it); cleared when the email changes. Set only by such a proof"
+        ),
+    )
 
     # Database metadata for SQLAlchemy generation
     table_comment: ClassVar[str] = (
@@ -910,14 +933,26 @@ class UserManager(AbstractBLLManager, RouterMixin):
                 status_code=403,
                 detail=f"Only root may set {', '.join(administrative)}",
             )
+        # A verified email is recorded by a proof of the address
+        # (logic/BLL_Auth/email_verified.py), never by an edit, root's either.
+        if EMAIL_VERIFIED_FIELD in kwargs:
+            raise HTTPException(
+                status_code=403,
+                detail=f"{EMAIL_VERIFIED_FIELD} is set by proving the address",
+            )
 
         # The stored email and username are the normalized ones: login
         # matches them so. Neither may be another live user's email or
         # username, or login would match two users.
-        if kwargs.get("email"):
-            kwargs["email"] = UserManager._normalize_identifier(kwargs["email"])
-            if UserManager._identifier_taken(kwargs["email"], self.model_registry, id):
-                raise HTTPException(status_code=409, detail="Email already in use")
+        email_changes = False
+        if "email" in kwargs:
+            if kwargs["email"]:
+                kwargs["email"] = UserManager._normalize_identifier(kwargs["email"])
+                if UserManager._identifier_taken(
+                    kwargs["email"], self.model_registry, id
+                ):
+                    raise HTTPException(status_code=409, detail="Email already in use")
+            email_changes = kwargs["email"] != _stored_email(id, self.model_registry)
         if isinstance(kwargs.get("username"), str):
             kwargs["username"] = (
                 UserManager._normalize_identifier(kwargs["username"]) or None
@@ -953,6 +988,12 @@ class UserManager(AbstractBLLManager, RouterMixin):
 
         # Update the user
         user = super().update(id, **model_fields)
+        # A proof was of the old address: the new one is unproved.
+        if email_changes and user:
+            from zephyrex.logic.BLL_Auth.email_verified import clear_email_verified
+
+            clear_email_verified(id, self.model_registry)
+            user = self.get(id=id)
 
         # Update metadata if provided
         if metadata_fields and user:
@@ -2266,6 +2307,8 @@ class UserManager(AbstractBLLManager, RouterMixin):
         profile = user.model_dump() if hasattr(user, "model_dump") else user
         if wants_root and isinstance(profile, dict):
             profile["is_root"] = is_root_id(str(self.requester.id))
+        if isinstance(profile, dict) and "email_verified_at" in profile:
+            profile["email_verified"] = profile["email_verified_at"] is not None
         return profile
 
     def update_current_user(self, body: Dict[str, Any]):
