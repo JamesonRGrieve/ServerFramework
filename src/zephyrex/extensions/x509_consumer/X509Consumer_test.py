@@ -778,7 +778,7 @@ class TestCertificateSignIn(ExtensionServerMixin):
         published since is in force within the keeping bound."""
         anchor(pki.root)
         path = pki.crl_path(pki.issuing)
-        published = pki.routes[path]
+        published: Route = pki.routes[path]
         fetches: List[str] = []
 
         def counted(request: Any) -> Route:
@@ -931,6 +931,11 @@ class TestCertificateSignIn(ExtensionServerMixin):
         assert self.login(proxied, holder, pki.issuing).status_code == 200
         revoked = pki.client("fallback-revoked", with_ocsp=True)
         pki.publish_crl(pki.issuing, [revoked.certificate])
+        # The CRL the first sign-in fetched is kept (at most
+        # CRL_KEEP_SECONDS); the CA's new one is read once it lapses.
+        from zephyrex.extensions.x509_consumer.X509Verification import forget_crls
+
+        forget_crls()
         assert self.login(proxied, revoked, pki.issuing).status_code == 401
 
     def test_no_revocation_check_when_the_anchor_says_none(self, proxied, pki, anchor):
