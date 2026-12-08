@@ -18,8 +18,8 @@ class EXT_AuditRetention(AbstractStaticExtension):
     name: ClassVar[str] = "audit_retention"
     version: ClassVar[str] = "1.0.0"
     description: ClassVar[str] = (
-        "Retention policies, archival to S3/GCS/local, and legal-hold "
-        "workflows for the framework's audit log"
+        "Retention policies, archival to a deployment's object storage, "
+        "and legal-hold workflows for the framework's audit log"
     )
 
     _env: ClassVar[Dict[str, Any]] = {}
