@@ -34,10 +34,8 @@ from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Preconditions import check_route_row, route_if_match_sent
 from zephyrex.logic.UserVisibility import require_visible_user
-from zephyrex.database.AbstractDatabaseEntity import audit_reads
 from zephyrex.logic.RootAccess import (
     create_as,
-    db_for,
     live_rows,
     root_delete,
     root_id,
@@ -357,20 +355,6 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
             required=required,
         )
 
-    def _erased_by_me(self, agreement_id: str) -> bool:
-        """Whether the requester started an agreement that is deleted: an
-        erase stopped part way leaves its terms and parties to finish."""
-        db = db_for(AgreementModel, self.model_registry)
-        with audit_reads():
-            found = db.list(
-                requester_id=root_id(),
-                model_registry=self.model_registry,
-                filters=[db.id == agreement_id, db.deleted_at.isnot(None)],
-                return_type="dto",
-                override_dto=AgreementModel,
-            )
-        return any(str(a.created_by_user_id) == self._me for a in found or [])
-
     def _shown(self, agreement_id: str) -> AgreementEntry:
         agreement, parties = self._party_to(agreement_id)
         return _entry(agreement, parties, self._terms(agreement_id))
@@ -516,15 +500,8 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
         expose_in=(ExposeIn.REST,),
     )
     def remove_route(self, agreement_id: str, body: NoDetails) -> AgreementList:
-        try:
-            agreement, _ = self._owned(agreement_id)
-        except HTTPException as missing:
-            # The agreement went but its erase stopped part way: removing it
-            # again finishes the erase for the person who started it.
-            if missing.status_code != 404 or not self._erased_by_me(agreement_id):
-                raise
-            erase_agreement(agreement_id, self.model_registry)
-            return self._mine()
+        # erase_agreement is one unit of work: an erase never stops part way.
+        agreement, _ = self._owned(agreement_id)
         self._held(agreement)
         erase_agreement(agreement.id, self.model_registry)
         return self._mine()
