@@ -9,7 +9,7 @@ refused, and a record that is not team-scoped stays its creator's.
 """
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -17,7 +17,8 @@ import sqlalchemy as sa
 from fastapi import HTTPException
 
 from zephyrex.lib.Environment import env
-from zephyrex.logic.BLL_Auth import RoleModel
+from zephyrex.logic.BLL_Auth import RoleModel, UserTeamModel
+from zephyrex.testing.factories import create_user, generate_test_email
 
 
 def _role_made_by(model_registry: Any, team_id: Any, creator_id: str) -> str:
@@ -85,5 +86,36 @@ def test_another_teams_admin_is_refused(model_registry, admin_a, team_a, team_b,
     role_id = _role_made_by(model_registry, team_b.id, mod_b.id)
     with pytest.raises(HTTPException) as refused:
         _delete(model_registry, admin_a.id, role_id)
+    assert refused.value.status_code in (403, 404)
+    assert _live(model_registry, role_id)
+
+
+def test_an_admin_whose_membership_has_expired_is_refused(
+    server, model_registry, team_b, mod_b
+):
+    """The same liveness the DELETE filter applies: an expired admin
+    membership administers nothing."""
+    lapsed = create_user(server, email=generate_test_email("lapsed_admin"))
+    UserTeamDB = UserTeamModel.DB(model_registry.DB.manager.Base)
+    session = model_registry.DB.session()
+    try:
+        session.execute(
+            sa.insert(UserTeamDB.__table__).values(
+                id=str(uuid.uuid4()),
+                user_id=str(lapsed.id),
+                team_id=str(team_b.id),
+                role_id=env("ADMIN_ROLE_ID"),
+                enabled=True,
+                expires_at=datetime.now(timezone.utc) - timedelta(days=1),
+                created_at=datetime.now(timezone.utc),
+                created_by_user_id=env("ROOT_ID"),
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+    role_id = _role_made_by(model_registry, team_b.id, mod_b.id)
+    with pytest.raises(HTTPException) as refused:
+        _delete(model_registry, str(lapsed.id), role_id)
     assert refused.value.status_code in (403, 404)
     assert _live(model_registry, role_id)
