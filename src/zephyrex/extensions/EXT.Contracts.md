@@ -671,6 +671,19 @@ BLL manager for user creation, login, grants, and erasure.
 
 Canonical user record (extension-injectable via @extension_model).
 
+### `register_reauthentication_source` (function)
+
+- Module: `zephyrex.logic.BLL_Auth`
+- Signature: `register_reauthentication_source(name: str, source: Callable[[str, Any], Any]) -> None`
+- Live docstring: Add a source of step-up's sign_in_methods, answering key ``name``.
+
+Registers how a user can prove themselves again inside their session; step_up_required names the requester's under detail.sign_in_methods.
+
+Invariants:
+- Keys password, passkey, oauth and saml are always present (false or empty when no loaded extension answers).
+- Only ever asked about the requester's own account.
+- A source that raises is logged and answers its default.
+
 ## Quota
 
 ### `Quota` (class)

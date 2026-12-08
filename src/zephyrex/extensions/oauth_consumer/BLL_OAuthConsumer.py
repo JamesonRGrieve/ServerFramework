@@ -97,6 +97,7 @@ from zephyrex.logic.BLL_Auth import (
     _invitation_hooks,
     refuse_email_like_username,
     refuse_internal_account,
+    register_reauthentication_source,
 )
 from zephyrex.logic.BLL_Auth.user import issue_browser_session
 from zephyrex.logic.BLL_Providers import (
@@ -1169,3 +1170,29 @@ OAUTH_IDENTITY_LINKS = register_identity_link(
     key=("provider_instance_id", "subject"),
     secrets=("access_token", "refresh_token", "token_expires_at"),
 )
+
+
+def _linked_providers(user_id: str, model_registry: Any) -> List[Dict[str, str]]:
+    """The still-configured providers ``user_id`` has an identity at, as
+    ``/providers`` names them, for step-up's ``sign_in_methods``."""
+    if not model_registry.is_model_bound(OAuthIdentityModel):
+        return []
+    IdentityDB = OAuthIdentityModel.DB(model_registry.DB.manager.Base)
+    linked = {
+        str(row["provider_instance_id"])
+        for row in IdentityDB.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            filters=[IdentityDB.user_id == user_id, IdentityDB.deleted_at.is_(None)],
+        )
+    }
+    configured = configured_providers(model_registry)
+    names = public_names(configured)
+    return [
+        {"id": names[str(c.instance.id)], "name": c.provider.friendly_name}
+        for c in configured
+        if str(c.instance.id) in linked
+    ]
+
+
+register_reauthentication_source("oauth", _linked_providers)

@@ -741,3 +741,108 @@ def test_challenges_expire_with_the_configured_timeout(server, set_env) -> None:
     expires = datetime.fromisoformat(begun["expires_at"]).timestamp()
     assert before + 4 <= expires <= time.time() + 6
     assert begun["public_key"]["timeout"] == 5000
+
+
+REAUTHENTICATE_OPTIONS = "/v1/webauthn/reauthenticate/options"
+REAUTHENTICATE_VERIFY = "/v1/webauthn/reauthenticate/verify"
+
+
+def _token_claims(token: str) -> Dict[str, Any]:
+    import jwt as pyjwt
+
+    claims: Dict[str, Any] = pyjwt.decode(token, options={"verify_signature": False})
+    return claims
+
+
+class TestReauthentication:
+    """A passkey proves the requester again inside their session (step-up):
+    only their own passkeys are offered, the ceremony is bound to the
+    session, and a verified one renews that same session."""
+
+    def _begin(self, server: TestClient, token: str) -> Dict[str, Any]:
+        server.cookies.clear()
+        started = server.post(REAUTHENTICATE_OPTIONS, json={}, headers=bearer(token))
+        assert started.status_code == 200, started.text
+        begun: Dict[str, Any] = started.json()
+        return begun
+
+    def _finish(
+        self, server: TestClient, token: str, begun: Dict[str, Any], credential: Any
+    ) -> Any:
+        server.cookies.clear()
+        return server.post(
+            REAUTHENTICATE_VERIFY,
+            json={"ceremony_id": begun["ceremony_id"], "credential": credential},
+            headers=bearer(token),
+        )
+
+    def test_a_verified_passkey_renews_the_same_session(
+        self, server: TestClient
+    ) -> None:
+        user, key = new_user(server), SoftwareAuthenticator()
+        registered = register(server, user, key)
+        before = _token_claims(user.jwt)
+        begun = self._begin(server, user.jwt)
+        allowed = [c["id"] for c in begun["public_key"].get("allowCredentials", [])]
+        assert allowed == [registered["credential_id"]]
+        time.sleep(1.1)  # iat has one-second resolution
+
+        renewed = self._finish(
+            server, user.jwt, begun, key.get(begun["public_key"], ORIGIN)
+        )
+
+        assert renewed.status_code == 200, renewed.text
+        after = _token_claims(renewed.json()["token"])
+        assert after["jti"] == before["jti"]
+        assert after["iat"] > before["iat"]
+
+    def test_another_users_passkey_does_not_answer(self, server: TestClient) -> None:
+        user, key = new_user(server), SoftwareAuthenticator()
+        other, other_key = new_user(server), SoftwareAuthenticator()
+        register(server, user, key)
+        register(server, other, other_key)
+        begun = self._begin(server, user.jwt)
+
+        refused = self._finish(
+            server, user.jwt, begun, other_key.get(begun["public_key"], ORIGIN)
+        )
+
+        assert refused.status_code == 401, refused.text
+        assert "insufficient_user_authentication" in (
+            refused.headers.get("www-authenticate", "")
+        )
+        me = server.get("/v1/user", headers=bearer(user.jwt))
+        assert me.status_code == 200, me.text
+
+    def test_the_ceremony_is_bound_to_its_session(self, server: TestClient) -> None:
+        user, key = new_user(server), SoftwareAuthenticator()
+        # Signed in twice before the passkey makes password sign-in two-step.
+        second_session = authorize_user(server, user.email)
+        register(server, user, key)
+        begun = self._begin(server, user.jwt)
+
+        refused = self._finish(
+            server, second_session, begun, key.get(begun["public_key"], ORIGIN)
+        )
+
+        assert refused.status_code == 401, refused.text
+
+    def test_without_user_verification_it_is_refused(self, server: TestClient) -> None:
+        user, key = new_user(server), SoftwareAuthenticator()
+        register(server, user, key)
+        begun = self._begin(server, user.jwt)
+        refused = self._finish(
+            server,
+            user.jwt,
+            begun,
+            key.get(begun["public_key"], ORIGIN, user_verified=False),
+        )
+        assert refused.status_code == 401, refused.text
+
+    def test_the_methods_name_a_passkey(self, server: TestClient) -> None:
+        from zephyrex.logic.BLL_Auth import sign_in_methods
+
+        user, key = new_user(server), SoftwareAuthenticator()
+        assert sign_in_methods(user.id, registry(server))["passkey"] is False
+        register(server, user, key)
+        assert sign_in_methods(user.id, registry(server))["passkey"] is True

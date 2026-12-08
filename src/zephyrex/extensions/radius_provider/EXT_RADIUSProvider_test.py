@@ -6,7 +6,6 @@ pyrad packets on a plain UDP socket) authenticate framework accounts with it.
 
 import hashlib
 import hmac
-import shutil
 import socket
 import subprocess
 import uuid
@@ -42,6 +41,7 @@ from zephyrex.testing.factories import (
 )
 
 from pyrad.packet import AccessAccept, AccessReject, AccessRequest, AuthPacket
+from zephyrex.testing.tools import requires_tool
 
 NAS_HOST = "127.0.0.1"
 GATED_NAS_HOST = "127.0.0.2"
@@ -565,9 +565,7 @@ class TestRADIUSProvider(ExtensionServerMixin):
 
     # -- FreeRADIUS's own client -------------------------------------------
 
-    @pytest.mark.skipif(
-        shutil.which("radclient") is None, reason="freeradius-utils not installed"
-    )
+    @requires_tool("radclient", "freeradius-utils, FreeRADIUS's own client")
     @pytest.mark.parametrize(
         "password,expected",
         [(TEST_PASSWORD, "Access-Accept"), ("not-the-password", "Access-Reject")],

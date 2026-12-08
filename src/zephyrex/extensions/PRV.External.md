@@ -555,7 +555,7 @@ External models are tested against real sandbox/test-mode credentials, not mocks
 def test_stripe_product_creation(model_registry):
     """Test Stripe product creation against real sandbox credentials.
 
-    Automatically xfailed when STRIPE_API_KEY_TEST is absent, with the
+    Skipped, never run, when STRIPE_API_KEY_TEST is absent, with the
     reason naming the exact env var that would unblock the test.
     """
     manager = StripeProductManager(model_registry, requester_id="test_user")
@@ -566,7 +566,7 @@ def test_stripe_product_creation(model_registry):
 
 Two markers govern external-API tests:
 
-- `@pytest.mark.external_api(provider="...")` — requires real (sandbox) credentials; auto-xfailed when missing with a clear skip reason naming the missing env vars; runs end-to-end against the sandbox when present.
+- `@pytest.mark.external_api(provider="...")` — requires real (sandbox) credentials; skipped (never run) when missing, with the reason `live: credentials not set: <provider> (...)` naming the missing env vars, counted by provider in the run's summary; runs end-to-end against the sandbox when present.
 - `@pytest.mark.external_smoke` — deliberately runs without credentials and asserts that the framework's configuration-failure paths surface correctly.
 
 `PRV_Fake_*` providers are an opt-in for offline CI but the recommended path is sandbox credentials. No mocks of `RotationManager`, `*_via_provider` methods, or extension functionality.

@@ -117,6 +117,7 @@ from zephyrex.logic.BLL_Auth import (
     UserModel,
     _invitation_hooks,
     make_user_id_grant_validator,
+    register_reauthentication_source,
 )
 from zephyrex.logic.BLL_Auth.user import issue_browser_session
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
@@ -1228,3 +1229,40 @@ accept_form_bodies(f"{re.escape(ROUTE_PREFIX)}/[^/]+/acs")
 register_identity_link(
     "saml_consumer", SamlIdentityModel, key=("identity_provider_id", "subject")
 )
+
+
+def _linked_identity_providers(
+    user_id: str, model_registry: Any
+) -> List[Dict[str, str]]:
+    """The enabled IdPs ``user_id`` has an identity at, for step-up's
+    ``sign_in_methods``."""
+    if not model_registry.is_model_bound(SamlIdentityModel):
+        return []
+    Base = model_registry.DB.manager.Base
+    IdentityDB = SamlIdentityModel.DB(Base)
+    ProviderDB = SamlIdentityProviderModel.DB(Base)
+    linked = {
+        str(row["identity_provider_id"])
+        for row in IdentityDB.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            filters=[IdentityDB.user_id == user_id, IdentityDB.deleted_at.is_(None)],
+        )
+    }
+    if not linked:
+        return []
+    return [
+        {"id": str(row["id"]), "name": str(row["name"])}
+        for row in ProviderDB.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            filters=[
+                ProviderDB.id.in_(linked),
+                ProviderDB.is_enabled.is_(True),
+                ProviderDB.deleted_at.is_(None),
+            ],
+        )
+    ]
+
+
+register_reauthentication_source("saml", _linked_identity_providers)

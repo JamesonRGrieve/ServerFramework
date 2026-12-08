@@ -25,7 +25,12 @@ from zephyrex.extensions.AbstractExtensionProvider import (
     ability,
 )
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
-from zephyrex.extensions.math.Symbolic import MAX_EXPRESSION_LENGTH, VARIABLE_NAME
+from zephyrex.extensions.math.Symbolic import (
+    DEFAULT_SYMBOLIC_START_SECONDS,
+    MAX_EXPRESSION_LENGTH,
+    SYMBOLIC_START_SECONDS_SETTING,
+    VARIABLE_NAME,
+)
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
@@ -173,7 +178,12 @@ class EXT_Math(AbstractStaticExtension):
         "or Wolfram|Alpha"
     )
 
-    _env: ClassVar[Dict[str, Any]] = {}
+    _env: ClassVar[Dict[str, Any]] = {
+        # Seconds a new SymPy worker may take to start (an interpreter and
+        # SymPy's import) before it is killed; the answer timeout then
+        # covers the computation only.
+        SYMBOLIC_START_SECONDS_SETTING: str(DEFAULT_SYMBOLIC_START_SECONDS),
+    }
     dependencies: ClassVar[Dependencies] = Dependencies(
         [
             PIP_Dependency(

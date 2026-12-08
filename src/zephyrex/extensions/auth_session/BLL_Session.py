@@ -636,6 +636,51 @@ def revoke_session_key(*, session_key: str, model_registry: Any) -> None:
     _invalidate_session_cache(session_key)
 
 
+def renew_session(*, session_key: str, user_id: str, model_registry: Any) -> bool:
+    """Record a fresh sign-in on ``user_id``'s live session ``session_key``
+    (reauthentication): its ``jwt_issued_at`` becomes now. One conditional
+    UPDATE, so a revoke racing it wins: a revoked, inactive, pending, expired
+    or deleted session, or another user's, is not renewed. Whether it was.
+
+    A renewal is bookkeeping, not an edit: ``updated_at`` (the row's version,
+    its ETag) stays, so an If-Match the client holds still matches."""
+    from sqlalchemy import update
+
+    SessionDB = SessionModel.DB(model_registry.DB.manager.Base)
+    now = datetime.now(timezone.utc)
+    stamp = (
+        now
+        if getattr(SessionDB.expires_at.type, "timezone", False)
+        else (now.replace(tzinfo=None))
+    )
+    with model_registry.DB.manager._get_db_session(auto_commit=False) as session:
+        try:
+            renewed: int = session.execute(
+                update(SessionDB)
+                .where(
+                    SessionDB.session_key == session_key,
+                    SessionDB.user_id == user_id,
+                    SessionDB.revoked.is_(False),
+                    SessionDB.is_active.is_(True),
+                    SessionDB.pending_state.is_(None),
+                    SessionDB.deleted_at.is_(None),
+                    SessionDB.expires_at > stamp,
+                )
+                .values(
+                    jwt_issued_at=stamp,
+                    last_activity=stamp,
+                    # Named, so the column's onupdate does not move it.
+                    updated_at=SessionDB.updated_at,
+                )
+            ).rowcount
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+    _invalidate_session_cache(session_key)
+    return renewed == 1
+
+
 def revoke_user_sessions(
     *, user_id: str, requester_id: str, model_registry: Any
 ) -> int:
@@ -716,6 +761,7 @@ def register_hooks() -> None:
         manager_factory=session_manager_factory,
         revoke_user_sessions=revoke_user_sessions,
         revoke_session_key=revoke_session_key,
+        renew_session=renew_session,
     )
 
 

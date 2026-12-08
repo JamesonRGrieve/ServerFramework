@@ -154,6 +154,17 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
         )
         assert issued.status_code in (200, 201), issued.text
 
+    def test_an_api_key_cannot_reauthenticate(self, server, admin_a, model_registry):
+        """Reauthentication renews a session; a key has none to renew."""
+        issued = self._issue(model_registry, admin_a.id)
+        refused = server.post(
+            "/v1/user/reauthenticate",
+            json={"password": "testpassword1"},
+            headers=_bearer(issued.key),
+        )
+        assert refused.status_code == 400, refused.text
+        assert "not an API key" in refused.text
+
     def test_a_browser_told_to_step_up_keeps_its_session(
         self, server, admin_a, set_env
     ):

@@ -98,7 +98,11 @@ def create_user(
             field: getattr(user, field, None) for field in UserModel.model_fields.keys()
         }
 
-    return UserWithJWT(**user_dict, jwt=authorize_user(server, user.email))
+    # Signs in with the password it set (a user made with none signs in
+    # with the default, as before).
+    return UserWithJWT(
+        **user_dict, jwt=authorize_user(server, user.email, password or TEST_PASSWORD)
+    )
 
 
 # The env names of the internal accounts, which no sign-in may reach.
