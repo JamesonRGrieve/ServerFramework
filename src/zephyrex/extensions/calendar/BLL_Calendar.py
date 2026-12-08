@@ -428,6 +428,8 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=422, detail="The calendar did not answer; check its address"
             ) from err
+        # Direct write (no manager hooks): the encrypted secret is
+        # server-held and not in the Create body; the account is the caller's.
         account = CalendarAccountModel.DB(self.model_registry.DB.manager.Base).create(
             requester_id=self._me,
             model_registry=self.model_registry,

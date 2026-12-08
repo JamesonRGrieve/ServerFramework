@@ -108,6 +108,9 @@ class FailedLoginAttemptManager(AbstractBLLManager, RouterMixin):
     def record_failure(
         self, user_id: str, ip_address: Optional[str], model_registry
     ) -> None:
+        # Direct write (no manager hooks): the counter is written
+        # inside the login path; hooks there could recurse into login or
+        # turn a refused login into a different error.
         FailedLoginAttemptModel.DB(model_registry.DB.manager.Base).create(
             requester_id=user_id,
             model_registry=model_registry,

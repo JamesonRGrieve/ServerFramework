@@ -553,6 +553,8 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
     def _set_state(self, mfa_method_id: str, **properties: Any) -> None:
         """Write server-owned method state (verification, is_enabled,
         last_used): never client-updatable, so it bypasses the Update body."""
+        # Direct write (no manager hooks): state the login and
+        # verify paths set; no hook reacts to it.
         self.DB.update(
             requester_id=self.requester.id,
             model_registry=self.model_registry,
