@@ -27,7 +27,7 @@ from typing import (
     Type,
 )
 
-from fastapi import HTTPException, status
+from fastapi import APIRouter, HTTPException, status
 from zephyrex.lib.OrderedSet import OrderedSet
 
 try:
@@ -1949,6 +1949,14 @@ class AbstractStaticExtension(
     @classmethod
     def validate_config(cls) -> List[str]:
         """Return a list of configuration issues. Empty means valid."""
+        return []
+
+    @classmethod
+    def routers(cls, model_registry: Any) -> List[APIRouter]:
+        """The ``APIRouter``s this extension serves beyond its managers'
+        generated routes, mounted by the app only when the extension is
+        loaded (and REST is on). Return an empty list to serve none, for
+        instance when the extension is not configured for them."""
         return []
 
     @classproperty
