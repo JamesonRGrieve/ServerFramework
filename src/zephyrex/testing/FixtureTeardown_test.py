@@ -356,3 +356,41 @@ def test_a_served_app_still_drains_on_sigterm(restored_signals: None) -> None:
     os.kill(os.getpid(), signal.SIGTERM)
     assert server.app.state.draining is True
     assert received == [signal.SIGTERM]
+
+
+def test_a_closed_graphql_manager_fails_loudly(tmp_path: Any) -> None:
+    """typing's caches can keep a generated type, and through its resolvers
+    the GraphQLManager, after the app is disposed (sf-tests-24k). The closed
+    manager no longer holds the registry, and anything that still calls in
+    fails loudly instead of running on a half-torn-down app."""
+    from zephyrex.testing.apps import boot
+    from zephyrex.testing.fixtures import dispose_test_app
+
+    app = boot("meta_logging", tmp_path, "closed")
+    manager = app.state.model_registry.graphql_manager
+    dispose_test_app(app)
+    with pytest.raises(RuntimeError, match="GraphQLManager is closed"):
+        manager.model_registry.get_all_models()
+    with pytest.raises(RuntimeError, match="GraphQLManager is closed"):
+        manager.create_schema()
+
+
+def test_no_disposed_app_outlives_the_next_boot(tmp_path: Any) -> None:
+    """typing's caches are bounded, so before GraphQLManager.close() let go
+    of its registry they kept the last few disposed apps alive (five of
+    twelve in sf-tests-24l). Now each disposed app is freed."""
+    import gc
+    import weakref
+
+    from zephyrex.testing.apps import boot
+    from zephyrex.testing.fixtures import dispose_test_app
+
+    apps: List[Any] = []
+    for i in range(12):
+        app = boot("meta_logging", tmp_path / f"b{i}", f"many{i}")
+        apps.append(weakref.ref(app))
+        dispose_test_app(app)
+        del app
+        gc.collect()
+        alive = sum(ref() is not None for ref in apps)
+        assert alive <= 1, f"{alive} disposed apps alive after boot {i + 1}"
