@@ -4113,46 +4113,50 @@ class TestInvitationEndpoints(AbstractEPTest):
         )
         assert response.status_code == 404, response.text
 
+    def test_POST_422_an_app_level_invitation_to_an_address_only(
+        self, server: Any, admin_a: Any
+    ) -> None:
+        """An app-level invitation has no code, and an account whose email
+        matches an address is not trusted as its invitee (account emails are
+        not verified), so one sent only to an address could never be
+        answered: it is refused until email verification exists."""
+        response = server.post(
+            "/v1/invitation",
+            json={"invitation": {"email": [f"app_{uuid.uuid4().hex[:8]}@example.com"]}},
+            headers=self._get_appropriate_headers(admin_a.jwt),
+        )
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"] == (
+            "app-level invitations must name a user until email verification exists"
+        )
+
     def test_PATCH_declining_an_app_level_invitation_does_not_accept_it(
         self, server: Any, admin_a: Any
     ) -> None:
         from conftest import create_user
+        from zephyrex.testing.factories import add_user_to_team, create_team
 
-        email = f"app_level_{uuid.uuid4().hex[:8]}@example.com"
+        # An app-level invitation names its user; the inviter must see them.
+        user = create_user(server)
+        shared = create_team(server, admin_a.id, name=f"app {uuid.uuid4().hex[:8]}")
+        add_user_to_team(server, user.id, shared.id, env("USER_ROLE_ID"))
         created = server.post(
             "/v1/invitation",
-            json={"invitation": {"email": [email]}},
+            json={"invitation": {"user_id": user.id}},
             headers=self._get_appropriate_headers(admin_a.jwt),
         )
         assert created.status_code == 201, created.text
         invitation_id = self._extract_invitation_from_response(created)["id"]
-        user = create_user(server, email=email)
-        invitee_id = self._invitee_id(server, invitation_id, email)
-        from zephyrex.extensions.auth_invitations.BLL_Invitations import (
-            InviteeManager,
-            InviteeModel,
-        )
-
-        model_registry = server.app.state.model_registry
-
-        # Sent to the address only, the row is not the account's (account
-        # emails are not verified): not found for it.
-        hidden = self._patch(
-            server, user, invitation_id, invitee_id=invitee_id, action="decline"
-        )
-        assert hidden.status_code == 404, hidden.text
-
-        # Named for the account, as a direct invitation's row is.
-        with InviteeManager(
-            requester_id=env("ROOT_ID"), model_registry=model_registry
-        ) as root_invitees:
-            root_invitees.update(id=invitee_id, user_id=user.id)
+        invitee_id = self._invitee_id(server, invitation_id, user.email)
 
         response = self._patch(
             server, user, invitation_id, invitee_id=invitee_id, action="decline"
         )
         assert response.status_code == 200, response.text
         assert "declined" in response.json()["message"]
+        from zephyrex.extensions.auth_invitations.BLL_Invitations import InviteeModel
+
+        model_registry = server.app.state.model_registry
         invitee = InviteeModel.DB(model_registry.DB.manager.Base).get(
             requester_id=env("ROOT_ID"), model_registry=model_registry, id=invitee_id
         )

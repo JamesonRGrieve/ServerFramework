@@ -457,6 +457,8 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
         )
 
         if "email" in kwargs:
+            if not has_team_role and not kwargs.get("user_id"):
+                _refuse_unanswerable()
             email = kwargs.pop("email")
             if not email:
                 raise HTTPException(status_code=400, detail="empty")
@@ -537,7 +539,10 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
     def add_invitee(self, invitation_id: str, email: str) -> Dict[str, Any]:
         if not invitation_id:
             raise HTTPException(status_code=404, detail="Invitation not found")
-        return self._add_invitee(self.get(id=invitation_id), email)
+        invitation = self.get(id=invitation_id)
+        if not invitation.code:
+            _refuse_unanswerable()
+        return self._add_invitee(invitation, email)
 
     def _add_invitee(
         self, invitation: Any, email: str, user_id: Optional[str] = None
@@ -958,6 +963,21 @@ class InviteeManager(AbstractBLLManager):
             "role_id": invitation.role_id,
             "user_team_id": user_team_id,
         }
+
+
+APP_LEVEL_NEEDS_A_USER = (
+    "app-level invitations must name a user until email verification exists"
+)
+
+
+def _refuse_unanswerable() -> None:
+    """422 for an invitation sent to an address with no code to answer it by
+    (an app-level one). The framework does not verify account emails, so no
+    account may claim an address row, and without a code nobody could
+    answer it. One addressed to a user (``user_id``) is answered by that
+    user. Rows of that shape already stored are left: nobody can claim
+    them."""
+    raise HTTPException(status_code=422, detail=APP_LEVEL_NEEDS_A_USER)
 
 
 def _invitation_code_for_reader(row: Dict[str, Any]) -> Dict[str, Any]:

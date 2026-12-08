@@ -13,8 +13,12 @@ existing member keeps their role."""
 import uuid
 from typing import Any
 
+import pytest
+from fastapi import HTTPException
+
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.auth_invitations.BLL_Invitations import (
+    APP_LEVEL_NEEDS_A_USER,
     InvitationManager,
     InviteeManager,
     _pending_invitations_for_user,
@@ -138,3 +142,25 @@ class TestUnverifiedEmail(ExtensionServerMixin):
         )
         pending = _pending_invitations_for_user(holder.id, holder.email, model_registry)
         assert [p for p in pending if str(p["id"]) == str(invitation.id)] == []
+
+    def test_an_address_cannot_be_added_to_an_app_level_invitation(
+        self, server, model_registry
+    ):
+        creator = create_user(server)
+        user = create_user(server)
+        shared = create_team(server, creator.id, name=f"app {uuid.uuid4().hex[:8]}")
+        add_user_to_team(server, user.id, shared.id, env("USER_ROLE_ID"))
+        invitations = InvitationManager(
+            requester_id=creator.id, model_registry=model_registry
+        )
+        # Named for a user, it is answerable, and is made as before.
+        invitation = invitations.create(user_id=user.id)
+        assert invitation.code is None
+
+        with pytest.raises(HTTPException) as refused:
+            invitations.add_invitee(
+                invitation.id, email=f"app_{uuid.uuid4().hex[:8]}@example.com"
+            )
+
+        assert refused.value.status_code == 422
+        assert refused.value.detail == APP_LEVEL_NEEDS_A_USER
