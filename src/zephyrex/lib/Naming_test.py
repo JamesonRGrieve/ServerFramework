@@ -8,8 +8,9 @@ by name) and generated (SDK, GraphQL and class names), so a port that
 output for every directory, module, class and declared name in the tree
 at the swap, each ``_``-separated part of them, and edge cases (leading,
 trailing and doubled underscores, digits, runs of capitals, other
-separators, empty, non-ASCII). It was built with stringcase installed,
-so the values stay checkable after it is removed."""
+separators, empty, non-ASCII). It was built with stringcase installed
+(naming-01, on sf-venv-next5), so the values stay checkable now it is
+removed."""
 
 import json
 from pathlib import Path
@@ -84,16 +85,3 @@ def test_naming_matches_the_golden_values(func):
 def test_the_quirks_are_ported_not_fixed(func, name, expected):
     assert getattr(Naming, func)(name) == expected
     assert GOLDEN[name][func] == expected
-
-
-@pytest.mark.parametrize("func", FUNCS)
-def test_naming_matches_stringcase_where_it_is_installed(func):
-    """The golden values' source, checked live while stringcase is
-    still installed; skipped once it is removed."""
-    stringcase = pytest.importorskip("stringcase")
-    reference = getattr(stringcase, func)
-    convert = getattr(Naming, func)
-    wrong = {
-        n: (convert(n), reference(n)) for n in GOLDEN if convert(n) != reference(n)
-    }
-    assert not wrong, wrong

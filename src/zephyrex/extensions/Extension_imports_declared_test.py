@@ -71,7 +71,6 @@ _CORE_IMPORTS = frozenset(
         "sqlalchemy",
         "starlette",
         "strawberry",
-        "stringcase",
         "tldextract",
         "tomli_w",
         "toon_format",

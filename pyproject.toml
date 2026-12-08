@@ -62,7 +62,6 @@ dependencies = [
     "python-dotenv>=1.2.2",
     "resolvelib",
     "semver>=3.1.3",  # GHSA-3qgw-g8j9-rcg4
-    "stringcase",
     "tldextract",
     "tomli_w",
     "toon-format",

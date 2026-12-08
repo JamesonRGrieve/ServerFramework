@@ -4552,9 +4552,6 @@ strawberry-graphql==0.345.3 \
     --hash=sha256:4840282345d2e5e1668dbda9efe7c11583e2f6c170fb7ab998f9067a077e8420 \
     --hash=sha256:a28ba007df078e65948689e845f5c74ee3f99ec99b3f0d6082802563645f517e
     # via zephyrex (pyproject.toml)
-stringcase==1.2.0 \
-    --hash=sha256:48a06980661908efe8d9d34eab2b6c13aefa2163b3ced26972902e3bdfd87008
-    # via zephyrex (pyproject.toml)
 sympy==1.14.0 \
     --hash=sha256:d3d3fe8df1e5a0b42f0e7bdf50541697dbe7d23746e894990c030e2b05e72517 \
     --hash=sha256:e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5
