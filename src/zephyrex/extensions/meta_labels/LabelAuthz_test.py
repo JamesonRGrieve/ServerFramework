@@ -17,6 +17,7 @@ from sqlalchemy import inspect as sa_inspect
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.meta_labels.EXT_Meta_Labels import EXT_Meta_Labels
 from zephyrex.lib.Environment import env
+from zephyrex.lib.RecordTarget import can_edit, can_view
 from zephyrex.testing.apps import boot_alone
 from zephyrex.testing.factories import add_user_to_team, create_team
 
@@ -76,7 +77,11 @@ class TestWhoMayLabel(ExtensionServerMixin):
     def test_a_viewer_who_cannot_edit_cannot_label(self, server, admin_a, user_b, city):
         label = self._label(server, user_b)
         person = str(admin_a.id)
-        assert server.get(f"/v1/user/{person}", headers=auth(user_b)).status_code == 200
+        # A teammate may view the person's record (the rule labelling checks
+        # against), only the person may edit it.
+        registry = server.app.state.model_registry
+        assert can_view(registry, user_b.id, "user", person)
+        assert not can_edit(registry, user_b.id, "user", person)
         refused = self._attach(server, user_b, label, "user", person)
         assert refused.status_code == 404, refused.text
         assert self._link(server, user_b, label, "user", person).status_code == 404
