@@ -160,6 +160,30 @@ def test_after_hooks_run_after_commit_and_are_dropped_on_rollback(model_registry
         registry._invalidate()
 
 
+def test_outside_a_unit_after_hooks_still_run_inline(model_registry):
+    """The guarantee for every existing caller: with no unit open, an AFTER
+    hook runs inside the manager call, before it returns, as it always has."""
+    from zephyrex.logic.AbstractLogicManager import HookTiming, hook_bll
+
+    ran: List[str] = []
+    db_manager = model_registry.database_manager
+
+    @hook_bll(TeamManager.create, timing=HookTiming.AFTER)
+    def note_inline_team(context) -> None:
+        assert uow.current_unit(db_manager) is None
+        ran.append(context.result.name)
+
+    try:
+        name = _name()
+        _teams(model_registry).create(name=name)
+        assert ran == [name]  # already ran, before create returned
+    finally:
+        registry = TeamManager._hook_registry
+        after = registry.hooks["create"]["after"]
+        after[:] = [h for h in after if h["func"] is not note_inline_team]
+        registry._invalidate()
+
+
 def test_after_commit_work_from_a_nested_unit_waits_for_the_outer_commit(
     model_registry,
 ):
