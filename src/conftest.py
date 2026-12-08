@@ -306,18 +306,25 @@ from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 prepare_test_registry()
 
 
-@pytest.fixture(autouse=True)
-def _reset_rate_limit_counts_between_tests():
-    """Each test starts with no requests counted against the rate limits.
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    """Each test starts with no requests counted against the rate limits and
+    no login failures or lockouts recorded.
 
     Every test drives the apps from the same test-client address, so counts
-    left by earlier tests (e.g. registrations) would throttle later ones.
-    Policies stay registered: the session-scoped apps registered them at
-    build time.
+    and failures left by earlier tests (registrations, wrong-password tests)
+    would throttle or lock out later ones. This runs before any of the
+    test's fixtures, so a class- or module-scoped fixture that logs in sees
+    a clean slate too; an autouse function fixture runs after them. Policies
+    stay registered: the session-scoped apps registered them at build time.
     """
-    from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
+    from zephyrex.lib.InboundSecurity import (
+        reset_lockout_state,
+        reset_rate_limit_counts,
+    )
 
     reset_rate_limit_counts()
+    reset_lockout_state()
 
 
 @pytest.fixture(autouse=True)
