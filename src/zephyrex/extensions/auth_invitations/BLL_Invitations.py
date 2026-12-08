@@ -21,7 +21,7 @@ from zephyrex.lib.DateTimeUtils import ensure_utc
 
 from fastapi import HTTPException, status
 from pydantic import Field, model_validator
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy import update as sa_update
 
 from zephyrex.lib.Environment import env
@@ -875,7 +875,8 @@ class InviteeManager(AbstractBLLManager):
         )
         if invitees:
             invitee = invitees[0]
-            self.update(
+            # The invitee was matched above; their row is the team's to edit.
+            InviteeManager.as_root(self.model_registry).update(
                 id=invitee.id,
                 declined_at=datetime.now(timezone.utc),
                 user_id=self.requester.id,
@@ -937,7 +938,7 @@ class InviteeManager(AbstractBLLManager):
                 )
         else:
             invitee = invitees[0]
-            self.update(
+            InviteeManager.as_root(self.model_registry).update(
                 id=invitee.id,
                 accepted_at=datetime.now(timezone.utc),
                 user_id=user_id,
@@ -964,7 +965,7 @@ def _invitation_code_for_reader(row: Dict[str, Any]) -> Dict[str, Any]:
     the reader may hand the invitation out. A team invitation's code admits
     whoever presents it at its role, so it goes to the team's admins
     (TeamAuthority), the invitation's creator and the user it is addressed to
-    (its ``user_id``, or an invitee row with theirs); ROOT and SYSTEM see
+    (its ``user_id``, or an invitee row with their user or email); ROOT and SYSTEM see
     every code. A row converted with no reader known is blanked. Runs on every
     read path: a record, an include through an invitee, GraphQL."""
     if row.get("code") is None:
@@ -981,13 +982,26 @@ def _invitation_code_for_reader(row: Dict[str, Any]) -> Dict[str, Any]:
     if invitation_id:
         key = ("invitee", invitation_id)
         if key not in reader.memo:
+            if "email" not in reader.memo:
+                user = UserModel.DB(reader.model_registry.DB.manager.Base).get(
+                    requester_id=env("ROOT_ID"),
+                    model_registry=reader.model_registry,
+                    id=me,
+                    return_type="dto",
+                    override_dto=UserModel,
+                )
+                email = getattr(user, "email", None) if user else None
+                reader.memo["email"] = email.lower().strip() if email else None
             InviteeDB = InviteeModel.DB(reader.model_registry.DB.manager.Base)
+            addressed = [InviteeDB.user_id == me]
+            if reader.memo["email"]:
+                addressed.append(func.lower(InviteeDB.email) == reader.memo["email"])
             reader.memo[key] = InviteeDB.exists(
                 requester_id=env("ROOT_ID"),
                 model_registry=reader.model_registry,
                 filters=[
                     InviteeDB.invitation_id == invitation_id,
-                    InviteeDB.user_id == me,
+                    or_(*addressed),
                 ],
             )
         if reader.memo[key]:

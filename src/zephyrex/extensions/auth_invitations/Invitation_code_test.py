@@ -17,13 +17,11 @@ newcomer at its role but leaves a member's role as it was."""
 import uuid
 from typing import Any
 
-from sqlalchemy import update as sa_update
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.auth_invitations.BLL_Invitations import (
     InvitationManager,
     InviteeManager,
-    InviteeModel,
 )
 from zephyrex.extensions.auth_invitations.EXT_Invitations import (
     AuthInvitationsExtension,
@@ -139,41 +137,30 @@ class TestInvitationCode(ExtensionServerMixin):
 
         assert _role(model_registry, newcomer.id, team.id) == env("ADMIN_ROLE_ID")
 
-    def test_an_invitation_included_through_an_invitee_carries_no_code(
+    def test_an_invitation_included_through_an_invitee_carries_its_code_only_to_its_addressee(
         self, server, model_registry
     ):
-        _, team, invitation = self._admin_invitation(server, model_registry)
+        owner, team, invitation = self._admin_invitation(server, model_registry)
         member = create_user(server)
         add_user_to_team(server, member.id, team.id, env("USER_ROLE_ID"))
-        # An invitee row the member reads (they created it) on an invitation
-        # neither addressed to them nor theirs to hand out: the included
-        # invitation must come without its code.
-        InviteeDB = InviteeModel.DB(model_registry.DB.manager.Base)
-        row = InviteeDB.create(
-            requester_id=env("ROOT_ID"),
-            model_registry=model_registry,
-            return_type="dict",
-            invitation_id=invitation.id,
-            email=f"inc_{uuid.uuid4().hex[:8]}@example.com",
+        invited = create_user(server)
+        _invitations(model_registry, owner.id).add_invitee(
+            invitation.id, email=invited.email
         )
-        session = model_registry.DB.session()
-        try:
-            session.execute(
-                sa_update(InviteeDB)
-                .where(InviteeDB.id == row["id"])
-                .values(created_by_user_id=member.id)
-            )
-            session.commit()
-        finally:
-            session.close()
+        code = _root_code(model_registry, invitation.id)
 
-        rows = InviteeManager(
-            requester_id=member.id, model_registry=model_registry
-        ).list(invitation_id=invitation.id, include=["invitation"])
+        def read(reader: Any) -> Any:
+            return InviteeManager(
+                requester_id=reader.id, model_registry=model_registry
+            ).list(invitation_id=invitation.id, include=["invitation"])
 
-        assert rows, "the member reads the invitee row"
-        assert all(row.invitation is not None for row in rows)
-        assert all(row.invitation.code is None for row in rows)
+        # A member reads no invitee row, so no invitation through one.
+        assert read(member) == []
+        # The invitee, addressed by email, reads theirs with the code.
+        rows = read(invited)
+        assert len(rows) == 1
+        assert rows[0].invitation is not None
+        assert rows[0].invitation.code == code
 
     def test_graphql_gives_a_member_no_code(self, server, model_registry):
         _, team, invitation = self._admin_invitation(server, model_registry)
