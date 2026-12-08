@@ -44,6 +44,7 @@ from zephyrex.extensions.entitlements.Plans import (
     plans_with_feature,
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
+from zephyrex.logic.UserVisibility import require_visible_user
 from zephyrex.lib.Environment import env
 from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractLogicManager import (
@@ -484,6 +485,7 @@ class EntitlementSeatManager(AbstractBLLManager, RouterMixin):
         giver = str(self.requester.id)
         if body.user_id == giver:
             raise HTTPException(status_code=422, detail="A seat is for someone else")
+        require_visible_user(self.model_registry, giver, body.user_id)
         plan = own_plan(giver, self.model_registry)
         given = _seats_given(giver, self.model_registry)
         if any(seat.seat_user_id == body.user_id for seat in given):

@@ -30,6 +30,7 @@ from pydantic import Field
 from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.extensions.privacy.Export import register_exporter
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
+from zephyrex.logic.UserVisibility import require_visible_user
 from zephyrex.logic.RootAccess import (
     create_as,
     live_rows,
@@ -391,6 +392,8 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
     def start_route(self, body: AgreementStart) -> AgreementEntry:
         me = self._me
         others = list(dict.fromkeys(u for u in body.party_user_ids if u != me))
+        for user_id in others:
+            require_visible_user(self.model_registry, me, user_id)
         agreement = create_as(
             AgreementModel,
             self.model_registry,
@@ -459,6 +462,7 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
     )
     def add_party_route(self, agreement_id: str, body: PartyRequest) -> AgreementEntry:
         agreement, parties = self._owned(agreement_id)
+        require_visible_user(self.model_registry, self._me, body.user_id)
         if body.user_id in {str(p.user_id) for p in parties}:
             raise HTTPException(status_code=409, detail="They are already in it")
         if len(parties) >= MAX_PARTIES:

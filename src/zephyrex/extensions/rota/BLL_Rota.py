@@ -27,6 +27,7 @@ from pydantic import Field
 from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.extensions.privacy.Export import register_exporter
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
+from zephyrex.logic.UserVisibility import require_visible_user
 from zephyrex.logic.RootAccess import live_rows, root_delete, root_update
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -252,6 +253,9 @@ class RotaNightManager(AbstractBLLManager, RouterMixin):
             rota = _rota(str(fields.get("rota_id")), self.model_registry)
             if rota is None or str(rota.created_by_user_id) != str(self.requester.id):
                 raise HTTPException(status_code=404, detail="Rota not found")
+            require_visible_user(
+                self.model_registry, str(self.requester.id), fields.get("user_id")
+            )
             if int(fields.get("day_index", -1)) >= rota.cycle_days:
                 raise HTTPException(
                     status_code=422, detail="That night is outside the rota's cycle"
@@ -269,6 +273,14 @@ class RotaNightManager(AbstractBLLManager, RouterMixin):
             return fields
 
         return super().create(**each_created(kwargs, owned))
+
+    def update(self, id: str, **kwargs: Any) -> Any:
+        """A night handed to someone else: only to an account the owner can see."""
+        if kwargs.get("user_id") is not None:
+            require_visible_user(
+                self.model_registry, str(self.requester.id), kwargs["user_id"]
+            )
+        return super().update(id, **kwargs)
 
 
 class RotaSwapManager(AbstractBLLManager, RouterMixin):
