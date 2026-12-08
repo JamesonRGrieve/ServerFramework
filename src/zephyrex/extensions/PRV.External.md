@@ -555,7 +555,7 @@ External models are tested against real sandbox/test-mode credentials, not mocks
 def test_stripe_product_creation(model_registry):
     """Test Stripe product creation against real sandbox credentials.
 
-    Automatically xfailed when STRIPE_API_KEY_TEST is absent, with the
+    Skipped, never run, when STRIPE_API_KEY_TEST is absent, with the
     reason naming the exact env var that would unblock the test.
     """
     manager = StripeProductManager(model_registry, requester_id="test_user")

@@ -616,7 +616,7 @@ def sandbox_credentials_for():
     test-mode credentials. This fixture returns the env-var dict for the
     requested provider — empty when the credentials are absent, populated
     when they are set in the environment. Pair with the ``external_api``
-    marker (which auto-xfails when creds are missing) so the test body can
+    marker (which skips the test when creds are missing) so the test body can
     use the values directly without a presence check.
 
     Usage::

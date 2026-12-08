@@ -133,6 +133,6 @@ No test in the suite uses `unittest.mock` against an external API.
 Extensions that federate an external upstream — REST or GraphQL — get 4 quadrants × 5 CRUD = 20 cells of homologation coverage automatically via the programmatic test generator. The fixtures follow the same credentials-gating contract as `external_api`-marked tests:
 
 - **In-process upstreams** (the default) bind to a tiny FastAPI ASGI app. These run on every CI branch, including PRs from forks, and are deterministic. The fixture's `requires_credentials` is False.
-- **Live upstreams** activate when `requires_credentials=True` and the fixture's `credentials_present()` callable returns True. The same env-var check that gates `external_api` markers gates the matrix's live runs (e.g., Stripe's matrix runs live when `STRIPE_API_KEY` is set; otherwise pytest auto-xfails the suite).
+- **Live upstreams** activate when `requires_credentials=True` and the fixture's `credentials_present()` callable returns True. The same env-var check that gates `external_api` markers gates the matrix's live runs (e.g., Stripe's matrix runs live when `STRIPE_API_KEY` is set; otherwise its tests are skipped, never run, as "live: credentials not set").
 
 A bundled extension ships its fixtures in a test-only `federation_fixtures_test.py` beside its code, whose `federation_matrix_fixtures()` returns them (see `payment/federation_fixtures_test.py`); the generator imports every such module at collection time. Canned seed data never goes on the extension class.
