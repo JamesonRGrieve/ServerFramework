@@ -284,11 +284,12 @@ class TestRooms(ExtensionServerMixin):
         DB = RoomEventModel.DB(model_registry.DB.manager.Base)
         session = model_registry.DB.session()
         try:
-            return (
+            rows: list = (
                 session.query(DB.id, DB.created_at)
                 .filter(DB.room_type == "team", DB.room_id == team_id)
                 .all()
             )
+            return rows
         finally:
             session.close()
 
