@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+import threading
 from dataclasses import dataclass
 from typing import (
     Any,
@@ -30,6 +32,7 @@ from typing import (
     Iterator,
     List,
     Sequence,
+    Set,
     Tuple,
     Union,
 )
@@ -359,6 +362,44 @@ def _is_local(family: int, address: Any) -> bool:
         return False
 
 
+_SENTRY_WORKER = "sentry-sdk.BackgroundWorker"
+
+
+def _sentry_workers() -> Set[threading.Thread]:
+    """The live threads of sentry-sdk's transports."""
+    return {t for t in threading.enumerate() if t.name == _SENTRY_WORKER}
+
+
+def _sentry_client() -> Any:
+    """The current Sentry client, or None when sentry-sdk was never imported
+    (the guard does not import it)."""
+    sdk = sys.modules.get("sentry_sdk")
+    return sdk.get_client() if sdk is not None else None
+
+
+def _fail_on_new_sentry_workers(
+    before: Set[threading.Thread], client_before: Any
+) -> None:
+    """Fail a test that leaves a Sentry client running. Its BackgroundWorker
+    outlives the test and sends whatever later, unrelated tests log as an
+    error, so they make the outside connections (2026-12-08: a reporter test
+    left one, and the guard caught its sends in other tests). The worker
+    starts on the first event, so a client that sent nothing yet is caught
+    by being active and new; ``close()`` stops a worker only after a
+    terminator reaches it, so each new worker is given a second to end."""
+    client = _sentry_client()
+    left = client is not client_before and client is not None and client.is_active()
+    for thread in _sentry_workers() - before:
+        thread.join(timeout=1.0)
+        left = left or thread.is_alive()
+    if left:
+        pytest.fail(
+            "the test left a Sentry client running: close it and restore the "
+            "previous one (sentry_sdk.get_client().close(timeout=0); "
+            "sentry_sdk.get_global_scope().set_client(saved))"
+        )
+
+
 @pytest.fixture
 def offline() -> Iterator[List[Any]]:
     """Unless ``ZEPHYREX_TEST_LIVE=1``, a connection beyond this machine
@@ -373,8 +414,10 @@ def offline() -> Iterator[List[Any]]:
     import socket
 
     escaped: List[Any] = []
+    workers_before, client_before = _sentry_workers(), _sentry_client()
     if os.environ.get(LIVE) == "1":
         yield escaped
+        _fail_on_new_sentry_workers(workers_before, client_before)
         return
     connect = socket.socket.connect
     connect_ex = socket.socket.connect_ex
@@ -400,3 +443,4 @@ def offline() -> Iterator[List[Any]]:
         yield escaped
     if escaped:
         pytest.fail(f"connections beyond this machine without {LIVE}=1: {escaped}")
+    _fail_on_new_sentry_workers(workers_before, client_before)
