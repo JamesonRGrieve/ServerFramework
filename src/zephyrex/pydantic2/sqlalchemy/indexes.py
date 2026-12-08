@@ -32,6 +32,7 @@ class TableIndex:
             dialect_options = {
                 "sqlite_where": text(self.where),
                 "postgresql_where": text(self.where),
+                "mssql_where": text(self.where),
             }
         return Index(
             fit_identifier(self.name),
