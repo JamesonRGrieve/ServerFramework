@@ -2741,6 +2741,72 @@ class TestInviteeManager(AbstractBLLTest):
         assert result["role_id"] == env("USER_ROLE_ID")
         assert "user_team_id" in result
 
+    def test_accept_invitation_that_fails_midway_records_no_acceptance(
+        self, admin_a, team_a, server, model_registry, monkeypatch
+    ):
+        """Marking the invitee accepted and granting the membership are one
+        unit of work: when the membership fails, no acceptance is left."""
+        self.server = server
+        self.model_registry = model_registry
+        from zephyrex.extensions.auth_invitations import BLL_Invitations
+        from zephyrex.extensions.auth_invitations.BLL_Invitations import (
+            InvitationManager,
+            InviteeModel,
+        )
+        from zephyrex.logic.BLL_Auth import TeamManager, UserManager
+
+        admin = UserManager.register(
+            {
+                "email": f"midway_admin_{uuid.uuid4().hex[:8]}@example.com",
+                "username": f"midway_admin_{uuid.uuid4().hex[:8]}",
+                "display_name": "Midway Admin",
+                "password": "TestPassword123!",
+            },
+            model_registry,
+        )
+        team = TeamManager(requester_id=admin.id, model_registry=model_registry).create(
+            name=f"Midway {uuid.uuid4().hex[:8]}"
+        )
+        code = f"MIDWAY_{uuid.uuid4().hex[:8].upper()}"
+        InvitationManager(
+            requester_id=admin.id, target_team_id=team.id, model_registry=model_registry
+        ).create(
+            code=code,
+            team_id=team.id,
+            role_id=env("USER_ROLE_ID"),
+            user_id=admin.id,
+            max_uses=5,
+        )
+        email = f"midway_{uuid.uuid4().hex[:8]}@example.com"
+        user = UserManager.register(
+            {
+                "email": email,
+                "username": f"midway_{uuid.uuid4().hex[:8]}",
+                "display_name": "Midway Accepter",
+                "password": "TestPassword123!",
+            },
+            model_registry,
+        )
+
+        def fail(**kwargs):
+            raise RuntimeError("membership write failed")
+
+        monkeypatch.setattr(BLL_Invitations, "_grant_membership", fail)
+        with pytest.raises(Exception, match="membership write failed"):
+            self.class_under_test(
+                requester_id=env("ROOT_ID"), model_registry=model_registry
+            ).accept_invitation(code, user.id)
+        monkeypatch.undo()
+
+        InviteeDB = InviteeModel.DB(model_registry.DB.manager.Base)
+        accepted = InviteeDB.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            filters=[InviteeDB.email == email],
+            include_deleted=True,
+        )
+        assert accepted == []
+
     def test_accept_invitation_code_invalid_expired(
         self, admin_a, team_a, server, model_registry
     ):

@@ -638,20 +638,22 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
                         "role_id": invitation.role_id,
                     }
 
-                answer.update(
-                    id=invitee.id,
-                    accepted_at=datetime.now(timezone.utc),
-                    user_id=user_id,
-                )
-
-                user_team_id = None
-                if invitation.team_id and invitation.role_id:
-                    user_team_id = _grant_membership(
+                # Accepted and member together, or neither.
+                with self.model_registry.database_manager.unit_of_work():
+                    answer.update(
+                        id=invitee.id,
+                        accepted_at=datetime.now(timezone.utc),
                         user_id=user_id,
-                        team_id=invitation.team_id,
-                        role_id=invitation.role_id,
-                        model_registry=self.model_registry,
                     )
+
+                    user_team_id = None
+                    if invitation.team_id and invitation.role_id:
+                        user_team_id = _grant_membership(
+                            user_id=user_id,
+                            team_id=invitation.team_id,
+                            role_id=invitation.role_id,
+                            model_registry=self.model_registry,
+                        )
 
                 return {
                     "success": True,
@@ -843,40 +845,43 @@ class InviteeManager(AbstractBLLManager):
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
 
-        invitees = InviteeModel.DB(self.model_registry.DB.manager.Base).list(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            invitation_id=invitation.id,
-            email=user.email,
-            override_dto=InviteeModel,
-            return_type="dto",
-        )
-        if not invitees:
-            if not invitation.code:
-                raise HTTPException(
-                    status_code=403, detail="Your email is not invited to this team"
-                )
+        # Marking the invitee accepted and granting the membership are one
+        # unit of work: an accepted invitation always carries its membership.
+        with self.model_registry.database_manager.unit_of_work():
+            invitees = InviteeModel.DB(self.model_registry.DB.manager.Base).list(
+                requester_id=env("ROOT_ID"),
+                model_registry=self.model_registry,
+                invitation_id=invitation.id,
+                email=user.email,
+                override_dto=InviteeModel,
+                return_type="dto",
+            )
+            if not invitees:
+                if not invitation.code:
+                    raise HTTPException(
+                        status_code=403, detail="Your email is not invited to this team"
+                    )
+                else:
+                    invitee = self.create(
+                        invitation_id=invitation.id,
+                        email=user.email,
+                        accepted_at=datetime.now(timezone.utc),
+                        user_id=user_id,
+                    )
             else:
-                invitee = self.create(
-                    invitation_id=invitation.id,
-                    email=user.email,
+                invitee = invitees[0]
+                self.update(
+                    id=invitee.id,
                     accepted_at=datetime.now(timezone.utc),
                     user_id=user_id,
                 )
-        else:
-            invitee = invitees[0]
-            self.update(
-                id=invitee.id,
-                accepted_at=datetime.now(timezone.utc),
-                user_id=user_id,
-            )
 
-        user_team_id = _grant_membership(
-            user_id=user_id,
-            team_id=invitation.team_id,
-            role_id=invitation.role_id,
-            model_registry=self.model_registry,
-        )
+            user_team_id = _grant_membership(
+                user_id=user_id,
+                team_id=invitation.team_id,
+                role_id=invitation.role_id,
+                model_registry=self.model_registry,
+            )
         return {
             "success": True,
             "team_id": invitation.team_id,
