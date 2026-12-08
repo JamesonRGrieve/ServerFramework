@@ -32,6 +32,7 @@ uses it too, so every language agrees by construction.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, List, Optional, Tuple, Type, cast
 
@@ -175,6 +176,15 @@ class Operation:
     body: Tuple[BodyField, ...]
     has_query: bool
     returns_list: bool
+    # A custom route's named path parameters, in path order, each also an
+    # ``Arg`` of type string; a standard operation has only ``{id}``.
+    path_params: Tuple[str, ...] = ()
+    # Whether this is a manager's own ``@custom_route``, not a CRUD route.
+    custom: bool = False
+
+    def placeholders(self) -> Tuple[str, ...]:
+        """The names interpolated into ``path_suffix``, in order."""
+        return self.path_params or (("id",) if self.needs_id else ())
 
 
 # The canonical operation set, byte-for-byte aligned with the URL/method/body
@@ -335,6 +345,70 @@ def operations_for(
     return operations
 
 
+# Names a custom operation may not take: the standard operations' (a custom
+# ``get_route`` would shadow GET by id) and the generated clients' own
+# members (a Rust ``new`` is the constructor).
+_RESERVED_NAMES = frozenset(op.name for op in STANDARD_OPERATIONS) | {
+    "changes",
+    "new",
+    "http",
+    "request",
+}
+
+_PATH_PARAM = re.compile(r"{(\w+)}")
+
+
+def _exposed_over_rest(spec: Any) -> bool:
+    from zephyrex.lib.CustomRoute import ExposeIn
+
+    return bool(spec.expose_in & {ExposeIn.REST, ExposeIn.ALL})
+
+
+def custom_operations_for(manager_cls: Type) -> Tuple[Operation, ...]:
+    """``manager_cls``'s own ``@custom_route`` methods served over REST, as
+    operations: path parameters as string arguments in path order, the input
+    model's fields as the whole JSON body, a query map, and (on a write) the
+    version it is based on, sent as ``If-Match``. A route answering with its
+    own Response (a stream, a file) or reading a non-JSON body has no JSON
+    contract to type, and is left to hand-written clients."""
+    from zephyrex.lib.CustomRoute import iter_custom_routes
+
+    operations: List[Operation] = []
+    taken = set(_RESERVED_NAMES)
+    for method_name, spec in iter_custom_routes(manager_cls):
+        if not _exposed_over_rest(spec) or spec.response_class or spec.raw_body:
+            continue
+        name = method_name.removesuffix("_route") or method_name
+        if name in taken:
+            name = method_name
+        taken.add(name)
+        http_method = spec.method.upper()
+        params = tuple(_PATH_PARAM.findall(spec.path))
+        args = [Arg(param, TYPE_STRING) for param in params]
+        body: Tuple[BodyField, ...] = ()
+        if spec.input_model is not None:
+            args.append(Arg("body", TYPE_OBJECT))
+            body = (BodyField("", "body"),)
+        args.append(Arg("query", TYPE_QUERY))
+        if http_method != "GET":
+            args.append(Arg(IF_MATCH_ARG, TYPE_VERSION))
+        operations.append(
+            Operation(
+                name,
+                http_method,
+                spec.path,
+                False,
+                tuple(args),
+                body,
+                True,
+                False,
+                path_params=params,
+                custom=True,
+            )
+        )
+    return tuple(operations)
+
+
 def resolve_body_key(field: BodyField, resource: "ResourceDescriptor") -> Optional[str]:
     """Resolve a ``BodyField.key_token`` to its JSON key for ``resource``.
 
@@ -377,6 +451,10 @@ def describe_manager(
     version metadata and operations, derived once here for every SDK
     emitter."""
     resource_name = _resource_name_for(manager_cls)
+    operations = operations_for(manager_cls, model_registry)
+    custom = custom_operations_for(manager_cls)
+    if custom:
+        operations = operations + custom
     return ResourceDescriptor(
         name=resource_name,
         name_plural=_resource_name_plural_for(resource_name),
@@ -385,7 +463,7 @@ def describe_manager(
         deprecated_in=getattr(manager_cls, "deprecated_in", None),
         sunset_in=getattr(manager_cls, "sunset_in", None),
         manager_qualname=f"{manager_cls.__module__}.{manager_cls.__qualname__}",
-        operations=operations_for(manager_cls, model_registry),
+        operations=operations,
     )
 
 

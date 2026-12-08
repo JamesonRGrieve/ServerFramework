@@ -930,7 +930,10 @@ class TeamMetadataSDK(AbstractSDKHandler):
 class RecoveryQuestionSDK(AbstractSDKHandler):
     """SDK for recovery question management operations.
 
-    Uses configuration-driven resource management for standardized CRUD operations.
+    Listing, reading, updating and deleting are ``recovery_questions.list``,
+    ``.get``, ``.update`` and ``.delete`` (the same calls the generated
+    ``UserRecoveryQuestionSDK`` makes; writes take ``if_match``).
+    ``create_recovery_question`` stays as the one convenience wrapper.
     """
 
     recovery_questions: ResourceManager
@@ -962,35 +965,6 @@ class RecoveryQuestionSDK(AbstractSDKHandler):
         }
         question_data.update(kwargs)
         return cast(Dict[str, Any], self.recovery_questions.create(question_data))
-
-    def list_recovery_questions(
-        self, offset: int = 0, limit: int = 100
-    ) -> Dict[str, Any]:
-        """The requester's own recovery questions (id, question, created_at,
-        updated_at; never the answer)."""
-        return cast(
-            Dict[str, Any], self.recovery_questions.list(offset=offset, limit=limit)
-        )
-
-    def get_recovery_question(self, question_id: str) -> Dict[str, Any]:
-        """Get recovery question by ID."""
-        return cast(Dict[str, Any], self.recovery_questions.get(question_id))
-
-    def update_recovery_question(
-        self, question_id: str, if_match: Optional[str] = None, **updates
-    ) -> Dict[str, Any]:
-        """Update a recovery question (``answer`` is the new answer), at the
-        version ``if_match`` names (the ETag its GET answered with)."""
-        return cast(
-            Dict[str, Any],
-            self.recovery_questions.update(question_id, updates, if_match=if_match),
-        )
-
-    def delete_recovery_question(
-        self, question_id: str, if_match: Optional[str] = None
-    ) -> None:
-        """Delete a recovery question, at the version ``if_match`` names."""
-        self.recovery_questions.delete(question_id, if_match=if_match)
 
 
 # ===== Failed Login SDK =====
