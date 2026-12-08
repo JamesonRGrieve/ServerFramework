@@ -232,7 +232,9 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
         self._assert_can_assign_role(role_id)
         # A key outlives the session that minted it: only a recent sign-in
         # (not another key, not a weeks-old session) may mint one.
-        require_recent_authentication(self.requester.id, "issue an API key")
+        require_recent_authentication(
+            self.requester.id, "issue an API key", self.model_registry
+        )
         return self._mint_key(
             name=name,
             user_id=user_id,

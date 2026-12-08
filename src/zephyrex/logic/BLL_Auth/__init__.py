@@ -25,6 +25,8 @@ from zephyrex.logic.BLL_Auth._shared import (
     register_login_check as register_login_check,
     register_metadata_hooks as register_metadata_hooks,
     register_mfa_source as register_mfa_source,
+    register_reauthentication_source as register_reauthentication_source,
+    sign_in_methods as sign_in_methods,
     register_pii_hooks as register_pii_hooks,
     register_registry_hooks as register_registry_hooks,
     register_session_hooks as register_session_hooks,
