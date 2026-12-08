@@ -154,9 +154,8 @@ class RootManagedManager(AbstractBLLManager):
             )
 
     def _live(self) -> Any:
-        """The filter for rows not deleted. Root reads see deleted rows
-        unless they say otherwise, and a deleted client or policy must stop
-        applying."""
+        """The filter for rows not deleted: a deleted client or policy must
+        stop applying, even to a read inside ``audit_reads()``."""
         return self.DB.deleted_at.is_(None)
 
     def _require_team(self, team_id: str) -> None:
