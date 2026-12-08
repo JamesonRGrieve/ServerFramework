@@ -8,6 +8,7 @@ OAuth2 access token; the Google client libraries are optional and guarded.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import importlib.util
 from decimal import Decimal
@@ -201,12 +202,38 @@ class GoogleProvider(AbstractEmailProvider):
             if from_email:
                 message["from"] = from_email
             raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
-            service = cls._build_service(cfg["access_token"])
-            service.users().messages().send(userId="me", body={"raw": raw}).execute()
+
+            def deliver() -> None:
+                service = cls._build_service(cfg["access_token"])
+                messages = service.users().messages()
+                messages.send(userId="me", body={"raw": raw}).execute()
+
+            await asyncio.to_thread(deliver)
             return f"Email sent successfully to {recipient}"
         except Exception as e:  # noqa: BLE001
             logger.error(f"Error sending Gmail email: {e}")
             return f"Failed to send email: {e}"
+
+    @classmethod
+    def _list_messages(
+        cls, token: str, listing: Dict[str, Any], fields: Tuple[str, ...]
+    ) -> List[Dict[str, Any]]:
+        """The messages ``listing`` (``messages.list`` arguments) names, as
+        summaries holding ``fields``. Blocking: run it off the event loop."""
+        service = cls._build_service(token)
+        messages = service.users().messages()
+        results = messages.list(userId="me", **listing).execute()
+        out: List[Dict[str, Any]] = []
+        for ref in results.get("messages", []):
+            msg = messages.get(userId="me", id=ref["id"], format="metadata").execute()
+            headers = {
+                h["name"].lower(): h["value"]
+                for h in msg.get("payload", {}).get("headers", [])
+            }
+            summary = {"id": ref["id"], "snippet": msg.get("snippet", "")}
+            summary.update({name: headers.get(name, "") for name in fields})
+            out.append(summary)
+        return out
 
     @classmethod
     @ability(name="email_get")
@@ -223,37 +250,14 @@ class GoogleProvider(AbstractEmailProvider):
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
             return []
+        listing = {"maxResults": max_emails, "labelIds": [folder_name]}
         try:
-            service = cls._build_service(bonded.sdk["access_token"])
-            results = (
-                service.users()
-                .messages()
-                .list(userId="me", maxResults=max_emails, labelIds=[folder_name])
-                .execute()
+            return await asyncio.to_thread(
+                cls._list_messages,
+                bonded.sdk["access_token"],
+                listing,
+                ("from", "to", "subject", "date"),
             )
-            out: List[Dict[str, Any]] = []
-            for ref in results.get("messages", []):
-                msg = (
-                    service.users()
-                    .messages()
-                    .get(userId="me", id=ref["id"], format="metadata")
-                    .execute()
-                )
-                headers = {
-                    h["name"].lower(): h["value"]
-                    for h in msg.get("payload", {}).get("headers", [])
-                }
-                out.append(
-                    {
-                        "id": ref["id"],
-                        "from": headers.get("from", ""),
-                        "to": headers.get("to", ""),
-                        "subject": headers.get("subject", ""),
-                        "date": headers.get("date", ""),
-                        "snippet": msg.get("snippet", ""),
-                    }
-                )
-            return out
         except Exception as e:  # noqa: BLE001
             logger.error(f"Error fetching Gmail emails: {e}")
             return []
@@ -275,34 +279,12 @@ class GoogleProvider(AbstractEmailProvider):
         if not bonded or not bonded.sdk:
             return []
         try:
-            service = cls._build_service(bonded.sdk["access_token"])
-            results = (
-                service.users()
-                .messages()
-                .list(userId="me", q=query, maxResults=max_emails)
-                .execute()
+            return await asyncio.to_thread(
+                cls._list_messages,
+                bonded.sdk["access_token"],
+                {"q": query, "maxResults": max_emails},
+                ("from", "subject"),
             )
-            out: List[Dict[str, Any]] = []
-            for ref in results.get("messages", []):
-                msg = (
-                    service.users()
-                    .messages()
-                    .get(userId="me", id=ref["id"], format="metadata")
-                    .execute()
-                )
-                headers = {
-                    h["name"].lower(): h["value"]
-                    for h in msg.get("payload", {}).get("headers", [])
-                }
-                out.append(
-                    {
-                        "id": ref["id"],
-                        "from": headers.get("from", ""),
-                        "subject": headers.get("subject", ""),
-                        "snippet": msg.get("snippet", ""),
-                    }
-                )
-            return out
         except Exception as e:  # noqa: BLE001
             logger.error(f"Error searching Gmail emails: {e}")
             return []

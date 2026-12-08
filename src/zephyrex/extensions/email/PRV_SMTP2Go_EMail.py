@@ -47,14 +47,6 @@ from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 from zephyrex.lib.ConstantTime import secure_equals
 
 try:
-    import httpx as _httpx
-
-    _httpx_available = True
-except ImportError:
-    _httpx = None  # type: ignore[assignment]
-    _httpx_available = False
-
-try:
     from zephyrex.extensions.email.PRV_SendGrid_EMail import _build_auth_strategy
 except ImportError:
 
@@ -155,9 +147,6 @@ class Smtp2goProvider(AbstractEmailProvider):
 
     @classmethod
     def validate_config(cls, instance: Optional[ProviderInstanceModel] = None) -> bool:
-        if not _httpx_available:
-            logger.error("httpx package not available")
-            return False
         if not cls.setting(instance, "api_key"):
             logger.error("SMTP2go API key not configured")
             return False
@@ -198,9 +187,6 @@ class Smtp2goProvider(AbstractEmailProvider):
     def bond_instance(
         cls, instance: Optional[ProviderInstanceModel]
     ) -> Optional[AbstractProviderInstance_SDK]:
-        if not _httpx_available:
-            logger.error("httpx package not available")
-            return None
         try:
             api_key = cls.setting(instance, "api_key")
             api_url = cls.setting(instance, "api_url") or ""
@@ -208,12 +194,10 @@ class Smtp2goProvider(AbstractEmailProvider):
             if not api_key:
                 logger.error("SMTP2go API key missing")
                 return None
-            client = _httpx.AsyncClient(base_url=api_url, timeout=30.0)
             auth_strategy = _build_auth_strategy(
                 cls.default_auth_strategy, api_key=api_key
             )
             config = {
-                "client": client,
                 "api_key": api_key,
                 "from_email": from_email,
                 "api_url": api_url,
@@ -270,9 +254,6 @@ class Smtp2goProvider(AbstractEmailProvider):
         if validation_error:
             logger.error(validation_error)
             return validation_error
-
-        if not _httpx_available:
-            return "Failed to send email: httpx not installed"
 
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
@@ -334,11 +315,6 @@ class Smtp2goProvider(AbstractEmailProvider):
         except Exception as e:
             logger.error(f"Error sending SMTP2go email: {e}")
             return f"Failed to send email: {e}"
-        finally:
-            try:
-                await config["client"].aclose()
-            except Exception:
-                pass
 
     @staticmethod
     @ability(name="email_get")
