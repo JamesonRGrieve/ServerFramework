@@ -226,15 +226,11 @@ class MagicLinkManager(AbstractBLLManager, RouterMixin):
         invitations = self._admission(email)
         if invitations is None:
             raise InvalidGrantError(detail="Sign-up is not open")
-        UserDB = UserModel.DB(self.model_registry.DB.manager.Base)
-        user: UserModel = UserDB.create(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            override_dto=self.model_registry.apply(UserModel),
-            return_type="dto",
-            email=email,
+        user = UserManager.store_external(self.model_registry, email=email)
+        # The clicked link proved the address: an invitation to it is theirs.
+        apply_admission(
+            invitations, str(user.id), self.model_registry, vouched_email=email
         )
-        apply_admission(invitations, str(user.id), self.model_registry)
         return str(user.id)
 
     def _send_magic_link(

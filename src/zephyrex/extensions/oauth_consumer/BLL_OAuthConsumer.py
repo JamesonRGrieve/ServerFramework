@@ -861,7 +861,9 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
         # A verified email (checked above) is one the provider vouches for.
         invitations = admit_new_account("oauth", email, self.model_registry)
         user = self._create_user(identity, email)
-        apply_admission(invitations, str(user.id), self.model_registry)
+        apply_admission(
+            invitations, str(user.id), self.model_registry, vouched_email=email
+        )
         self._link(configured, identity, tokens, str(user.id))
         return str(user.id), True
 

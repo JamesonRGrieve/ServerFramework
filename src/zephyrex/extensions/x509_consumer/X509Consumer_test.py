@@ -55,6 +55,52 @@ STRANGER = "198.51.100.7"
 NOW = datetime.now(timezone.utc)
 DAY = timedelta(days=1)
 
+
+def _legacy_username_owner(server: Any, username: str) -> Any:
+    """A user whose username is ``username``, an email-shaped one. No route
+    stores such a username since 9679c441; rows stored before it remain and
+    still sign in, so the row is written straight to the table."""
+    import uuid as _uuid
+
+    owner = create_user(server, email=f"owner-{_uuid.uuid4().hex[:10]}@example.com")
+    registry = server.app.state.model_registry
+    UserDB = UserModel.DB(registry.DB.manager.Base)
+    with registry.DB.manager._get_db_session() as session:
+        session.query(UserDB).filter(UserDB.id == owner.id).update(
+            {UserDB.username: username}, synchronize_session=False
+        )
+    return owner
+
+
+def _password_login_user_id(server: Any, identifier: str) -> str:
+    """Who a password login by ``identifier`` signs in as."""
+    import uuid as _uuid
+
+    from fastapi import Response as _Response
+
+    from zephyrex.logic.BLL_Auth import UserManager as _UserManager
+    from zephyrex.testing.factories import TEST_PASSWORD as _PASSWORD
+
+    signed_in = _UserManager.login(
+        {"email": identifier, "password": _PASSWORD},
+        ip_address=f"login-probe-{_uuid.uuid4().hex}",
+        model_registry=server.app.state.model_registry,
+        response=_Response(),
+    )
+    return str(signed_in["user"]["id"])
+
+
+def _accounts_with_email(server: Any, email: str) -> List[Any]:
+    registry = server.app.state.model_registry
+    UserDB = UserModel.DB(registry.DB.manager.Base)
+    found: List[Any] = UserDB.list(
+        requester_id=env("ROOT_ID"),
+        model_registry=registry,
+        filters=[UserDB.email == email, UserDB.deleted_at.is_(None)],
+    )
+    return found
+
+
 Route = Tuple[int, Dict[str, str], bytes]
 
 
@@ -559,6 +605,29 @@ class TestCertificateSignIn(ExtensionServerMixin):
         anchor(pki.root)
         assert self.login(proxied).status_code == 401
 
+    def test_a_certificate_header_sent_twice_is_refused(
+        self, server, proxied, pki, anchor
+    ):
+        """A terminator that appends rather than replaces the header puts
+        the client's own value first. A forwarded certificate proves no
+        key (it is public), so the client's copy of someone else's would
+        sign in as them."""
+        anchor(pki.root)
+        victim = self.unique("victim")
+        known = pki.client(victim)
+        assert self.login(proxied, known, pki.issuing).status_code == 200
+        caller = pki.client(self.unique("caller"))
+        response = proxied.post(
+            LOGIN,
+            json={},
+            headers=[
+                (HEADER, forwarded(known, pki.issuing)[HEADER]),
+                (HEADER, forwarded(caller, pki.issuing)[HEADER]),
+            ],
+        )
+        assert response.status_code == 400, response.text
+        assert "token" not in response.json()
+
     def test_a_header_that_is_not_a_certificate_is_a_bad_request(
         self, proxied, pki, anchor
     ):
@@ -692,6 +761,34 @@ class TestCertificateSignIn(ExtensionServerMixin):
         assert self.login(proxied, two, pki.issuing).status_code == 401
 
     # -- revocation -------------------------------------------------------------
+
+    @pytest.fixture(autouse=True)
+    def no_kept_crls(self) -> Iterator[None]:
+        """Each test publishes its own CRLs; none is kept from another."""
+        from zephyrex.extensions.x509_consumer import X509Verification
+
+        forget = getattr(X509Verification, "forget_crls", lambda: None)
+        forget()
+        yield
+        forget()
+
+    def test_a_crl_is_fetched_once_for_many_sign_ins(self, proxied, pki, anchor):
+        """A CRL runs to megabytes and is reissued on a schedule of hours:
+        it is not fetched and parsed again for every sign-in. A revocation
+        published since is in force within the keeping bound."""
+        anchor(pki.root)
+        path = pki.crl_path(pki.issuing)
+        published: Route = pki.routes[path]
+        fetches: List[str] = []
+
+        def counted(request: Any) -> Route:
+            fetches.append(request.path)
+            return published
+
+        pki.routes[path] = counted
+        for name in ("kept-1", "kept-2", "kept-3"):
+            assert self.login(proxied, pki.client(name), pki.issuing).status_code == 200
+        assert len(fetches) == 1
 
     def test_a_revoked_certificate_is_refused(self, server, proxied, pki, anchor):
         anchor(pki.root)
@@ -834,6 +931,11 @@ class TestCertificateSignIn(ExtensionServerMixin):
         assert self.login(proxied, holder, pki.issuing).status_code == 200
         revoked = pki.client("fallback-revoked", with_ocsp=True)
         pki.publish_crl(pki.issuing, [revoked.certificate])
+        # The CRL the first sign-in fetched is kept (at most
+        # CRL_KEEP_SECONDS); the CA's new one is read once it lapses.
+        from zephyrex.extensions.x509_consumer.X509Verification import forget_crls
+
+        forget_crls()
         assert self.login(proxied, revoked, pki.issuing).status_code == 401
 
     def test_no_revocation_check_when_the_anchor_says_none(self, proxied, pki, anchor):
@@ -884,6 +986,22 @@ class TestCertificateSignIn(ExtensionServerMixin):
         from zephyrex.logic.BLL_Auth.email_verified import email_is_verified_for
 
         assert email_is_verified_for(response.json()["user_id"], email, registry)
+
+    def test_an_email_the_ca_vouches_for_that_is_someones_username_is_refused(
+        self, server, proxied, pki, anchor
+    ):
+        """Login matches email or username, so an account given an email that
+        is another user's username would make a login by it match two
+        users: 409, as registration answers, and the owner still signs in."""
+        clash = generate_test_email("x509_legacy_username")
+        owner = _legacy_username_owner(server, clash)
+        anchor(pki.root, trusted_for_email=True)
+        response = self.login(
+            proxied, pki.client(self.unique("clash"), emails=[clash]), pki.issuing
+        )
+        assert response.status_code == 409, response.text
+        assert _accounts_with_email(server, clash) == []
+        assert _password_login_user_id(server, clash) == str(owner.id)
 
     def test_a_ca_trusted_for_email_signs_in_to_the_account_with_it(
         self, server, proxied, pki, anchor
@@ -1012,6 +1130,44 @@ class TestCertificateSignIn(ExtensionServerMixin):
             new_properties={"active": False},
         )
         assert self.login(proxied, pki.client(name), pki.issuing).status_code == 403
+
+    def test_root_does_not_link_a_disabled_account(self, server, pki, anchor):
+        """A link is made only to an account that could sign in: one made
+        to a disabled account would start working, unseen, the day it is
+        re-enabled."""
+        row = anchor(pki.root)
+        user = create_user(server, email=generate_test_email("x509_off"))
+        registry = server.app.state.model_registry
+        UserModel.DB(registry.DB.manager.Base).update(
+            requester_id=env("ROOT_ID"),
+            model_registry=registry,
+            id=user.id,
+            new_properties={"active": False},
+        )
+        name = self.unique("ivan")
+        with pytest.raises(Exception) as refused:
+            self.root_links(server).create(
+                user_id=user.id, trust_anchor_id=str(row.id), identity=name
+            )
+        assert getattr(refused.value, "status_code", None) == 403
+        assert self.links(server, name) == []
+
+    def test_root_does_not_re_point_a_link_at_another_identity(
+        self, server, pki, anchor, user_b
+    ):
+        """A sign-in stamps a link; nothing moves it. Re-pointed at another
+        certificate's identity, it would hand that certificate this
+        account."""
+        row = anchor(pki.root)
+        name = self.unique("judy")
+        link = self.root_links(server).create(
+            user_id=user_b.id, trust_anchor_id=str(row.id), identity=name
+        )
+        with pytest.raises(Exception) as refused:
+            self.root_links(server).update(str(link.id), identity=self.unique("x"))
+        assert getattr(refused.value, "status_code", None) == 403
+        [unchanged] = self.links(server, name)
+        assert unchanged.user_id == user_b.id
 
     def test_a_deleted_account_cannot_sign_in(self, server, proxied, pki, anchor):
         """A deleted account's link still names it; sign-in refuses it."""

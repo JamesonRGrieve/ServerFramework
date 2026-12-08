@@ -99,9 +99,7 @@ def _payload(trigger: Any, event: str) -> str:
 
 def count_firing(model_registry: Any, trigger: Any) -> None:
     """Record that an event trigger fired (the server's bookkeeping)."""
-    InvocationTriggerManager(
-        requester_id=env("ROOT_ID"), model_registry=model_registry
-    ).update(
+    InvocationTriggerManager.as_root(model_registry).update(
         id=trigger.id,
         last_fired_at=datetime.now(timezone.utc),
         fire_count=(trigger.fire_count or 0) + 1,
@@ -205,9 +203,7 @@ async def receive_email(model_registry: Any, message: InboundEmail) -> List[str]
 
 def _email_triggers(model_registry: Any, message: InboundEmail) -> List[Any]:
     """The enabled email triggers ``message`` is addressed to, once each."""
-    triggers = InvocationTriggerManager(
-        requester_id=env("ROOT_ID"), model_registry=model_registry
-    )
+    triggers = InvocationTriggerManager.as_root(model_registry)
     candidates = {
         trigger.id: trigger
         for recipient in message.recipients

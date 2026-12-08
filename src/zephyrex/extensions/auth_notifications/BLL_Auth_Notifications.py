@@ -200,6 +200,9 @@ class UserNotificationManager(AbstractBLLManager, RouterMixin):
         existing = self._assert_owns(notification_id)
         UNDB = UserNotificationModel.DB(self.model_registry.DB.manager.Base)
         now = datetime.now(timezone.utc)
+        # Direct write (no manager hooks): the read and
+        # acknowledged stamps are server-owned, not in the Update body;
+        # _assert_owns checked the caller.
         return UNDB.update(  # type: ignore[no-any-return]
             requester_id=self.requester.id,
             model_registry=self.model_registry,
@@ -213,6 +216,9 @@ class UserNotificationManager(AbstractBLLManager, RouterMixin):
         existing = self._assert_owns(notification_id)
         UNDB = UserNotificationModel.DB(self.model_registry.DB.manager.Base)
         now = datetime.now(timezone.utc)
+        # Direct write (no manager hooks): the read and
+        # acknowledged stamps are server-owned, not in the Update body;
+        # _assert_owns checked the caller.
         return UNDB.update(  # type: ignore[no-any-return]
             requester_id=self.requester.id,
             model_registry=self.model_registry,
@@ -272,6 +278,9 @@ def notify(
     delivery to them. Answers the notification's id."""
     root = env("ROOT_ID")
     base = model_registry.DB.manager.Base
+    # Direct write (no manager hooks): a system send for another
+    # extension, with no requester; the notification and its delivery row
+    # are the system's own.
     made = NotificationModel.DB(base).create(
         requester_id=root,
         model_registry=model_registry,
@@ -319,6 +328,8 @@ def _merge_handler(ctx) -> None:
         or []
     )
     for row in target_rows:
+        # Direct write (no manager hooks): re-homing inside an
+        # account merge, run as ROOT; the merge itself is the audited act.
         UNDB.update(
             requester_id=_env("ROOT_ID"),
             model_registry=ctx.model_registry,

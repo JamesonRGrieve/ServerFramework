@@ -74,10 +74,8 @@ from zephyrex.extensions.saml_consumer.SAMLProtocol import (
     parse_idp_metadata,
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib import Environment
 from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Auth.email_verified import mark_email_verified
-from zephyrex.logic.BLL_Auth.admission import admit_new_account, apply_admission
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_READ_RATE_LIMIT,
     parse_cors_origins,
@@ -117,7 +115,6 @@ from zephyrex.logic.BLL_Auth import (
     UserIdGrantPayload,
     UserManager,
     UserModel,
-    _invitation_hooks,
     make_user_id_grant_validator,
     register_reauthentication_source,
 )
@@ -1156,19 +1153,14 @@ class SamlAccounts:
         self, identity: AssertedIdentity, email: Optional[str]
     ) -> UserModel:
         """A new account, as REGISTRATION_MODE allows."""
-        verified_email = email if self.idp.emails_verified else None
-        invitations = admit_new_account("saml", verified_email, self.model_registry)
-        user: UserModel = self._db(UserModel).create(
-            requester_id=self.root_id,
-            model_registry=self.model_registry,
-            return_type="dto",
-            override_dto=self.model_registry.apply(UserModel),
-            email=verified_email,
+        user = UserManager.provision_external(
+            self.model_registry,
+            method="saml",
+            email=email if self.idp.emails_verified else None,
             first_name=identity.attribute(FIRST_NAME_ATTRIBUTES),
             last_name=identity.attribute(LAST_NAME_ATTRIBUTES),
             display_name=identity.attribute(DISPLAY_NAME_ATTRIBUTES),
         )
-        apply_admission(invitations, str(user.id), self.model_registry)
         logger.info(
             "saml_consumer: made user %s for a sign-in through %s", user.id, self.idp.id
         )

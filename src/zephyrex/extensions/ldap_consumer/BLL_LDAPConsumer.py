@@ -85,7 +85,7 @@ from zephyrex.logic.BLL_Auth import (
     UserCredentialManager,
     UserManager,
     UserModel,
-    _lockout_hooks,
+    lockout_slots,
     refuse_internal_account,
 )
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
@@ -700,7 +700,7 @@ class LdapLoginManager(AbstractBLLManager, RouterMixin):
             if user_id is None:
                 return
             user_ids.append(user_id)
-            assert_within = _lockout_hooks["assert_within_threshold"]
+            assert_within = lockout_slots.assert_within_threshold.provider
             if assert_within is not None:
                 assert_within(user_id, self.model_registry)
 
@@ -710,7 +710,7 @@ class LdapLoginManager(AbstractBLLManager, RouterMixin):
         except CredentialsRefused as refused:
             logger.info("ldap_consumer: sign-in refused: %s", refused.reason)
             tracker.record_failure(actor, LOCKOUT_FLOW)
-            record = _lockout_hooks["record_failure"]
+            record = lockout_slots.record_failure.provider
             if record is not None:
                 for user_id in user_ids:
                     record(user_id, ip_address, self.model_registry)
@@ -791,14 +791,7 @@ class LdapLoginManager(AbstractBLLManager, RouterMixin):
                 status_code=403,
                 detail="The directory account's email address is not valid",
             )
-        root_id = env("ROOT_ID")
-        created = UserModel.DB(self.model_registry.DB.manager.Base).create(
-            requester_id=root_id,
-            model_registry=self.model_registry,
-            override_dto=self.model_registry.apply(UserModel),
-            return_type="dto",
-            **fields,
-        )
+        created = UserManager.store_external(self.model_registry, **fields)
         # A password nobody knows: the account signs in through the
         # directory, and a password login for it fails like any wrong one.
         UserCredentialManager(
@@ -806,7 +799,9 @@ class LdapLoginManager(AbstractBLLManager, RouterMixin):
             target_id=created.id,
             model_registry=self.model_registry,
         ).create(user_id=created.id, password=_unusable_password())
-        apply_admission(invitations, str(created.id), self.model_registry)
+        apply_admission(
+            invitations, str(created.id), self.model_registry, vouched_email=vouched
+        )
         return _users(self.model_registry, id=created.id)[0]
 
     def _link(

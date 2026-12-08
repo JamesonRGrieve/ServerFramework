@@ -29,7 +29,9 @@ def hooks(monkeypatch) -> List[Any]:
     monkeypatch.setitem(
         _invitation_hooks,
         "apply_to_user",
-        lambda invitation, user_id, _registry: applied.append((invitation, user_id)),
+        lambda invitation, user_id, _registry, vouched_email=None: applied.append(
+            (invitation, user_id, vouched_email)
+        ),
     )
     return applied
 
@@ -83,5 +85,5 @@ def test_invite_refuses_without_an_invitation_for_a_vouched_email(
 
 
 def test_the_admitting_invitations_are_applied_to_the_new_account(hooks) -> None:
-    apply_admission([INVITATION], "user-1", None)
-    assert hooks == [(INVITATION, "user-1")]
+    apply_admission([INVITATION], "user-1", None, vouched_email=INVITED)
+    assert hooks == [(INVITATION, "user-1", INVITED)]

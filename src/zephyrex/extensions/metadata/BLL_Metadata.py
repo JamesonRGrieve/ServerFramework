@@ -348,9 +348,7 @@ class RecordMetadataManager(AbstractBLLManager, RouterMixin):
     def _root(self) -> MetadataManager:
         from zephyrex.lib.Environment import env
 
-        return MetadataManager(
-            requester_id=env("SYSTEM_ID"), model_registry=self.model_registry
-        )
+        return MetadataManager.as_system(self.model_registry)
 
     def _require_edit(self, target_entity_type: str, target_entity_id: str) -> None:
         requester = str(self.requester.id)

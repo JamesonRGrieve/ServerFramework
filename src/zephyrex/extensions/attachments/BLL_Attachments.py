@@ -229,18 +229,14 @@ class AssetManager(AbstractBLLManager, RouterMixin):
     def readable(self, asset_id: str) -> AssetModel:
         """The asset, if the requester uploaded it or can view a record it is attached to;
         otherwise the same 404 as for one that doesn't exist."""
-        root = AssetManager(
-            requester_id=env("SYSTEM_ID"), model_registry=self.model_registry
-        )
+        root = AssetManager.as_system(self.model_registry)
         try:
             asset: AssetModel = self.get(id=asset_id)
             return asset
         except HTTPException as error:
             if error.status_code not in (403, 404):
                 raise
-        links = AttachmentManager(
-            requester_id=env("SYSTEM_ID"), model_registry=self.model_registry
-        ).list(asset_id=asset_id)
+        links = AttachmentManager.as_system(self.model_registry).list(asset_id=asset_id)
         for link in links:
             if _can_view(
                 self.model_registry,
@@ -283,9 +279,7 @@ class AssetManager(AbstractBLLManager, RouterMixin):
     def delete(self, id: str) -> None:
         """The uploader deletes an asset; its attachments go with it."""
         asset = self.get(id=id)
-        root = AttachmentManager(
-            requester_id=env("SYSTEM_ID"), model_registry=self.model_registry
-        )
+        root = AttachmentManager.as_system(self.model_registry)
         for link in root.list(asset_id=asset.id):
             root.delete_row(link.id)
         super().delete(id)
@@ -435,15 +429,11 @@ class AttachmentManager(AbstractBLLManager, RouterMixin):
         }
         if role:
             filters["role"] = role
-        rows = AttachmentManager(
-            requester_id=env("SYSTEM_ID"), model_registry=self.model_registry
-        ).list(**filters)
+        rows = AttachmentManager.as_system(self.model_registry).list(**filters)
         # Read as SYSTEM once the record's VIEW check has passed: a viewer may read each file's
         # content, so its name, type and size too. Only rows whose file is still there: a deleted
         # asset's attachments never show.
-        assets = AssetManager(
-            requester_id=env("SYSTEM_ID"), model_registry=self.model_registry
-        )
+        assets = AssetManager.as_system(self.model_registry)
         listed: List[AttachmentOf] = []
         for row in sorted(rows, key=lambda row: str(row.created_at)):
             asset = _found(assets, row.asset_id)
@@ -460,9 +450,7 @@ class AttachmentManager(AbstractBLLManager, RouterMixin):
 
     def delete(self, id: str) -> None:
         """The attacher, or anyone who may edit the record, removes an attachment."""
-        root = AttachmentManager(
-            requester_id=env("SYSTEM_ID"), model_registry=self.model_registry
-        )
+        root = AttachmentManager.as_system(self.model_registry)
         link = root.get(id=id)
         requester = str(self.requester.id)
         mine = str(getattr(link, "created_by_user_id", "")) == requester

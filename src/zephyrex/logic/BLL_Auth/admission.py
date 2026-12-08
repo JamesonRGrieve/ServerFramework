@@ -68,12 +68,19 @@ def admit_new_account(
 
 
 def apply_admission(
-    invitations: List[Dict[str, Any]], user_id: str, model_registry: Any
+    invitations: List[Dict[str, Any]],
+    user_id: str,
+    model_registry: Any,
+    vouched_email: Optional[str] = None,
 ) -> None:
     """Apply the invitations a new account was admitted on: the teams and
-    roles they grant."""
+    roles they grant. ``vouched_email`` is the address the admission was
+    matched by (``admit_new_account``'s): an invitation addressed to it is
+    the account's only when the method vouched for it."""
     apply_invitation = _invitation_hooks["apply_to_user"]
     if apply_invitation is None:
         return
     for invitation in invitations:
-        apply_invitation(invitation, user_id, model_registry)
+        apply_invitation(
+            invitation, user_id, model_registry, vouched_email=vouched_email
+        )

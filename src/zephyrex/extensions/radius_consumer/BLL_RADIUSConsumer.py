@@ -20,8 +20,9 @@ this server, which sends the answer to the host that asked.
 
 The account is the identity (``RadiusIdentityModel``) for the server and
 the username. A first sign-in with no identity creates the account and its
-identity when ``REGISTRATION_MODE`` admits it (``open`` or ``sso``: the one
-rule of logic/BLL_Auth/admission.py) and the server allows it; under
+identity when the server allows it and ``REGISTRATION_MODE`` does
+(``open`` or ``sso``: the one rule of logic/BLL_Auth/admission.py, through
+IdentityLink.register_external_account); under
 ``invite`` or ``closed`` only identities root has linked sign in.
 
 Failures of the RADIUS servers (none answers, replies fail verification)
@@ -56,9 +57,13 @@ from zephyrex.extensions.radius_consumer.RADIUSClient import (
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
-from zephyrex.logic.BLL_Auth.admission import admit_new_account
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
-from zephyrex.extensions.IdentityLink import register_identity_link, sign_in_answer
+from zephyrex.extensions.IdentityLink import (
+    SignInResponse,
+    register_external_account,
+    register_identity_link,
+    sign_in_answer,
+)
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.SecretEncryption import decrypt_secret, encrypt_secret
 from zephyrex.logic.AbstractLogicManager import (
@@ -97,11 +102,6 @@ def udp_allowed() -> bool:
 
 def _secret(stored: Optional[str]) -> Optional[str]:
     return decrypt_secret(stored) if stored else None
-
-
-def _live(db_cls: Any) -> List[Any]:
-    """Root reads soft-deleted rows too; this keeps them out."""
-    return [db_cls.deleted_at.is_(None)]
 
 
 def _unprocessable(detail: str) -> HTTPException:
@@ -419,7 +419,7 @@ class RadiusIdentityManager(RootManagedManager, RouterMixin):
 
     def _linked(self, server_id: Any, username: str) -> List[RadiusIdentityModel]:
         found: List[RadiusIdentityModel] = self.list(
-            filters=_live(self.DB), radius_server_id=server_id, username=username
+            radius_server_id=server_id, username=username
         )
         return found
 
@@ -476,21 +476,13 @@ class RadiusChallengeAnswer(RouteModel):
     )
 
 
-class RadiusLoginResult(RouteModel):
+class RadiusLoginResult(SignInResponse):
     """What password sign-in answers (``token``, ``user``, ``teams``,
     ``preferences``, ``session_key``), or its MFA challenge
     (``mfa_required``, ``challenge_token``, ``methods``), or a RADIUS
     challenge to answer (``radius_challenge``, ``radius_challenge_token``,
     ``reply_message``)."""
 
-    token: Optional[str] = None
-    session_key: Optional[str] = None
-    user: Optional[Dict[str, Any]] = None
-    teams: Optional[List[Dict[str, Any]]] = None
-    preferences: Optional[Dict[str, Any]] = None
-    mfa_required: bool = False
-    challenge_token: Optional[str] = None
-    methods: Optional[List[Dict[str, str]]] = None
     radius_challenge: bool = False
     radius_challenge_token: Optional[str] = None
     reply_message: Optional[str] = None
@@ -526,9 +518,7 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
     def _servers(self, **criteria: Any) -> List[RadiusServerModel]:
         """Enabled servers that are not deleted, matching ``criteria``."""
         manager = self._root(RadiusServerManager)
-        found: List[RadiusServerModel] = manager.list(
-            filters=_live(manager.DB), is_enabled=True, **criteria
-        )
+        found: List[RadiusServerModel] = manager.list(is_enabled=True, **criteria)
         return found
 
     def _enabled_server(self, server_id: str) -> RadiusServerModel:
@@ -668,7 +658,7 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
         found = ChallengeDB.list(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
-            filters=[ChallengeDB.token_hash == _token_hash(token), *_live(ChallengeDB)],
+            filters=[ChallengeDB.token_hash == _token_hash(token)],
             return_type="dto",
             override_dto=RadiusChallengeModel,
         )
@@ -703,7 +693,6 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
             filters=[
                 IdentityDB.radius_server_id == server.id,
                 IdentityDB.username == username,
-                *_live(IdentityDB),
             ],
             return_type="dto",
             override_dto=RadiusIdentityModel,
@@ -719,7 +708,7 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
             )
             # The account may be disabled or deleted; the identity then
             # signs no one in.
-            if len(users) != 1 or not users[0]["active"] or users[0]["deleted_at"]:
+            if len(users) != 1 or not users[0]["active"]:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail=INVALID_CREDENTIALS,
@@ -733,32 +722,28 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
             user: Dict[str, Any] = users[0]
             return user
         # The server's jit_create_users is a stricter rule on top of the
-        # shared one; a RADIUS identity vouches for no email, so open and sso
-        # admit it and invite and closed refuse (logic/BLL_Auth/admission.py).
+        # shared one (logic/BLL_Auth/admission.py).
         if not server.jit_create_users:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="No account is linked to this RADIUS identity",
             )
-        admit_new_account("radius", None, self.model_registry)
-        created = UserDB.create(
-            requester_id=root_id,
-            model_registry=self.model_registry,
-            override_dto=self.model_registry.apply(UserModel),
-            return_type="dto",
-            display_name=username,
+        created_id = register_external_account(
+            self.model_registry,
+            method="radius",
+            source=f"radius_consumer ({server.id})",
+            identity=username,
         )
         IdentityDB.create(
             requester_id=root_id,
             model_registry=self.model_registry,
-            user_id=created.id,
+            user_id=created_id,
             radius_server_id=server.id,
             username=username,
             last_login_at=now,
         )
-        logger.info("RADIUS sign-in created account %s via %s", created.id, server.id)
         fresh: List[Dict[str, Any]] = UserDB.list(
-            requester_id=root_id, model_registry=self.model_registry, id=created.id
+            requester_id=root_id, model_registry=self.model_registry, id=created_id
         )
         return fresh[0]
 
