@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 from typing import Any, ClassVar, Dict, Set
+from unittest.mock import MagicMock
 
 import pytest
 from zephyrex.lib.OrderedSet import OrderedSet
@@ -585,15 +586,13 @@ class TestAbstractExtensionProvider:
         # Test hook inheritance
         assert ("test", "hook", "path", "func", "before") in ChildExtension._hooks
 
-    def test_abstract_methods(self):
-        """Test abstract method requirements."""
-        with pytest.raises(TypeError):
-            # Cannot instantiate abstract class
-            AbstractStaticProvider()
-
-        # Concrete implementation should work
-        assert TestProvider.bond_instance is not None
-        assert callable(TestProvider.bond_instance)
+    def test_the_base_bonds_an_instance_by_default(self):
+        """No provider has to write bond_instance: the base bonds the
+        instance itself (a provider with an SDK client overrides it)."""
+        instance = MagicMock()
+        bonded = AbstractStaticProvider.bond_instance(instance)
+        assert isinstance(bonded, AbstractProviderInstance)
+        assert bonded.model is instance
 
 
 class TestExtensionRegistry:

@@ -88,7 +88,8 @@ class TestRequired:
     def test_a_missing_value_is_not_configured(self, value):
         with pytest.raises(NotConfiguredExternalError) as raised:
             ApiProvider.required(StubInstance(region=value), "region")
-        assert str(raised.value) == "API Stub region not configured"
+        assert raised.value.message == "API Stub region not configured"
+        assert raised.value.provider == "api_stub"
         assert raised.value.provider == "api_stub"
 
     def test_not_configured_is_an_auth_error(self):
