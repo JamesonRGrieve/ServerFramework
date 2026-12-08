@@ -40,6 +40,7 @@ from webauthn.helpers.structs import (
 )
 
 import jwt
+from zephyrex.lib.PendingRows import claim_once, register_lapsed_rows, sweep_if_due
 from zephyrex.lib.DateTimeUtils import utc_now
 from zephyrex.lib.SecretDigest import secret_digest
 from zephyrex.extensions.IdentityLink import register_authenticator
@@ -245,6 +246,9 @@ register_mfa_source(
 # ---------------------------------------------------------------------------
 
 
+register_lapsed_rows(WebAuthnCeremonyModel)
+
+
 class RegistrationStart(RouteModel):
     authenticator_attachment: Optional[Literal["platform", "cross-platform"]] = Field(
         None, description="Ask for a platform or a roaming authenticator"
@@ -358,10 +362,7 @@ class WebAuthnCeremonyManager(AbstractBLLManager, RouterMixin):
         """Store a fresh challenge for ``ceremony``, and drop expired ones."""
         CeremonyDB = self.DB
         now = utc_now()
-        with self.model_registry.DB.manager._get_db_session() as session:
-            session.query(CeremonyDB).filter(
-                CeremonyDB.expires_at < now.replace(tzinfo=None)
-            ).delete(synchronize_session=False)
+        sweep_if_due(self.model_registry, now)
         opened: WebAuthnCeremonyModel = CeremonyDB.create(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
@@ -408,16 +409,14 @@ class WebAuthnCeremonyManager(AbstractBLLManager, RouterMixin):
             or ensure_utc(opened.expires_at) <= utc_now()
         ):
             raise unusable
-        with self.model_registry.DB.manager._get_db_session() as session:
-            spent = (
-                session.query(CeremonyDB)
-                .filter(CeremonyDB.id == opened.id, CeremonyDB.used_at.is_(None))
-                .update(
-                    {CeremonyDB.used_at: utc_now().replace(tzinfo=None)},
-                    synchronize_session=False,
-                )
-            )
-        if spent != 1:
+        # Stored naive, as the ceremony's other times are.
+        if not claim_once(
+            self.model_registry,
+            CeremonyDB,
+            opened.id,
+            "used_at",
+            utc_now().replace(tzinfo=None),
+        ):
             raise unusable
         return opened
 

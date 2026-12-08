@@ -38,13 +38,13 @@ from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.saml_provider import IdP
 from zephyrex.extensions.saml_provider.BLL_SAMLProvider import (
     CONTINUE_PATH,
-    PURGE_INTERVAL,
     SSO_PATH,
     SamlPendingRequestManager,
     SamlServiceProviderManager,
     acs_url_problem,
     checked_registration,
 )
+from zephyrex.lib.PendingRows import claim_once, sweep_lapsed
 from zephyrex.extensions.saml_provider.EXT_SAMLProvider import EXT_SAMLProvider
 from zephyrex.extensions.saml_provider.PRV_SAMLSigning import (
     CERTIFICATE_SETTING,
@@ -847,35 +847,34 @@ class TestSAMLIdentityProvider(ExtensionServerMixin):
             expires_at=now - timedelta(minutes=1),
         )
         assert pending.by_ticket(ticket) is not None
-        SamlPendingRequestManager._last_purge = None
-        pending.purge_expired(now)
+        # The one registered sweep (lib/PendingRows) removes it.
+        sweep_lapsed(registry, now)
         assert pending.by_ticket(ticket) is None
-        # Root sees deleted rows; purging again must not trip over them.
-        SamlPendingRequestManager._last_purge = None
-        pending.purge_expired(now)
+        sweep_lapsed(registry, now)
 
-    def test_a_purge_runs_at_most_once_an_interval(self, server, monkeypatch):
-        """Each anonymous AuthnRequest parks a row; purging on every one was
-        a search and a delete per lapsed row per request."""
+    def test_a_ticket_is_answered_once(self, server):
+        """Two continues racing for one ticket: only the first claim wins."""
         registry = server.app.state.model_registry
         pending = SamlPendingRequestManager(
             model_registry=registry, requester_id=env("ROOT_ID")
         )
-        searches: List[Any] = []
-        real_search = pending.search
-
-        def counting_search(*args: Any, **kwargs: Any) -> Any:
-            searches.append(kwargs)
-            return real_search(*args, **kwargs)
-
-        monkeypatch.setattr(pending, "search", counting_search)
-        SamlPendingRequestManager._last_purge = None
-        now = datetime.now(timezone.utc)
-        pending.purge_expired(now)
-        pending.purge_expired(now + PURGE_INTERVAL / 2)
-        assert len(searches) == 1
-        pending.purge_expired(now + PURGE_INTERVAL)
-        assert len(searches) == 2
+        registration = SamlServiceProviderManager(
+            model_registry=registry, requester_id=env("ROOT_ID")
+        ).create(
+            name="Once",
+            entity_id=f"https://once-{uuid.uuid4().hex}.example.test",
+            acs_urls=["https://once.example.test/acs"],
+        )
+        ticket = uuid.uuid4().hex
+        row = pending.create(
+            saml_service_provider_id=registration.id,
+            ticket=ticket,
+            request_id=f"id-{ticket}",
+            acs_url="https://once.example.test/acs",
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+        )
+        assert claim_once(registry, pending.DB, row.id, "consumed_at")
+        assert not claim_once(registry, pending.DB, row.id, "consumed_at")
 
     def test_the_flow_routes_are_rate_limited(self, server):
         from fastapi.routing import iter_route_contexts

@@ -64,6 +64,7 @@ from pydantic import Field
 from saml2 import BINDING_HTTP_POST, BINDING_HTTP_REDIRECT, saml, samlp
 from saml2.server import Server
 
+from zephyrex.lib.PendingRows import claim_once, register_lapsed_rows, sweep_if_due
 from zephyrex.lib.DateTimeUtils import utc_now
 from zephyrex.database.StaticPermissions import is_any_internal_id
 from zephyrex.extensions.saml_provider import IdP
@@ -133,7 +134,6 @@ NameIDFormat = Literal["persistent", "email"]
 T = TypeVar("T")
 
 
-PURGE_INTERVAL = timedelta(minutes=1)
 # The IdP's flow routes answer anonymous browsers, each request parsing and
 # verifying XML and parking a row: limited per IP, as generously as a
 # mutating route is (an office signs in through one NAT address).
@@ -146,7 +146,7 @@ def _root() -> str:
 
 # Root, whom the IdP's lookups run as, sees deleted rows too, so each of
 # its lookups asks for deleted_at=None: a deleted registration signs no
-# one in, and a purged request is not purged twice.
+# one in. Lapsed requests are swept by lib/PendingRows.
 
 
 # ---------------------------------------------------------------------------
@@ -381,6 +381,9 @@ def protocol_view(registration: SamlServiceProviderModel) -> ServiceProvider:
 # ---------------------------------------------------------------------------
 
 
+register_lapsed_rows(SamlPendingRequestModel)
+
+
 class SamlServiceProviderManager(AbstractBLLManager, RouterMixin):
     """SP registrations: root or system only, on every surface."""
 
@@ -490,23 +493,6 @@ class SamlSubjectManager(AbstractBLLManager):
 
 class SamlPendingRequestManager(AbstractBLLManager):
     _model = SamlPendingRequestModel
-
-    # When this process last purged: a purge is a search and a delete per
-    # lapsed row, so it runs at most once per PURGE_INTERVAL, not on every
-    # anonymous AuthnRequest (a lapsed request is refused by its expiry
-    # whether or not it has been purged yet).
-    _last_purge: ClassVar[Optional[datetime]] = None
-
-    def purge_expired(self, now: datetime) -> None:
-        """Forget requests past their lapse; by then their AuthnRequest ids
-        are also too old to be accepted again. At most once per
-        PURGE_INTERVAL in each process."""
-        last = SamlPendingRequestManager._last_purge
-        if last is not None and now - last < PURGE_INTERVAL:
-            return
-        SamlPendingRequestManager._last_purge = now
-        for lapsed in self.search(expires_at={"before": now}, deleted_at=None):
-            self.delete(id=lapsed.id)
 
     def seen(self, sp_id: str, request_id: str) -> bool:
         return bool(self.list(saml_service_provider_id=sp_id, request_id=request_id))
@@ -740,7 +726,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
     ) -> RedirectResponse:
         now = utc_now()
         pending = self._pending()
-        pending.purge_expired(now)
+        sweep_if_due(self.model_registry, now)
         ticket = secrets.token_urlsafe(TICKET_BYTES)
         pending.create(
             saml_service_provider_id=registration.id,
@@ -1003,8 +989,18 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         sp = protocol_view(registration)
         identity = signing_identity(self.model_registry)
 
+        def spend() -> None:
+            # Answered once: of two continues racing for one ticket, the
+            # loser is refused as a lapsed one.
+            if not claim_once(
+                self.model_registry, pending_requests.DB, pending.id, "consumed_at", now
+            ):
+                raise _bad_request(
+                    "this sign-in request has lapsed; start again from the application"
+                )
+
         def refusal(status: str, message: str) -> HTMLResponse:
-            pending_requests.update(pending.id, consumed_at=now)
+            spend()
             return self._error_page(
                 identity,
                 sp,
@@ -1031,7 +1027,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
                     samlp.STATUS_AUTHN_FAILED, "a fresh sign-in was required"
                 )
             return self._to_sign_in(pending)
-        pending_requests.update(pending.id, consumed_at=now)
+        spend()
         account = UserManager(
             model_registry=self.model_registry, requester_id=user.id
         ).get(id=user.id)

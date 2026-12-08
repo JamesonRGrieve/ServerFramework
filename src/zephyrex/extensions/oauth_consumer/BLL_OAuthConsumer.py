@@ -55,8 +55,8 @@ from typing import (
 from fastapi import HTTPException, Request, Response
 from pydantic import BaseModel as RouteModel
 from pydantic import Field
-from sqlalchemy import delete, update
 
+from zephyrex.lib.PendingRows import claim_once, register_lapsed_rows, sweep_if_due
 from zephyrex.lib.DateTimeUtils import utc_now
 from zephyrex.lib.SecretDigest import digest_matches, secret_digest
 from zephyrex.extensions.IdentityLink import register_identity_link
@@ -253,6 +253,9 @@ class OAuthLoginStateModel(ApplicationModel, UpdateMixinModel, metaclass=ModelMe
 # ---------------------------------------------------------------------------
 # Route models
 # ---------------------------------------------------------------------------
+
+
+register_lapsed_rows(OAuthLoginStateModel)
 
 
 class OAuthProviderEntry(RouteModel):
@@ -578,16 +581,6 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(status_code=400, detail="redirect_uri not registered")
         return target
 
-    def _purge_lapsed(self) -> None:
-        """Drop pending sign-ins whose state lapsed (spent or not)."""
-        StateDB = self._StateDB
-        session = self.model_registry.DB.session()
-        try:
-            session.execute(delete(StateDB).where(StateDB.expires_at < utc_now()))
-            session.commit()
-        finally:
-            session.close()
-
     def _claim(self, state: str) -> Optional[OAuthLoginStateModel]:
         """Spend ``state``: the pending sign-in it names, marked consumed by
         a single conditional update so that, of concurrent callbacks, one
@@ -606,17 +599,8 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
         )
         if len(rows) != 1:
             return None
-        session = self.model_registry.DB.session()
-        try:
-            claimed = session.execute(
-                update(StateDB)
-                .where(StateDB.id == rows[0].id, StateDB.consumed_at.is_(None))
-                .values(consumed_at=utc_now())
-            ).rowcount
-            session.commit()
-        finally:
-            session.close()
-        return rows[0] if claimed == 1 else None
+        claimed = claim_once(self.model_registry, StateDB, rows[0].id, "consumed_at")
+        return rows[0] if claimed else None
 
     async def begin(
         self,
@@ -674,7 +658,7 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
     ) -> None:
         """Store a pending sign-in (hashed state and binding), dropping
         lapsed ones."""
-        self._purge_lapsed()
+        sweep_if_due(self.model_registry)
         self._StateDB.create(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
