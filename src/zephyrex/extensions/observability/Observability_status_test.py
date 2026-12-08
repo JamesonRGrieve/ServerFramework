@@ -10,6 +10,7 @@ import os
 from typing import Any, Dict
 
 import pytest
+import sentry_sdk
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.observability.BLL_Observability import (
@@ -50,9 +51,12 @@ def _root() -> Dict[str, str]:
 @pytest.fixture(autouse=True)
 def _nothing_wired(monkeypatch):
     """Each test starts with no backend, no reporter and no credentials, and
-    the process-global backend and reporter are restored after it."""
+    the process-global backend, reporter and Sentry client are restored after
+    it. A test that wires Sentry starts a real client: left running, its
+    worker sent the errors later tests logged (2026-12-08)."""
     saved_backend = get_metrics_backend()
     saved_reporter = installed_error_reporter()
+    saved_sentry_client = sentry_sdk.get_client()
     set_metrics_backend(NoopMetricsBackend())
     set_error_reporter(NoopErrorReporter())
     monkeypatch.delenv("SENTRY_DSN", raising=False)
@@ -62,6 +66,9 @@ def _nothing_wired(monkeypatch):
     finally:
         set_metrics_backend(saved_backend)
         set_error_reporter(saved_reporter)
+        if sentry_sdk.get_client() is not saved_sentry_client:
+            sentry_sdk.get_client().close(timeout=0)
+            sentry_sdk.get_global_scope().set_client(saved_sentry_client)
 
 
 class TestObservabilityStatus(ExtensionServerMixin):
