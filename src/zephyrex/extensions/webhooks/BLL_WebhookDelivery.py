@@ -40,7 +40,7 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from pydantic import Field
-from sqlalchemy import update
+from sqlalchemy import literal, or_, update
 
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
@@ -356,13 +356,28 @@ def _may_see(
     return found is not None
 
 
-def _live_subscriptions(model_registry: Any, **criteria: Any) -> List[Any]:
-    """Subscriptions not deleted, as ROOT (whose reads include deleted
-    rows unless told otherwise)."""
+def _wanting(model_registry: Any, event_type: str) -> Any:
+    """The subscriptions that may want ``event_type``, as a filter the
+    database applies: ``*`` or a list naming it. A ``LIKE`` over the
+    space-separated list (``_`` in a name matches any one character, so it
+    may admit a near miss); :meth:`WebhookSubscriptionModel.matches` decides
+    exactly. Without it every active subscription of every user was loaded
+    for every event."""
+    SubscriptionDB = WebhookSubscriptionModel.DB(model_registry.DB.manager.Base)
+    padded = literal(" ") + SubscriptionDB.event_types + literal(" ")
+    return or_(
+        padded.like(f"% {ALL_EVENTS} %"),
+        padded.like(f"% {event_type} %"),
+    )
+
+
+def _live_subscriptions(model_registry: Any, *where: Any, **criteria: Any) -> List[Any]:
+    """Subscriptions not deleted (and meeting ``where``), as ROOT (whose
+    reads include deleted rows unless told otherwise)."""
     SubscriptionDB = WebhookSubscriptionModel.DB(model_registry.DB.manager.Base)
     return WebhookSubscriptionManager(
         requester_id=env("ROOT_ID"), model_registry=model_registry
-    ).list(filters=[SubscriptionDB.deleted_at.is_(None)], **criteria)
+    ).list(filters=[SubscriptionDB.deleted_at.is_(None), *where], **criteria)
 
 
 def _audience(
@@ -403,7 +418,11 @@ def dispatch_webhook_event(
     if not _EVENT_TYPE.fullmatch(event_type) or event_type == ALL_EVENTS:
         raise ValueError(f"{event_type!r} is not an event type")
     admitted = _audience(model_registry, about_model, about_id, may_see)
-    subscriptions = _live_subscriptions(model_registry, active=True)
+    subscriptions = _live_subscriptions(
+        model_registry, _wanting(model_registry, event_type), active=True
+    )
+    # One visibility check per owner, however many subscriptions they hold.
+    heard: Dict[str, bool] = {}
     payload = json.dumps(body, separators=(",", ":"), sort_keys=True)
     # SYSTEM writes deliveries throughout: a row ROOT made only ROOT may change.
     deliveries = WebhookDeliveryManager(
@@ -411,9 +430,12 @@ def dispatch_webhook_event(
     )
     queued: List[str] = []
     for subscription in subscriptions:
-        if not subscription.matches(event_type) or not admitted(
-            str(subscription.user_id)
-        ):
+        if not subscription.matches(event_type):
+            continue
+        owner = str(subscription.user_id)
+        if owner not in heard:
+            heard[owner] = admitted(owner)
+        if not heard[owner]:
             continue
         delivery = deliveries.create(
             webhook_subscription_id=subscription.id,

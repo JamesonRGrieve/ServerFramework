@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Iterator, List
 
 import pytest
+
 from fastapi import HTTPException
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
@@ -41,7 +42,7 @@ from zephyrex.extensions.webhooks.EXT_Webhooks import EXT_Webhooks
 from zephyrex.lib.Environment import env
 from zephyrex.lib.SecretEncryption import decrypt_secret
 from zephyrex.logic.BLL_Auth import TeamModel
-from zephyrex.testing.factories import current_if_match
+from zephyrex.testing.factories import create_user, current_if_match
 
 SUBSCRIPTIONS = "/v1/webhook-subscription"
 DELIVERIES = "/v1/webhook-delivery"
@@ -202,6 +203,58 @@ class TestSubscriptions(ExtensionServerMixin):
                 about_id=str(team_a.id),
                 may_see=lambda user_id: True,
             )
+
+    def test_an_owner_is_asked_once_however_many_subscriptions_they_hold(self, server):
+        owner = create_user(server)
+        event = f"many.subs.{uuid.uuid4().hex[:8]}"
+        for n in range(3):
+            subscribe(
+                server, owner, f"https://hooks.example.com/m{n}", event_types=event
+            )
+        asked: List[str] = []
+
+        def may_see(user_id: str) -> bool:
+            asked.append(user_id)
+            return user_id == str(owner.id)
+
+        queued = dispatch_webhook_event(
+            server.app.state.model_registry, event, {"n": 1}, may_see=may_see
+        )
+        assert len(queued) == 3
+        assert asked.count(str(owner.id)) == 1
+
+    def test_subscriptions_to_other_events_are_not_loaded(self, server, monkeypatch):
+        """The database leaves out a subscription naming neither the event
+        nor ``*``: it used to load every active subscription for every
+        event and sort them in Python."""
+        owner = create_user(server)
+        tag = uuid.uuid4().hex[:8]
+        wanted = subscribe(
+            server,
+            owner,
+            "https://hooks.example.com/w",
+            event_types=f"wanted.{tag} other.{tag}",
+        )
+        unwanted = subscribe(
+            server, owner, "https://hooks.example.com/x", event_types=f"x_{tag}.y"
+        )
+        looked_at: List[str] = []
+        matches = WebhookSubscriptionModel.matches
+
+        def recording(self, event_type):
+            looked_at.append(str(self.id))
+            return matches(self, event_type)
+
+        monkeypatch.setattr(WebhookSubscriptionModel, "matches", recording)
+        queued = dispatch_webhook_event(
+            server.app.state.model_registry,
+            f"wanted.{tag}",
+            {"n": 1},
+            may_see=lambda user_id: user_id == str(owner.id),
+        )
+        assert len(queued) == 1
+        assert wanted["id"] in looked_at
+        assert unwanted["id"] not in looked_at
 
     def test_an_event_about_no_local_record_reaches_only_whom_may_see_admits(
         self, server, admin_a, admin_b
