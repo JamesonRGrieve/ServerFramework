@@ -1284,6 +1284,14 @@ class ProviderInstanceModel(
 OPERATOR_SCOPES = frozenset({"root", "system"})
 
 
+def operator_scopes_only(provider_class: Any) -> bool:
+    """Whether ``provider_class`` takes instances in OPERATOR_SCOPES only:
+    one whose instance would act with the operator's own resources (a
+    local command the operator declared), which no user or team may hold.
+    A provider says so with ``operator_scopes_only = True``."""
+    return getattr(provider_class, "operator_scopes_only", False) is True
+
+
 class ProviderInstanceChildManager(AbstractBLLManager):
     """A row that belongs to one provider instance (its settings, its
     usage, its enabled abilities). Providers read these on the server's
@@ -1460,8 +1468,29 @@ class ProviderInstanceManager(AbstractBLLManager, RouterMixin):
                 detail=f"Only the operator may create {scope}-scoped instances",
             )
 
+    def _refuse_scope_for_provider(self, provider_name: str, scope: Any) -> None:
+        """An instance of an ``operator_scopes_only`` provider is in the
+        root or system scope, whoever asks (ROOT included)."""
+        provider_class = provider_class_named(self.model_registry, provider_name)
+        if operator_scopes_only(provider_class) and scope not in OPERATOR_SCOPES:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"{provider_name} instances are the operator's: root or "
+                    "system scope only"
+                ),
+            )
+
     def update(self, id: str, **kwargs) -> Any:
         self._refuse_operator_scope(kwargs.get("scope"))
+        if kwargs.get("scope") is not None or kwargs.get("provider_id"):
+            current = self.get(id=id)
+            provider = ProviderManager.trusted(self.model_registry).get(
+                id=kwargs.get("provider_id") or current.provider_id
+            )
+            self._refuse_scope_for_provider(
+                provider.name, kwargs.get("scope") or current.scope
+            )
         return super().update(id, **kwargs)
 
     def create_validation(self, entity):
@@ -1478,6 +1507,8 @@ class ProviderInstanceManager(AbstractBLLManager, RouterMixin):
             )
             if not provider:
                 raise HTTPException(status_code=404, detail="Provider not found")
+            name = provider["name"] if isinstance(provider, dict) else provider.name
+            self._refuse_scope_for_provider(name, entity.scope)
 
 
 class ProviderInstanceUsageModel(
