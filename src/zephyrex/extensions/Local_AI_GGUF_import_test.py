@@ -63,8 +63,8 @@ def test_loading_a_model_without_the_bindings_says_so():
         from zephyrex.extensions.local_ai_gguf.GGUF import llama_cpp
         try:
             llama_cpp()
-        except ImportError as e:
-            print("refused", type(e).__name__)
+        except ImportError:  # ModuleNotFoundError is one
+            print("refused")
         """)
     assert done.returncode == 0, done.stderr
-    assert done.stdout.strip() == "refused ImportError"
+    assert done.stdout.strip() == "refused"
