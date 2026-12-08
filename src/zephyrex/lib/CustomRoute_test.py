@@ -1154,8 +1154,10 @@ def test_the_route_cap_is_found_under_a_root_path(path):
 
     router = APIRouter()
     register_custom_routes(router, _UploadManager)
-    app = FastAPI(root_path="/api")
+    app = FastAPI()
     app.include_router(router)
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=_GLOBAL_CAP)
-    taken = TestClient(app).put(path, content=b"x" * 500)
+    # The proxy's prefix, as the server is given it (FastAPI 0.16x deprecates
+    # FastAPI(root_path=...)).
+    taken = TestClient(app, root_path="/api").put(path, content=b"x" * 500)
     assert taken.status_code == 200, taken.text

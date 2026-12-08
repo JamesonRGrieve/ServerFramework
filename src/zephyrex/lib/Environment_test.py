@@ -530,8 +530,14 @@ def test_a_production_environment_imports_cleanly(tmp_path):
     import subprocess
     import sys
 
+    import zephyrex
+
     production = {
         "PATH": os.environ.get("PATH", ""),
+        # The code under test, not whatever zephyrex the interpreter has
+        # installed (a venv with none failed; one with an editable install
+        # imported another checkout).
+        "PYTHONPATH": os.path.dirname(os.path.dirname(zephyrex.__file__)),
         "ENVIRONMENT": "production",
         "ROOT_API_KEY": "k" * 40,
         "JWT_SECRET": "s" * 40,
@@ -544,7 +550,11 @@ def test_a_production_environment_imports_cleanly(tmp_path):
         "APP_EXTENSIONS": "genealogy",
     }
     started = subprocess.run(
-        [sys.executable, "-c", "import zephyrex.lib.Environment"],
+        [
+            sys.executable,
+            "-c",
+            "import zephyrex.lib.Environment, zephyrex; print(zephyrex.__file__)",
+        ],
         env=production,
         cwd=tmp_path,
         capture_output=True,
@@ -552,3 +562,4 @@ def test_a_production_environment_imports_cleanly(tmp_path):
         check=False,
     )
     assert started.returncode == 0, started.stderr
+    assert started.stdout.strip() == zephyrex.__file__, "it ran the code under test"

@@ -411,3 +411,89 @@ class TestAttachments(ExtensionServerMixin):
         )
         assert gone.status_code in (200, 204), gone.text
         assert self._upload(server, admin_a).status_code == 201
+
+    @pytest.mark.parametrize("account", ["SYSTEM_ID", "ROOT_ID", "TEMPLATE_ID"])
+    def test_the_server_itself_holds_no_quota(
+        self, server: Any, set_env: Any, account: str
+    ) -> None:
+        """ROOT, SYSTEM and TEMPLATE (a consumer's import, many megabytes a
+        map; shared art re-owned to TEMPLATE) are not held to the per-user
+        quota: each is put one picture short of its own, and its second
+        upload, past it, is taken all the same."""
+        from zephyrex.extensions.attachments.BLL_Attachments import (
+            USER_QUOTA_SETTING,
+        )
+
+        user_id = env(account)
+        set_env(USER_QUOTA_SETTING, str(self._held(server, user_id) + len(PNG)))
+        assert self._upload_as(server, user_id) == 201
+        assert self._upload_as(server, user_id) == 201
+
+    def test_an_ordinary_user_is_still_held_to_the_quota(
+        self, server: Any, admin_a: Any, set_env: Any
+    ) -> None:
+        from zephyrex.extensions.attachments.BLL_Attachments import (
+            USER_QUOTA_SETTING,
+        )
+
+        set_env(USER_QUOTA_SETTING, str(self._held(server, admin_a.id) + len(PNG)))
+        assert self._upload(server, admin_a).status_code == 201
+        assert self._upload(server, admin_a).status_code == 413
+
+    def test_a_quota_of_zero_is_no_quota(
+        self, server: Any, admin_a: Any, set_env: Any
+    ) -> None:
+        from zephyrex.extensions.attachments.BLL_Attachments import (
+            USER_QUOTA_SETTING,
+        )
+
+        for setting in ("0", "-1"):
+            set_env(USER_QUOTA_SETTING, setting)
+            assert self._upload(server, admin_a).status_code == 201
+
+    @staticmethod
+    def _held(server: Any, user_id: str) -> int:
+        from zephyrex.extensions.attachments.BLL_Attachments import AssetManager
+
+        return AssetManager(
+            requester_id=user_id, model_registry=server.app.state.model_registry
+        ).stored_bytes()
+
+    @staticmethod
+    def _upload_as(server: Any, user_id: str) -> int:
+        """An upload by a user the app issues no token to (ROOT, SYSTEM,
+        TEMPLATE), through the route's own handler: 201, or what refused it."""
+        import asyncio
+
+        from fastapi import HTTPException
+        from starlette.requests import Request
+
+        from zephyrex.extensions.attachments.BLL_Attachments import AssetManager
+
+        sent = False
+
+        async def receive() -> Dict[str, Any]:
+            nonlocal sent
+            if sent:
+                return {"type": "http.disconnect"}
+            sent = True
+            return {"type": "http.request", "body": PNG, "more_body": False}
+
+        request = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/v1/asset/upload",
+                "query_string": b"",
+                "headers": [(b"content-type", b"image/png")],
+            },
+            receive,
+        )
+        manager = AssetManager(
+            requester_id=user_id, model_registry=server.app.state.model_registry
+        )
+        try:
+            asyncio.run(manager.upload_route(request, name="map.png"))
+        except HTTPException as refused:
+            return refused.status_code
+        return 201

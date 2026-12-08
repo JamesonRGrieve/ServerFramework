@@ -15,7 +15,8 @@ class EXT_Attachments(AbstractStaticExtension):
         "Files stored in cloud storage and attached to any record, read under that record's access."
     )
     _env: ClassVar[Dict[str, Any]] = {
-        # The most one user's uploads may hold, all together, in bytes.
+        # The most one user's uploads may hold, all together, in bytes; 0 or
+        # less is no quota. ROOT, SYSTEM and TEMPLATE hold none.
         "ATTACHMENTS_USER_QUOTA_BYTES": str(512 * 1024 * 1024),
     }
     dependencies: ClassVar[Dependencies] = Dependencies(
