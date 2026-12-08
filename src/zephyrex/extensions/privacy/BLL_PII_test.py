@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for ``extensions.privacy.BLL_PII`` (Item 82).
 
 These are pure-utility tests of a classification + orchestration module.

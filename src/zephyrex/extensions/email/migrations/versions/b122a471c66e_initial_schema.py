@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """initial schema
 
 Revision ID: b122a471c66e

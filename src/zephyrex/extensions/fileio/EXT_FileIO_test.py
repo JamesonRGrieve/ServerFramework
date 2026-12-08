@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the fileio extension.
 
 Covers the path-containment fix in PRV_FileIO and the canonical EXT shape.

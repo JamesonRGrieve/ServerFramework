@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Public façade for the ZephyrexFrameworkServer package.
 
 This module exposes a small, stable surface so consumers can write a thin

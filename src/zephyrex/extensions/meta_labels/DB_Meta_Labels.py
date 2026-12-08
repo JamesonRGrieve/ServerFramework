@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Legacy DB-layer shim for meta_labels.
 
 The original per-entity join tables (AgentLabel, PromptLabel, ChainLabel,

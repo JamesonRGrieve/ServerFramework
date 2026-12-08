@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """MHz-normalized efficiency ratchets for framework hot paths.
 
 CPU-bound benchmarks get 15% tolerance (tight — catches subtle regressions).

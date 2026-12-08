@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Canonical metadata model and managers (Scope #3 — moved from core).
 
 Owns:

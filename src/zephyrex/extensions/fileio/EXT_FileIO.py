@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Extension manifest for fileio.
 
 Owns the ``AbstractFileIOProvider`` interface and the bundled ``Local``

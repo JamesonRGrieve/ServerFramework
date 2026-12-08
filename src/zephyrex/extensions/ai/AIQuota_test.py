@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the AI token-budget quota guard (AIQuota).
 
 Covers the nested overall + per-model reserve/refuse, reconcile credit/debit,

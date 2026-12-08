@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 SDK Extensions Tests - Real server integration tests for extension SDK modules.
 

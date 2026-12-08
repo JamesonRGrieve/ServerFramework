@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the GraphQL ``_apply_field_acl`` resolver helper (Item 45).
 
 Item 45 calls for the same Pydantic ``Field(..., requires=[...])`` metadata

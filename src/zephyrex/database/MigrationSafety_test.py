@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for ``database.MigrationSafety`` (Item 80).
 
 Pure-utility tests; no DB or Alembic runtime is required. Synthetic

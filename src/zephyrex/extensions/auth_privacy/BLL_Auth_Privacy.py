@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Data residency BLL for auth_privacy.
 
 Two responsibilities:

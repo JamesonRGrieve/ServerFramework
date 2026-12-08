@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Polymorphic label/tag attachment BLL.
 
 Replaces the original per-entity join tables (``AgentLabel``,

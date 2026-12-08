@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Initial migration for auth_session — owns ``sessions``.
 
 The ``sessions`` table is fully owned by this extension. Without

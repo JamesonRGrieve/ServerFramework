@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Credential vault primitives for the framework (Item 32, Item 50).
 

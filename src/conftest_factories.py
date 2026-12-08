@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Backward-compatible shim.
 
 The test factory helpers now live in the packaged ``zephyrex.testing.factories``

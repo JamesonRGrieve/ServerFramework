@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the H-2 SSRF guard in ``ProviderHTTPClient``.
 
 The guard refuses outbound HTTP requests to internal/loopback/link-local

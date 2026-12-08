@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Pluggable authentication strategies for provider instances (Item 10).
 
