@@ -7,8 +7,10 @@
   ``GET /v1/asset/{asset_id}/content``. Its uploader reads and deletes it; anyone who can view a
   record it is attached to can read its content too, so a picture shows wherever its record does.
   An upload's bytes must be what its ``Content-Type`` says (415), and one user's uploads hold at
-  most ``ATTACHMENTS_USER_QUOTA_BYTES`` together (413; 512 MiB unless the operator sets it). Its content comes back sandboxed: a picture shown
-  in place, anything else as a download, under its name.
+  most ``ATTACHMENTS_USER_QUOTA_BYTES`` together (413; 512 MiB unless the operator sets it, and
+  0 or less for no quota). ROOT, SYSTEM and TEMPLATE, the server's own imports and shared art,
+  hold no quota. Its content comes back sandboxed: a picture shown in place, anything else as a
+  download, under its name.
 - ``/v1/attachment``: an asset attached to a record by ``target_entity_type`` (the snake-case
   name of the record's model, e.g. ``location`` for ``LocationModel``), ``target_entity_id`` and a
   ``role`` (``primary_image``, ``header_image``, ``document``, ...). Attaching needs one's own
@@ -30,6 +32,11 @@ from fastapi import HTTPException, Request, Response
 from pydantic import BaseModel as RouteModel
 from pydantic import ConfigDict, Field
 
+from zephyrex.database.StaticPermissions import (
+    is_root_id,
+    is_system_id,
+    is_template_id,
+)
 from zephyrex.lib.ContentNegotiation import skip_negotiation
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
@@ -55,13 +62,27 @@ ALLOWED_CONTENT_TYPES = frozenset(
 )
 MAX_NAME = 200
 # The most one user's uploads may hold, all together: the operator's
-# ATTACHMENTS_USER_QUOTA_BYTES (EXT_Attachments._env), else this.
+# ATTACHMENTS_USER_QUOTA_BYTES (EXT_Attachments._env), else this; 0 or less
+# is no quota.
 USER_QUOTA_SETTING = "ATTACHMENTS_USER_QUOTA_BYTES"
 DEFAULT_USER_QUOTA_BYTES = 512 * 1024 * 1024
 
 
-def user_quota_bytes() -> int:
-    return int(env(USER_QUOTA_SETTING) or DEFAULT_USER_QUOTA_BYTES)
+def user_quota_bytes() -> Optional[int]:
+    """The per-user quota in bytes, or None for none (a setting of 0 or
+    less)."""
+    setting = str(env(USER_QUOTA_SETTING) or "").strip()
+    quota = int(setting) if setting else DEFAULT_USER_QUOTA_BYTES
+    return quota if quota > 0 else None
+
+
+def quota_exempt(user_id: str) -> bool:
+    """ROOT, SYSTEM and TEMPLATE hold no per-user quota: one total for the
+    server's own imports (a consumer's vault, many megabytes a map) and the
+    shared art system_adopt re-owns to TEMPLATE would otherwise refuse them
+    all once it passed one user's figure. The type check and sandboxed
+    serving still apply to them."""
+    return is_root_id(user_id) or is_system_id(user_id) or is_template_id(user_id)
 
 
 # How each allowed type's bytes begin: an upload's bytes must be what its
@@ -176,7 +197,11 @@ class AssetManager(AbstractBLLManager, RouterMixin):
                 status_code=415, detail=f"The file is not a {content_type} file"
             )
         quota = user_quota_bytes()
-        if self.stored_bytes() + len(content) > quota:
+        if (
+            quota is not None
+            and not quota_exempt(str(self.requester.id))
+            and self.stored_bytes() + len(content) > quota
+        ):
             raise HTTPException(
                 status_code=413,
                 detail=f"Your files may hold at most {quota} bytes "
