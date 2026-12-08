@@ -7,21 +7,26 @@ from typing import Any, List
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.meta_logging.EXT_Meta_Logging import EXT_Meta_Logging
 
-# Filled by the first class below and read by the second: both boot the same
-# extensions in this module, so they get the same server.
+# Each class below records its server; whichever runs second checks that
+# both got the same one (any class order).
 _servers: List[Any] = []
+
+
+def _record(server: Any) -> None:
+    _servers.append(server)
+    if len(_servers) == 2:
+        assert _servers[1] is _servers[0], "two classes of a module, two servers"
 
 
 class TestFirstClassOfAModule(ExtensionServerMixin):
     extension_class = EXT_Meta_Logging
 
-    def test_boots_a_server(self, server: Any) -> None:
-        _servers.append(server)
+    def test_shares_its_server(self, server: Any) -> None:
+        _record(server)
 
 
 class TestSecondClassOfAModule(ExtensionServerMixin):
     extension_class = EXT_Meta_Logging
 
-    def test_shares_the_first_classes_server(self, server: Any) -> None:
-        assert len(_servers) == 1, "runs after the class above, in order"
-        assert server is _servers[0]
+    def test_shares_its_server(self, server: Any) -> None:
+        _record(server)
