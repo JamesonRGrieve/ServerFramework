@@ -169,7 +169,7 @@ class TestSystemInstancesNeedAnAllowance(ExtensionServerMixin):
         db.update(
             requester_id=env("ROOT_ID"),
             model_registry=registry,
-            id=membership.id,
+            id=membership["id"],
             new_properties={"enabled": False},
         )
         assert setup["system"] not in self._chain(str(member.id))
