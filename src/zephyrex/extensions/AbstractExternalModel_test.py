@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """End-to-end tests for the new pieces added to AbstractExternalModel:
 typed-error wiring, idempotency key helper, BatchResult, navigation
 include plumbing, and field-mapping pipeline integration.

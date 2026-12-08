@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 from .scalars import (
     enum_serializer as enum_serializer,
     DateTimeScalar as DateTimeScalar,

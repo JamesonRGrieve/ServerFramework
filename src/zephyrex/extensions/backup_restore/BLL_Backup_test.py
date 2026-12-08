@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for ``extensions.backup_restore.BLL_Backup`` (Item 79).
 
 Pure-utility tests; no BLL/extension surface is touched. The DB-engine

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """REST upstream federation primitives (Item 16 — REST half).
 
 Counterpart to :mod:`zephyrex.extensions.federation.BLL_Federation_GQL`. Federates external

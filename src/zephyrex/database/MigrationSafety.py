@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Zero-downtime / rolling-deploy migration window contract (Item 80).
 
 This module provides static validation of Alembic migration modules against

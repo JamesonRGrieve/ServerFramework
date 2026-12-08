@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for ``endpoints.Operations`` (Item 81).
 
 Exercises the operator-facing router via a real :class:`fastapi.FastAPI`

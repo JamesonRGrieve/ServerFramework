@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """H-3 — ``set_tenant_guc`` / ``clear_tenant_gucs`` must validate the key
 against the tenant-key registry before string-formatting it into SQL.
 

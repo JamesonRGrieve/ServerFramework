@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import inspect
 import json
 import sys
@@ -729,9 +730,10 @@ class GraphQLManager(ErrorHandlerMixin):
             hasattr(model_class, "_is_extension_model")
             and model_class._is_extension_model
         ):
+            target = getattr(model_class, "_extension_target", None)
             logger.debug(
-                f"Skipping GraphQL generation for extension model {model_class.__name__} "  # type: ignore[union-attr]
-                f"(extends {getattr(model_class, '_extension_target', 'Unknown').__name__})"
+                f"Skipping GraphQL generation for extension model {model_class.__name__} "
+                f"(extends {getattr(target, '__name__', 'Unknown')})"
             )
             return
 

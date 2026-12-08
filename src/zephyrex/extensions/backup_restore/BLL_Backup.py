@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Backup, restore, and point-in-time recovery primitive (Item 79).
 
 This module owns the framework's backup contract. It is intentionally minimal in

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """End-to-end tests for the typed external error hierarchy and rotation policy."""
 
 from __future__ import annotations

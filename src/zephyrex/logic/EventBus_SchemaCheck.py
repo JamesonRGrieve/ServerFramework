@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Event-schema compatibility checker (Item 42 follow-up).
 
 Modeled on Item 11's contract-drift snapshots: every event class on the

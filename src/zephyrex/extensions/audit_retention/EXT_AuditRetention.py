@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Audit-retention extension — retention policies, archival, legal hold."""
 
 from typing import Any, ClassVar, Dict, List, Set

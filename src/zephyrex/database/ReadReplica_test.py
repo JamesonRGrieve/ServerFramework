@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for ``database.ReadReplica`` (Item 54).
 
 Pure-utility tests; no DB runtime required. Each test resets the

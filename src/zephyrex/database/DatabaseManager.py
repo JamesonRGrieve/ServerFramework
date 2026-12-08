@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Database manager with parent/worker process separation and thread-safe session handling.
 Provides automatic transaction management with commit-on-success and rollback-on-exception.

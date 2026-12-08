@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """xdist scheduler plugin: distribute by class scope, run efficiency last.
 
 Uses LoadScopeScheduling (--dist loadscope) so each TestClass can land

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Initial migration for auth_invitations — owns `invitations` and `invitees`.
 
 These tables were originally created by core in

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for migration ownership detection (Item 24)."""
 
 from __future__ import annotations

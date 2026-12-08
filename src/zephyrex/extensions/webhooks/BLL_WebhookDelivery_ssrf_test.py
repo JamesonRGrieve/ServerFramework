@@ -90,19 +90,25 @@ async def test_a_name_answering_loopback_at_connect_is_refused(listener, monkeyp
 
 
 async def test_a_rebinding_name_is_connected_only_where_it_was_checked(
-    listener, monkeypatch
+    listener, monkeypatch, offline
 ):
     """Public to the first lookup, loopback to the next: the one lookup the
     pinned connect makes is the one it connects to, so the loopback answer
-    is never used (the connect goes to the public address, where nothing
-    listens)."""
+    is never used. The connect goes to the public address, which the test
+    guard refuses before anything leaves; its record names the address."""
     resolver = Resolver(monkeypatch, {"rebind.example.test": [PUBLIC, "127.0.0.1"]})
-    with pytest.raises((httpx.ConnectError, httpx.ConnectTimeout)):
-        await _default_http_post(
-            f"http://rebind.example.test:{listener.port}/hook", content=BODY, headers={}
-        )
-    assert resolver.lookups == {"rebind.example.test": 1}
-    assert listener.seen(timeout=0.3) == 0
+    try:
+        with pytest.raises((httpx.ConnectError, httpx.ConnectTimeout)):
+            await _default_http_post(
+                f"http://rebind.example.test:{listener.port}/hook",
+                content=BODY,
+                headers={},
+            )
+        assert resolver.lookups == {"rebind.example.test": 1}
+        assert listener.seen(timeout=0.3) == 0
+        assert [address[0] for address in offline] == [PUBLIC]
+    finally:
+        offline.clear()  # the refused connect was this test's to make
 
 
 async def test_a_redirect_is_not_followed(monkeypatch, local_http_server):

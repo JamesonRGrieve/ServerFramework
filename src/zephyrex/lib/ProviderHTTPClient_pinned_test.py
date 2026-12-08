@@ -122,16 +122,22 @@ async def get(url: str, sync: bool) -> Any:
 
 @pytest.mark.parametrize("sync", [False, True], ids=["async", "sync"])
 async def test_a_name_rebound_after_the_check_never_reaches_the_private_address(
-    monkeypatch, local_http_server, sync
+    monkeypatch, local_http_server, sync, offline
 ):
     """Public for every check, loopback for any lookup after them: the
-    socket goes to the public address the check saw, never to loopback."""
+    socket goes to the public address the check saw, never to loopback.
+    The test guard refuses that connect before anything leaves; its record
+    names the address."""
     server = local_http_server({"/": (200, JSON, b"{}")}, allow=False)
     port = server.base_url.rsplit(":", 1)[1]
     Resolver(monkeypatch, {"rebind.test": [PUBLIC, PUBLIC, "127.0.0.1"]})
-    with pytest.raises(BaseExternalError):
-        await get(f"http://rebind.test:{port}/", sync)
-    assert server.requests == []
+    try:
+        with pytest.raises(BaseExternalError):
+            await get(f"http://rebind.test:{port}/", sync)
+        assert server.requests == []
+        assert offline and {address[0] for address in offline} == {PUBLIC}
+    finally:
+        offline.clear()  # the refused connect was this test's to make
 
 
 @pytest.mark.parametrize("sync", [False, True], ids=["async", "sync"])

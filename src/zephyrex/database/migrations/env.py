@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Alembic environment configuration.
 
 Single shared env.py module — referenced by every Alembic invocation

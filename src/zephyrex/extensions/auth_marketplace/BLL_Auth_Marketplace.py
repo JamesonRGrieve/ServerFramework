@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Marketplace BLL: links users and teams to payment providers.
 
 Owns ``UserPaymentPortalModel`` and ``TeamPaymentPortalModel``, the

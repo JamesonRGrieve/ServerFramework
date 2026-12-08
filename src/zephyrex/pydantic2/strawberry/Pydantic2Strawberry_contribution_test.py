@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the Item 46 GraphQL composition contract.
 
 Covers the contribution registry, three-stage collision resolution, custom
