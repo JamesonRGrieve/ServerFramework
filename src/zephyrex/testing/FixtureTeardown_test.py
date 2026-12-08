@@ -192,19 +192,26 @@ def test_a_disposed_apps_graphql_manager_leaves_the_contribution_registry(
 ) -> None:
     """sf-tests-24b: the process-wide GraphQL contribution registry kept each
     disposed app's GraphQLManager subscribed for rebuilds, and through it the
-    app. Disposing the app unsubscribes it."""
+    app; sf-tests-24d: so did its generated types module in sys.modules.
+    Disposing the app unsubscribes it and drops the module."""
     from zephyrex.pydantic2.strawberry.contributions import (
         gql_contribution_registry,
     )
     from zephyrex.testing.apps import boot
     from zephyrex.testing.fixtures import dispose_test_app
 
+    import sys
+
     app = boot("meta_logging", tmp_path, "gql")
     manager = app.state.model_registry.graphql_manager
     subscribers = gql_contribution_registry()._rebuild_subscribers
+    types_module = manager._types_module.__name__
     assert manager._on_contributions_changed in subscribers
+    assert types_module in sys.modules
     dispose_test_app(app)
     assert manager._on_contributions_changed not in subscribers
+    # sf-tests-24d: its generated types module held every type it built.
+    assert types_module not in sys.modules
     # unbind_app can run twice on some paths: a second close is a no-op.
     others = list(subscribers)
     app.state.model_registry.unbind_app()
