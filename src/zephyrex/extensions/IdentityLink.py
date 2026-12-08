@@ -23,6 +23,10 @@ used to carry its own copy of these reads; they live here:
   secrets wiped first); on a merge they move to the surviving account,
   except one the survivor already holds (the same external identity),
   which is dropped.
+- :func:`register_certificate_issuer` / :func:`issued_certificate_owner`:
+  for a certificate this server issued itself, the account it was issued
+  to, so a certificate sign-in never reaches another account whatever its
+  names say.
 - :func:`register_authenticator`: the same for what proves an account
   (passkeys, MFA secrets and recovery codes, recovery answers, sign-in and
   pairing tokens), except that a merge drops the absorbed account's: one
@@ -30,7 +34,18 @@ used to carry its own copy of these reads; they live here:
 """
 
 from datetime import datetime, timezone
-from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple, Type, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Type,
+    Union,
+)
 
 from fastapi import HTTPException, Response
 
@@ -374,3 +389,38 @@ def erase_identity_links(user_id: str, model_registry: Any) -> None:
             logger.exception(
                 "Erasing %s's identity links of %s failed", kind.extension, user_id
             )
+
+
+# ---------------------------------------------------------------------------
+# Certificates this server issued
+# ---------------------------------------------------------------------------
+
+# (extension, owner_of): owner_of(fingerprint_sha256, model_registry) is the
+# account the extension issued that certificate to, or None.
+CertificateOwner = Callable[[str, Any], Optional[str]]
+_CERTIFICATE_ISSUERS: Dict[str, CertificateOwner] = {}
+
+
+def register_certificate_issuer(extension: str, owner_of: CertificateOwner) -> None:
+    """Declare that ``extension`` issues client certificates and records
+    whom to: ``owner_of(fingerprint_sha256, model_registry)`` is that
+    account (a string id), or None for a certificate it did not issue.
+    Asked only while the extension is loaded. Registering again replaces
+    the declaration."""
+    _CERTIFICATE_ISSUERS[extension] = owner_of
+
+
+def issued_certificate_owner(
+    fingerprint_sha256: str, model_registry: Any
+) -> Optional[str]:
+    """The account a loaded issuing extension issued the certificate with
+    this SHA-256 fingerprint to, or None when none of them issued it. A
+    certificate sign-in signs such a certificate in as that account only."""
+    loaded = model_registry.loaded_extension_names()
+    for extension, owner_of in list(_CERTIFICATE_ISSUERS.items()):
+        if extension not in loaded:
+            continue
+        owner = owner_of(fingerprint_sha256, model_registry)
+        if owner is not None:
+            return str(owner)
+    return None
