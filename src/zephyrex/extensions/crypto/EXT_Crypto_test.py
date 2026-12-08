@@ -198,7 +198,7 @@ class TestAddresses:
         with pytest.raises(InvalidInputExternalError):
             PRV_Ethereum_Crypto.endpoint(instance, "rpc_url")
 
-    def test_ccip_read_is_off(self, provider_instance):
+    def test_ccip_read_is_off(self, provider_instance, unsent_to_sepolia):
         instance = provider_instance(
             PRV_Ethereum_Crypto, settings={"rpc_url": SEPOLIA_RPC}
         )
@@ -206,7 +206,7 @@ class TestAddresses:
         assert web3.provider.global_ccip_read_enabled is False
 
     async def test_a_contracts_offchain_lookup_is_never_fetched(
-        self, provider_instance, monkeypatch
+        self, provider_instance, monkeypatch, unsent_to_sepolia
     ):
         """A token contract is the caller's to name; one answering with an
         EIP-3668 OffchainLookup must not make the server fetch its URLs
@@ -284,6 +284,17 @@ def json_rpc(results: dict, calls: list):
         return json.dumps({"jsonrpc": "2.0", "id": request["id"], **reply}).encode()
 
     return answer
+
+
+@pytest.fixture
+def unsent_to_sepolia(stand_in) -> None:
+    """The Sepolia node stood in for a test that sends it nothing: the
+    guard's check of the node's URL then resolves no real name."""
+
+    def unexpected(request):
+        raise AssertionError(f"sent {request.method} {request.url}")
+
+    stand_in.on(httpx.URL(SEPOLIA_RPC).host, unexpected)
 
 
 @pytest.fixture

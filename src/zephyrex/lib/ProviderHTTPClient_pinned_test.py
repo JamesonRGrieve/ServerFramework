@@ -42,6 +42,8 @@ from zephyrex.lib.ProviderHTTPClient import (
 PUBLIC = "203.0.113.7"
 JSON = {"Content-Type": "application/json"}
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+# A Resolver answer: this lookup fails.
+FAILS = "lookup fails"
 
 
 @pytest.fixture(autouse=True)
@@ -98,6 +100,8 @@ class Resolver:
         self.lookups[host] = count + 1
         script = self.answers[host]
         address = script[min(count, len(script) - 1)]
+        if address == FAILS:
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, int(port)))]
 
 
@@ -138,6 +142,31 @@ async def test_a_name_rebound_after_the_check_never_reaches_the_private_address(
         assert offline and {address[0] for address in offline} == {PUBLIC}
     finally:
         offline.clear()  # the refused connect was this test's to make
+
+
+@pytest.mark.parametrize("sync", [False, True], ids=["async", "sync"])
+async def test_a_lookup_failing_at_the_check_then_answering_loopback_is_refused(
+    monkeypatch, local_http_server, sync
+):
+    """``validate_outbound_url`` lets a name that does not resolve through
+    (best effort: the request then fails on its own), so a name that fails
+    the check's lookup and answers loopback to the next one (split-horizon
+    DNS, or a rebinding timed to the check) must be stopped by the client:
+    its connect resolves once more and checks that answer. Every caller of
+    the request-time check connects through a pinned client (2026-12-08)."""
+    server = local_http_server({"/": (200, JSON, b"{}")}, allow=False)
+    port = server.base_url.rsplit(":", 1)[1]
+    resolver = Resolver(monkeypatch, {"split.test": [FAILS, "127.0.0.1"]})
+    url = f"http://split.test:{port}/"
+    if sync:
+        module.validate_outbound_url(url)
+    else:
+        await module.validate_outbound_url_async(url)
+    assert resolver.lookups == {"split.test": 1}, "the check looked the name up"
+    with pytest.raises(InvalidInputExternalError, match="blocked address"):
+        await get(url, sync)
+    assert server.requests == []
+    assert resolver.lookups == {"split.test": 2}, "the connect looked it up again"
 
 
 @pytest.mark.parametrize("sync", [False, True], ids=["async", "sync"])

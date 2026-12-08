@@ -81,6 +81,8 @@ class TestReauthenticate:
         assert after["jti"] == before["jti"] == body["session_key"]
         assert after["sub"] == user.id
         assert after["iat"] > before["iat"]
+        # A reauthentication is a proof: the sign-in time step-up judges.
+        assert after["auth_time"] == after["iat"]
         assert _session_keys(server, user.id) == sessions
         cookies = renewed.headers.get_list("set-cookie")
         assert any(c.startswith(f"{SESSION_COOKIE}={body['token']}") for c in cookies)

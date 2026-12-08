@@ -301,8 +301,11 @@ def validate_outbound_url(url: str) -> None:
         return
     host, port = target
     # Best-effort: if resolution fails, fall through and let httpx raise.
+    # Safe only because every client after this check connects through the
+    # pinned backend, which resolves again and refuses what it cannot check
+    # (or through the operator's proxy, which resolves for itself).
     try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        infos = _resolve(host, port)
     except socket.gaierror:
         return
     _refuse_blocked_addresses(url, host, infos)
@@ -317,9 +320,7 @@ async def validate_outbound_url_async(url: str) -> None:
         return
     host, port = target
     try:
-        infos = await asyncio.get_running_loop().getaddrinfo(
-            host, port, type=socket.SOCK_STREAM
-        )
+        infos = await _resolve_async(host, port)
     except socket.gaierror:
         return
     _refuse_blocked_addresses(url, host, infos)

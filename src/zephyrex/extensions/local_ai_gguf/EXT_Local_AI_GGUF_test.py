@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """GGUF models, run for real on the CPU: tiny public models downloaded
-once into the shared cache (xfail when they are not cached and Hugging
-Face is unreachable), checked against their SHA-256 and pinned commit.
+once into the shared cache by a live run (``ZEPHYREX_TEST_LIVE=1``; xfail
+when they are not cached and the run is not live, or Hugging Face is
+unreachable), checked against their SHA-256 and pinned commit.
 
 - ggml-org/models-moved ``tinyllamas/stories260K.gguf`` (1.2 MB): chat and
   text completion.
@@ -11,6 +12,7 @@ Face is unreachable), checked against their SHA-256 and pinned commit.
 
 import json
 import math
+import os
 import uuid
 from typing import Any, Iterator
 
@@ -32,6 +34,7 @@ from zephyrex.extensions.local_ai_gguf.GGUF import DeadlineStop
 from zephyrex.extensions.local_ai_gguf.PRV_GGUF_Chat import PRV_GGUF_Chat
 from zephyrex.extensions.local_ai_gguf.PRV_GGUF_Embedding import PRV_GGUF_Embedding
 from zephyrex.lib.Environment import env
+from zephyrex.testing.network import LIVE
 from zephyrex.logic.BLL_Auth import UserModel
 from zephyrex.extensions.conftest import extension_app_lifetime
 from zephyrex.logic.BLL_Providers import ProviderInstanceUsageManager
@@ -82,10 +85,22 @@ def online() -> bool:
         return False
 
 
-needs_models = pytest.mark.xfail(
-    not (cached(STORIES) and cached(BGE)) and not online(),
-    reason="the test models are not cached and huggingface.co is unreachable",
-)
+@pytest.fixture
+def _models_at_hand() -> None:
+    """The test models are cached, or may be downloaded. Decided when a test
+    runs, never at import: the module is imported by tests that only read its
+    declarations, and a probe of Hugging Face from here reached the network
+    from those (2026-12-08). Only a live run (``ZEPHYREX_TEST_LIVE=1``)
+    downloads, so only it probes."""
+    if cached(STORIES) and cached(BGE):
+        return
+    if os.environ.get(LIVE) != "1":
+        pytest.xfail(f"the test models are not cached; {LIVE}=1 downloads them")
+    if not online():
+        pytest.xfail("the test models are not cached and huggingface.co is unreachable")
+
+
+needs_models = pytest.mark.usefixtures("_models_at_hand")
 
 
 def cosine(a, b):
