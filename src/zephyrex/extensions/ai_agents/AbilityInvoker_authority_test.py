@@ -95,14 +95,18 @@ def test_the_turn_abilities_are_marked_the_servers():
 
 
 @pytest.mark.parametrize("name", ["take_turn", "grant_ability", "thinking_turn"])
-async def test_the_never_list_wins_over_a_root_grant(monkeypatch, name):
+async def test_never_invocable_wins_over_a_root_grant(monkeypatch, name):
+    """take_turn and grant_ability are refused by their own
+    agent_invocable=False marker, thinking_turn as NOT_A_TOOL."""
     ran: list = []
 
     async def anything(requester_id: Optional[str] = None, **_: Any) -> None:
         ran.append(name)
 
     monkeypatch.setattr(
-        invoker_module, "loaded_ability", lambda registry, extension, n: anything
+        invoker_module,
+        "loaded_ability",
+        lambda registry, extension, n: getattr(EXT_AI_Agents, n, anything),
     )
     invoker = AbilityInvoker(model_registry=None, requester_id=env("ROOT_ID"))
     allowed = {name: grant(name, env("ROOT_ID"))}
