@@ -1322,6 +1322,10 @@ class UserManager(AbstractBLLManager, RouterMixin):
         db = db_manager.get_session()
 
         try:
+            from zephyrex.logic.RequestAuth import (
+                remember_authentication,
+                token_issued_at,
+            )
 
             if authorization.startswith("Bearer"):
                 # JWT Token authentication
@@ -1373,10 +1377,12 @@ class UserManager(AbstractBLLManager, RouterMixin):
                         raise HTTPException(
                             status_code=403, detail="User account is disabled"
                         )
+                    remember_authentication("api_key", None)
                     return key_user
 
                 try:
                     payload = UserManager._decode_jwt(token)
+                    remember_authentication("session", token_issued_at(payload))
 
                     # If the token carries a `jti`, the bound session must
                     # still be active. A revoked session invalidates every

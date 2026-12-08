@@ -317,13 +317,15 @@ _HEALTH_GAUGE_VALUES: Dict[str, float] = {
     "ok": 1.0,
     "degraded": 0.5,
     "down": 0.0,
+    "not_configured": 0.0,
 }
 
 
 def emit_provider_health_gauge(provider_name: str, status: Any) -> None:
     """Emit ``provider_health_status{provider, status}`` as a gauge.
 
-    Numeric mapping: OK -> 1.0, DEGRADED -> 0.5, DOWN -> 0.0. The
+    Numeric mapping: OK -> 1.0, DEGRADED -> 0.5, DOWN and NOT_CONFIGURED
+    -> 0.0. The
     ``status`` argument accepts either a ``HealthStatus`` enum (whose
     ``.value`` is read) or a bare string. Unknown values map to 0.0
     so dashboards err on the safe side.

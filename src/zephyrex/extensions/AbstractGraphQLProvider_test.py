@@ -33,6 +33,7 @@ from zephyrex.extensions.federation.BLL_Federation_GQL import (
     MergedSchemaRegistry,
     reset_global_registry,
 )
+from zephyrex.extensions.AbstractExtensionProvider import HealthStatus
 from zephyrex.lib.ProviderHTTPClient import ClientPolicy
 
 pytestmark = [pytest.mark.gql]
@@ -409,3 +410,77 @@ def test_health_check_marks_dead_upstream(monkeypatch):
     # should yield a DOWN status without exceptions surfacing.
     report = _Dead.health_check()
     assert report.status.value in {"down", "degraded"}
+
+
+_LEAKY_URL = "https://svc-user:zx-gql-probe-password@upstream.example.invalid/graphql"
+
+
+class _RaisingClient:
+    """A sync client whose call fails the way httpx does, with the request
+    URL (credentials included) in the error's text."""
+
+    def post(self, url: str, **_: Any) -> Any:
+        raise httpx.ConnectError(f"[Errno -2] Name or service not known: {url}")
+
+
+class _AnsweringClient:
+    def __init__(self, answer: Any) -> None:
+        self.answer = answer
+
+    def post(self, url: str, **_: Any) -> Any:
+        return self.answer
+
+
+@pytest.mark.unit
+def test_root_status_health_never_carries_the_upstream_error_text(monkeypatch):
+    """The httpx error names the URL with its credentials; the root status
+    response reports only the error's type."""
+    from zephyrex.logic.BLL_Providers import root_provider_status
+
+    class _Leaky(_Stub_GraphQLProvider):
+        name = "leaky_gql"
+        upstream_url = _LEAKY_URL
+
+    monkeypatch.setattr(_Leaky, "_cached_health", None, raising=False)
+    monkeypatch.setattr(
+        _Leaky, "http_client_sync", classmethod(lambda cls, **_: _RaisingClient())
+    )
+
+    response = root_provider_status({"federation": [_Leaky]}, health=True)
+    body = response.model_dump_json()
+    assert "zx-gql-probe-password" not in body
+    assert "svc-user" not in body
+    (provider,) = response.providers
+    assert provider.health is not None
+    assert provider.health.status == "down"
+    assert provider.health.detail == "upstream error: ConnectError"
+
+
+@pytest.mark.unit
+def test_health_check_never_repeats_the_upstream_answer(monkeypatch):
+    class _Odd(_Stub_GraphQLProvider):
+        pass
+
+    answer = {"errors": [{"message": "zx-gql-probe-body-secret"}]}
+    monkeypatch.setattr(
+        _Odd, "http_client_sync", classmethod(lambda cls, **_: _AnsweringClient(answer))
+    )
+    report = _Odd.health_check()
+    assert report.status is HealthStatus.DEGRADED
+    assert "zx-gql-probe-body-secret" not in report.detail
+    assert report.detail == "unexpected answer: dict"
+
+
+@pytest.mark.unit
+def test_health_check_without_an_upstream_is_not_configured_and_calls_nobody(
+    monkeypatch,
+):
+    class _Unset(_Stub_GraphQLProvider):
+        upstream_url = ""
+
+    def no_client(cls: Any, **_: Any) -> Any:
+        raise AssertionError("an unconfigured provider built a client")
+
+    monkeypatch.setattr(_Unset, "http_client_sync", classmethod(no_client))
+    report = _Unset.health_check()
+    assert report.status is HealthStatus.NOT_CONFIGURED

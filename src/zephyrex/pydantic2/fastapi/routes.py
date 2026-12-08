@@ -2545,25 +2545,12 @@ def register_custom_route(
                 ) or request.headers.get("Authorization")
 
             if "ip_address" in sig.parameters:
-                # Honour X-Forwarded-For ONLY when the upstream peer is a
-                # configured trusted proxy. Without this guard a remote
-                # client can spoof their IP for audit-log and rate-limit
-                # purposes simply by setting the header.
-                from zephyrex.lib.Environment import env
+                # The one reading of the client's address (lib/InboundSecurity):
+                # X-Forwarded-For only from a TRUSTED_PROXIES peer, and then its
+                # nearest untrusted hop, never the client-written leftmost.
+                from zephyrex.lib.InboundSecurity import resolve_client_ip
 
-                trusted = [
-                    p.strip()
-                    for p in (env("TRUSTED_PROXIES") or "").split(",")
-                    if p.strip()
-                ]
-                peer_host = request.client.host if request.client else None
-                if trusted and peer_host in trusted:
-                    forwarded = request.headers.get("X-Forwarded-For")
-                    method_args["ip_address"] = (
-                        forwarded.split(",")[0].strip() if forwarded else peer_host
-                    )
-                else:
-                    method_args["ip_address"] = peer_host
+                method_args["ip_address"] = resolve_client_ip(request)
 
             if "req_uri" in sig.parameters:
                 method_args["req_uri"] = request.headers.get("Referer")

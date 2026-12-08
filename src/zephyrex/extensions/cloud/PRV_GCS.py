@@ -4,19 +4,40 @@
 Default Credentials.
 """
 
-import asyncio
 import json
-from typing import Any, Callable, ClassVar, Dict, List, Tuple
+from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
-from zephyrex.extensions.cloud.EXT_Cloud import AbstractCloudProvider
+from zephyrex.extensions.cloud.EXT_Cloud import AbstractCloudProvider, run_sdk_call
 from zephyrex.extensions.ExternalErrors import (
-    AuthExternalError,
     InvalidInputExternalError,
     TransientExternalError,
 )
+from zephyrex.extensions.RateLimit import parse_retry_after
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency, importable
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
+
+
+def _status(exc: BaseException) -> Optional[int]:
+    """The HTTP status of GCS's answer. Credentials that could not be had
+    (none on the host, a refused refresh) are an auth failure; failing to
+    reach Google for them (a ``TransportError``), or a call retried out (a
+    ``RetryError``), never got an answer."""
+    from google.auth import exceptions as auth
+
+    status = getattr(exc, "code", None)
+    if isinstance(status, int):
+        return status
+    if isinstance(exc, auth.GoogleAuthError) and not isinstance(
+        exc, auth.TransportError
+    ):
+        return 401
+    return None
+
+
+def _retry_after(exc: BaseException) -> Optional[float]:
+    headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+    return parse_retry_after(headers.get("Retry-After"))
 
 
 class PRV_GCS_Cloud(AbstractCloudProvider):
@@ -92,20 +113,13 @@ class PRV_GCS_Cloud(AbstractCloudProvider):
         from google.api_core import exceptions as gcs
         from google.auth import exceptions as auth
 
-        try:
-            return await asyncio.to_thread(call)
-        except (gcs.Unauthorized, gcs.Forbidden, auth.GoogleAuthError) as exc:
-            raise AuthExternalError(
-                "GCS refused the credentials", provider=cls.name
-            ) from exc
-        except gcs.NotFound as exc:
-            raise InvalidInputExternalError(
-                "GCS: no such object or bucket", provider=cls.name, upstream_status=404
-            ) from exc
-        except gcs.GoogleAPIError as exc:
-            raise TransientExternalError(
-                f"GCS: {type(exc).__name__}", provider=cls.name
-            ) from exc
+        return await run_sdk_call(
+            call,
+            provider=cls.name,
+            errors=(gcs.GoogleAPIError, auth.GoogleAuthError),
+            status_of=_status,
+            retry_after_of=_retry_after,
+        )
 
     @classmethod
     async def upload(

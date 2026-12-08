@@ -3,7 +3,7 @@
 
 They were previously declared via @static_route on the extension class, a
 mechanism that never mounted (the collected routers were dead code). They are
-now custom_routes on MultifactorMethodManager. This test proves the routes are
+now typed @custom_route methods on MultifactorMethodManager. This test proves the routes are
 registered and reachable over HTTP (auth-guarded, not a route-missing 404).
 """
 

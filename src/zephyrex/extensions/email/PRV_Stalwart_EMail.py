@@ -210,9 +210,12 @@ class StalwartProvider(AbstractEmailProvider):
         """Probe upstream liveness via SMTP ``NOOP``."""
         host = cls.setting(None, "host")
         port_str = cls.setting(None, "port") or "587"
-        if not host:
+        if not (
+            host and cls.setting(None, "username") and cls.setting(None, "password")
+        ):
             return HealthReport(
-                HealthStatus.DOWN, detail="Stalwart host not configured"
+                HealthStatus.NOT_CONFIGURED,
+                detail="Stalwart host/username/password not configured",
             )
         if not _aiosmtplib_available:
             return HealthReport(HealthStatus.DOWN, detail="aiosmtplib not installed")
@@ -248,7 +251,9 @@ class StalwartProvider(AbstractEmailProvider):
             detail = asyncio.run(_probe())
             return HealthReport(HealthStatus.OK, detail=detail)
         except Exception as exc:  # noqa: BLE001 — defensive, never raise
-            return HealthReport(HealthStatus.DOWN, detail=f"SMTP error: {exc}")
+            return HealthReport(
+                HealthStatus.DOWN, detail=f"SMTP error: {type(exc).__name__}"
+            )
 
     @classmethod
     def bond_instance(

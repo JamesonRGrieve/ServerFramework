@@ -109,7 +109,8 @@ class MailgunProvider(AbstractEmailProvider):
         domain = cls.setting(None, "domain")
         if not api_key or not domain:
             return HealthReport(
-                HealthStatus.DOWN, detail="Mailgun api_key/domain not configured"
+                HealthStatus.NOT_CONFIGURED,
+                detail="Mailgun api_key/domain not configured",
             )
         api_url = (cls.setting(None, "api_url") or "").rstrip("/")
         try:
@@ -129,7 +130,9 @@ class MailgunProvider(AbstractEmailProvider):
                 )
             return HealthReport(HealthStatus.DOWN, detail=f"stats status {status}")
         except Exception as exc:  # noqa: BLE001 — defensive
-            return HealthReport(HealthStatus.DOWN, detail=f"network error: {exc}")
+            return HealthReport(
+                HealthStatus.DOWN, detail=f"network error: {type(exc).__name__}"
+            )
 
     @classmethod
     def bond_instance(
