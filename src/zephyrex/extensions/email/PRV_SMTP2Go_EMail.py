@@ -170,7 +170,7 @@ class Smtp2goProvider(AbstractEmailProvider):
         api_url = cls.setting(None, "api_url") or ""
         if not api_key:
             return HealthReport(
-                HealthStatus.DOWN, detail="SMTP2go API key not configured"
+                HealthStatus.NOT_CONFIGURED, detail="SMTP2go API key not configured"
             )
         try:
             from zephyrex.lib.ProviderHTTPClient import ClientPolicy, get_sync_client
@@ -193,7 +193,9 @@ class Smtp2goProvider(AbstractEmailProvider):
                 HealthStatus.DOWN, detail=f"email_summary status {status}"
             )
         except Exception as exc:
-            return HealthReport(HealthStatus.DOWN, detail=f"network error: {exc}")
+            return HealthReport(
+                HealthStatus.DOWN, detail=f"network error: {type(exc).__name__}"
+            )
 
     @classmethod
     def bond_instance(

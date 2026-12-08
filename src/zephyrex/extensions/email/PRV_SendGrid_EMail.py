@@ -534,7 +534,7 @@ class SendgridProvider(AbstractEmailProvider):
         api_key = cls.setting(None, "api_key")
         if not api_key:
             return HealthReport(
-                HealthStatus.DOWN, detail="SendGrid API key not configured"
+                HealthStatus.NOT_CONFIGURED, detail="SendGrid API key not configured"
             )
         try:
 
@@ -554,7 +554,9 @@ class SendgridProvider(AbstractEmailProvider):
                 )
             return HealthReport(HealthStatus.DOWN, detail=f"scopes status {status}")
         except Exception as exc:  # noqa: BLE001 — defensive, never raise
-            return HealthReport(HealthStatus.DOWN, detail=f"network error: {exc}")
+            return HealthReport(
+                HealthStatus.DOWN, detail=f"network error: {type(exc).__name__}"
+            )
 
     @staticmethod
     @ability(name="email_get")
