@@ -172,19 +172,16 @@ class LabelManager(AbstractBLLManager, RouterMixin):
         existing = self._visible_links(label_id, target_type, target_id)
         if not existing:
             return False
-        LinkDB = LabelLinkModel.DB(self.model_registry.DB.manager.Base)
         # The route names the link by its label and target; it is held to
-        # the link row's version, answered as the requester sees it.
+        # the link row's version, answered as the requester sees it. The
+        # link goes through its manager, so its checks and hooks run as for
+        # DELETE /v1/label-links/{id}.
         links = LabelLinkManager(
             requester_id=self.requester.id, model_registry=self.model_registry
         )
         for row in existing:
             with expect_route_record(links, row.id):
-                LinkDB.delete(
-                    requester_id=self.requester.id,
-                    model_registry=self.model_registry,
-                    id=row.id,
-                )
+                links.delete(id=row.id)
         return True
 
     @custom_route(

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Extension manifest for meta_labels.
 
 Owns ``LabelModel`` and ``LabelLinkModel``. The original per-entity join

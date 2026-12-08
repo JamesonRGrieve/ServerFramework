@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the webhooks extension router and registry."""
 
 from __future__ import annotations
