@@ -126,7 +126,9 @@ class MicrosoftProvider(AbstractEmailProvider):
     def health_check(cls) -> HealthReport:
         token = cls._access_token()
         if not token:
-            return HealthReport(HealthStatus.DOWN, detail="access token not configured")
+            return HealthReport(
+                HealthStatus.NOT_CONFIGURED, detail="access token not configured"
+            )
         try:
             from zephyrex.lib.ProviderHTTPClient import ClientPolicy, get_sync_client
 
@@ -142,7 +144,9 @@ class MicrosoftProvider(AbstractEmailProvider):
                 )
             return HealthReport(HealthStatus.DOWN, detail=f"/me status {status}")
         except Exception as exc:  # noqa: BLE001 — defensive
-            return HealthReport(HealthStatus.DOWN, detail=f"network error: {exc}")
+            return HealthReport(
+                HealthStatus.DOWN, detail=f"network error: {type(exc).__name__}"
+            )
 
     @classmethod
     def bond_instance(

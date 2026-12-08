@@ -68,8 +68,11 @@ class POP3Provider(IMAPProvider):
     @classmethod
     def health_check(cls) -> HealthReport:
         cfg = cls._config(None)
-        if not cfg["imap_host"]:
-            return HealthReport(HealthStatus.DOWN, detail="POP3 host not configured")
+        if not (cfg["imap_host"] and cfg["username"] and cfg["password"]):
+            return HealthReport(
+                HealthStatus.NOT_CONFIGURED,
+                detail="POP3 host/username/password not configured",
+            )
         try:
             conn: poplib.POP3
             if cfg["use_ssl"]:
@@ -82,7 +85,9 @@ class POP3Provider(IMAPProvider):
                 pass
             return HealthReport(HealthStatus.OK, detail="POP3 reachable")
         except Exception as exc:  # noqa: BLE001 — defensive
-            return HealthReport(HealthStatus.DOWN, detail=f"POP3 error: {exc}")
+            return HealthReport(
+                HealthStatus.DOWN, detail=f"POP3 error: {type(exc).__name__}"
+            )
 
     @classmethod
     @ability(name="email_get")

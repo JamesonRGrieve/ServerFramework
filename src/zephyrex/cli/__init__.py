@@ -25,7 +25,7 @@ from zephyrex.cli.Context import (
 
 __all__ = ["Command", "CommandContext", "CommandGroup", "ExitCode", "main"]
 
-SERVER_COMMANDS = ("run", "bootstrap", "version")
+SERVER_COMMANDS = ("run", "bootstrap", "version", "openapi")
 
 
 def _extension_options(argv: Sequence[str]) -> tuple[List[str], Optional[str]]:
@@ -100,6 +100,16 @@ def _build_parser(argv: Sequence[str] = ()) -> argparse.ArgumentParser:
 
     sub.add_parser("bootstrap", help="Run the venv + dependency bootstrap.")
     sub.add_parser("version", help="Print the framework version.")
+    openapi_p = sub.add_parser(
+        "openapi",
+        help="Write the OpenAPI document of every in-framework extension, "
+        "deterministically (sorted keys, no servers), booted offline.",
+    )
+    openapi_p.add_argument(
+        "--out",
+        default=None,
+        help="Write it to this file instead of stdout ('-' for stdout).",
+    )
 
     return parser
 
@@ -151,7 +161,14 @@ def _cmd_version(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_openapi(args: argparse.Namespace) -> int:
+    from zephyrex.cli.OpenAPI import export
+
+    return export(args.out)
+
+
 _DISPATCH = {
+    "openapi": _cmd_openapi,
     "run": _cmd_run,
     "bootstrap": _cmd_bootstrap,
     "version": _cmd_version,

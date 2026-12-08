@@ -27,7 +27,7 @@ from typing import (
 )
 
 from fastapi import HTTPException, status
-from ordered_set import OrderedSet
+from zephyrex.lib.OrderedSet import OrderedSet
 from pydantic import BaseModel
 
 try:
@@ -1522,6 +1522,9 @@ class HealthStatus(Enum):
     OK = "ok"
     DEGRADED = "degraded"
     DOWN = "down"
+    # Nothing to check: no credentials (a declared default host is not an
+    # account), so the check never calls the upstream.
+    NOT_CONFIGURED = "not_configured"
 
 
 class HealthReport:
@@ -1757,7 +1760,9 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
         """
         if cls.is_configured():
             return HealthReport(HealthStatus.OK, detail="defaults: configured")
-        return HealthReport(HealthStatus.DOWN, detail="missing required env vars")
+        return HealthReport(
+            HealthStatus.NOT_CONFIGURED, detail="missing required env vars"
+        )
 
     @classmethod
     def build_auth_strategy(
@@ -2518,6 +2523,7 @@ class AbstractStaticExtension(
         those, in that order; one ``as_user`` may not use, or that is no
         instance of those providers, is a 404 (it is never skipped quietly).
         Without ``as_user`` the server's own call may use any live one."""
+        from zephyrex.logic.AbstractLogicManager.ownership import server_side
         from zephyrex.logic.BLL_Providers import (
             ProviderInstanceManager,
             ProviderManager,
@@ -2549,6 +2555,20 @@ class AbstractStaticExtension(
                 if i.scope in ("user", "team")
             ]
             system = as_root.list(filters=live, scope="system")
+            # Item 19: where the quota extension is loaded, the operator's
+            # system instances serve only a user with an allowance on this
+            # extension (quota.has_allowance); without one they are not the
+            # user's to use (404 when named). Without quota nothing meters
+            # them and they serve everyone. ROOT and SYSTEM are never gated.
+            if (
+                system
+                and not server_side(as_user)
+                and "quota" in registry.loaded_extension_names()
+            ):
+                from zephyrex.extensions.quota.BLL_QuotaLedger import has_allowance
+
+                if not has_allowance(registry, str(as_user), cls.name):
+                    system = []
             usable = {
                 str(i.id): i
                 for i in [*seen, *system]

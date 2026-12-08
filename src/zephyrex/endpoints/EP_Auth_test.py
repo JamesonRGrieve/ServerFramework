@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import base64
 import json
+import secrets
 import uuid
 from typing import Any, Dict, List, Optional
 
 from zephyrex.testing.fake import lazy_faker
 import pytest
-import stringcase
+from zephyrex.lib import Naming
 
 from zephyrex.AbstractTest import ParentEntity, SkipThisTest
 from zephyrex.endpoints.AbstractEPTest import AbstractEPTest, HttpMethod, StatusCode
@@ -2476,7 +2477,7 @@ class TestRoleEndpoints(AbstractEPTest):
             # Full payload
             return {
                 "name": role_name,
-                "friendly_name": stringcase.titlecase(role_name),
+                "friendly_name": Naming.titlecase(role_name),
                 "team_id": resolved_team_id,
                 "mfa_count": 1,
                 "password_change_frequency_days": 90,
@@ -2917,6 +2918,23 @@ class TestInvitationEndpoints(AbstractEPTest):
     entity_name = "invitation"
     required_fields = ["id", "team_id", "role_id", "created_at"]
     string_field_to_update = "code"
+
+    def updated_string_value(self, prefix: str) -> str:
+        # A chosen code is 16-128 URL-safe characters, unique among live
+        # invitations (BLL_Invitations.CHOSEN_CODE_PATTERN).
+        return f"{prefix.replace(' ', '-')}-{secrets.token_hex(8)}"
+
+    # A batch update writes one value to every invitation; one code cannot
+    # be held by two live invitations, so the batch updates max_uses.
+    def _batch_update_data(self) -> Dict[str, Any]:
+        return {"max_uses": 7}
+
+    def _batch_update_assert(self, tracked_index: str):
+        entities = self.tracked_entities[tracked_index]
+        assert isinstance(entities, list) and entities, tracked_index
+        for entity in entities:
+            assert entity["max_uses"] == 7, entity
+
     supports_search = False
     class_under_test = InvitationModel
 
@@ -3011,7 +3029,8 @@ class TestInvitationEndpoints(AbstractEPTest):
             return {
                 "team_id": resolved_team_id,
                 "role_id": resolved_role_id,
-                "code": f"TEST{uuid.uuid4().hex[:8].upper()}",
+                # A chosen code is 16+ characters (a generated one is 8).
+                "code": f"TEST{uuid.uuid4().hex[:16].upper()}",
                 "max_uses": 5,
             }
 
@@ -4468,7 +4487,8 @@ class TestInvitationEndpoints(AbstractEPTest):
         root_role_id = env("ROOT_ID")
         payload = {
             "invitation": {
-                "code": uuid.uuid4().hex[:8].upper(),
+                # A valid chosen code: the role is what is refused.
+                "code": uuid.uuid4().hex[:16].upper(),
                 "role_id": root_role_id,
                 "max_uses": 1,
             }

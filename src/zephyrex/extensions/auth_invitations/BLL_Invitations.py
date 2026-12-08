@@ -4,30 +4,35 @@
 Owns:
 - ``InvitationModel`` / ``InvitationManager`` — invitation entity + business logic.
 - ``InviteeModel`` / ``InviteeManager`` — per-recipient tracking + acceptance flow.
-- ``InvitationAcceptanceResponse`` — the typed response shape for the patch route.
+- ``InvitationAcceptanceResponse`` — the fields of the patch route's answer
+  (``InvitationAnswerResponse``: a decline has no ``user_team_id``).
 
 Hooks registered with core when this module is imported so
 ``BLL_Auth.UserManager.register`` can validate and apply invitations without
 importing this module directly.
 """
 
+import re
 import secrets
 import string
 from datetime import datetime, timezone
-from typing import Any, ClassVar, Dict, List, Optional, Type, Union
+from typing import Any, ClassVar, Dict, List, Optional, Tuple, Type, Union
 from urllib.parse import urlencode
 
 from zephyrex.logic.AbstractLogicManager import child_manager
 from zephyrex.lib.DateTimeUtils import ensure_utc
 
 from fastapi import HTTPException, status
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, RootModel, model_validator
 from sqlalchemy import or_
 from sqlalchemy import update as sa_update
 
+from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
+from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
 from zephyrex.lib.Logging import logger
 from zephyrex.pydantic2.registry import BaseModel
+from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.logic.UserVisibility import require_visible_user
 from zephyrex.logic.AbstractLogicManager import (
@@ -51,6 +56,17 @@ from zephyrex.database.AbstractDatabaseEntity import current_reader
 from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.pydantic2.registry_utils import register_row_redactor
 from zephyrex.logic.BLL_Auth.team_authority import TeamAuthority
+
+# A generated code: 8 characters a person can read out (36^8, about 2.8e12),
+# behind the accept and register rate limits. A code the caller chooses
+# instead must be token-strong: it is accepted only when it matches
+# CHOSEN_CODE_PATTERN, and no two live invitations share one.
+GENERATED_CODE_LENGTH = 8
+_GENERATED_CODE_ALPHABET = string.ascii_uppercase + string.digits
+CHOSEN_CODE_PATTERN = re.compile(r"[A-Za-z0-9_-]{16,128}")
+_CODE_ATTEMPTS = 5
+LIVE_CODE_INDEX = "uq_invitations_live_code"
+LIVE_CODE_PREDICATE = "code IS NOT NULL AND deleted_at IS NULL"
 
 
 def _expired(expires_at: Optional[datetime]) -> bool:
@@ -210,6 +226,11 @@ class InvitationModel(
     table_comment: ClassVar[str] = (
         "Invitations to join teams, can be direct or via invitation code"
     )
+    # A code admits whoever presents it: one live invitation per code
+    # (migration 003_auth_invitations_unique_live_codes).
+    table_indexes: ClassVar[Tuple[TableIndex, ...]] = (
+        TableIndex(LIVE_CODE_INDEX, ("code",), unique=True, where=LIVE_CODE_PREDICATE),
+    )
 
     class Create(
         BaseModel,
@@ -337,6 +358,22 @@ class InvitationAcceptanceResponse(BaseModel):
     )
 
 
+class InvitationAnswerRequest(BaseModel):
+    """PATCH /v1/invitation/{id}: ``invitation`` holds ``invitation_code``
+    or ``invitee_id``, and ``action`` ("accept", the default, or
+    "decline")."""
+
+    model_config = ConfigDict(extra="allow")
+    invitation: Optional[Dict[str, Any]] = Field(
+        None, description="invitation_code or invitee_id, and action"
+    )
+
+
+class InvitationAnswerResponse(RootModel[Dict[str, Any]]):
+    """success, message, team_id and role_id; an acceptance adds
+    user_team_id (see InvitationAcceptanceResponse for each field)."""
+
+
 class InvitationManager(AbstractBLLManager, RouterMixin):
     # A cached invitation would be served to every reader alike, but its
     # code is per reader (_invitation_code_for_reader).
@@ -347,17 +384,6 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
     tags: ClassVar[Optional[List[str]]] = ["Team Management"]
     auth_type: ClassVar[AuthType] = AuthType.JWT
     auth_dependency: ClassVar[Optional[str]] = "get_invitation_manager"
-    custom_routes: ClassVar[List[Dict[str, Any]]] = [
-        {
-            "path": "/{id}",
-            "method": "patch",
-            "function": "patch_invitation_endpoint",
-            "summary": "Accept invitation",
-            "description": "Accept or decline an invitation via code or invitee_id.",
-            "response_model": "InvitationAcceptanceResponse",
-            "status_code": 200,
-        }
-    ]
     # Who an invitation went to and whether each accepted or declined:
     # GET /v1/invitation/{invitation_id}/invitee.
     nested_resources: ClassVar[Dict[str, Any]] = {
@@ -422,7 +448,57 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
     def update(self, id: str, **kwargs: Any) -> Any:
         if kwargs.get("role_id"):
             self._assert_may_grant(self.get(id=id).team_id, kwargs["role_id"])
+        if kwargs.get("code"):
+            self._assert_code_claimable(kwargs["code"], invitation_id=id)
         return super().update(id, **kwargs)
+
+    def _generated_code(self) -> str:
+        """A fresh server-chosen code no live invitation holds."""
+        for _ in range(_CODE_ATTEMPTS):
+            code = "".join(
+                secrets.choice(_GENERATED_CODE_ALPHABET)
+                for _ in range(GENERATED_CODE_LENGTH)
+            )
+            if not self._code_taken(code):
+                return code
+        raise HTTPException(
+            status_code=503, detail="Could not allocate an invitation code"
+        )
+
+    def _code_taken(self, code: str, invitation_id: Optional[str] = None) -> bool:
+        """Whether a live invitation other than ``invitation_id`` holds
+        ``code``. Read as ROOT: a code is unique across every team."""
+        InvitationDB = InvitationModel.DB(self.model_registry.DB.manager.Base)
+        filters = [InvitationDB.code == code]
+        if invitation_id is not None:
+            filters.append(InvitationDB.id != invitation_id)
+        return bool(
+            InvitationDB.exists(
+                requester_id=env("ROOT_ID"),
+                model_registry=self.model_registry,
+                filters=filters,
+            )
+        )
+
+    def _assert_code_claimable(
+        self, code: str, invitation_id: Optional[str] = None
+    ) -> None:
+        """A caller-chosen code admits whoever presents it, so it must be as
+        hard to guess as a token (``CHOSEN_CODE_PATTERN``: 16-128 URL-safe
+        characters), and no other live invitation may hold it (a shared code
+        named whichever invitation the lookup happened to find)."""
+        if not CHOSEN_CODE_PATTERN.fullmatch(code):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "An invitation code you choose is 16-128 characters of "
+                    "A-Z, a-z, 0-9, '-' and '_'; omit it to have one generated"
+                ),
+            )
+        if self._code_taken(code, invitation_id):
+            raise HTTPException(
+                status_code=409, detail="Another invitation already uses this code"
+            )
 
     def _assert_may_grant(self, team_id: Optional[str], role_id: str) -> None:
         """A team invitation grants membership to whoever accepts it, so it
@@ -434,10 +510,10 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
 
     def create(self, **kwargs):
         has_team_role = kwargs.get("team_id") and kwargs.get("role_id")
-        if has_team_role and ("code" not in kwargs or not kwargs["code"]):
-            kwargs["code"] = "".join(
-                secrets.choice(string.ascii_uppercase + string.digits) for _ in range(8)
-            )
+        if has_team_role and not kwargs.get("code"):
+            kwargs["code"] = self._generated_code()
+        elif has_team_role:
+            self._assert_code_claimable(kwargs["code"])
         elif not has_team_role:
             kwargs.pop("code", None)
 
@@ -737,10 +813,27 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
     def accept_invitation(self, code: str, user_id: str) -> Dict[str, Any]:
         return self.invitees.accept_invitation(code, user_id)  # type: ignore[no-any-return]
 
+    # Accepting with a code admits whoever holds it: guesses are limited as
+    # a sign-in's are.
+    # The answer keeps the shape it had as a custom_routes entry: a decline
+    # carries no user_team_id key (EXT_Invitations_test pins both).
+    @custom_route(
+        method="PATCH",
+        path="/{id}",
+        input_model=InvitationAnswerRequest,
+        output_model=InvitationAnswerResponse,
+        authentication_type="jwt",
+        expose_in=(ExposeIn.REST,),
+        plain_error_detail=True,
+        summary="Accept invitation",
+        description="Accept or decline an invitation via code or invitee_id.",
+    )
+    @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
     def patch_invitation_endpoint(
-        self, id: str, body: Dict[str, Any]
+        self, id: str, body: Union[BaseModel, Dict[str, Any]]
     ) -> Dict[str, Any]:
-        patch_data = body.get("invitation")
+        fields = body.model_dump() if isinstance(body, BaseModel) else dict(body)
+        patch_data = fields.get("invitation")
         if not patch_data:
             raise HTTPException(status_code=400, detail="Missing invitation data")
         patch_model = InvitationModel.Patch(**patch_data)
@@ -1029,46 +1122,46 @@ InviteeModel.Manager = InviteeManager
 # ---------------------------------------------------------------------------
 
 
-def _lookup_by_id(invitation_id: str, model_registry):
-    db = model_registry.DB.session()
-    inv = (
-        db.query(InvitationModel.DB(model_registry.DB.manager.Base))
-        .filter(
-            InvitationModel.DB(model_registry.DB.manager.Base).id == invitation_id,
-            InvitationModel.DB(model_registry.DB.manager.Base).deleted_at.is_(None),
-        )
-        .first()
+def _hook_lookup(
+    model_registry: Any, acceptance_type: str, **match: Any
+) -> Optional[Dict[str, Any]]:
+    """The one live, unexpired invitation ``match`` names, as the register
+    and accept hooks read it, else None. Read through the entity's own
+    list (live rows; its session is closed for it): the lookups used to
+    open a raw session per call and never close it, so each sign-up with
+    an invitation held a pooled connection. A code that names more than
+    one invitation (from before codes were unique) names none."""
+    InvitationDB = InvitationModel.DB(model_registry.DB.manager.Base)
+    rows = InvitationDB.list(
+        requester_id=env("ROOT_ID"),
+        model_registry=model_registry,
+        limit=2,
+        return_type="dto",
+        override_dto=InvitationModel,
+        **match,
     )
-    if inv is None or _expired(inv.expires_at):
+    if len(rows) != 1 or _expired(rows[0].expires_at):
         return None
+    inv = rows[0]
     return {
         "id": inv.id,
         "code": inv.code,
         "team_id": inv.team_id,
         "role_id": inv.role_id,
-        "acceptance_type": "direct_email_invite",
+        "acceptance_type": acceptance_type,
     }
 
 
-def _lookup_by_code(invitation_code: str, model_registry):
-    db = model_registry.DB.session()
-    inv = (
-        db.query(InvitationModel.DB(model_registry.DB.manager.Base))
-        .filter(
-            InvitationModel.DB(model_registry.DB.manager.Base).code == invitation_code,
-            InvitationModel.DB(model_registry.DB.manager.Base).deleted_at.is_(None),
-        )
-        .first()
-    )
-    if inv is None or _expired(inv.expires_at):
+def _lookup_by_id(invitation_id: str, model_registry: Any) -> Optional[Dict[str, Any]]:
+    return _hook_lookup(model_registry, "direct_email_invite", id=invitation_id)
+
+
+def _lookup_by_code(
+    invitation_code: str, model_registry: Any
+) -> Optional[Dict[str, Any]]:
+    if not invitation_code:
         return None
-    return {
-        "id": inv.id,
-        "code": inv.code,
-        "team_id": inv.team_id,
-        "role_id": inv.role_id,
-        "acceptance_type": "public_code",
-    }
+    return _hook_lookup(model_registry, "public_code", code=invitation_code)
 
 
 def _apply_to_user(invitation, user_id, model_registry):

@@ -3,6 +3,7 @@ import contextlib
 import contextvars
 import functools
 import uuid
+import weakref
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import (
@@ -857,8 +858,12 @@ class HookDict(dict):
         self[name] = value
 
 
-# Global hooks registry to properly handle inheritance
-_hooks_registry = {}  # type: ignore[var-annotated]
+# Global hooks registry to properly handle inheritance. Weak keys: each app
+# boot makes its own model classes, and a strong dict kept every disposed
+# app's classes (and through them the app) for the life of the process.
+_hooks_registry: "weakref.WeakKeyDictionary[type, HookDict]" = (
+    weakref.WeakKeyDictionary()
+)
 hook_types = ["create", "update", "delete", "get", "list"]
 
 

@@ -63,6 +63,7 @@ from zephyrex.logic.BLL_Auth._shared import (
     _session_hooks,
     mfa_login_methods,
     refuse_internal_account,
+    register_reauthentication_source,
     run_login_checks,
     verify_mfa_login_code,
 )
@@ -92,6 +93,27 @@ JWT_LEEWAY_SECONDS = 30
 def issue_browser_session(response: Response, token: str) -> None:
     """Set the session cookies for a login token (see lib.SessionCookies)."""
     set_session_cookies(response, token, JWT_LIFETIME_HOURS * _SECONDS_PER_HOUR)
+
+
+# A reauthentication's MFA challenge names the session it renews.
+REAUTHENTICATED_SESSION_CLAIM = "sid"
+
+
+def reauthentication_refusal() -> HTTPException:
+    """A wrong credential on reauthentication: 401 that keeps the session
+    (and a browser's cookies, lib.SessionCookies): only this proof failed."""
+    from zephyrex.lib.SessionCookies import INSUFFICIENT_USER_AUTHENTICATION
+
+    return HTTPException(
+        status_code=401,
+        detail={"code": "reauthentication_failed", "message": "Invalid credentials"},
+        headers={
+            "WWW-Authenticate": (
+                f'Bearer error="{INSUFFICIENT_USER_AUTHENTICATION}", '
+                'error_description="The credential was not accepted"'
+            )
+        },
+    )
 
 
 # Password login for a user with a second factor yields this challenge,
@@ -491,6 +513,31 @@ class UserManager(AbstractBLLManager, RouterMixin):
             "responses": {
                 401: {"description": "Invalid code or challenge"},
                 429: {"description": "Too many verification attempts"},
+            },
+        },
+        {
+            "path": "/reauthenticate",
+            "method": "post",
+            "function": "reauthenticate",
+            # The method authenticates the presented token itself: it is
+            # that token's session that is renewed.
+            "auth_type": AuthType.NONE,
+            "is_static": True,
+            "summary": "Prove the password again inside the current session",
+            "description": """
+            For step-up (401 step_up_required). Posting {password} with the
+            current session's token renews that same session with a fresh
+            sign-in time and answers as a login does. A user with a second
+            factor gets {mfa_required, challenge_token, methods}, answered
+            at /authorize/mfa, which then renews this session. A wrong
+            password is a 401 that leaves the session signed in.
+            """,
+            "response_model": "Dict[str, Any]",
+            "status_code": 200,
+            "responses": {
+                400: {"description": "Presented an API key, not a session"},
+                401: {"description": "Wrong password, or the session is gone"},
+                429: {"description": "Too many failed attempts"},
             },
         },
         {
@@ -1322,6 +1369,10 @@ class UserManager(AbstractBLLManager, RouterMixin):
         db = db_manager.get_session()
 
         try:
+            from zephyrex.logic.RequestAuth import (
+                remember_authentication,
+                token_issued_at,
+            )
 
             if authorization.startswith("Bearer"):
                 # JWT Token authentication
@@ -1373,10 +1424,12 @@ class UserManager(AbstractBLLManager, RouterMixin):
                         raise HTTPException(
                             status_code=403, detail="User account is disabled"
                         )
+                    remember_authentication("api_key", None)
                     return key_user
 
                 try:
                     payload = UserManager._decode_jwt(token)
+                    remember_authentication("session", token_issued_at(payload))
 
                     # If the token carries a `jti`, the bound session must
                     # still be active. A revoked session invalidates every
@@ -1484,7 +1537,6 @@ class UserManager(AbstractBLLManager, RouterMixin):
         (``register_login_check``), before any session exists."""
         refuse_internal_account(user["id"])
         run_login_checks(str(user["id"]), model_registry)
-        root_id = env("ROOT_ID")
 
         # Login successful — issue the session row first (when
         # ``auth_session`` is loaded) so its key becomes the JWT's
@@ -1513,6 +1565,21 @@ class UserManager(AbstractBLLManager, RouterMixin):
             timezone_str=user_timezone,
             session_key=session_key,
         )
+        return UserManager._login_response(
+            user, model_registry, response, token, session_key
+        )
+
+    @staticmethod
+    def _login_response(
+        user: Dict[str, Any],
+        model_registry: Any,
+        response: Response,
+        token: str,
+        session_key: str,
+    ) -> Dict[str, Any]:
+        """The login response for ``token`` (the session ``session_key``'s):
+        the user, their preferences and teams, and the session cookies."""
+        root_id = env("ROOT_ID")
 
         # Get user preferences via metadata extension hook (Scope #3).
         preferences: Dict[str, str] = {}
@@ -1804,7 +1871,9 @@ class UserManager(AbstractBLLManager, RouterMixin):
         return UserManager._complete_login(user, model_registry, response)
 
     @staticmethod
-    def mfa_challenge(user_id: str, model_registry: Any) -> Optional[Dict[str, Any]]:
+    def mfa_challenge(
+        user_id: str, model_registry: Any, session_key: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
         """For a user with a verified second factor, the challenge any first
         factor (password, magic link) yields instead of a session:
         ``{mfa_required, challenge_token, methods}``, redeemed at POST
@@ -1821,6 +1890,13 @@ class UserManager(AbstractBLLManager, RouterMixin):
                 audience=MFA_CHALLENGE_AUDIENCE,
                 subject=user_id,
                 ttl_seconds=MFA_CHALLENGE_TTL_SECONDS,
+                # Reauthenticating: the challenge renews this session of
+                # ``user_id``'s and never makes one (complete_mfa_challenge).
+                claims=(
+                    {REAUTHENTICATED_SESSION_CLAIM: session_key}
+                    if session_key is not None
+                    else None
+                ),
             ),
             "methods": methods,
         }
@@ -1858,7 +1934,184 @@ class UserManager(AbstractBLLManager, RouterMixin):
         # The account may have been disabled since the password step.
         if len(users) != 1 or not users[0]["active"] or users[0]["deleted_at"]:
             raise HTTPException(status_code=401, detail="Invalid credentials")
-        return UserManager._complete_login(users[0], model_registry, response)
+        return UserManager.complete_mfa_challenge(
+            claims, users[0], model_registry, response
+        )
+
+    @staticmethod
+    def complete_mfa_challenge(
+        claims: Dict[str, Any],
+        user: Dict[str, Any],
+        model_registry: Any,
+        response: Response,
+    ) -> Dict[str, Any]:
+        """Finish an answered MFA challenge for ``user`` (its ``sub``): a
+        login challenge makes a new session; a reauthentication challenge
+        renews the one session it names, of this same user, and makes none.
+        Every MFA source's verify route ends here."""
+        session_key = claims.get(REAUTHENTICATED_SESSION_CLAIM)
+        if session_key:
+            return UserManager.renew_session(
+                user, str(session_key), model_registry, response
+            )
+        return UserManager._complete_login(user, model_registry, response)
+
+    @staticmethod
+    def renew_session(
+        user: Dict[str, Any],
+        session_key: str,
+        model_registry: Any,
+        response: Response,
+    ) -> Dict[str, Any]:
+        """``user`` proved a credential again inside their session
+        ``session_key``: a token for the same session with a fresh ``iat``,
+        and the login response with it. With auth_session loaded the row's
+        ``jwt_issued_at`` is renewed in one conditional statement, so a
+        session revoked meanwhile (or another user's) is refused, 401, and
+        never revived."""
+        refuse_internal_account(user["id"])
+        run_login_checks(str(user["id"]), model_registry)
+        renew = _session_hooks["renew_session"]
+        if renew is not None and not renew(
+            session_key=session_key,
+            user_id=str(user["id"]),
+            model_registry=model_registry,
+        ):
+            raise HTTPException(status_code=401, detail="Session has been revoked")
+        from zephyrex.logic.RequestAuth import forget_session
+
+        forget_session(session_key)
+        token = UserManager.generate_jwt_token(
+            user_id=str(user["id"]),
+            email=user["email"],
+            timezone_str=(
+                user.get("timezone") or "UTC"
+                if isinstance(user, dict)
+                else getattr(user, "timezone", None) or "UTC"
+            ),
+            session_key=session_key,
+        )
+        return UserManager._login_response(
+            user, model_registry, response, token, session_key
+        )
+
+    @staticmethod
+    @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
+    def reauthenticate(
+        body: Dict[str, Any] | None = None,
+        ip_address: str | None = None,
+        authorization: Optional[str] = None,
+        model_registry: Any = None,
+        *,
+        response: Response,
+    ) -> Dict[str, Any]:
+        """Prove the password again inside the current session (step-up).
+
+        The presented token is authenticated as logout does and must be a
+        session JWT. The password is checked against the requester's own
+        credential only: there is no identifier to name another account.
+        It is throttled and counted like a login; a wrong one is a 401 that
+        leaves the session alone (``insufficient_user_authentication``). When
+        the per-user lockout refuses, the session is revoked as well: wrong
+        passwords from inside a live session are a stolen session's mark.
+        Proven, a user with a second factor gets a challenge bound to this
+        session; one without gets ``renew_session``."""
+        if model_registry is None:
+            raise ValueError("model_registry is required for reauthenticate")
+        requester = UserManager.auth(
+            model_registry=model_registry, authorization=authorization
+        )
+        token = (authorization or "").removeprefix("Bearer ").strip()
+        try:
+            session_key = str(UserManager._decode_jwt(token)["jti"])
+        except jwt.PyJWTError:
+            raise HTTPException(
+                status_code=400,
+                detail="Reauthentication renews a session, not an API key",
+            )
+        user_id = str(requester.id)
+        users = UserModel.DB(model_registry.DB.manager.Base).list(
+            requester_id=env("ROOT_ID"), model_registry=model_registry, id=user_id
+        )
+        if len(users) != 1 or not users[0]["active"]:
+            raise HTTPException(status_code=401, detail="Invalid credentials")
+        user = users[0]
+
+        lockout_key = ip_address or "unknown"
+        if UserManager._lockout_tracker.is_locked(lockout_key, "password_login"):
+            remaining = UserManager._lockout_tracker.remaining_lockout_seconds(
+                lockout_key, "password_login"
+            )
+            raise HTTPException(
+                status_code=429,
+                detail="Too many failed attempts. Try again later.",
+                headers={"Retry-After": str(int(remaining or 60))},
+            )
+        UserManager._within_reauthentication_threshold(
+            user_id, session_key, model_registry
+        )
+
+        password = str((body or {}).get("password") or "")
+        if not UserManager._password_is_current(user_id, password, model_registry):
+            UserManager._lockout_tracker.record_failure(lockout_key, "password_login")
+            if _lockout_hooks["record_failure"] is not None:
+                _lockout_hooks["record_failure"](user_id, ip_address, model_registry)
+            UserManager._within_reauthentication_threshold(
+                user_id, session_key, model_registry
+            )
+            raise reauthentication_refusal()
+        UserManager._lockout_tracker.clear(lockout_key, "password_login")
+
+        challenge = UserManager.mfa_challenge(user_id, model_registry, session_key)
+        if challenge is not None:
+            return challenge
+        return UserManager.renew_session(user, session_key, model_registry, response)
+
+    @staticmethod
+    def _within_reauthentication_threshold(
+        user_id: str, session_key: str, model_registry: Any
+    ) -> None:
+        """The per-user lockout's verdict (auth_lockout, when loaded); a
+        refusal revokes the session it was asked from, then is raised."""
+        assert_within = _lockout_hooks["assert_within_threshold"]
+        if assert_within is None:
+            return
+        try:
+            assert_within(user_id, model_registry)
+        except HTTPException:
+            revoke = _session_hooks["revoke_session_key"]
+            if revoke is not None:
+                revoke(session_key=session_key, model_registry=model_registry)
+                from zephyrex.logic.RequestAuth import forget_session
+
+                forget_session(session_key)
+            raise
+
+    @staticmethod
+    def _current_password_hash(user_id: str, model_registry: Any) -> Optional[str]:
+        """``user_id``'s current password hash; None for a user without a
+        password (one created by single sign-on)."""
+        CredentialDB = UserCredentialModel.DB(model_registry.DB.manager.Base)
+        credential = CredentialDB.get(
+            requester_id=user_id,
+            model_registry=model_registry,
+            user_id=user_id,
+            filters=[
+                CredentialDB.password_changed_at == None,  # noqa: E711
+                CredentialDB.deleted_at == None,  # noqa: E711
+            ],
+            allow_nonexistent=True,
+        )
+        return str(credential["password_hash"]) if credential else None
+
+    @staticmethod
+    def _password_is_current(user_id: str, password: str, model_registry: Any) -> bool:
+        """Whether ``password`` is ``user_id``'s current password. A user
+        without one is checked against the dummy hash, so the answer takes as
+        long."""
+        current_hash = UserManager._current_password_hash(user_id, model_registry)
+        matches = password_matches(password or "x", current_hash or _DUMMY_BCRYPT_HASH)
+        return bool(password) and matches and current_hash is not None
 
     @staticmethod
     def _issue_session(
@@ -2647,3 +2900,10 @@ class UserCredentialManager(AbstractBLLManager, RouterMixin):
 
 UserModel.Manager = UserManager
 UserCredentialModel.Manager = UserCredentialManager
+
+register_reauthentication_source(
+    "password",
+    lambda user_id, model_registry: (
+        UserManager._current_password_hash(user_id, model_registry) is not None
+    ),
+)

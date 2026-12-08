@@ -28,7 +28,7 @@ from typing import (
     Union,
 )
 
-import stringcase
+from zephyrex.lib import Naming
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, field_serializer, model_validator
 
@@ -277,7 +277,7 @@ def root_rotation_name(extension_name: str) -> str:
     part PascalCased (``auth_mfa`` -> ``Root_Auth_Mfa``). The single source for
     the rotation seeder, the rotation/provider-instance link seeder and
     ``AbstractStaticExtension.root``."""
-    parts = (stringcase.pascalcase(part) for part in extension_name.split("_"))
+    parts = (Naming.pascalcase(part) for part in extension_name.split("_"))
     return f"Root_{'_'.join(parts)}"
 
 
@@ -289,7 +289,7 @@ def root_instance_name(provider_name: str) -> str:
     """Name of the operator's instance the framework seeds for a provider
     (``stripe`` -> ``Root_Stripe``). The single source for the instance
     seeder and the rotation/provider-instance link seeder."""
-    return f"Root_{stringcase.pascalcase(provider_name)}"
+    return f"Root_{Naming.pascalcase(provider_name)}"
 
 
 def reads_environment_settings(provider_class: Any) -> bool:
@@ -545,7 +545,7 @@ class RootProviderSetting(BaseModel):
 class RootProviderHealth(BaseModel):
     """A live upstream check, from ``health_check`` (cached briefly)."""
 
-    status: Literal["ok", "degraded", "down"]
+    status: Literal["ok", "degraded", "down", "not_configured"]
     detail: str
 
 
@@ -624,19 +624,28 @@ def _provider_env_settings(provider_cls: Any) -> Dict[str, bool]:
     """Each environment variable a provider reads, mapped to whether its value
     is a secret. A typed ``Settings`` model (Item 90) is authoritative: its
     ``SecretStr`` fields are secret. Otherwise the legacy ``_env`` dict names
-    the variables. Either way a credential-like name is also treated as
-    secret, so a mis-typed field can't print its value."""
+    the variables. Either way a variable an ``InstanceSetting(secret=True)``
+    reads is secret, and a credential-like name is too, so a mis-typed field
+    can't print its value."""
     from pydantic import SecretStr
 
     from zephyrex.lib.Credentials import is_secret_setting
     from zephyrex.lib.TypeUnions import unwrap_optional
 
+    # A variable the provider itself declares secret is secret whatever its
+    # name: the name check alone misses an AppID or a webhook URL.
+    declared_secret = {
+        declared.env
+        for declared in getattr(provider_cls, "instance_settings", ()) or ()
+        if declared.secret and declared.env
+    }
     settings_model = getattr(provider_cls, "Settings", None)
     env_field_map = getattr(settings_model, "env_field_map", None)
     if settings_model is not None and callable(env_field_map) and env_field_map():
         fields = settings_model.model_fields
         return {
-            env_name: is_secret_setting(env_name)
+            env_name: env_name in declared_secret
+            or is_secret_setting(env_name)
             or (
                 field_name in fields
                 and unwrap_optional(fields[field_name].annotation) is SecretStr
@@ -644,7 +653,10 @@ def _provider_env_settings(provider_cls: Any) -> Dict[str, bool]:
             for field_name, env_name in env_field_map().items()
         }
     legacy_env = getattr(provider_cls, "_env", None) or {}
-    return {key: is_secret_setting(key) for key in dict.keys(legacy_env)}
+    return {
+        key: key in declared_secret or is_secret_setting(key)
+        for key in dict.keys(legacy_env)
+    }
 
 
 def _provider_health(provider_cls: Any) -> RootProviderHealth:
@@ -2064,6 +2076,12 @@ class RotationManager(AbstractBLLManager, RouterMixin):
         estimated = self._estimate_pre_call_cost(
             self._resolve_cost_model(provider_instance), args, kwargs
         )
+        reserve = getattr(usd_quota, "reserve", None)
+        if reserve is not None:
+            # A persisted cap (quota.BLL_QuotaLedger): the database holds the
+            # estimate or refuses (QuotaExhaustedError), across processes.
+            reserve(estimated)
+            return
         if estimated is None or not usd_quota.is_usd_exhausted(additional=estimated):
             return
         from zephyrex.extensions.quota.BLL_Quota import QuotaExhaustedError
@@ -2091,6 +2109,8 @@ class RotationManager(AbstractBLLManager, RouterMixin):
         cost_model = self._resolve_cost_model(provider_instance)
         if cost_model is None:
             return
+        settle = getattr(usd_quota, "settle", None)
+        cost_dec: Optional[Decimal] = None
         try:
             cost = cost_model((args, kwargs), result)
             cost_dec = Decimal(str(cost))
@@ -2127,7 +2147,8 @@ class RotationManager(AbstractBLLManager, RouterMixin):
             # the actual cost. Atomic via the Quota module's
             # fallback lock so concurrent rotations agree.
             if (
-                usd_quota is not None
+                settle is None
+                and usd_quota is not None
                 and getattr(usd_quota, "limit_usd", None) is not None
             ):
                 from zephyrex.extensions.quota.BLL_Quota import (
@@ -2142,6 +2163,25 @@ class RotationManager(AbstractBLLManager, RouterMixin):
                 getattr(provider_instance, "name", "unknown"),
                 cost_exc,
             )
+        if settle is not None and cost_dec is not None:
+            # The call has already run, so a failed true-up cannot undo it;
+            # the estimate held for it stays charged (never less than held).
+            held = getattr(usd_quota, "held", None)
+            try:
+                settle(cost_dec)
+            except Exception:
+                requester = self.optional_requester
+                logger.exception(
+                    "quota: settling a call's cost failed; its estimate stays "
+                    "charged (requester=%s ability=%s provider=%s model=%s "
+                    "estimate_usd=%s actual_usd=%s)",
+                    getattr(requester, "id", None),
+                    ability,
+                    getattr(provider_instance, "name", None),
+                    kwargs.get("model") if isinstance(kwargs, dict) else None,
+                    held,
+                    cost_dec,
+                )
 
     def _emit_health_for(self, provider_instance) -> None:
         """Item 34 — best-effort: read the provider's health and emit
@@ -2175,6 +2215,36 @@ class RotationManager(AbstractBLLManager, RouterMixin):
         if user_id:
             return str(user_id)
         return "unknown"
+
+    def _persisted_usd_quota(self, ability: Optional[str]) -> Optional[Any]:
+        """The requester's persisted spend caps on ``ability`` (the quota
+        extension's ``QuotaModel`` rows), when the caller passed none of its
+        own: what production enforces. None when nothing caps their spend.
+        A quota that cannot be read raises: the call does not run."""
+        requester = self.optional_requester
+        if requester is None or not ability:
+            return None
+        from zephyrex.extensions.quota.BLL_QuotaLedger import persisted_usd_quota
+
+        team_id = getattr(requester, "team_id", None)
+        return persisted_usd_quota(
+            self.model_registry,
+            str(requester.id),
+            str(team_id) if team_id else None,
+            ability,
+        )
+
+    @staticmethod
+    def _release_usd_hold(usd_quota: Optional[Any]) -> None:
+        """A call that failed gives back the estimate held for it."""
+        release = getattr(usd_quota, "release", None)
+        if release is None:
+            return
+        try:
+            release()
+        except Exception:
+            # The estimate stays charged: a cap only ever errs tight.
+            logger.exception("quota: releasing a failed call's estimate failed")
 
     def _backoff_delay(
         self, base_ms: int, max_ms: int, jitter: float, attempt: int
@@ -2239,6 +2309,7 @@ class RotationManager(AbstractBLLManager, RouterMixin):
                 self.model_registry, provider_instance, args, kwargs
             )
         except Exception as exc:
+            self._release_usd_hold(usd_quota)
             policy_mod = self._load_rotation_policy_module()
             if policy_mod is not None:
                 InvalidInput = getattr(policy_mod, "InvalidInputExternalError", None)
@@ -2327,6 +2398,8 @@ class RotationManager(AbstractBLLManager, RouterMixin):
         # rotation pre-checks the estimated USD cost against the quota's
         # remaining headroom and updates `consumed_usd` post-call.
         usd_quota: Optional[Any] = kwargs.pop("usd_quota", None)
+        if usd_quota is None:
+            usd_quota = self._persisted_usd_quota(ability)
         # Only these provider instances may serve the call (an operation on
         # something one provider owns, such as its message or media id).
         only_instances: Optional[Collection[str]] = kwargs.pop(
@@ -2667,6 +2740,9 @@ class RotationManager(AbstractBLLManager, RouterMixin):
                         _sticky_set(sticky_key, ability, str(rpi.provider_instance_id))
                     return result
                 except Exception as exc:
+                    # A failed attempt gives back what it held (nothing, when
+                    # the cap itself refused it).
+                    self._release_usd_hold(usd_quota)
                     # Item 84 — USD-cap pre-check refusal must surface
                     # immediately (operator-visible quota error), not get
                     # absorbed by the back-compat advance path.

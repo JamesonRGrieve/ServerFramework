@@ -4,16 +4,12 @@ through the ``endpoint_url`` setting. The instance's API key is the
 access key id; its ``secret_key`` the secret access key.
 """
 
-import asyncio
-from typing import Any, Callable, ClassVar, Dict, List, Tuple
+from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
-from zephyrex.extensions.cloud.EXT_Cloud import AbstractCloudProvider
-from zephyrex.extensions.ExternalErrors import (
-    AuthExternalError,
-    InvalidInputExternalError,
-    TransientExternalError,
-)
+from zephyrex.extensions.cloud.EXT_Cloud import AbstractCloudProvider, run_sdk_call
+from zephyrex.extensions.ExternalErrors import TransientExternalError
+from zephyrex.extensions.RateLimit import parse_retry_after
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency, importable
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
@@ -27,6 +23,33 @@ _AUTH_ERRORS = {
     "InvalidToken",
 }
 _MISSING = {"NoSuchKey", "NoSuchBucket", "404"}
+
+
+def _answer(exc: BaseException) -> Dict[str, Any]:
+    """The store's answer a ``ClientError`` carries; empty when it never
+    answered (a ``BotoCoreError``)."""
+    response = getattr(exc, "response", None)
+    return response if isinstance(response, dict) else {}
+
+
+def _status(exc: BaseException) -> Optional[int]:
+    """The HTTP status of S3's answer. A refused credential is an auth
+    failure whatever its status (S3 answers an expired or malformed token
+    with 400); without a status, the error code alone says whether the
+    object is missing."""
+    answer = _answer(exc)
+    code = str(answer.get("Error", {}).get("Code", ""))
+    if code in _AUTH_ERRORS:
+        return 403
+    status = answer.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    if isinstance(status, int):
+        return status
+    return 404 if code in _MISSING else None
+
+
+def _retry_after(exc: BaseException) -> Optional[float]:
+    headers = _answer(exc).get("ResponseMetadata", {}).get("HTTPHeaders", {})
+    return parse_retry_after(headers.get("retry-after"))
 
 
 class PRV_S3_Cloud(AbstractCloudProvider):
@@ -115,22 +138,13 @@ class PRV_S3_Cloud(AbstractCloudProvider):
         """A blocking S3 call, off the event loop, its failures typed."""
         from botocore.exceptions import BotoCoreError, ClientError
 
-        try:
-            return await asyncio.to_thread(call)
-        except ClientError as exc:
-            error = exc.response.get("Error", {})
-            code, detail = str(error.get("Code", "")), error.get("Message", "")
-            if code in _AUTH_ERRORS:
-                raise AuthExternalError(f"S3: {code}", provider=cls.name) from exc
-            if code in _MISSING:
-                raise InvalidInputExternalError(
-                    f"S3: {code}", provider=cls.name, upstream_status=404
-                ) from exc
-            raise TransientExternalError(
-                f"S3: {code} {detail}", provider=cls.name
-            ) from exc
-        except BotoCoreError as exc:
-            raise TransientExternalError(str(exc), provider=cls.name) from exc
+        return await run_sdk_call(
+            call,
+            provider=cls.name,
+            errors=(ClientError, BotoCoreError),
+            status_of=_status,
+            retry_after_of=_retry_after,
+        )
 
     @classmethod
     async def upload(
@@ -146,7 +160,7 @@ class PRV_S3_Cloud(AbstractCloudProvider):
     async def download(cls, instance: ProviderInstanceModel, path: str) -> bytes:
         client, bucket = cls._client(instance)
         answer = await cls._call(lambda: client.get_object(Bucket=bucket, Key=path))
-        body: bytes = await asyncio.to_thread(answer["Body"].read)
+        body: bytes = await cls._call(answer["Body"].read)
         return body
 
     @classmethod

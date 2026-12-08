@@ -1444,7 +1444,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                             ref_table_name = getattr(ref_table, "name", None)
                             if ref_table_name:
                                 try:
-                                    import stringcase
+                                    from zephyrex.lib import Naming
                                     from zephyrex.lib.Environment import inflection
 
                                     # Derive candidate class names (likely Pydantic model names -> SQLAlchemy model classes)
@@ -1462,7 +1462,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                                         )
 
                                     candidate_class = (
-                                        stringcase.pascalcase(singular) + "Model"
+                                        Naming.pascalcase(singular) + "Model"
                                     )
                                     # Create a view-only relationship using the candidate class name string
                                     from sqlalchemy.orm import (

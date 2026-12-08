@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 from typing import Any, ClassVar, Dict, List, Optional
 
-import stringcase
+from zephyrex.lib import Naming
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
@@ -68,7 +68,7 @@ class ExtensionModel(
                 ) in model_registry.extension_registry._extension_name_map.items():
                     if hasattr(ext_class, "name") and ext_class.name:
                         # Generate friendly name from extension name
-                        friendly_name = stringcase.titlecase(ext_class.name).replace(
+                        friendly_name = Naming.titlecase(ext_class.name).replace(
                             " ", " "
                         )
 
@@ -220,9 +220,9 @@ class AbilityModel(
 
                     for ability_info in abilities:
                         # Generate friendly name from ability name
-                        friendly_name = stringcase.titlecase(
-                            ability_info["name"]
-                        ).replace("_", " ")
+                        friendly_name = Naming.titlecase(ability_info["name"]).replace(
+                            "_", " "
+                        )
 
                         abilities_data.append(
                             {
@@ -244,9 +244,9 @@ class AbilityModel(
                     for ability_info in provider_abilities:
                         ext_name = ability_info["extension_name"]
                         # Generate friendly name from ability name
-                        friendly_name = stringcase.titlecase(
-                            ability_info["name"]
-                        ).replace("_", " ")
+                        friendly_name = Naming.titlecase(ability_info["name"]).replace(
+                            "_", " "
+                        )
 
                         abilities_data.append(
                             {

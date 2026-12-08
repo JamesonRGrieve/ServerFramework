@@ -9,15 +9,15 @@ opens.
 
 import html
 import io
-import re
 from dataclasses import dataclass
 from typing import List, Optional, Sequence
 
 from markdown_it import MarkdownIt
 
+from zephyrex.lib.SafeFilename import safe_filename
+
 FORMATS = ("markdown", "html", "epub")
 _MARKDOWN = MarkdownIt("commonmark", {"html": False})
-_UNSAFE_FILENAME = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 @dataclass(frozen=True)
@@ -44,8 +44,7 @@ class Rendered:
 
 
 def filename(title: str, extension: str) -> str:
-    stem = _UNSAFE_FILENAME.sub("-", title).strip("-.") or "book"
-    return f"{stem[:80]}.{extension}"
+    return f"{safe_filename(title, fallback='book', max_length=80)}.{extension}"
 
 
 def chapter_html(chapter: Chapter) -> str:

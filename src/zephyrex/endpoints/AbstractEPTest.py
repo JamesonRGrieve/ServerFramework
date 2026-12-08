@@ -25,7 +25,7 @@ from typing import (
 )
 
 import pytest
-import stringcase
+from zephyrex.lib import Naming
 from zephyrex.testing.fake import lazy_faker
 
 from zephyrex.AbstractTest import (
@@ -206,6 +206,11 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
 
     # Flag for RBAC tests - requires admin role to create/modify
     requires_admin: bool = False
+
+    def updated_string_value(self, prefix: str) -> str:
+        """A new value for ``string_field_to_update``. A class whose field
+        has rules (an invitation code) returns one that keeps them."""
+        return f"{prefix} {self.faker.word()}"
 
     def setup_method(self, method):
         """Set up method-level test fixtures."""
@@ -478,7 +483,7 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
                         related_model = _resolve_related_model(field.annotation)
                         if related_model is self.class_under_test:
                             base_name = candidate.__name__.removesuffix("Model")
-                            relationship_name = stringcase.snakecase(base_name)
+                            relationship_name = Naming.snakecase(base_name)
                             plural_name = inflection.plural(relationship_name)
                             _add_relationship(plural_name or relationship_name)
                             break
@@ -2119,8 +2124,8 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
                 # Set invalid data type (example: int instead of string)
                 update_data[self.string_field_to_update] = 12345
             else:
-                update_data[self.string_field_to_update] = (
-                    f"Updated {self.faker.word()}"
+                update_data[self.string_field_to_update] = self.updated_string_value(
+                    "Updated"
                 )
         logger.debug(f"Update data: {update_data}")
         endpoint = self.get_update_endpoint(entity_to_update["id"], path_parent_ids)
@@ -2179,7 +2184,9 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
 
         update_data = {}
         if self.string_field_to_update:
-            update_data[self.string_field_to_update] = f"Updated {self.faker.word()}"
+            update_data[self.string_field_to_update] = self.updated_string_value(
+                "Updated"
+            )
 
         # Add any other update fields from your class configuration
         if hasattr(self, "update_fields") and self.update_fields:
@@ -2310,7 +2317,9 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
             pytest.skip("No string field to update for validation test")
         # Create entity to update
         entity = self._create(server, admin_a.jwt, admin_a.id, key="put_format_test")
-        update_data = {self.string_field_to_update: f"Updated {self.faker.word()}"}
+        update_data = {
+            self.string_field_to_update: self.updated_string_value("Updated")
+        }
         response = server.put(
             self.get_update_endpoint(entity["id"], {}),
             json={
@@ -2338,7 +2347,9 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
         entity = self._create(server, admin_a.jwt, admin_a.id, key="put_format_test2")
 
         # Introduce invalid data by wrapping the payload in an array under the singular key
-        update_data = {self.string_field_to_update: f"Updated {self.faker.word()}"}
+        update_data = {
+            self.string_field_to_update: self.updated_string_value("Updated")
+        }
         invalid_payload = {self.entity_name: [update_data]}
 
         # Send the request
@@ -2376,8 +2387,8 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
         # User B tries to update it
         update_data = {}
         if self.string_field_to_update:
-            update_data[self.string_field_to_update] = (
-                f"Updated by B {self.faker.word()}"
+            update_data[self.string_field_to_update] = self.updated_string_value(
+                "Updated by B"
             )
 
         response = server.put(
@@ -2398,7 +2409,9 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
         fake_id = str(uuid.uuid4())
         update_data = {}
         if self.string_field_to_update:
-            update_data[self.string_field_to_update] = f"Updated {self.faker.word()}"
+            update_data[self.string_field_to_update] = self.updated_string_value(
+                "Updated"
+            )
 
         # Get appropriate headers based on system entity status
         # For system entities, PUT requires API key auth
@@ -2424,7 +2437,9 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
         fake_id = str(uuid.uuid4())
         update_data = {}
         if self.string_field_to_update:
-            update_data[self.string_field_to_update] = f"Updated {self.faker.word()}"
+            update_data[self.string_field_to_update] = self.updated_string_value(
+                "Updated"
+            )
 
         response = server.put(
             self.get_update_endpoint(fake_id, {}),
@@ -2508,7 +2523,9 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
     def _update_body(self) -> Dict[str, Any]:
         update_data: Dict[str, Any] = {}
         if self.string_field_to_update:
-            update_data[self.string_field_to_update] = f"Updated {self.faker.word()}"
+            update_data[self.string_field_to_update] = self.updated_string_value(
+                "Updated"
+            )
         return {self.entity_name: update_data}
 
     def test_GET_200_etag_is_the_version(self, server: Any, admin_a: Any, team_a: Any):
@@ -3101,7 +3118,9 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
             "id": attacker_uuid,
         }
         if self.string_field_to_update:
-            update_data[self.string_field_to_update] = f"Audit PUT {self.faker.word()}"
+            update_data[self.string_field_to_update] = self.updated_string_value(
+                "Audit PUT"
+            )
 
         response = server.put(
             self.get_update_endpoint(entity["id"], {}),

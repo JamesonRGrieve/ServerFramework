@@ -346,6 +346,7 @@ _session_hooks: dict = {
     "manager_factory": None,  # (*, requester_id, target_id, target_team_id, model_registry) -> manager
     "revoke_user_sessions": None,  # (*, user_id, requester_id, model_registry) -> int
     "revoke_session_key": None,  # (*, session_key, model_registry) -> None
+    "renew_session": None,  # (*, session_key, user_id, model_registry) -> bool
 }
 
 
@@ -356,6 +357,7 @@ def register_session_hooks(
     manager_factory=None,
     revoke_user_sessions=None,
     revoke_session_key=None,
+    renew_session=None,
 ) -> None:
     """Called when ``auth_session.BLL_Session`` is imported.
 
@@ -368,6 +370,7 @@ def register_session_hooks(
         ("manager_factory", manager_factory),
         ("revoke_user_sessions", revoke_user_sessions),
         ("revoke_session_key", revoke_session_key),
+        ("renew_session", renew_session),
     ):
         if fn is not None:
             _session_hooks[name] = fn
@@ -445,6 +448,48 @@ class MFAMethodSource:
 # Second-factor sources by name, registered when each contributing
 # extension's BLL module is imported (auth_mfa, webauthn_consumer). Without
 # any, no user has a second factor and login is a single step.
+# How a user can prove themselves again inside their session (step-up): each
+# source answers one key of ``sign_in_methods``. Core answers "password";
+# webauthn_consumer "passkey"; oauth_consumer "oauth" and saml_consumer
+# "saml", the providers the user is linked through.
+ReauthenticationSource = Callable[[str, Any], Any]
+_reauthentication_sources: Dict[str, ReauthenticationSource] = {}
+_SIGN_IN_METHOD_DEFAULTS: Dict[str, Any] = {
+    "password": False,
+    "passkey": False,
+    "oauth": [],
+    "saml": [],
+}
+
+
+def register_reauthentication_source(name: str, source: ReauthenticationSource) -> None:
+    """Add a source of step-up's sign_in_methods, answering key ``name``.
+
+    ``source(user_id, model_registry)`` answers a bool, or a list of
+    ``{"id", "name"}``, about the requester's own account. A source of the
+    same name is replaced (a module reload)."""
+    _reauthentication_sources[name] = source
+
+
+def sign_in_methods(user_id: str, model_registry: Any) -> Dict[str, Any]:
+    """The ways ``user_id`` can prove themselves again, for step-up's
+    refusal: every key always present, false or empty where no loaded
+    extension answers. Only ever asked about the requester's own account.
+    A source that fails is logged and answers its default."""
+    from zephyrex.lib.Logging import logger
+
+    methods = {
+        name: (list(value) if isinstance(value, list) else value)
+        for name, value in _SIGN_IN_METHOD_DEFAULTS.items()
+    }
+    for name, source in list(_reauthentication_sources.items()):
+        try:
+            methods[name] = source(user_id, model_registry)
+        except Exception as error:
+            logger.warning("sign-in method source %s failed: %s", name, error)
+    return methods
+
+
 _mfa_sources: Dict[str, MFAMethodSource] = {}
 
 

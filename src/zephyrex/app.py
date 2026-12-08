@@ -348,8 +348,35 @@ def _dispose_failed_boot(db_manager: DatabaseManager) -> None:
     try:
         db_manager.cleanup_thread()
         db_manager.dispose_all()
+        release_app_caches()
     except Exception as cleanup_error:  # the boot's own exception wins
         logger.error(f"Disposing a failed boot's database failed: {cleanup_error}")
+
+
+# FastAPI (0.142) classifies every dependency callable through lru_caches
+# keyed by the callable (4096 entries each). Ours are per-app closures over
+# the app's ModelRegistry, so a disposed app stayed reachable from them, with
+# everything it built (20-30 MB), until 4096 newer callables pushed it out
+# (sf-tests-23f). Private API: each name is looked up, never required.
+_FASTAPI_CALLABLE_CACHES = (
+    "_is_gen_callable_cached",
+    "_is_async_gen_callable_cached",
+    "_is_coroutine_callable_cached",
+)
+
+
+def release_app_caches() -> None:
+    """Drop what process-wide caches keep of disposed apps. Called when an
+    app is disposed in a process that goes on (a failed boot, a test app);
+    a live app only recomputes what it next asks for."""
+    try:
+        from fastapi.dependencies import models as fastapi_models
+    except ImportError:  # pragma: no cover - fastapi is a dependency
+        return
+    for name in _FASTAPI_CALLABLE_CACHES:
+        cache_clear = getattr(getattr(fastapi_models, name, None), "cache_clear", None)
+        if cache_clear is not None:
+            cache_clear()
 
 
 # Sentinel exit code used by the SIGHUP handler so the supervisor can tell
@@ -374,16 +401,25 @@ def install_sighup_handler(app: FastAPI) -> None:
     (e.g. Windows) and inside pytest runs (the env-var check below).
     """
     import signal
+    import weakref
 
     if not hasattr(signal, "SIGHUP"):
         # Windows etc. -- no SIGHUP. Operators on those platforms run a
         # blue-green deployment instead.
         return
 
+    # The handlers hold the app weakly: the signal table is process-wide
+    # and outlives the app, and gc cannot see into it, so a handler closed
+    # over the app kept every app ever built alive (sf-tests-24f).
+    app_ref = weakref.ref(app)
+
     def _handle_sighup(signum, frame):  # pragma: no cover -- signal path
         from zephyrex.extensions.HotReload import rebuild_registry
         from zephyrex.lib.Logging import logger
 
+        app = app_ref()
+        if app is None:
+            return
         logger.info(
             "SIGHUP received -- draining, then computing extension registry diff"
         )
@@ -425,19 +461,30 @@ def install_sighup_handler(app: FastAPI) -> None:
     # only marking the app draining, so the server never shut down. Ours
     # marks it draining and hands the signal on to the handler it replaced
     # (uvicorn's graceful shutdown), or to the default action if none.
+    # A handler of an earlier app that is gone is skipped, so building app
+    # after app in one process does not grow a chain of handlers.
     previous_sigterm = signal.getsignal(signal.SIGTERM)
+    while True:
+        earlier_app = getattr(previous_sigterm, "_zephyrex_app", None)
+        if earlier_app is None or earlier_app() is not None:
+            break
+        previous_sigterm = getattr(previous_sigterm, "_zephyrex_previous")
 
     def _handle_sigterm(signum, frame):
         from zephyrex.lib.Logging import logger
 
-        logger.info("SIGTERM received -- draining")
-        app.state.draining = True
+        app = app_ref()
+        if app is not None:
+            logger.info("SIGTERM received -- draining")
+            app.state.draining = True
         if callable(previous_sigterm):
             previous_sigterm(signum, frame)
         elif previous_sigterm != signal.SIG_IGN:
             signal.signal(signal.SIGTERM, signal.SIG_DFL)
             os.kill(os.getpid(), signal.SIGTERM)
 
+    setattr(_handle_sigterm, "_zephyrex_app", app_ref)
+    setattr(_handle_sigterm, "_zephyrex_previous", previous_sigterm)
     try:
         signal.signal(signal.SIGHUP, _handle_sighup)
         signal.signal(signal.SIGTERM, _handle_sigterm)
@@ -702,6 +749,12 @@ def build_app(model_registry: ModelRegistry):
             await db_mgr.close_worker()
             if watchdog is not None:
                 watchdog.stop()
+            # A process that goes on after this app's lifespan (an embedding
+            # host, a test client) must not keep it through FastAPI's caches.
+            try:
+                release_app_caches()
+            except Exception as exc:  # never fail a shutdown over a cache
+                logger.warning("Releasing the app's cached callables failed: %s", exc)
 
     # H-4 — gate the OpenAPI surface in production and staging (a staging
     # deployment is reachable and holds production's secrets). Unauthenticated
