@@ -190,7 +190,7 @@ class TestGetDatabaseInfo:
             )  # No prefix applied when called without prefix
             assert (
                 db_info["url"]
-                == f"postgresql://user:pass@localhost:5432/{TEST_STATIC_DB_NAME}"
+                == f"postgresql+psycopg://user:pass@localhost:5432/{TEST_STATIC_DB_NAME}"
             )
             assert db_info["file_path"] is None
 
@@ -349,7 +349,8 @@ class TestDatabaseManager:
         }
         with patch.dict(os.environ, env, clear=True):
             sync_url = get_database_info()["url"]
-            manager = DatabaseManager("")
+            # A prefix builds the config without the startup connection test.
+            manager = DatabaseManager("test.urls")
         assert make_url(sync_url).get_driver_name() == "psycopg"
         assert make_url(_sync_to_async_url(sync_url)).get_driver_name() == "asyncpg"
         assert manager.replica_urls == [
@@ -959,6 +960,8 @@ def test_a_test_run_keeps_its_databases_to_itself():
     shared temp dir a run reopened an earlier run's file and inherited its
     rows (an OAuth identity a previous run linked to ROOT failed a check
     that none exists). Each run's files live in a directory of its own."""
+    if os.environ.get("DATABASE_TYPE", "sqlite") != "sqlite":
+        pytest.skip("a server database has no file in the run directory")
     run_dir = Path(os.environ["ZEPHYREX_TEST_RUN_DIR"])
     assert run_dir.is_dir()
     assert run_dir != Path(tempfile.gettempdir())

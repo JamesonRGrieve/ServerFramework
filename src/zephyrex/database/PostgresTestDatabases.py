@@ -138,7 +138,10 @@ def _install() -> None:
 
     def get_database_info(db_prefix: str = "") -> Dict[str, Any]:
         info: Dict[str, Any] = original_info(db_prefix)
-        if info["type"] != "postgresql":
+        # A test that swaps the whole environment for its own settings
+        # (patch.dict(..., clear=True)) asks for exactly those: no run token,
+        # no redirect.
+        if info["type"] != "postgresql" or _RUN_ENV not in os.environ:
             return info
         name = server_name(info["name"])
         s = _settings()

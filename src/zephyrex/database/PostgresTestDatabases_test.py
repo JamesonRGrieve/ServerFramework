@@ -3,6 +3,9 @@
 carries the run's token and fits PostgreSQL's 63-byte identifier limit
 without two logical names landing on one database."""
 
+import os
+from unittest.mock import patch
+
 import pytest
 
 from zephyrex.database import PostgresTestDatabases as harness
@@ -39,3 +42,29 @@ def test_the_harness_is_off_unless_asked_for(monkeypatch: pytest.MonkeyPatch) ->
     assert not harness.enabled()
     monkeypatch.setenv("ZEPHYREX_TEST_DATABASE", "postgresql")
     assert harness.enabled()
+
+
+def test_a_test_with_its_own_environment_is_not_redirected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A test that replaces the whole environment (so no run token) gets the
+    URL its own settings name, not the harness's server."""
+    from zephyrex.database import DatabaseManager as dbm
+    from zephyrex.testing import fixtures
+
+    # _install patches both; monkeypatch puts the originals back.
+    monkeypatch.setattr(dbm, "get_database_info", dbm.get_database_info)
+    monkeypatch.setattr(fixtures, "remove_test_database", fixtures.remove_test_database)
+    harness._install()
+    env = {
+        "DATABASE_TYPE": "postgresql",
+        "DATABASE_NAME": "app",
+        "DATABASE_USER": "user",
+        "DATABASE_PASSWORD": "pass",
+        "DATABASE_HOST": "db.example",
+        "DATABASE_PORT": "5432",
+        "DATABASE_SSL": "disable",
+    }
+    with patch.dict(os.environ, env, clear=True):
+        url = dbm.get_database_info()["url"]
+    assert url == "postgresql+psycopg://user:pass@db.example:5432/app"
