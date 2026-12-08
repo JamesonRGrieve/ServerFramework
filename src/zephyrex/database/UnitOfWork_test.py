@@ -15,7 +15,6 @@ from zephyrex.database import UnitOfWork as uow
 from zephyrex.database.ReadReplica import primary_write_seen, set_read_only
 from zephyrex.database.RequestSessions import RequestSessionScope
 from zephyrex.lib.Environment import env
-from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Auth import TeamManager
 
 
@@ -32,6 +31,9 @@ def _name() -> str:
 
 
 def _recorded(monkeypatch: pytest.MonkeyPatch, level: str) -> List[str]:
+    # The logger UnitOfWork itself holds: another test may rebind the
+    # module-level name this file imported.
+    logger = uow.logger
     lines: List[str] = []
     original = getattr(logger, level)
 

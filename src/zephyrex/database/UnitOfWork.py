@@ -189,7 +189,12 @@ class UnitOfWork:
 
     def _end(self, *, commit: bool) -> None:
         self._close_sessions()
-        committing = commit and self.commits
+        # A nested unit's clean exit releases its savepoint whatever its
+        # outermost unit will do: inside a rollback scope (commits False)
+        # its writes must stay visible until the scope rolls them all back.
+        # Only an outermost unit that does not commit rolls back on a clean
+        # exit.
+        committing = commit and (self.commits or self.parent is not None)
         try:
             if committing:
                 self.transaction.commit()

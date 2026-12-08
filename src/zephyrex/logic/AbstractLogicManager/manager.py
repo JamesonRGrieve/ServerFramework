@@ -1556,8 +1556,10 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         was made: its writes join the unit's transaction."""
         from zephyrex.database.UnitOfWork import current_unit
 
-        database_manager = self.model_registry.database_manager
-        unit = current_unit(database_manager)
+        # A registry without a database manager (a bare test double) has
+        # no unit to join.
+        database_manager = getattr(self.model_registry, "database_manager", None)
+        unit = current_unit(database_manager) if database_manager is not None else None
         if unit is not None and unit.state == "open":
             unit.check_thread()
             return unit.session_for(self, self.model_registry.DB.session)
