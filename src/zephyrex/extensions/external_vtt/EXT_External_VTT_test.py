@@ -20,6 +20,7 @@ from zephyrex.extensions.external_vtt.EXT_External_VTT import (
 from zephyrex.extensions.external_vtt.PRV_Foundry import PRV_Foundry, tool_value
 from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
+    NotConfiguredExternalError,
     PermanentExternalError,
     TransientExternalError,
 )

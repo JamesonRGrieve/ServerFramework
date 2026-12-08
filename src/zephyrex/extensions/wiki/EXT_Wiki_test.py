@@ -8,6 +8,7 @@ import pytest
 
 from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
+    NotConfiguredExternalError,
 )
 from zephyrex.extensions.wiki.EXT_Wiki import (
     NO_SUMMARY,

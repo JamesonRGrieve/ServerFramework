@@ -19,6 +19,7 @@ from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
+    NotConfiguredExternalError,
 )
 
 

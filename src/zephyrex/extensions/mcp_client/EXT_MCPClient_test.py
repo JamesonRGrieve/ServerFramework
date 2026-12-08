@@ -23,6 +23,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
+    NotConfiguredExternalError,
     PermanentExternalError,
     TransientExternalError,
 )

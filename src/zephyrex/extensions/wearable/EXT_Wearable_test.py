@@ -9,6 +9,7 @@ import pytest
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
+    NotConfiguredExternalError,
 )
 from zephyrex.extensions.wearable.EXT_Wearable import (
     EXT_Wearable,

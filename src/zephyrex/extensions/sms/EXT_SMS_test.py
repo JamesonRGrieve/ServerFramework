@@ -10,6 +10,7 @@ import pytest
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
+    NotConfiguredExternalError,
     PermanentExternalError,
 )
 from zephyrex.extensions.sms.EXT_SMS import EXT_SMS, e164

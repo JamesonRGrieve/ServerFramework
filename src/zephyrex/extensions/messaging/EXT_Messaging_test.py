@@ -11,6 +11,7 @@ from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     BaseExternalError,
     InvalidInputExternalError,
+    NotConfiguredExternalError,
     PermanentExternalError,
 )
 from zephyrex.extensions.messaging.EXT_Messaging import EXT_Messaging, history_limit

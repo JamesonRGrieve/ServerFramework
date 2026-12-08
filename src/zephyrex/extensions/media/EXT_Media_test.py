@@ -8,6 +8,7 @@ from fastapi import HTTPException
 
 from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
+    NotConfiguredExternalError,
 )
 from zephyrex.extensions.media.EXT_Media import EXT_Media, split_media_id
 from zephyrex.extensions.media.PRV_TMDb import PRV_TMDb_Media
