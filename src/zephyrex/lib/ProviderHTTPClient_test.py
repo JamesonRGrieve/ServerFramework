@@ -296,3 +296,49 @@ def test_pool_separates_clients_for_distinct_policy():
     a = get_async_client(ClientPolicy(timeout=10.0))
     b = get_async_client(ClientPolicy(timeout=20.0))
     assert a is not b
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ftp://hooks.example.com/in",
+        "https://user:pw@hooks.example.com/in",
+        "https:///in",
+        "http://localhost/in",
+        "http://api.localhost/in",
+        "http://127.0.0.1/in",
+        "http://[::1]/in",
+        "http://169.254.169.254/latest",
+        "http://10.1.2.3/in",
+    ],
+)
+def test_unresolved_refuses_what_needs_no_lookup(url, monkeypatch):
+    """Every refusal the guard makes without DNS, made without DNS."""
+    import socket
+
+    from zephyrex.lib.ProviderHTTPClient import (
+        SSRFGuardError,
+        validate_outbound_url_unresolved,
+    )
+
+    monkeypatch.delenv("DISABLE_SSRF_GUARD", raising=False)
+    monkeypatch.delenv("EGRESS_ALLOWED_HOSTS", raising=False)
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda *_a, **_kw: pytest.fail("resolved")
+    )
+    with pytest.raises(SSRFGuardError):
+        validate_outbound_url_unresolved(url)
+
+
+def test_unresolved_leaves_a_name_to_the_lookup_at_fetch_time(monkeypatch):
+    import socket
+
+    from zephyrex.lib.ProviderHTTPClient import validate_outbound_url_unresolved
+
+    monkeypatch.delenv("DISABLE_SSRF_GUARD", raising=False)
+    monkeypatch.delenv("EGRESS_ALLOWED_HOSTS", raising=False)
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda *_a, **_kw: pytest.fail("resolved")
+    )
+    validate_outbound_url_unresolved("https://hooks.example.com/in")
+    validate_outbound_url_unresolved("https://1.1.1.1/in")

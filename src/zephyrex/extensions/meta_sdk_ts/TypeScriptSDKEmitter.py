@@ -27,6 +27,7 @@ from zephyrex.sdk.SDKModel import (
     TYPE_QUERY,
     TYPE_STRING,
     TYPE_STRING_LIST,
+    TYPE_VERSION,
     Operation,
     ResourceDescriptor,
     extract_resources,
@@ -44,16 +45,27 @@ _TS_TYPES = {
     TYPE_OBJECT_LIST: "Record<string, unknown>[]",
     TYPE_STRING_LIST: "string[]",
     TYPE_QUERY: "Record<string, unknown>",  # rendered optional at the call site
+    TYPE_VERSION: "string",  # rendered optional at the call site
 }
+
+# Arguments a caller may leave out.
+_OPTIONAL_TYPES = (TYPE_QUERY, TYPE_VERSION)
 
 _RUNTIME_TS = f"""{_GENERATED_HEADER}
 
 export interface RequestInit {{
   body?: unknown;
   query?: Record<string, unknown>;
+  /** The version a write is based on: the ETag a GET answered with. */
+  ifMatch?: string;
 }}
 
-/** Minimal typed transport shared by every generated resource client. */
+/**
+ * Minimal typed transport shared by every generated resource client. Pass the
+ * Authorization header (``Bearer <token>``) in ``headers``; a write names the
+ * version it was based on in ``ifMatch``, which the server requires (428
+ * without one) and refuses when stale (412).
+ */
 export class HttpClient {{
   constructor(
     private readonly baseUrl: string,
@@ -69,9 +81,16 @@ export class HttpClient {{
         }}
       }}
     }}
+    const headers: Record<string, string> = {{
+      "Content-Type": "application/json",
+      ...this.headers,
+    }};
+    if (init.ifMatch !== undefined) {{
+      headers["If-Match"] = init.ifMatch;
+    }}
     const response = await fetch(url.toString(), {{
       method,
-      headers: {{ "Content-Type": "application/json", ...this.headers }},
+      headers,
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
     }});
     if (!response.ok) {{
@@ -101,12 +120,24 @@ def _method_name(operation: Operation) -> str:
     return cast(str, stringcase.camelcase(operation.name))
 
 
+def _arg_name(name: str) -> str:
+    return cast(str, stringcase.camelcase(name))
+
+
 def _arg_list(operation: Operation) -> str:
     parts: List[str] = []
     for arg in operation.args:
-        optional = "?" if arg.type_token == TYPE_QUERY else ""
-        parts.append(f"{arg.name}{optional}: {_TS_TYPES[arg.type_token]}")
+        optional = "?" if arg.type_token in _OPTIONAL_TYPES else ""
+        parts.append(f"{_arg_name(arg.name)}{optional}: {_TS_TYPES[arg.type_token]}")
     return ", ".join(parts)
+
+
+def _version_arg(operation: Operation) -> Optional[str]:
+    """The argument carrying the write's If-Match, if it takes one."""
+    for arg in operation.args:
+        if arg.type_token == TYPE_VERSION:
+            return _arg_name(arg.name)
+    return None
 
 
 def _path_literal(resource: ResourceDescriptor, operation: Operation) -> str:
@@ -144,6 +175,9 @@ def _render_method(resource: ResourceDescriptor, operation: Operation) -> str:
         init_parts.append(f"body: {body}")
     if operation.has_query:
         init_parts.append("query")
+    version = _version_arg(operation)
+    if version:
+        init_parts.append(version if version == "ifMatch" else f"ifMatch: {version}")
     init = f", {{ {', '.join(init_parts)} }}" if init_parts else ""
     call = (
         f'this.http.request("{operation.http_method}", '

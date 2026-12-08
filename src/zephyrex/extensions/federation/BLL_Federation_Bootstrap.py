@@ -541,6 +541,7 @@ def _bind_lifted_models_for_gql(
                     model_cls=model_cls,
                     transport=transport,
                     id_type=_id_argument_type(ingested, type_name.lower()),
+                    paging=_paging_arguments(ingested, _pluralize(type_name.lower())),
                 ),
                 None,
                 frozenset({Operation.LIST, Operation.GET}),
@@ -632,12 +633,43 @@ def _id_argument_type(ingested: Any, field_name: str) -> str:
     return str(argument.type) if argument is not None else "ID!"
 
 
+# The argument names an upstream list field may page by, for each of the
+# two things a page needs: how many rows, and how many to skip.
+_PAGE_SIZE_ARGUMENTS = ("limit", "first", "take")
+_PAGE_OFFSET_ARGUMENTS = ("offset", "skip")
+
+
+def _paging_arguments(ingested: Any, field_name: str) -> Dict[str, Tuple[str, str]]:
+    """How the upstream's root list field ``field_name`` pages, by role:
+    ``{"limit": (argument, type), "offset": (argument, type)}`` for the
+    arguments it declares (none when the SDL names no such argument, or
+    cannot be built)."""
+    from graphql import build_schema
+
+    try:
+        query = build_schema(ingested.sdl).query_type
+        arguments = query.fields[field_name].args if query else {}
+    except Exception:  # an SDL graphql-core cannot build, a field it lacks
+        return {}
+    found: Dict[str, Tuple[str, str]] = {}
+    for role, names in (
+        ("limit", _PAGE_SIZE_ARGUMENTS),
+        ("offset", _PAGE_OFFSET_ARGUMENTS),
+    ):
+        for name in names:
+            if name in arguments:
+                found[role] = (name, str(arguments[name].type))
+                break
+    return found
+
+
 def _synthesize_gql_external_model(
     *,
     type_name: str,
     model_cls: type,
     transport: GQLUpstreamTransport,
     id_type: str = "ID!",
+    paging: Optional[Dict[str, Tuple[str, str]]] = None,
 ) -> type:
     """Wrap a GQL-lifted Pydantic model as an :class:`AbstractExternalModel`."""
 
@@ -664,16 +696,52 @@ def _synthesize_gql_external_model(
             return (response.get("data") or {}).get(type_name.lower())
         return response
 
+    page_by = dict(paging or {})
+
     def _gql_list(provider_instance, **kwargs):
+        """One page (``limit`` rows after ``offset``): asked of the upstream
+        by the paging arguments its list field declares, and cut here to
+        what was asked for whatever it sends. It used to return every row,
+        whatever page was asked for."""
+        limit = kwargs.get("limit")
+        offset = int(kwargs.get("offset") or 0)
+        variables: Dict[str, Any] = {}
+        signature: List[str] = []
+        arguments: List[str] = []
+        wanted: Dict[str, int] = {}
+        if limit is not None and "limit" in page_by:
+            # Without an offset argument the skipped rows come too.
+            wanted["limit"] = int(limit) + (0 if "offset" in page_by else offset)
+        if offset and "offset" in page_by:
+            wanted["offset"] = offset
+        for role, value in wanted.items():
+            name, gql_type = page_by[role]
+            variables[name] = value
+            signature.append(f"${name}: {gql_type}")
+            arguments.append(f"{name}: ${name}")
+        field = _pluralize(type_name.lower())
         selection = " ".join(model_cls.model_fields.keys())
         document = build_query_document(
-            operation=f"{_pluralize(type_name.lower())}",
+            operation=f"{field}({', '.join(arguments)})" if arguments else field,
             selection_body=selection,
+            variables_signature=", ".join(signature),
         )
-        response = transport.send_sync(query=document)
-        if isinstance(response, dict):
-            return (response.get("data") or {}).get(_pluralize(type_name.lower())) or []
-        return response or []
+        response = (
+            transport.send_sync(query=document, variables=variables)
+            if variables
+            else transport.send_sync(query=document)
+        )
+        rows = (
+            (response.get("data") or {}).get(field) or []
+            if isinstance(response, dict)
+            else response or []
+        )
+        rows = list(rows)
+        if "offset" not in page_by:
+            rows = rows[offset:]
+        if limit is not None:
+            rows = rows[: int(limit)]
+        return rows
 
     def _unsupported_create(*_a, **_kw):  # pragma: no cover - defensive
         return None

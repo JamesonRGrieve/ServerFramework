@@ -256,6 +256,16 @@ def _refuse_blocked_addresses(url: str, host: str, infos: Any) -> None:
             )
 
 
+def validate_outbound_url_unresolved(url: str) -> None:
+    """Every refusal :func:`validate_outbound_url` makes without a DNS
+    lookup: a scheme other than http(s), credentials in the URL, a missing
+    host, a loopback name, a literal address in a blocked range. For a URL
+    stored now and fetched later (a webhook subscription's target), where
+    what a name resolves to is decided at fetch time, and a lookup now
+    would only be a guess (and network traffic in a write path)."""
+    _outbound_host_to_resolve(url)
+
+
 def validate_outbound_url(url: str) -> None:
     """Refuse outbound requests to internal / disallowed destinations.
 
@@ -526,6 +536,22 @@ def pinned_async_transport(verify: bool = True) -> httpx.AsyncHTTPTransport:
     transport._pool = httpcore.AsyncConnectionPool(
         ssl_context=httpx.create_ssl_context(verify=verify),
         network_backend=_CheckedAsyncBackend(),
+        **_pool_limits(),
+    )
+    return transport
+
+
+def pinned_async_transport2() -> Any:
+    """:func:`pinned_async_transport` on the httpx2 and httpcore2 forks, for
+    a library that takes an httpx2 client (the MCP SDK, solana-py). They are
+    imported when called: only the extensions that use them install them."""
+    import httpcore2
+    import httpx2
+
+    transport = httpx2.AsyncHTTPTransport()
+    transport._pool = httpcore2.AsyncConnectionPool(
+        ssl_context=httpx2.create_ssl_context(),
+        network_backend=checked_async_backend(httpcore2),
         **_pool_limits(),
     )
     return transport
@@ -1276,6 +1302,7 @@ __all__ = [
     "get_async_client",
     "get_sync_client",
     "validate_outbound_url",
+    "validate_outbound_url_unresolved",
     "checked_addresses",
     "checked_addresses_async",
     "checked_async_backend",

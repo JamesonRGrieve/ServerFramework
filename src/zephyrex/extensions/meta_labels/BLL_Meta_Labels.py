@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Polymorphic label/tag attachment BLL.
 
 Replaces the original per-entity join tables (``AgentLabel``,
@@ -13,17 +14,23 @@ Convenience routes:
 These wrap CRUD on ``LabelLinkModel`` with the polymorphic shape so
 clients don't have to construct the link row by hand.
 
+A link is made only with a label its maker can see, onto a record its
+maker can edit (``lib.RecordTarget``, the record's own manager deciding),
+by either route: anyone else gets the same 404 as for a label or record
+that isn't there. ``label_id`` is a foreign key to ``labels``.
+
 Pattern reference: ``metadata/BLL_Metadata.py`` (parallel polymorphic
 key/value attachment) and ``auth_invitations/BLL_Invitations.py``.
 """
 
-from typing import ClassVar, List, Optional, Type
+from typing import Any, ClassVar, List, Optional, Type
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Preconditions import expect_route_record
+from zephyrex.lib.RecordTarget import can_edit
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -64,12 +71,12 @@ class LabelModel(
 class LabelLinkModel(
     ApplicationModel,
     UpdateMixinModel,
+    LabelModel.Reference,
     metaclass=ModelMeta,
 ):
     """An attachment of a ``LabelModel`` to another entity."""
 
     Manager: ClassVar[Type["LabelLinkManager"]] = None  # type: ignore[assignment]
-    label_id: str = Field(..., description="Reference to LabelModel")
     target_type: str = Field(
         ..., description="Logical type name of the labelled entity"
     )
@@ -144,35 +151,22 @@ class LabelManager(AbstractBLLManager, RouterMixin):
         )
 
     def _attach(self, label_id: str, target_type: str, target_id: str) -> str:
-        """Idempotently link ``label_id`` to ``(target_type, target_id)``.
-        Only a label the requester can read may be attached; one they
-        cannot is answered as missing."""
+        """Idempotently link ``label_id`` to ``(target_type, target_id)``:
+        a label the requester can read, onto a record they can edit."""
+        require_attachable(
+            self.model_registry,
+            str(self.requester.id),
+            label_id,
+            target_type,
+            target_id,
+        )
         existing = self._visible_links(label_id, target_type, target_id)
         if existing:
             return existing[0].id
-        LabelDB = LabelModel.DB(self.model_registry.DB.manager.Base)
-        if (
-            LabelDB.get(
-                requester_id=self.requester.id,
-                model_registry=self.model_registry,
-                id=label_id,
-                return_type="dto",
-                override_dto=LabelModel,
-            )
-            is None
-        ):
-            raise HTTPException(status_code=404, detail="Label not found")
-        LinkDB = LabelLinkModel.DB(self.model_registry.DB.manager.Base)
-        link = LinkDB.create(
-            requester_id=self.requester.id,
-            model_registry=self.model_registry,
-            return_type="dto",
-            override_dto=LabelLinkModel,
-            label_id=label_id,
-            target_type=target_type,
-            target_id=target_id,
-        )
-        return link.id  # type: ignore[no-any-return]
+        link: LabelLinkModel = LabelLinkManager(
+            requester_id=self.requester.id, model_registry=self.model_registry
+        ).create(label_id=label_id, target_type=target_type, target_id=target_id)
+        return str(link.id)
 
     def _detach(self, label_id: str, target_type: str, target_id: str) -> bool:
         existing = self._visible_links(label_id, target_type, target_id)
@@ -203,7 +197,7 @@ class LabelManager(AbstractBLLManager, RouterMixin):
         summary="Attach a label to an entity (polymorphic)",
         expose_in=(ExposeIn.REST,),
     )
-    async def attach_route(
+    def attach_route(
         self,
         label_id: str,
         target_type: str,
@@ -228,7 +222,7 @@ class LabelManager(AbstractBLLManager, RouterMixin):
         summary="Detach a label from an entity (polymorphic)",
         expose_in=(ExposeIn.REST,),
     )
-    async def detach_route(
+    def detach_route(
         self, label_id: str, target_type: str, target_id: str
     ) -> LabelDetachResponse:
         detached = self._detach(label_id, target_type, target_id)
@@ -245,6 +239,37 @@ class LabelLinkManager(AbstractBLLManager, RouterMixin):
     prefix: ClassVar[Optional[str]] = "/v1/label-links"
     tags: ClassVar[Optional[List[str]]] = ["Labels"]
     auth_type: ClassVar[AuthType] = AuthType.JWT
+
+    def create_validation(self, entity: Any) -> None:
+        require_attachable(
+            self.model_registry,
+            str(self.requester.id),
+            entity.label_id,
+            entity.target_type,
+            entity.target_id,
+        )
+
+
+def require_attachable(
+    model_registry: Any,
+    requester_id: str,
+    label_id: str,
+    target_type: str,
+    target_id: str,
+) -> None:
+    """A link needs a label the requester can read and a record they can
+    edit. Either missing, or not theirs, is the same 404 as for nothing at
+    all; a record type no loaded extension serves is a 422."""
+    try:
+        LabelManager(requester_id=requester_id, model_registry=model_registry).get(
+            id=label_id
+        )
+    except HTTPException as error:
+        if error.status_code in (403, 404):
+            raise HTTPException(status_code=404, detail="Label not found") from None
+        raise
+    if not can_edit(model_registry, requester_id, target_type, target_id):
+        raise HTTPException(status_code=404, detail="Record not found")
 
 
 LabelModel.Manager = LabelManager

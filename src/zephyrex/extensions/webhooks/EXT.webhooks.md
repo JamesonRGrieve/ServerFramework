@@ -70,9 +70,18 @@ guard, TLS policy) with these headers:
 
 | Header | Value |
 |---|---|
-| `X-Webhook-Signature` | `sha256=<hex>`, HMAC-SHA256 of the exact body, keyed by the secret |
+| `X-Webhook-Signature` | deprecated: `sha256=<hex>`, HMAC-SHA256 of the exact body, keyed by the secret |
+| `X-Webhook-Timestamp` | the send time, Unix seconds (each attempt has its own) |
+| `X-Webhook-Timestamp-Signature` | `sha256=<hex>`, HMAC-SHA256 of `<timestamp>.<body>`, keyed by the secret |
 | `X-Webhook-Event` | the event type |
 | `X-Webhook-Delivery` | the delivery id |
+
+A receiver verifies `X-Webhook-Timestamp-Signature`, refuses a timestamp
+more than a few minutes old, and remembers the delivery ids it has
+processed (a retry keeps its id). The body-only `X-Webhook-Signature`
+cannot tell a captured delivery replayed later from the original: it is
+deprecated, still sent for receivers written against it, and its
+retirement is a later contract change.
 
 A 2xx marks it delivered. Any other answer, a network failure or a refused
 destination waits `2 × 2^(attempts−1)` seconds, capped at an hour. After

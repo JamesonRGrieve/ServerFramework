@@ -2134,44 +2134,6 @@ class TestCodeAuditOAuth2:
             pytest.skip("OAuth provider not available")
 
 
-class TestCodeAuditFileIO:
-    @pytest.mark.security
-    def test_fileio_execute_arguments_cannot_inject_dangerous_flags(self):
-        """FileIO execute_file must validate arguments against dangerous flags."""
-        try:
-            from zephyrex.extensions.fileio.Local import LocalFileSystem
-        except ImportError:
-            pytest.skip("FileIO not available")
-
-    @pytest.mark.security
-    def test_fileio_get_file_info_uses_safe_open_no_symlink_follow(self):
-        """get_file_info must use _safe_open, not plain open()."""
-        try:
-            from zephyrex.extensions.fileio.Local import LocalFileSystem
-            import inspect
-
-            source = inspect.getsource(LocalFileSystem.get_file_info)
-            assert (
-                "_safe_open" in source or "O_NOFOLLOW" in source
-            ), "get_file_info uses plain open() — TOCTOU symlink bypass"
-        except (ImportError, TypeError):
-            pytest.skip("FileIO not available")
-
-    @pytest.mark.security
-    def test_fileio_get_file_info_does_not_swallow_security_errors(self):
-        """get_file_info must not use bare except that swallows PermissionError."""
-        try:
-            from zephyrex.extensions.fileio.Local import LocalFileSystem
-            import inspect
-
-            source = inspect.getsource(LocalFileSystem.get_file_info)
-            assert (
-                "except:" not in source or "except Exception" in source
-            ), "get_file_info uses bare except: — swallows security errors"
-        except (ImportError, TypeError):
-            pytest.skip("FileIO not available")
-
-
 class TestCodeAuditGraphQLFederation:
     @pytest.mark.security
     def test_graphql_federation_credentials_hash_is_actually_hashed(

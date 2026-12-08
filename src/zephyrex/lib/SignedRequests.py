@@ -44,6 +44,22 @@ def hmac_signature(secret: str, content: bytes) -> str:
     return f"{SIGNATURE_PREFIX}{digest}"
 
 
+def hmac_sha256(key: bytes, message: bytes) -> bytes:
+    """The HMAC-SHA256 digest of ``message`` keyed by ``key``: the signature
+    a third party's webhook carries, in whatever encoding it uses."""
+    return hmac.new(key, message, hashlib.sha256).digest()
+
+
+def one_matches(expected: str, candidates: Iterable[str]) -> bool:
+    """Whether any candidate equals ``expected``, each compared in constant
+    time (every candidate is compared, so the answer's timing says nothing
+    about which one matched)."""
+    found = False
+    for candidate in candidates:
+        found |= hmac.compare_digest(expected.encode(), candidate.encode())
+    return found
+
+
 def lower_case_headers(headers: Iterable[Tuple[str, str]]) -> Dict[str, str]:
     """``headers`` (name and value pairs) keyed by lower-case name."""
     return {name.lower(): value for name, value in headers}

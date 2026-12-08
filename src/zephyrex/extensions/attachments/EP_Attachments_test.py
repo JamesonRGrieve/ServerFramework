@@ -18,6 +18,7 @@ from zephyrex.lib.Environment import env
 from zephyrex.testing.factories import add_user_to_team, create_team, if_match_of
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"a small map" * 4
+PDF = b"%PDF-1.7\n" + b"a short document" * 4
 
 
 def auth(user: Any) -> Dict[str, str]:
@@ -311,7 +312,9 @@ class TestAttachments(ExtensionServerMixin):
         from zephyrex.extensions.attachments.BLL_Attachments import AssetManager
         from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 
-        kept = self._upload(server, admin_a, name="kept.pdf", kind="application/pdf")
+        kept = self._upload(
+            server, admin_a, content=PDF, name="kept.pdf", kind="application/pdf"
+        )
         lost = self._upload(server, admin_a, name="lost.png")
         for made in (kept, lost):
             assert (
@@ -338,5 +341,73 @@ class TestAttachments(ExtensionServerMixin):
         )
         assert listed.status_code == 200, listed.text
         assert [row["asset"] for row in listed.json()["attachments"]] == [
-            {"name": "kept.pdf", "content_type": "application/pdf", "size": len(PNG)}
+            {"name": "kept.pdf", "content_type": "application/pdf", "size": len(PDF)}
         ]
+
+    @pytest.mark.parametrize(
+        "content,kind",
+        [
+            (b"<html><script>alert(1)</script></html>", "image/png"),
+            (PNG, "application/pdf"),
+            (b"%PDF-1.7 but called a GIF", "image/gif"),
+            (b"RIFF\x00\x00\x00\x00WAVE", "image/webp"),
+        ],
+    )
+    def test_a_file_that_is_not_what_it_claims_is_refused(
+        self, server: Any, admin_a: Any, store: Dict[str, bytes], content, kind
+    ) -> None:
+        refused = self._upload(server, admin_a, content=content, kind=kind)
+        assert refused.status_code == 415
+        assert store == {}
+
+    def test_a_picture_shows_in_place_and_a_document_downloads(
+        self, server: Any, admin_a: Any
+    ) -> None:
+        picture = self._upload(server, admin_a, name="map é.png").json()["asset"]
+        document = self._upload(
+            server, admin_a, content=PDF, name="notes.pdf", kind="application/pdf"
+        ).json()["asset"]
+        shown = server.get(f"/v1/asset/{picture['id']}/content", headers=auth(admin_a))
+        assert shown.headers["content-disposition"] == (
+            "inline; filename=\"map _.png\"; filename*=UTF-8''map%20%C3%A9.png"
+        )
+        assert shown.headers["content-security-policy"] == "sandbox"
+        saved = server.get(f"/v1/asset/{document['id']}/content", headers=auth(admin_a))
+        assert saved.headers["content-disposition"].startswith(
+            'attachment; filename="notes.pdf"'
+        )
+
+    def test_a_users_files_are_held_to_a_quota(
+        self, server: Any, admin_a: Any, user_b: Any, set_env: Any
+    ) -> None:
+        """The operator's ATTACHMENTS_USER_QUOTA_BYTES, set here just above
+        what admin_a holds."""
+        from zephyrex.extensions.attachments.BLL_Attachments import (
+            DEFAULT_USER_QUOTA_BYTES,
+            USER_QUOTA_SETTING,
+            AssetManager,
+            user_quota_bytes,
+        )
+
+        def stored(user: Any) -> int:
+            return AssetManager(
+                requester_id=user.id, model_registry=server.app.state.model_registry
+            ).stored_bytes()
+
+        # Room for two more pictures than admin_a holds already.
+        held, others = stored(admin_a), stored(user_b)
+        assert user_quota_bytes() == DEFAULT_USER_QUOTA_BYTES
+        set_env(USER_QUOTA_SETTING, str(held + 2 * len(PNG)))
+        assert user_quota_bytes() == held + 2 * len(PNG)
+        first = self._upload(server, admin_a).json()["asset"]
+        assert self._upload(server, admin_a).status_code == 201
+        assert self._upload(server, admin_a).status_code == 413
+        # Only one's own files count.
+        assert stored(admin_a) == held + 2 * len(PNG)
+        assert stored(user_b) == others
+        # Deleting one makes room.
+        gone = server.delete(
+            f"/v1/asset/{first['id']}", headers={**auth(admin_a), **if_match_of(first)}
+        )
+        assert gone.status_code in (200, 204), gone.text
+        assert self._upload(server, admin_a).status_code == 201

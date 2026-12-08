@@ -32,9 +32,26 @@ from zephyrex.extensions.ExternalErrors import (
 )
 from zephyrex.extensions.mcp_client.EXT_MCPClient import AbstractMCPServerProvider
 from zephyrex.lib.Environment import env
+from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import OPERATOR_SCOPES, ProviderInstanceModel
 
 SERVERS_FILE_ENV = "MCP_STDIO_SERVERS_FILE"
+
+
+# The servers file as last parsed, by path, with the modification time and
+# size it was parsed at: read again only when either changes.
+_PARSED: Dict[str, Tuple[int, int, Any]] = {}
+
+
+def servers_file(path: Path) -> Any:
+    """The parsed JSON of the servers file at ``path``."""
+    stat = path.stat()
+    kept = _PARSED.get(str(path))
+    if kept is not None and kept[:2] == (stat.st_mtime_ns, stat.st_size):
+        return kept[2]
+    declared = json.loads(path.read_text())
+    _PARSED[str(path)] = (stat.st_mtime_ns, stat.st_size, declared)
+    return declared
 
 
 def declared_server(declared: Any, name: str) -> StdioServerParameters:
@@ -96,16 +113,18 @@ class PRV_Stdio_MCPClient(AbstractMCPServerProvider):
                 provider=cls.name,
             )
         try:
-            declared = json.loads(Path(path).read_text())
-            return declared_server(declared, name)
+            return declared_server(servers_file(Path(path)), name)
         except KeyError:
             raise TransientExternalError(
                 f"The MCP servers file declares no server {name!r}", provider=cls.name
             ) from None
         except (OSError, ValueError) as exc:
+            # The detail (a path, a piece of the operator's file) is the
+            # operator's to read, in the log; the caller is told only this.
+            logger.warning("The MCP servers file cannot be used: %s", exc)
             raise TransientExternalError(
-                f"The MCP servers file cannot be used: {exc}", provider=cls.name
-            ) from exc
+                "The MCP servers file cannot be used", provider=cls.name
+            ) from None
 
     @classmethod
     def transport(

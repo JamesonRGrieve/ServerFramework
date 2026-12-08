@@ -7,7 +7,7 @@ from zephyrex.lib.Logging import logger
 
 
 class EXT_BackupRestore(AbstractStaticExtension):
-    """Backup commands, archival targets (S3/GCS/local), restore drills.
+    """Backup commands, a local archival target, restore drills.
 
     Backup is operational, not framework-primitive. Storage choice and
     RTO/RPO are deployment-specific. The framework keeps the pure
@@ -18,16 +18,14 @@ class EXT_BackupRestore(AbstractStaticExtension):
     name: ClassVar[str] = "backup_restore"
     version: ClassVar[str] = "1.0.0"
     description: ClassVar[str] = (
-        "Backup commands (sqlite3 / pg_dump), archival targets "
-        "(local / S3 / GCS), and the restore-drill runner"
+        "Backup commands (sqlite3 / pg_dump), a local archival target, "
+        "and the restore-drill runner"
     )
 
     _env: ClassVar[Dict[str, Any]] = {}
-    _abilities: ClassVar[Set[str]] = {
-        "backup_run",
-        "backup_restore",
-        "restore_drill",
-    }
+    # None: backups are run by the service and the drill runner, not as
+    # abilities (the operator removed the unimplemented ones, #25).
+    _abilities: ClassVar[Set[str]] = set()
     _providers: ClassVar[List] = []
 
     @classmethod

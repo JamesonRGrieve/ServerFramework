@@ -72,6 +72,16 @@ KEEPALIVE_SECONDS = 15.0
 # How many undelivered messages one device may queue before it is dropped
 # as too slow to keep up (it reconnects and resynchronises).
 DEVICE_QUEUE_SIZE = 256
+# How many streams one user may hold open in this process, across all their
+# channels, and on one channel. Each holds a queue and a connection; a
+# device rejoining replaces its own stream and is not counted twice.
+MAX_STREAMS_PER_USER = 64
+MAX_STREAMS_PER_CHANNEL = 16
+
+
+class TooManyStreams(Exception):
+    """A join past :data:`MAX_STREAMS_PER_USER` or
+    :data:`MAX_STREAMS_PER_CHANNEL`."""
 
 
 def _valid_name(value: str, what: str) -> str:
@@ -207,6 +217,21 @@ class LiveHub:
         reloaded) replaces its old stream, which is closed: a dropped connection is
         only noticed at the next keepalive, and the device must not wait for it."""
         self._ensure_bus_subscription()
+        held = self._streams.get((user_id, channel), {})
+        if client_id not in held:
+            if len(held) >= MAX_STREAMS_PER_CHANNEL:
+                raise TooManyStreams(
+                    f"At most {MAX_STREAMS_PER_CHANNEL} devices may join one channel"
+                )
+            open_streams = sum(
+                len(subscribers)
+                for (owner, _), subscribers in self._streams.items()
+                if owner == user_id
+            )
+            if open_streams >= MAX_STREAMS_PER_USER:
+                raise TooManyStreams(
+                    f"At most {MAX_STREAMS_PER_USER} live streams may be open at once"
+                )
         streams = self._streams.setdefault((user_id, channel), {})
         replaced = streams.get(client_id)
         if replaced is not None:
@@ -437,7 +462,10 @@ class LiveSyncManager(AbstractBLLManager, RouterMixin):
                 status_code=422,
                 detail=f"label may be at most {MAX_LABEL_LENGTH} characters",
             )
-        queue = HUB.join(self._user_id, channel, client_id)
+        try:
+            queue = HUB.join(self._user_id, channel, client_id)
+        except TooManyStreams as refused:
+            raise HTTPException(status_code=429, detail=str(refused)) from None
         try:
             self._register(channel, client_id, label)
         except Exception:

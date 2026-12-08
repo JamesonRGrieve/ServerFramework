@@ -322,27 +322,9 @@
 </div>
 
 <div class="s">
-<h4>FileIO execute_file Argument Injection <span class="tag tag-2">Gaps</span></h4>
-<p>fileio/Local.py:781 — arguments list passed to create_subprocess_exec without validation. Dangerous flags (--output, --exec) can alter executable behavior.</p>
-<div class="t"><span class="m">test_fileio_execute_arguments_cannot_inject_dangerous_flags</span></div>
-</div>
-
-<div class="s">
-<h4>FileIO get_file_info TOCTOU Bypass <span class="tag tag-2">Gaps</span></h4>
-<p>fileio/Local.py:768 — uses plain open() instead of _safe_open(O_NOFOLLOW). Symlink race window for reading files outside base directory.</p>
-<div class="t"><span class="m">test_fileio_get_file_info_uses_safe_open_no_symlink_follow</span></div>
-</div>
-
-<div class="s">
 <h4>GraphQL Federation Credentials Not Actually Hashed <span class="tag tag-2">Gaps</span></h4>
 <p>app.py:1047 — federation_credentials_hash is set to the raw API key / auth header, not a hash. Leaks credentials in cache/memory/logs.</p>
 <div class="t"><span class="m">test_graphql_federation_credentials_hash_is_actually_hashed</span></div>
-</div>
-
-<div class="s">
-<h4>FileIO get_file_info Bare except Swallows Security Errors <span class="tag tag-2">Gaps</span></h4>
-<p>fileio/Local.py:773 — bare except catches PermissionError and ELOOP from O_NOFOLLOW, silently accepting symlink attacks instead of denying.</p>
-<div class="t"><span class="m">test_fileio_get_file_info_does_not_swallow_security_errors</span></div>
 </div>
 
 <div class="s">

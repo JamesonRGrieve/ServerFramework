@@ -36,3 +36,16 @@ class TestCanonicalWiring:
 class TestLifecycle:
     def test_on_initialize_returns_true(self):
         assert EXT_Meta_Labels.on_initialize() is True
+
+
+def test_the_attach_routes_run_on_the_threadpool():
+    """Regression (ext audit E2): attach and detach were ``async def``
+    routes doing only synchronous manager work, so the framework awaited
+    them on the loop and every label write held the worker. A plain
+    ``def`` runs on the threadpool."""
+    import inspect
+
+    from zephyrex.extensions.meta_labels.BLL_Meta_Labels import LabelManager
+
+    for route in (LabelManager.attach_route, LabelManager.detach_route):
+        assert not inspect.iscoroutinefunction(inspect.unwrap(route)), route
