@@ -491,7 +491,7 @@ Registers a static method as a webhook handler at /webhook/{ext}/{provider}/{eve
 ### `CustomRouteSpec` (class)
 
 - Module: `zephyrex.lib.CustomRoute`
-- Signature: `CustomRouteSpec(method: 'str', path: 'str', input_model: 'Optional[Type[BaseModel]]', output_model: 'Optional[Type[BaseModel]]', authentication_type: 'str' = 'session', openapi_tags: 'Tuple[str, ...]' = (), expose_in: 'FrozenSet[ExposeIn]' = frozenset({<ExposeIn.ALL: 'all'>}), graphql_kind: 'Optional[str] | None' = None, summary: 'Optional[str] | None' = None, description: 'Optional[str] | None' = None, response_class: 'Optional[Type[Response]]' = None, raw_body: 'bool' = False, max_body_bytes: 'Optional[int]' = None, status_code: 'Optional[int]' = None) -> None`
+- Signature: `CustomRouteSpec(method: 'str', path: 'str', input_model: 'Optional[Type[BaseModel]]', output_model: 'Optional[Type[BaseModel]]', authentication_type: 'str' = 'session', openapi_tags: 'Tuple[str, ...]' = (), expose_in: 'FrozenSet[ExposeIn]' = frozenset({<ExposeIn.ALL: 'all'>}), graphql_kind: 'Optional[str] | None' = None, summary: 'Optional[str] | None' = None, description: 'Optional[str] | None' = None, response_class: 'Optional[Type[Response]]' = None, raw_body: 'bool' = False, max_body_bytes: 'Optional[int]' = None, status_code: 'Optional[int]' = None, plain_error_detail: 'bool' = False) -> None`
 - Live docstring: Frozen contract captured by the @custom_route decorator.
 
 Frozen specification produced by @custom_route.
@@ -515,7 +515,7 @@ Mixin that turns a BLL manager into a FastAPI router source.
 ### `custom_route` (decorator)
 
 - Module: `zephyrex.lib.CustomRoute`
-- Signature: `custom_route(*, method: 'str', path: 'str', input_model: 'Optional[Type[BaseModel]] | None' = None, output_model: 'Optional[Type[BaseModel]] | None' = None, authentication_type: 'str' = 'session', openapi_tags: 'Iterable[str]' = (), expose_in: 'Iterable[ExposeIn]' = (<ExposeIn.ALL: 'all'>,), graphql_kind: 'Optional[str] | None' = None, summary: 'Optional[str] | None' = None, description: 'Optional[str] | None' = None, response_class: 'Optional[Type[Response]]' = None, raw_body: 'bool' = False, max_body_bytes: 'Optional[int]' = None, status_code: 'Optional[int]' = None) -> 'Callable'`
+- Signature: `custom_route(*, method: 'str', path: 'str', input_model: 'Optional[Type[BaseModel]] | None' = None, output_model: 'Optional[Type[BaseModel]] | None' = None, authentication_type: 'str' = 'session', openapi_tags: 'Iterable[str]' = (), expose_in: 'Iterable[ExposeIn]' = (<ExposeIn.ALL: 'all'>,), graphql_kind: 'Optional[str] | None' = None, summary: 'Optional[str] | None' = None, description: 'Optional[str] | None' = None, response_class: 'Optional[Type[Response]]' = None, raw_body: 'bool' = False, max_body_bytes: 'Optional[int]' = None, status_code: 'Optional[int]' = None, plain_error_detail: 'bool' = False) -> 'Callable'`
 - Live docstring: Decorator: tag a method with its route/SDK/GraphQL contract.
 
 Declares a non-CRUD REST/GraphQL/SDK route on a RouterMixin manager.
@@ -670,6 +670,19 @@ BLL manager for user creation, login, grants, and erasure.
 - Live docstring: !!! abstract "Usage Documentation"
 
 Canonical user record (extension-injectable via @extension_model).
+
+### `register_reauthentication_source` (function)
+
+- Module: `zephyrex.logic.BLL_Auth`
+- Signature: `register_reauthentication_source(name: str, source: Callable[[str, Any], Any]) -> None`
+- Live docstring: Add a source of step-up's sign_in_methods, answering key ``name``.
+
+Registers how a user can prove themselves again inside their session; step_up_required names the requester's under detail.sign_in_methods.
+
+Invariants:
+- Keys password, passkey, oauth and saml are always present (false or empty when no loaded extension answers).
+- Only ever asked about the requester's own account.
+- A source that raises is logged and answers its default.
 
 ## Quota
 

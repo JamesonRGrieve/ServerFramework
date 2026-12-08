@@ -148,7 +148,9 @@ class GoogleProvider(AbstractEmailProvider):
     def health_check(cls) -> HealthReport:
         token = cls._access_token()
         if not token:
-            return HealthReport(HealthStatus.DOWN, detail="access token not configured")
+            return HealthReport(
+                HealthStatus.NOT_CONFIGURED, detail="access token not configured"
+            )
         if not _google_available():
             return HealthReport(HealthStatus.DOWN, detail="google client not installed")
         try:
@@ -156,7 +158,9 @@ class GoogleProvider(AbstractEmailProvider):
             service.users().getProfile(userId="me").execute()
             return HealthReport(HealthStatus.OK, detail="gmail profile reachable")
         except Exception as exc:  # noqa: BLE001 — defensive
-            return HealthReport(HealthStatus.DOWN, detail=f"gmail error: {exc}")
+            return HealthReport(
+                HealthStatus.DOWN, detail=f"gmail error: {type(exc).__name__}"
+            )
 
     @classmethod
     def bond_instance(

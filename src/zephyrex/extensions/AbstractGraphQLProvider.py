@@ -380,18 +380,29 @@ class AbstractGraphQLProvider(AbstractStaticProvider):
 
     @classmethod
     def health_check(cls) -> HealthReport:
-        """Send a tiny ``__typename`` probe to confirm the upstream is reachable."""
+        """Send a tiny ``__typename`` probe to confirm the upstream is reachable.
 
+        Without an upstream there is nothing to check, so nothing is called.
+        The detail never repeats the upstream's answer or an error's text
+        (either can carry the URL, a credential or a body): only its type."""
+
+        if not cls.upstream_url:
+            return HealthReport(
+                HealthStatus.NOT_CONFIGURED, detail="upstream_url not configured"
+            )
         try:
             client = cls.http_client_sync()
             response = client.post(cls.upstream_url, json={"query": "{__typename}"})
             if isinstance(response, dict) and "data" in response:
                 return HealthReport(HealthStatus.OK, detail="upstream introspection OK")
             return HealthReport(
-                HealthStatus.DEGRADED, detail=f"unexpected envelope: {response!r}"
+                HealthStatus.DEGRADED,
+                detail=f"unexpected answer: {type(response).__name__}",
             )
         except Exception as exc:
-            return HealthReport(HealthStatus.DOWN, detail=str(exc))
+            return HealthReport(
+                HealthStatus.DOWN, detail=f"upstream error: {type(exc).__name__}"
+            )
 
 
 __all__ = ["AbstractGraphQLProvider", "FederationStyle"]

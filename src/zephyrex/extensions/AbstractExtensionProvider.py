@@ -27,7 +27,7 @@ from typing import (
 )
 
 from fastapi import HTTPException, status
-from ordered_set import OrderedSet
+from zephyrex.lib.OrderedSet import OrderedSet
 from pydantic import BaseModel
 
 try:
@@ -1522,6 +1522,9 @@ class HealthStatus(Enum):
     OK = "ok"
     DEGRADED = "degraded"
     DOWN = "down"
+    # Nothing to check: no credentials (a declared default host is not an
+    # account), so the check never calls the upstream.
+    NOT_CONFIGURED = "not_configured"
 
 
 class HealthReport:
@@ -1757,7 +1760,9 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
         """
         if cls.is_configured():
             return HealthReport(HealthStatus.OK, detail="defaults: configured")
-        return HealthReport(HealthStatus.DOWN, detail="missing required env vars")
+        return HealthReport(
+            HealthStatus.NOT_CONFIGURED, detail="missing required env vars"
+        )
 
     @classmethod
     def build_auth_strategy(

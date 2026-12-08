@@ -6,8 +6,8 @@ webhooks), and 95 (capability ladder) on the SendGrid provider.
 Pure helper unit tests (signature verification, field-mapping transforms,
 query translation, cursor round-trip) use `@pytest.mark.unit` and may use
 mocks. Tests that would touch the SendGrid sandbox carry
-`@pytest.mark.external_api(provider="sendgrid")` so they auto-xfail
-without credentials per Item 15.
+`@pytest.mark.external_api(provider="sendgrid")` so they are skipped
+(never run) without credentials per Item 15.
 """
 
 from __future__ import annotations
@@ -717,13 +717,13 @@ def test_webhook_e2e_valid_signature_dispatches_event(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Item 95 — external API smoke tests, auto-xfail without sandbox creds.
+# Item 95 — external API smoke tests, skipped without sandbox creds.
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.external_api(provider="sendgrid")
 def test_validate_address_against_sendgrid_sandbox():
-    """Hits SendGrid's `/v3/validations/email`. Auto-xfails without a
+    """Hits SendGrid's `/v3/validations/email`. Skipped without a
     sandbox API key per Item 15."""
     from zephyrex.lib.Environment import env
 

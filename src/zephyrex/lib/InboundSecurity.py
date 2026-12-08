@@ -129,6 +129,10 @@ __all__ = [
     "reset_lockout_state",
     "reset_rate_limit_state",
     "resolve_client_ip",
+    "FORWARDED_ALLOW_IPS_DEFAULT",
+    "forwarded_allow_ips",
+    "forwarded_allow_networks",
+    "forwarded_allow_ips_hazard",
     "resolve_principal_from_api_key",
     "rate_limit_counter",
     "set_lockout_backend",
@@ -768,11 +772,83 @@ def resolve_client_ip(request_or_headers, peer_host: str | None = None) -> str |
         get_header = lambda k, default=None: request_or_headers.get(k, default)
 
     if _peer_is_trusted_proxy(peer_host):
-        xff = get_header("X-Forwarded-For", "") or ""
-        forwarded = xff.split(",")[0].strip() if xff else ""
+        forwarded = _first_untrusted_hop(get_header("X-Forwarded-For", "") or "")
         if forwarded:
             return forwarded
     return peer_host
+
+
+def _first_untrusted_hop(x_forwarded_for: str) -> str | None:
+    """The client a chain of trusted proxies vouches for: walking
+    ``X-Forwarded-For`` from the right (the hop nearest us), the first
+    address that is not itself a trusted proxy. Entries to its left were
+    written by the client and are never believed: a proxy that appends
+    (nginx ``$proxy_add_x_forwarded_for``) sends ``<anything>, <client>``.
+    A malformed hop ends the walk at the last address vouched for; with
+    every hop trusted, the leftmost is the client. As uvicorn's
+    ``ProxyHeadersMiddleware`` reads it."""
+    hops = [hop.strip() for hop in x_forwarded_for.split(",") if hop.strip()]
+    vouched: str | None = None
+    for hop in reversed(hops):
+        try:
+            ipaddress.ip_address(hop)
+        except ValueError:
+            return vouched
+        if not _peer_is_trusted_proxy(hop):
+            return hop
+        vouched = hop
+    return vouched
+
+
+# uvicorn's own default for FORWARDED_ALLOW_IPS.
+FORWARDED_ALLOW_IPS_DEFAULT = "127.0.0.1"
+
+
+def forwarded_allow_ips(configured: str | None = None) -> str:
+    """The peers uvicorn believes ``X-Forwarded-For`` from: ``configured``
+    (run()'s ``forwarded_allow_ips``), else the ``FORWARDED_ALLOW_IPS``
+    environment variable, else uvicorn's default."""
+    if configured is not None:
+        return configured
+    return os.environ.get("FORWARDED_ALLOW_IPS", FORWARDED_ALLOW_IPS_DEFAULT)
+
+
+def forwarded_allow_networks(
+    raw: str,
+) -> tuple[bool, tuple[ipaddress._BaseNetwork, ...]]:
+    """``FORWARDED_ALLOW_IPS`` read as uvicorn reads it: whether it trusts
+    every peer (``*``, or a network of every address), and its networks.
+    Entries that are not addresses (a unix socket path) are left out."""
+    wildcard = False
+    networks: list[ipaddress._BaseNetwork] = []
+    for part in (p.strip() for p in raw.split(",") if p.strip()):
+        if "*" in part:
+            wildcard = True
+            continue
+        try:
+            network = ipaddress.ip_network(part, strict=False)
+        except ValueError:
+            continue
+        if network.prefixlen == 0:
+            wildcard = True
+        networks.append(network)
+    return wildcard, tuple(networks)
+
+
+def forwarded_allow_ips_hazard(raw: str) -> str | None:
+    """Why ``raw`` as ``FORWARDED_ALLOW_IPS`` is unsafe, or None. Trusting
+    every peer's ``X-Forwarded-For`` lets any client choose the address the
+    app sees: it evades the per-address rate limits and lockouts, and can
+    pose as a trusted proxy (proxy_auth_consumer)."""
+    wildcard, _ = forwarded_allow_networks(raw)
+    if not wildcard:
+        return None
+    return (
+        f"FORWARDED_ALLOW_IPS={raw!r} believes X-Forwarded-For from every "
+        "peer: any client can choose the address the app sees, evading the "
+        "per-address rate limits and lockouts and posing as a trusted proxy. "
+        "Name only the proxies in front of this server"
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -18,7 +18,7 @@ from typing import (
     get_origin,
 )
 
-import stringcase
+from zephyrex.lib import Naming
 from pydantic import BaseModel, ConfigDict
 
 from zephyrex.lib.Environment import inflection, plural_noun
@@ -83,7 +83,7 @@ class NameProcessor:
     @lru_cache(maxsize=1024)
     def generate_resource_name(class_name: str, use_plural: bool = True) -> str:
         base_name = NameProcessor.extract_base_name(class_name)
-        snake_case_name = stringcase.snakecase(base_name)
+        snake_case_name = Naming.snakecase(base_name)
         return plural_noun(snake_case_name) if use_plural else snake_case_name
 
     @staticmethod
@@ -111,12 +111,12 @@ class NameProcessor:
             # Try module-based prefix for nested classes
             if len(context_parts) > 1 and "<locals>" not in context:
                 module_prefix = context_parts[-2].replace("Model", "")
-                prefixed_name = f"{stringcase.pascalcase(module_prefix)}{base_name}"
+                prefixed_name = f"{Naming.pascalcase(module_prefix)}{base_name}"
                 if prefixed_name not in existing_names:
                     return prefixed_name
 
             # Try simple context prefix
-            context_name = f"{stringcase.pascalcase(last_part)}{base_name}"
+            context_name = f"{Naming.pascalcase(last_part)}{base_name}"
             if context_name not in existing_names:
                 return context_name
 
@@ -443,7 +443,7 @@ class ReferenceResolver:
             model_name = name.lower()
         else:
             class_name = model.__name__
-            model_name = stringcase.snakecase(
+            model_name = Naming.snakecase(
                 class_name.split("For")[1].lower()
                 if class_name.startswith("Model") and "For" in class_name
                 else NameProcessor.extract_base_name(class_name)
@@ -485,7 +485,7 @@ class ReferenceResolver:
             return self._cache[string_ref_cache_key]  # type: ignore[no-any-return]
 
         clean_ref = ref_str.strip("\"'")
-        lower_name = stringcase.snakecase(NameProcessor.extract_base_name(clean_ref))
+        lower_name = Naming.snakecase(NameProcessor.extract_base_name(clean_ref))
 
         if lower_name in self._model_registry:
             result = self._model_registry[lower_name]

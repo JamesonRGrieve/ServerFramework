@@ -261,16 +261,20 @@ class Stripe_ProviderInstance(AbstractProviderInstance_SDK):
         self.currency = currency
     
     def create_customer(self, email: str, name: str = None, **metadata) -> dict:
-        """Create a Stripe customer."""
+        """Create a Stripe customer: the customer, or a typed error by
+        Stripe's status (never the SDK's text, which can carry the request)."""
         try:
-            customer = self.sdk.Customer.create(
+            return self.sdk.Customer.create(
                 email=email,
                 name=name,
                 metadata=metadata
             )
-            return {"success": True, "data": customer}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+        except self.sdk.error.StripeError as e:
+            if e.http_status is None:
+                raise TransientExternalError(f"Stripe: {type(e).__name__}") from e
+            raise map_upstream_status(
+                e.http_status, f"Stripe: {type(e).__name__} {e.http_status}"
+            ) from e
 ```
 
 ### Rotation Manager Integration
@@ -545,7 +549,7 @@ def is_configured(cls) -> bool:
 
 ### Root provider status
 
-`GET /v1/provider/root/status` (root only) reports every loaded provider as `{provider, extension, configured, settings, health}`. Each setting is `{key, secret, set, value}`: a plain setting shows its value, a secret only whether it is set. `?extension=<name>` narrows the list to one extension's providers. `?health=true` adds `health: {status: "ok"|"degraded"|"down", detail}` from each provider's `cached_health_check()` (a live upstream call, cached per provider class); without it `health` is null, so the plain list never calls an upstream. A health check that raises reports `down` with only the exception's type, never its message. Admin pages for provider-backed extensions (the secret vault among them) read this rather than a bespoke status route.
+`GET /v1/provider/root/status` (root only) reports every loaded provider as `{provider, extension, configured, settings, health}`. Each setting is `{key, secret, set, value}`: a plain setting shows its value, a secret only whether it is set. `?extension=<name>` narrows the list to one extension's providers. `?health=true` adds `health: {status: "ok"|"degraded"|"down"|"not_configured", detail}` from each provider's `cached_health_check()` (a live upstream call, cached per provider class); without it `health` is null, so the plain list never calls an upstream. A provider without credentials reports `not_configured` and calls nobody (a declared default host, such as Yahoo's IMAP server, is no account). A health check that raises reports `down` with only the exception's type, never its message, and no check's detail carries an exception's text. Admin pages for provider-backed extensions (the secret vault among them) read this rather than a bespoke status route.
 
 ## Environment Variables
 
@@ -970,7 +974,7 @@ Provider Test Environment:
 These primitives wrap every provider call; an author who follows the patterns above inherits the behavior without writing the cross-cutting code.
 
 ### Typed external errors
-`*_via_provider` methods raise typed exceptions on failure and return the unwrapped external payload on success. The `BaseExternalError` hierarchy in `extensions.ExternalErrors` defines `TransientExternalError` (5xx — retryable, advances chain on exhaustion), `RateLimitExternalError` (429 — backoff against same provider), `AuthExternalError` (401/403 — cool-down + advance), `InvalidInputExternalError` (4xx — never rotates), `PermanentExternalError`. The dict envelope `{"success", "data", "error"}` is internal to the rotation system and never escapes to caller code.
+`*_via_provider` methods raise typed exceptions on failure and return the unwrapped external payload on success. The `BaseExternalError` hierarchy in `extensions.ExternalErrors` defines `TransientExternalError` (5xx — retryable, advances chain on exhaustion), `RateLimitExternalError` (429 — backoff against same provider), `AuthExternalError` (401/403 — cool-down + advance), `InvalidInputExternalError` (4xx — never rotates), `PermanentExternalError`. A returned dict is always a payload: the `{"success", "data", "error"}` envelope is gone (no provider returns it, and nothing unwraps it). Messages name the error's kind and status, never an SDK's or server's own text.
 
 ### Failure classification and rotation policy
 Each provider declares `rotation_policy: ClassVar[RotationPolicy]` carrying `transient_max_retries`, `transient_base_ms`/`max_ms`/`jitter`, `rate_limit_base_ms`/`max_ms`, `auth_cooldown_seconds`, and a per-provider `header_parser` for `Retry-After` / `X-RateLimit-Reset` semantics. 4xx are caught at the request-homogenization layer before the call leaves us and never trigger rotation.
@@ -991,7 +995,7 @@ Each abstract provider declares `Settings` as an inner Pydantic model with typed
 Providers declare `rate_limit: ClassVar[Optional[RateLimit]]` with steady-state `rps` and `burst`. The framework's per-provider token bucket (Postgres-or-Redis backed by `DistributedCounter`) acquires a token before issuing; `Retry-After`-style signals pause that provider rather than rotating. Quota tracking is a different dimension and applies independently.
 
 ### `is_configured` vs `health_check`
-`is_configured() -> bool` reflects "all required env vars present" — startup readiness. `health_check() -> HealthStatus` performs a live, lightweight call (`OK` / `DEGRADED` / `DOWN`) cached with a configurable TTL (default 60s). Rotation skips `DOWN` providers without consuming a retry slot.
+`is_configured() -> bool` reflects "all required env vars present" — startup readiness. `health_check() -> HealthStatus` performs a live, lightweight call (`OK` / `DEGRADED` / `DOWN`, or `NOT_CONFIGURED` without calling out when the provider has no credentials) cached with a configurable TTL (default 60s). Rotation skips `DOWN` providers without consuming a retry slot.
 
 ### Sticky-session routing
 `RotationManager.rotate` accepts an optional `RoutingHint(stickiness_key: Optional[str])`. With a key, the rotation system pins repeated calls within that key to the first provider that succeeded for it (LLM conversation memory, partial outputs) until the provider becomes unhealthy or the sticky-session TTL expires. Canary routing is HAProxy's job — not duplicated inside rotation.
@@ -1040,7 +1044,7 @@ The framework ships abstract provider templates for the infrastructure categorie
 
 Nested quotas: `Quota` rows declare an optional `qualifier: dict` (e.g. `{"model": "gpt-4-turbo"}`); rows without a qualifier match all calls to that ability. A single call debits every matching row in one transaction so partial debits are impossible. Tool-calling and structured-output translation: the abstract template defines the canonical vocabulary (`ToolDefinition`, `ToolCall`, `ToolResult`) and concrete providers translate to and from their upstream's specific shape via the field-mapping pipeline. Structured-output / JSON-mode is normalized to a single `output_format: Optional[JsonSchema]` parameter.
 
-**Tool-calling testing harness.** `extensions/PRV_AI_ToolCallingHarness.py` ships `AbstractToolCallingHarness` — a reusable contract test bundle that concrete AI providers extend by overriding `make_provider()`, `make_instance()`, and `model_name()`. The harness verifies the response-shape contract (`validate_chat_response_shape`), translates upstream-specific tool-call payloads into the canonical `ToolCall` (`validate_tool_call_payload` handles OpenAI `function.arguments` JSON strings, Anthropic `input` dicts, and the canonical name+arguments dict), runs the full round-trip (model emits `ToolCall` → caller executes → `ToolResult` is fed back into the next chat turn), and validates the pre-estimate / post-true-up quota helpers. The framework's reference `FakeToolCallingProvider` satisfies the harness without an upstream so provider authors have a known-good baseline; concrete providers gate their harness subclass on the `external_api` pytest marker (Item 15) so it auto-xfails when no sandbox credential is configured.
+**Tool-calling testing harness.** `extensions/PRV_AI_ToolCallingHarness_test.py` (a test module: only tests use it) holds `AbstractToolCallingHarness` — a reusable contract test bundle that concrete AI providers extend by overriding `make_provider()`, `make_instance()`, and `model_name()`. The harness verifies the response-shape contract (`validate_chat_response_shape`), translates upstream-specific tool-call payloads into the canonical `ToolCall` (`validate_tool_call_payload` handles OpenAI `function.arguments` JSON strings, Anthropic `input` dicts, and the canonical name+arguments dict), runs the full round-trip (model emits `ToolCall` → caller executes → `ToolResult` is fed back into the next chat turn), and validates the pre-estimate / post-true-up quota helpers. The framework's reference `FakeToolCallingProvider` satisfies the harness without an upstream so provider authors have a known-good baseline; concrete providers gate their harness subclass on the `external_api` pytest marker (Item 15) so it is skipped, never run, when no sandbox credential is configured.
 
 ### Graceful degradation contract
 Each provider declares `degradation_policy: ClassVar[Optional[DegradationPolicy]]` per ability or per operation. Three modes: `FAIL_FAST` (default; raise on rotation exhaustion — correct for transactional emails, password resets, anything user-blocking), `QUEUE_AND_RETRY` (write to outbox, return 202 with a tracking id, drain via the background outbox service when the upstream recovers), `SILENT_DROP` (log and return success; valid only for genuinely fire-and-forget operations like analytics, and emits a mandatory `provider_silent_drop_total{provider, ability}` metric so operators can dashboard the rate and catch unintentional silent failures). The choice between modes is part of the API contract — clients calling a `QUEUE_AND_RETRY` operation must know to handle 202 responses, so the choice is reflected in the OpenAPI documentation, the SDK, and the GraphQL surface. Switching an operation between modes is a breaking change.

@@ -183,7 +183,9 @@ class OpenBaoProvider(AbstractSecretVaultProvider):
     def health_check(cls) -> HealthReport:
         addr = _get_addr()
         if not addr:
-            return HealthReport(HealthStatus.DOWN, detail="OPENBAO_ADDR not set")
+            return HealthReport(
+                HealthStatus.NOT_CONFIGURED, detail="OPENBAO_ADDR not set"
+            )
         if not _hvac_available:
             return HealthReport(HealthStatus.DOWN, detail="hvac library not installed")
         try:
@@ -203,7 +205,9 @@ class OpenBaoProvider(AbstractSecretVaultProvider):
                 return HealthReport(HealthStatus.OK, detail=f"status {status}")
             return HealthReport(HealthStatus.DEGRADED, detail=f"status {status}")
         except Exception as exc:
-            return HealthReport(HealthStatus.DOWN, detail=f"connection error: {exc}")
+            return HealthReport(
+                HealthStatus.DOWN, detail=f"connection error: {type(exc).__name__}"
+            )
 
     @classmethod
     def bond_instance(cls, instance) -> Optional[AbstractProviderInstance_SDK]:

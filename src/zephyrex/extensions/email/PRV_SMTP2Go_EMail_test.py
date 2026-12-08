@@ -140,7 +140,7 @@ class TestSmtp2goOperatorEnvironment:
 
     def test_health_no_api_key(self):
         report = Smtp2goProvider.health_check()
-        assert report.status == HealthStatus.DOWN
+        assert report.status == HealthStatus.NOT_CONFIGURED
         assert "not configured" in report.detail
 
     def test_api_key_not_in_health_report(self, set_env, stand_in):

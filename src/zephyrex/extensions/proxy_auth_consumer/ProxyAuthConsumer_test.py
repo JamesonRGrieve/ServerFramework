@@ -174,6 +174,33 @@ class TestProxySignIn(ExtensionServerMixin):
         assert response.status_code == 401
         assert self.links(server, name) == []
 
+    def test_a_stranger_naming_the_proxy_in_x_forwarded_for_is_ignored(
+        self, server, proxied
+    ):
+        """The peer is the connection's, not what X-Forwarded-For claims."""
+        name = unique("forwarded")
+        stranger = TestClient(server.app, client=(STRANGER, 50001))
+        response = self.login(stranger, {USER_HEADER: name, "X-Forwarded-For": PROXY})
+        assert response.status_code == 401
+        assert self.links(server, name) == []
+
+    def test_a_bearer_for_someone_else_changes_nothing(self, server, proxied):
+        """The proxy's assertion alone decides: a bearer for another user is
+        not consulted, not linked, and keeps its own session."""
+        from zephyrex.testing.factories import create_user
+
+        other = create_user(server, email=f"{unique('bearer')}@example.com")
+        name = unique("asserted")
+        response = self.login(
+            proxied, {USER_HEADER: name, "Authorization": f"Bearer {other.jwt}"}
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["user_id"] != other.id
+        [link] = self.links(server, name)
+        assert link.user_id == response.json()["user_id"]
+        me = server.get("/v1/user", headers={"Authorization": f"Bearer {other.jwt}"})
+        assert me.status_code == 200 and me.json()["user"]["id"] == other.id
+
     def test_with_no_trusted_proxy_the_header_is_never_believed(
         self, server, proxied, set_env
     ):

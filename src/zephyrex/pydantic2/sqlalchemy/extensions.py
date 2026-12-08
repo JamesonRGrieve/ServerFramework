@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-from typing import Callable, Dict, List, Type
+from typing import Any, Callable, Dict, List, Tuple, Type, cast
 
 from pydantic import BaseModel
 
@@ -28,6 +28,79 @@ _VALIDATOR_KINDS = (
     "model_validators",
 )
 _VALIDATOR_SNAPSHOTS: Dict[Type[BaseModel], Dict[str, dict]] = {}
+
+# The classes an extension may carry fields into besides the model itself.
+NESTED_CLASS_NAMES = ("Create", "Update", "Search", "Reference", "Optional")
+
+# A model's Network (its request and response envelopes, see
+# ModelRegistry._generate_network_class) is generated once and kept on the
+# class, which every app in the process shares. Built before an extension
+# added its fields, it lacked them: an app that loaded the extension after
+# one that did not stored the fields but never returned them.
+NETWORK = "Network"
+_ABSENT = object()
+
+
+def _derived_state(model: Type[BaseModel]) -> Dict[str, object]:
+    """What an extension changes on ``model`` besides its own fields: its
+    nested classes' fields, and its generated Network."""
+    nested = {}
+    for name in NESTED_CLASS_NAMES:
+        cls = getattr(model, name, None)
+        if isinstance(cls, type):
+            nested[name] = (
+                cls,
+                name in vars(model),
+                dict(getattr(cls, "__annotations__", {})),
+                dict(getattr(cls, "model_fields", {})),
+            )
+    return {"nested": nested, NETWORK: vars(model).get(NETWORK, _ABSENT)}
+
+
+def _restore_derived(model: Type[BaseModel], state: Dict[str, object]) -> None:
+    nested = cast(Dict[str, Tuple[Any, bool, dict, dict]], state["nested"])
+    for name in NESTED_CLASS_NAMES:
+        if name not in nested:
+            # A nested class the extension made: it goes with it.
+            if name in vars(model):
+                delattr(model, name)
+            continue
+        cls, own, annotations, fields = nested[name]
+        # In place, and only what an extension changed: a nested class is
+        # often inherited (UserModel.Reference is a base of every model
+        # holding a user_id), and assigning its model_fields would shadow
+        # every subclass's own fields.
+        changed = _put_back(vars(cls).get("__annotations__"), annotations)
+        changed = _put_back(getattr(cls, "model_fields", None), fields) or changed
+        if changed:
+            try:
+                cls.model_rebuild(force=True)
+            except Exception:
+                pass
+        if own and vars(model).get(name) is not cls:
+            setattr(model, name, cls)
+    network = state[NETWORK]
+    if network is _ABSENT:
+        _forget_network(model)
+    else:
+        setattr(model, NETWORK, network)
+
+
+def _put_back(current: object, original: dict) -> bool:
+    """Make the dict ``current`` hold ``original`` again, in place; whether
+    it differed."""
+    if not isinstance(current, dict) or current == original:
+        return False
+    current.clear()
+    current.update(original)
+    return True
+
+
+def _forget_network(model: Type[BaseModel]) -> None:
+    """Drop ``model``'s generated Network, so the next registry commit
+    builds it from the fields the model has now."""
+    if NETWORK in vars(model):
+        delattr(model, NETWORK)
 
 
 def _merge_validators(target: Type[BaseModel], extension: type) -> bool:
@@ -185,6 +258,7 @@ def _undo_model_extension(target_model: Type[BaseModel]) -> None:
         if hasattr(target_model, "model_fields"):
             target_model.model_fields.pop(field_name, None)
     target_model._applied_extension_fields = set()  # type: ignore[attr-defined]
+    _forget_network(target_model)
 
 
 def _apply_model_extension(
@@ -212,6 +286,7 @@ def _apply_model_extension(
             "annotations": dict(getattr(target_model, "__annotations__", {})),
             "model_fields": dict(getattr(target_model, "model_fields", {})),
             "model_cls": target_model,
+            "derived": _derived_state(target_model),
         }
 
     # Get extension fields via reflection
@@ -385,6 +460,7 @@ def _apply_model_extension(
 
     # Apply extensions to nested classes (Create, Update, Search, etc.)
     _apply_nested_model_extensions(target_model, extension_class)
+    _forget_network(target_model)
 
     # Log the changes
     if added_fields:
@@ -402,9 +478,7 @@ def _apply_nested_model_extensions(
 
     from zephyrex.lib.Logging import logger
 
-    nested_class_names = ["Create", "Update", "Search", "Reference", "Optional"]
-
-    for nested_name in nested_class_names:
+    for nested_name in NESTED_CLASS_NAMES:
         if hasattr(extension_class, nested_name):
             extension_nested = getattr(extension_class, nested_name)
 
@@ -508,8 +582,10 @@ def reset_extension_system() -> None:
     # Restore mutated model classes to their pre-extension state
     for snap_key, snap in _MODEL_SNAPSHOTS.items():
         model_cls = snap["model_cls"]
-        model_cls.__annotations__ = dict(snap["annotations"])
-        model_cls.model_fields = dict(snap["model_fields"])
+        # In place, as for the nested classes: a model_fields assigned to the
+        # model would shadow its subclasses' own fields.
+        _put_back(vars(model_cls).get("__annotations__"), snap["annotations"])
+        _put_back(getattr(model_cls, "model_fields", None), snap["model_fields"])
         # Remove class-level attributes that were added by extensions
         orig_attrs = set(snap["annotations"].keys())
         for attr in list(vars(model_cls)):
@@ -523,6 +599,7 @@ def reset_extension_system() -> None:
             model_cls.model_rebuild(force=True)
         except Exception:
             pass
+        _restore_derived(model_cls, snap["derived"])
         logger.debug(f"Restored model {snap_key} to pre-extension state")
 
     _MODEL_SNAPSHOTS.clear()

@@ -249,7 +249,7 @@ class TestOpenBaoHealthCheck:
         monkeypatch.delenv("OPENBAO_ADDR", raising=False)
         monkeypatch.delenv("VAULT_ADDR", raising=False)
         report = OpenBaoProvider.health_check()
-        assert report.status == HealthStatus.DOWN
+        assert report.status == HealthStatus.NOT_CONFIGURED
         assert "not set" in report.detail
 
     def test_health_unreachable(self, monkeypatch):

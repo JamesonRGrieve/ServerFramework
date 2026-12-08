@@ -39,11 +39,9 @@ dependencies = [
     # graphql-core 3.3.2: CVE-2026-134795 (parser DoS) and CVE-2026-119286
     # (GHSA-mpqx-q82w-9x46, validate() memory leak); reachable unauthenticated.
     "graphql-core>=3.3.2",
-    "ordered_set",
     "alembic",
     "aiosqlite",
     "SQLAlchemy>=2.0",
-    "broadcaster",
     "greenlet",
     "strawberry-graphql[fastapi]>=0.327.2",
     "bcrypt",
@@ -62,7 +60,6 @@ dependencies = [
     "python-dotenv>=1.2.2",
     "resolvelib",
     "semver>=3.1.3",  # GHSA-3qgw-g8j9-rcg4
-    "stringcase",
     "tldextract",
     "tomli_w",
     "toon-format",

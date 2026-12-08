@@ -5,9 +5,8 @@ Each audit-event class declares a ``retention: ClassVar[RetentionPolicy]``
 that the scheduled retention service consults nightly. The policy
 carries a window (``"30d"``, ``"1y"``, ``"7y"``, ``"forever"``), an
 archival target identifier (an opaque string interpreted by the
-deployment's archive backend — e.g. ``"s3://bucket/audit/"``,
-``"gs://bucket/audit/"``, ``"file:///var/audit/"``, or ``"none"`` for
-purge-without-archive), and an optional ``legal_hold`` field that
+deployment's archive callback — e.g. ``"object_store://audit/"`` — or
+``"none"`` for purge-without-archive), and an optional ``legal_hold`` field that
 prevents purge regardless of the window for as long as it is set.
 
 The retention service (a ``ScheduledService`` from Item 28) walks every
@@ -20,13 +19,14 @@ run if archival did not succeed for any event in the batch.
 Cross-references:
   - Item 28 — `ScheduledService` is the runtime that drives the
     nightly retention pass.
-  - Item 43 — object-storage abstract provider supplies the archive
-    target adapters (S3, GCS, Azure Blob, local).
+  - Item 43 — ``BLL_RetentionArchive``'s object-storage callback
+    uploads to whichever object-storage provider the deployment
+    supplies; no store-specific adapter ships.
   - Item 82 — PII / right-to-erasure orchestration interacts with
     retention windows; legal hold trumps both.
 
-This module ships the type surface only. The runtime archive + purge
-service plus the audit-of-the-audit emission is a separate landing.
+This module is the type surface; ``BLL_RetentionService`` runs the
+archive + purge pass and the audit-of-the-audit emission.
 """
 
 from __future__ import annotations

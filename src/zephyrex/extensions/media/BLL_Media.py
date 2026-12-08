@@ -55,8 +55,10 @@ from zephyrex.logic.RootAccess import (
     live_rows,
     root_delete,
     root_id,
+    root_update,
 )
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.Preconditions import check_route_row
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -198,6 +200,11 @@ class TitleEntry(MediaItem):
     added_by: Optional[str] = None
     watched_on: Optional[date] = None
     wanted_by: List[str]
+    updated_at: Optional[datetime] = Field(
+        None,
+        description="The title's version: a want, watched or removal names it "
+        "in If-Match; every want, watched mark or unmark moves it",
+    )
 
 
 class WatchListEntry(ResponseModel):
@@ -206,6 +213,11 @@ class WatchListEntry(ResponseModel):
     keeper_id: str
     member_ids: List[str]
     titles: List[TitleEntry]
+    updated_at: Optional[datetime] = Field(
+        None,
+        description="The list's version: taking someone off names it in "
+        "If-Match; adding or taking off a member moves it",
+    )
 
 
 class WatchLists(ResponseModel):
@@ -412,6 +424,7 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
                 added_by=title.created_by_user_id,
                 watched_on=title.watched_on,
                 wanted_by=sorted(wants.get(title.id, [])),
+                updated_at=title.updated_at or title.created_at,
             )
             for title in sorted(titles, key=lambda t: t.created_at or datetime.min)
         ]
@@ -423,7 +436,33 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
             keeper_id=str(watch_list.created_by_user_id),
             member_ids=sorted(self._members(watch_list.id)),
             titles=self._titles(watch_list.id),
+            updated_at=watch_list.updated_at or watch_list.created_at,
         )
+
+    def _title_entry(self, title: Any) -> TitleEntry:
+        return next(
+            entry
+            for entry in self._titles(str(title.watch_list_id))
+            if entry.title_id == title.id
+        )
+
+    def _title_held(self, title: Any) -> None:
+        """A want, watched mark or removal names the title as the client read
+        it: a stale If-Match is 412 with the title as it stands, before
+        anything is written (a stale "want" no longer flips someone's newer
+        choice)."""
+        check_route_row(title, lambda: self._title_entry(title).model_dump(mode="json"))
+
+    def _list_held(self, watch_list: Any) -> None:
+        """A change to who is on a list names the list as the client read it."""
+        check_route_row(
+            watch_list, lambda: self._entry(watch_list).model_dump(mode="json")
+        )
+
+    def _touch(self, model: Any, row_id: str) -> Any:
+        """Move a row's version: a change to what hangs off it is a change
+        to it (a want to its title, a member to its list)."""
+        return root_update(model, self.model_registry, row_id)
 
     @custom_route(
         method="GET",
@@ -488,6 +527,7 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
     )
     def add_member_route(self, list_id: str, body: NewMember) -> WatchListEntry:
         watch_list = self._kept(list_id)
+        self._list_held(watch_list)
         # Only someone the keeper can see: a known id never puts a stranger
         # on the list, nor learns that an account exists.
         require_visible_user(self.model_registry, self._me, body.user_id)
@@ -499,6 +539,7 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
                 status_code=422,
                 detail=f"A list is shared with at most {MAX_MEMBERS} people",
             )
+        watch_list = self._touch(WatchListModel, list_id)
         self._add(WatchListMemberModel, watch_list_id=list_id, user_id=body.user_id)
         grant_watch_list(self.model_registry, list_id, body.user_id)
         return self._entry(watch_list)
@@ -517,13 +558,14 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
         self, list_id: str, user_id: str, body: NoDetails
     ) -> WatchListEntry:
         watch_list, _ = self._list(list_id)
+        self._list_held(watch_list)
         keeper = self._keeps(watch_list)
         if not keeper and user_id != self._me:
             raise HTTPException(
                 status_code=403, detail="Only the list's keeper changes who is on it"
             )
         # Read while the requester still may: one who leaves cannot after.
-        before = self._entry(watch_list)
+        before = self._entry(self._touch(WatchListModel, list_id))
         self._drop(
             WatchListMemberModel,
             lambda db: [db.watch_list_id == list_id, db.user_id == user_id],
@@ -586,6 +628,7 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
     )
     def want_route(self, title_id: str, body: Want) -> TitleEntry:
         title = self._title(title_id)
+        self._title_held(title)
         mine = self._rows(
             WatchListWantModel,
             lambda db: [
@@ -593,6 +636,8 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
                 db.created_by_user_id == self._me,
             ],
         )
+        if body.want != bool(mine):
+            self._touch(WatchListTitleModel, title_id)
         if body.want and not mine:
             self._add(WatchListWantModel, watch_list_title_id=title_id)
         if not body.want and mine:
@@ -620,6 +665,7 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
     )
     def watched_route(self, title_id: str, body: Watched) -> TitleEntry:
         title = self._title(title_id)
+        self._title_held(title)
         db_for(WatchListTitleModel, self.model_registry).update(
             requester_id=self._me,
             model_registry=self.model_registry,
@@ -648,6 +694,7 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
     )
     def remove_title_route(self, title_id: str, body: NoDetails) -> WatchListEntry:
         title = self._title(title_id)
+        self._title_held(title)
         watch_list, _ = self._list(str(title.watch_list_id))
         keeper = self._keeps(watch_list)
         if not keeper and str(title.created_by_user_id) != self._me:

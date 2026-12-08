@@ -6,7 +6,7 @@ Tests static extension functionality with Provider Rotation System.
 Per AGENTS.md no-mock pillar: tests that exercise real provider rotation
 or upstream-API calls are tagged ``@pytest.mark.external_api(provider="sendgrid")``
 and run live against the sandbox when ``SENDGRID_API_KEY`` is set, or
-auto-xfail otherwise. Tests of the extension's metadata and its providers
+are skipped otherwise. Tests of the extension's metadata and its providers
 run against the providers it ships, with no stand-ins.
 """
 
@@ -107,7 +107,7 @@ class TestEXTEMail(ExtensionServerMixin):
     async def test_send_email_static_method(self, sandbox_credentials_for):
         """Live sandbox: static email sending via rotation system.
 
-        Auto-xfailed when ``SENDGRID_API_KEY`` is unset (Item 15 marker).
+        Skipped when ``SENDGRID_API_KEY`` is unset (Item 15 marker).
         """
         creds = sandbox_credentials_for("sendgrid")
         assert creds.get("SENDGRID_API_KEY"), "SENDGRID_API_KEY required for live test"

@@ -26,9 +26,8 @@ registration. An assertion whose counter fails to advance disables the
 credential and stamps ``clone_detected_at``.
 """
 
-import hashlib
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any, ClassVar, Dict, List, Literal, Optional
 
 from fastapi import HTTPException, Request, Response, status
@@ -41,6 +40,9 @@ from webauthn.helpers.structs import (
 )
 
 import jwt
+from zephyrex.lib.PendingRows import claim_once, register_lapsed_rows, sweep_if_due
+from zephyrex.lib.DateTimeUtils import utc_now
+from zephyrex.lib.SecretDigest import secret_digest
 from zephyrex.extensions.IdentityLink import register_authenticator
 from zephyrex.extensions.webauthn_consumer.RelyingParty import (
     CHALLENGE_BYTES,
@@ -73,8 +75,12 @@ from zephyrex.logic.BLL_Auth import (
     UserManager,
     UserModel,
     register_mfa_source,
+    register_reauthentication_source,
 )
-from zephyrex.logic.BLL_Auth.user import MFA_CHALLENGE_AUDIENCE
+from zephyrex.logic.BLL_Auth.user import (
+    MFA_CHALLENGE_AUDIENCE,
+    reauthentication_refusal,
+)
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
 from zephyrex.pydantic2.registry import BaseModel
 
@@ -91,19 +97,12 @@ class Ceremony:
     REGISTRATION = "registration"
     SIGN_IN = "sign_in"
     SECOND_FACTOR = "second_factor"
+    REAUTHENTICATION = "reauthentication"
 
 
 def user_handle(user_id: str) -> bytes:
     """The WebAuthn user handle of a user: their opaque id."""
     return user_id.encode("utf-8")
-
-
-def _binding(secret: Optional[str]) -> Optional[str]:
-    return hashlib.sha256(secret.encode("utf-8")).hexdigest() if secret else None
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 # ---------------------------------------------------------------------------
@@ -247,9 +246,22 @@ register_mfa_source(
 )
 
 
+def _has_passkey(user_id: str, model_registry: Any) -> bool:
+    """Whether the user can reauthenticate with a passkey of their own."""
+    return model_registry.is_model_bound(WebAuthnCredentialModel) and bool(
+        usable_credentials(model_registry, user_id)
+    )
+
+
+register_reauthentication_source("passkey", _has_passkey)
+
+
 # ---------------------------------------------------------------------------
 # Route models
 # ---------------------------------------------------------------------------
+
+
+register_lapsed_rows(WebAuthnCeremonyModel)
 
 
 class RegistrationStart(RouteModel):
@@ -298,6 +310,10 @@ class SecondFactorStart(RouteModel):
 
 class SecondFactorFinish(SignInFinish):
     challenge_token: str
+
+
+class ReauthenticationStart(RouteModel):
+    """Nothing to send: the session names the account."""
 
 
 class LoginResponse(RouteModel):
@@ -364,11 +380,8 @@ class WebAuthnCeremonyManager(AbstractBLLManager, RouterMixin):
     ) -> WebAuthnCeremonyModel:
         """Store a fresh challenge for ``ceremony``, and drop expired ones."""
         CeremonyDB = self.DB
-        now = _now()
-        with self.model_registry.DB.manager._get_db_session() as session:
-            session.query(CeremonyDB).filter(
-                CeremonyDB.expires_at < now.replace(tzinfo=None)
-            ).delete(synchronize_session=False)
+        now = utc_now()
+        sweep_if_due(self.model_registry, now)
         opened: WebAuthnCeremonyModel = CeremonyDB.create(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
@@ -412,19 +425,17 @@ class WebAuthnCeremonyManager(AbstractBLLManager, RouterMixin):
         if (
             not bound
             or opened.used_at is not None
-            or ensure_utc(opened.expires_at) <= _now()
+            or ensure_utc(opened.expires_at) <= utc_now()
         ):
             raise unusable
-        with self.model_registry.DB.manager._get_db_session() as session:
-            spent = (
-                session.query(CeremonyDB)
-                .filter(CeremonyDB.id == opened.id, CeremonyDB.used_at.is_(None))
-                .update(
-                    {CeremonyDB.used_at: _now().replace(tzinfo=None)},
-                    synchronize_session=False,
-                )
-            )
-        if spent != 1:
+        # Stored naive, as the ceremony's other times are.
+        if not claim_once(
+            self.model_registry,
+            CeremonyDB,
+            opened.id,
+            "used_at",
+            utc_now().replace(tzinfo=None),
+        ):
             raise unusable
         return opened
 
@@ -542,7 +553,7 @@ class WebAuthnCeremonyManager(AbstractBLLManager, RouterMixin):
             new_properties={
                 "sign_count": verified.new_sign_count,
                 "backed_up": verified.backed_up,
-                "last_used_at": _now(),
+                "last_used_at": utc_now(),
             },
         )
         return stored
@@ -560,20 +571,27 @@ class WebAuthnCeremonyManager(AbstractBLLManager, RouterMixin):
             requester_id=stored.user_id,
             model_registry=self.model_registry,
             id=stored.id,
-            new_properties={"is_enabled": False, "clone_detected_at": _now()},
+            new_properties={"is_enabled": False, "clone_detected_at": utc_now()},
         )
 
     # -- Registration -------------------------------------------------------
 
     @staticmethod
-    def _session_binding(request: Request) -> Optional[str]:
-        """The signed-in session (its JWT's ``jti``) a registration is bound
-        to; None for an API-key requester, which has no session."""
+    def _presented_session(request: Request) -> Optional[str]:
+        """The presented session token's key (its JWT's ``jti``); None for
+        an API-key requester, which has no session."""
         token = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
         try:
-            return _binding(str(UserManager._decode_jwt(token)["jti"]))
+            return str(UserManager._decode_jwt(token)["jti"])
         except jwt.PyJWTError:
             return None
+
+    @staticmethod
+    def _session_binding(request: Request) -> Optional[str]:
+        """The signed-in session a registration is bound to, as a digest;
+        None for an API-key requester."""
+        session_key = WebAuthnCeremonyManager._presented_session(request)
+        return None if session_key is None else secret_digest(session_key)
 
     @custom_route(
         method="POST",
@@ -772,7 +790,7 @@ class WebAuthnCeremonyManager(AbstractBLLManager, RouterMixin):
                 detail="No WebAuthn credential is registered for this account",
             )
         opened = self._open(
-            policy, Ceremony.SECOND_FACTOR, user_id, _binding(str(claims["jti"]))
+            policy, Ceremony.SECOND_FACTOR, user_id, secret_digest(str(claims["jti"]))
         )
         return self._options(
             opened,
@@ -803,7 +821,7 @@ class WebAuthnCeremonyManager(AbstractBLLManager, RouterMixin):
         policy = RelyingPartyPolicy.from_env()
         claims = self._mfa_claims(body.challenge_token)
         opened = self._spend(
-            body.ceremony_id, Ceremony.SECOND_FACTOR, _binding(str(claims["jti"]))
+            body.ceremony_id, Ceremony.SECOND_FACTOR, secret_digest(str(claims["jti"]))
         )
         self._assert(
             policy,
@@ -818,7 +836,94 @@ class WebAuthnCeremonyManager(AbstractBLLManager, RouterMixin):
                 detail="MFA challenge already used",
             )
         user = self._active_user(str(claims["sub"]))
-        return UserManager._complete_login(user, self.model_registry, response)
+        return UserManager.complete_mfa_challenge(
+            claims, user, self.model_registry, response
+        )
+
+    # -- Reauthentication (step-up) ------------------------------------------
+
+    @staticmethod
+    def _session_key(request: Request) -> str:
+        """The presented session token's key; 400 for an API key."""
+        session_key = WebAuthnCeremonyManager._presented_session(request)
+        if session_key is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Reauthentication renews a session, not an API key",
+            )
+        return session_key
+
+    @custom_route(
+        method="POST",
+        path="/reauthenticate/options",
+        output_model=CeremonyOptions,
+        input_model=ReauthenticationStart,
+        authentication_type="jwt",
+        openapi_tags=("WebAuthn",),
+        expose_in=(ExposeIn.REST,),
+        summary="Begin proving a passkey again inside the current session",
+    )
+    @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
+    def reauthenticate_options(
+        self, body: ReauthenticationStart, request: Request
+    ) -> CeremonyOptions:
+        """Options naming only the requester's own passkeys, for a ceremony
+        bound to the requester and to this session."""
+        policy = RelyingPartyPolicy.from_env()
+        user_id = str(self.requester.id)
+        allow = self._descriptors(self._usable_credentials(user_id))
+        if not allow:
+            raise reauthentication_refusal()
+        opened = self._open(
+            policy,
+            Ceremony.REAUTHENTICATION,
+            user_id,
+            secret_digest(self._session_key(request)),
+        )
+        return self._options(
+            opened,
+            policy.authentication_options(
+                challenge=base64url_to_bytes(opened.challenge),
+                allow=allow,
+                user_verification=UserVerificationRequirement.REQUIRED,
+            ),
+        )
+
+    @custom_route(
+        method="POST",
+        path="/reauthenticate/verify",
+        input_model=SignInFinish,
+        output_model=LoginResponse,
+        authentication_type="jwt",
+        openapi_tags=("WebAuthn",),
+        expose_in=(ExposeIn.REST,),
+        summary="Renew the current session with a verified passkey",
+    )
+    @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
+    def reauthenticate_verify(
+        self, body: SignInFinish, request: Request, response: Response
+    ) -> Dict[str, Any]:
+        """The requester's own passkey, with user verification (both factors,
+        so no MFA follows), renews this session: the login response, same
+        session, fresh sign-in time. A failed proof is a 401 that leaves the
+        session signed in."""
+        policy = RelyingPartyPolicy.from_env()
+        session_key = self._session_key(request)
+        try:
+            opened = self._spend(
+                body.ceremony_id, Ceremony.REAUTHENTICATION, secret_digest(session_key)
+            )
+            self._assert(
+                policy, opened, body.credential, require_user_verification=True
+            )
+        except HTTPException as refused:
+            if refused.status_code == status.HTTP_401_UNAUTHORIZED:
+                raise reauthentication_refusal() from None
+            raise
+        user = self._active_user(str(self.requester.id))
+        return UserManager.renew_session(
+            user, session_key, self.model_registry, response
+        )
 
 
 # A deleted account's passkeys and pending ceremonies go with it; a merge

@@ -17,7 +17,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, List, Tuple, cast
 
-import stringcase
+from zephyrex.lib import Naming
 
 from zephyrex.lib.Logging import logger
 from zephyrex.sdk.SDKModel import (
@@ -139,7 +139,7 @@ FORMATTER_TIMEOUT_SECONDS = 120
 
 
 def _struct_name(resource: ResourceDescriptor) -> str:
-    return f"{stringcase.pascalcase(resource.name)}Sdk"
+    return f"{Naming.pascalcase(resource.name)}Sdk"
 
 
 def _module_name(resource: ResourceDescriptor) -> str:

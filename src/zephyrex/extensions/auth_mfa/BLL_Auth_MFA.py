@@ -4,14 +4,15 @@ import re
 import secrets
 import string
 from datetime import datetime, timezone
-from typing import Any, Callable, ClassVar, Dict, List, Optional
+from typing import Any, Callable, ClassVar, Dict, List, Optional, Union
 
 import bcrypt
-from fastapi import HTTPException
-from pydantic import BaseModel, Field, model_validator
+from fastapi import HTTPException, Response
+from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
 
 from zephyrex.extensions.IdentityLink import register_authenticator
-from zephyrex.lib.Environment import env
+from zephyrex.lib.CustomRoute import ExposeIn, custom_route
+from zephyrex.lib.Environment import env, env_is_set
 from zephyrex.lib.InboundSecurity import LockoutPolicy, LockoutTracker
 from zephyrex.lib.Logging import logger
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
@@ -24,6 +25,7 @@ from zephyrex.lib.SecretEncryption import (
     decrypt_secret as decrypt_totp_secret,
     encrypt_secret as encrypt_totp_secret,
 )
+from zephyrex.logic.BLL_Auth.recent_auth import require_recent_authentication
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -62,11 +64,26 @@ def _totp_digest(algorithm: str) -> Callable[..., Any]:
     return digest  # type: ignore[no-any-return]
 
 
+def totp_issuer_name() -> str:
+    """The issuer an authenticator app files a TOTP seed under:
+    MFA_ISSUER_NAME where the operator set one, else the app's APP_NAME."""
+    if env_is_set("MFA_ISSUER_NAME"):
+        return str(env("MFA_ISSUER_NAME")).strip()
+    return str(env("APP_NAME"))
+
+
 # MFA method type constants
 class MultifactorMethodType:
     TOTP = "totp"
     EMAIL = "email"
     SMS = "sms"
+
+
+# Method types the model names but nothing yet delivers a code for: refused
+# at enrolment until a sender exists.
+UNDELIVERED_METHOD_TYPES = frozenset(
+    {MultifactorMethodType.EMAIL, MultifactorMethodType.SMS}
+)
 
 
 # Security and audit hooks for MFA operations
@@ -289,6 +306,57 @@ class MultifactorMethodModel(
         last_used: Optional[DateSearchModel] = None
 
 
+DEFAULT_RECOVERY_CODE_COUNT = 10
+
+
+class MFACodeRequest(BaseModel):
+    """A current TOTP code or a recovery code. A number is taken as its
+    digits; other fields are ignored, as they always were."""
+
+    model_config = ConfigDict(extra="allow")
+    code: Optional[Union[str, int]] = Field(None, description="The code")
+
+
+class RecoveryCodesRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    count: Optional[int] = Field(
+        None, description=f"How many (default {DEFAULT_RECOVERY_CODE_COUNT})"
+    )
+
+
+class RecoveryCodesResponse(RootModel[List[str]]):
+    """The new recovery codes, shown once."""
+
+
+class MFAVerifiedResponse(BaseModel):
+    verified: bool
+
+
+class MFADisabledResponse(BaseModel):
+    disabled: bool
+
+
+class TOTPProvisioningResponse(BaseModel):
+    provisioning_uri: str = Field(..., description="The otpauth:// key URI")
+    secret: str = Field(..., description="The unpadded base32 key")
+
+
+# A route's body as the route binds it, or a dict from an in-process caller.
+MFARouteBody = Optional[Union[BaseModel, Dict[str, Any]]]
+
+
+def _body_fields(body: MFARouteBody) -> Dict[str, Any]:
+    if body is None:
+        return {}
+    if isinstance(body, BaseModel):
+        return body.model_dump()
+    return dict(body)
+
+
+def _code(body: MFARouteBody) -> str:
+    return str(_body_fields(body).get("code") or "")
+
+
 class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
     _model = MultifactorMethodModel
 
@@ -309,96 +377,81 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
     ]
     # A method always belongs to its caller (root/system may set any owner).
     _CALLER_OWNED_FIELDS: ClassVar[tuple] = ("user_id",)
-    # Action endpoints hosted via custom_routes on this RouterMixin manager (the
-    # working path). The old @static_route-on-extension mechanism never mounted
-    # (framework #241), so these formerly-dead verbs live here instead.
-    custom_routes: ClassVar[List[Dict[str, Any]]] = [
-        {
-            "path": "/{mfa_method_id}/recovery/generate",
-            "method": "post",
-            "function": "generate_recovery_codes_route",
-            "auth_type": AuthType.JWT,
-            "is_static": False,
-            "summary": "Generate recovery codes for an MFA method",
-            "status_code": 200,
-        },
-        {
-            "path": "/{mfa_method_id}/verify",
-            "method": "post",
-            "function": "verify_mfa_code_route",
-            "auth_type": AuthType.JWT,
-            "is_static": False,
-            "summary": "Verify an MFA code",
-            "status_code": 200,
-        },
-        {
-            "path": "/{mfa_method_id}/recovery/verify",
-            "method": "post",
-            "function": "verify_recovery_code_route",
-            "auth_type": AuthType.JWT,
-            "is_static": False,
-            "summary": "Verify a recovery code",
-            "status_code": 200,
-        },
-        {
-            "path": "/{mfa_method_id}/totp/provisioning",
-            "method": "get",
-            "function": "totp_provisioning_route",
-            "auth_type": AuthType.JWT,
-            "is_static": False,
-            "summary": "otpauth:// URI and key for an unverified TOTP method",
-            "status_code": 200,
-        },
-        {
-            "path": "/{mfa_method_id}/disable",
-            "method": "post",
-            "function": "disable_route",
-            "auth_type": AuthType.JWT,
-            "is_static": False,
-            "summary": "Disable an MFA method (a verified one needs a current code)",
-            "status_code": 200,
-        },
-        {
-            "path": "/{mfa_method_id}/delete",
-            "method": "post",
-            "function": "delete_route",
-            "auth_type": AuthType.JWT,
-            "is_static": False,
-            "summary": "Delete an MFA method (a verified one needs a current code)",
-            "status_code": 204,
-        },
-    ]
+    # The action verbs below are typed @custom_route methods, REST only,
+    # with the paths, verbs, statuses and answers they had as custom_routes
+    # entries (MFA_route_shapes_test pins each). Their bodies are typed and
+    # still accept a plain dict from in-process callers.
 
+    @custom_route(
+        method="POST",
+        path="/{mfa_method_id}/recovery/generate",
+        input_model=RecoveryCodesRequest,
+        output_model=RecoveryCodesResponse,
+        authentication_type="jwt",
+        expose_in=(ExposeIn.REST,),
+        plain_error_detail=True,
+        summary="Generate recovery codes for an MFA method",
+    )
     def generate_recovery_codes_route(
-        self, mfa_method_id: str, body: Optional[Dict[str, Any]] = None
+        self, mfa_method_id: str, body: MFARouteBody = None
     ) -> List[str]:
         """POST /v1/user/mfa/{id}/recovery/generate — new recovery codes."""
         method = self.get(id=mfa_method_id)
         if not method:
             raise HTTPException(status_code=404, detail="MFA method not found")
-        count = int((body or {}).get("count", 10))
+        count = _body_fields(body).get("count")
+        count = int(DEFAULT_RECOVERY_CODE_COUNT if count is None else count)
         return self.recovery_codes.generate_recovery_codes(
             multifactor_method_id=mfa_method_id, count=count
         )
 
+    @custom_route(
+        method="POST",
+        path="/{mfa_method_id}/verify",
+        input_model=MFACodeRequest,
+        output_model=MFAVerifiedResponse,
+        authentication_type="jwt",
+        expose_in=(ExposeIn.REST,),
+        plain_error_detail=True,
+        summary="Verify an MFA code",
+    )
     def verify_mfa_code_route(
-        self, mfa_method_id: str, body: Optional[Dict[str, Any]] = None
+        self, mfa_method_id: str, body: MFARouteBody = None
     ) -> Dict[str, bool]:
         """POST /v1/user/mfa/{id}/verify — verify an MFA code."""
-        code = str((body or {}).get("code") or "")
+        code = _code(body)
         return {"verified": self.verify_mfa_code(method_id=mfa_method_id, code=code)}
 
+    @custom_route(
+        method="POST",
+        path="/{mfa_method_id}/recovery/verify",
+        input_model=MFACodeRequest,
+        output_model=MFAVerifiedResponse,
+        authentication_type="jwt",
+        expose_in=(ExposeIn.REST,),
+        plain_error_detail=True,
+        summary="Verify a recovery code",
+    )
     def verify_recovery_code_route(
-        self, mfa_method_id: str, body: Optional[Dict[str, Any]] = None
+        self, mfa_method_id: str, body: MFARouteBody = None
     ) -> Dict[str, bool]:
         """POST /v1/user/mfa/{id}/recovery/verify — verify a recovery code."""
-        code = str((body or {}).get("code") or "")
+        code = _code(body)
         return {
             "verified": self.recovery_codes.verify_recovery_code(
                 multifactor_method_id=mfa_method_id, code=code
             )
         }
 
+    @custom_route(
+        method="GET",
+        path="/{mfa_method_id}/totp/provisioning",
+        output_model=TOTPProvisioningResponse,
+        authentication_type="jwt",
+        expose_in=(ExposeIn.REST,),
+        plain_error_detail=True,
+        summary="otpauth:// URI and key for an unverified TOTP method",
+    )
     def totp_provisioning_route(self, mfa_method_id: str) -> Dict[str, str]:
         """GET /v1/user/mfa/{id}/totp/provisioning — what an authenticator
         app needs to enrol. Available only until the method is verified;
@@ -420,12 +473,22 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
             interval=method.totp_period,
         ).provisioning_uri(
             name=self.requester.email or self.requester.id,
-            issuer_name=env("APP_NAME"),
+            issuer_name=totp_issuer_name(),
         )
         return {"provisioning_uri": uri, "secret": secret}
 
+    @custom_route(
+        method="POST",
+        path="/{mfa_method_id}/disable",
+        input_model=MFACodeRequest,
+        output_model=MFADisabledResponse,
+        authentication_type="jwt",
+        expose_in=(ExposeIn.REST,),
+        plain_error_detail=True,
+        summary="Disable an MFA method (a verified one needs a current code)",
+    )
     def disable_route(
-        self, mfa_method_id: str, body: Optional[Dict[str, Any]] = None
+        self, mfa_method_id: str, body: MFARouteBody = None
     ) -> Dict[str, bool]:
         """POST /v1/user/mfa/{id}/disable — stop using a method. A verified
         method needs a current TOTP or recovery code."""
@@ -433,23 +496,37 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
         self._set_state(mfa_method_id, is_enabled=False, is_primary=False)
         return {"disabled": True}
 
-    def delete_route(
-        self, mfa_method_id: str, body: Optional[Dict[str, Any]] = None
-    ) -> None:
+    @custom_route(
+        method="POST",
+        path="/{mfa_method_id}/delete",
+        input_model=MFACodeRequest,
+        response_class=Response,
+        status_code=204,
+        authentication_type="jwt",
+        expose_in=(ExposeIn.REST,),
+        plain_error_detail=True,
+        summary="Delete an MFA method (a verified one needs a current code)",
+    )
+    def delete_route(self, mfa_method_id: str, body: MFARouteBody = None) -> Response:
         """POST /v1/user/mfa/{id}/delete — remove a method and its recovery
         codes. A verified method needs a current TOTP or recovery code; an
         abandoned (unverified) enrolment deletes without one."""
         self._require_code_if_verified(mfa_method_id, body)
         self.recovery_codes.revoke_all(mfa_method_id)
         self.delete(id=mfa_method_id)
+        return Response(status_code=204)
 
-    def _require_code_if_verified(
-        self, mfa_method_id: str, body: Optional[Dict[str, Any]]
-    ) -> None:
+    def _require_code_if_verified(self, mfa_method_id: str, body: MFARouteBody) -> None:
         method = self.get(id=mfa_method_id)
         if not method.verification:
             return
-        code = str((body or {}).get("code") or "")
+        # Disarming a working factor: a recent sign-in as well as its code.
+        require_recent_authentication(
+            self.requester.id,
+            "disable or delete a second factor",
+            self.model_registry,
+        )
+        code = _code(body)
         if not code:
             raise HTTPException(
                 status_code=403, detail="A current MFA code is required"
@@ -581,6 +658,18 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
                 detail=(
                     "totp_secret is server-generated; client-supplied "
                     "values are refused"
+                ),
+            )
+        if kwargs.get("method_type") in UNDELIVERED_METHOD_TYPES:
+            # Nothing sends an email or SMS code yet (send_mfa_code answers
+            # 501): an enrolled method of either kind could never be
+            # verified, and would stand as a factor that proves nothing.
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"{kwargs['method_type']} second factors are not available: "
+                    "no code sender is configured. Enrol an authenticator app "
+                    f"(method_type={MultifactorMethodType.TOTP!r})"
                 ),
             )
         if not is_root_id(self.requester.id):

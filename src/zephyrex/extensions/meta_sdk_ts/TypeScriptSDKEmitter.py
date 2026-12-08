@@ -18,7 +18,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, List, Optional, Tuple, cast
 
-import stringcase
+from zephyrex.lib import Naming
 
 from zephyrex.lib.Logging import logger
 from zephyrex.sdk.SDKModel import (
@@ -110,18 +110,15 @@ FORMATTER_TIMEOUT_SECONDS = 120
 
 
 def _class_name(resource: ResourceDescriptor) -> str:
-    return f"{stringcase.pascalcase(resource.name)}SDK"
+    return f"{Naming.pascalcase(resource.name)}SDK"
 
 
 def _method_name(operation: Operation) -> str:
-    # stringcase is untyped and the IR field crosses the package boundary (no
-    # py.typed), so mypy widens both to Any; the value is a str. Mirrors the
-    # cast(str, ...) convention already used in sdk/SDKGenerator.py.
-    return cast(str, stringcase.camelcase(operation.name))
+    return Naming.camelcase(operation.name)
 
 
 def _arg_name(name: str) -> str:
-    return cast(str, stringcase.camelcase(name))
+    return Naming.camelcase(name)
 
 
 def _arg_list(operation: Operation) -> str:

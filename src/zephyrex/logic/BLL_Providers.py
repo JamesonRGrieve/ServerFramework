@@ -28,7 +28,7 @@ from typing import (
     Union,
 )
 
-import stringcase
+from zephyrex.lib import Naming
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, field_serializer, model_validator
 
@@ -276,7 +276,7 @@ def root_rotation_name(extension_name: str) -> str:
     part PascalCased (``auth_mfa`` -> ``Root_Auth_Mfa``). The single source for
     the rotation seeder, the rotation/provider-instance link seeder and
     ``AbstractStaticExtension.root``."""
-    parts = (stringcase.pascalcase(part) for part in extension_name.split("_"))
+    parts = (Naming.pascalcase(part) for part in extension_name.split("_"))
     return f"Root_{'_'.join(parts)}"
 
 
@@ -288,7 +288,7 @@ def root_instance_name(provider_name: str) -> str:
     """Name of the operator's instance the framework seeds for a provider
     (``stripe`` -> ``Root_Stripe``). The single source for the instance
     seeder and the rotation/provider-instance link seeder."""
-    return f"Root_{stringcase.pascalcase(provider_name)}"
+    return f"Root_{Naming.pascalcase(provider_name)}"
 
 
 def reads_environment_settings(provider_class: Any) -> bool:
@@ -544,7 +544,7 @@ class RootProviderSetting(BaseModel):
 class RootProviderHealth(BaseModel):
     """A live upstream check, from ``health_check`` (cached briefly)."""
 
-    status: Literal["ok", "degraded", "down"]
+    status: Literal["ok", "degraded", "down", "not_configured"]
     detail: str
 
 
@@ -623,19 +623,28 @@ def _provider_env_settings(provider_cls: Any) -> Dict[str, bool]:
     """Each environment variable a provider reads, mapped to whether its value
     is a secret. A typed ``Settings`` model (Item 90) is authoritative: its
     ``SecretStr`` fields are secret. Otherwise the legacy ``_env`` dict names
-    the variables. Either way a credential-like name is also treated as
-    secret, so a mis-typed field can't print its value."""
+    the variables. Either way a variable an ``InstanceSetting(secret=True)``
+    reads is secret, and a credential-like name is too, so a mis-typed field
+    can't print its value."""
     from pydantic import SecretStr
 
     from zephyrex.lib.Credentials import is_secret_setting
     from zephyrex.lib.TypeUnions import unwrap_optional
 
+    # A variable the provider itself declares secret is secret whatever its
+    # name: the name check alone misses an AppID or a webhook URL.
+    declared_secret = {
+        declared.env
+        for declared in getattr(provider_cls, "instance_settings", ()) or ()
+        if declared.secret and declared.env
+    }
     settings_model = getattr(provider_cls, "Settings", None)
     env_field_map = getattr(settings_model, "env_field_map", None)
     if settings_model is not None and callable(env_field_map) and env_field_map():
         fields = settings_model.model_fields
         return {
-            env_name: is_secret_setting(env_name)
+            env_name: env_name in declared_secret
+            or is_secret_setting(env_name)
             or (
                 field_name in fields
                 and unwrap_optional(fields[field_name].annotation) is SecretStr
@@ -643,7 +652,10 @@ def _provider_env_settings(provider_cls: Any) -> Dict[str, bool]:
             for field_name, env_name in env_field_map().items()
         }
     legacy_env = getattr(provider_cls, "_env", None) or {}
-    return {key: is_secret_setting(key) for key in dict.keys(legacy_env)}
+    return {
+        key: key in declared_secret or is_secret_setting(key)
+        for key in dict.keys(legacy_env)
+    }
 
 
 def _provider_health(provider_cls: Any) -> RootProviderHealth:

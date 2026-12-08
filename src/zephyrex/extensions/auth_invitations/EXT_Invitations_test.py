@@ -405,3 +405,181 @@ def test_an_invitation_link_carries_its_code_and_email_as_query_values(set_env):
 
     bare = urlsplit(InvitationManager.generate_invitation_link("Ab3"))
     assert parse_qs(bare.query) == {"code": ["Ab3"]}
+
+
+class TestInvitationCodesAndHookLookups(ExtensionServerMixin):
+    """An invitation code admits whoever presents it.
+
+    - The register/accept hook lookups close every session they open (they
+      opened a raw session per call and never closed it: each sign-up with
+      an invitation held a pooled connection).
+    - A caller-chosen code is token-strong (16-128 URL-safe characters) and
+      unique among live invitations; a generated one is 8 characters.
+    - Accepting (PATCH /v1/invitation/{id}) is rate-limited as a sign-in is.
+    """
+
+    extension_class = AuthInvitationsExtension
+
+    def _create(self, admin_a, team_a, model_registry, **kwargs):
+        with InvitationManager(
+            requester_id=admin_a.id, model_registry=model_registry
+        ) as mgr:
+            return mgr.create(team_id=team_a.id, role_id=env("USER_ROLE_ID"), **kwargs)
+
+    def test_hook_lookups_close_every_session_they_open(
+        self, admin_a, team_a, model_registry, monkeypatch
+    ):
+        invitation = self._create(admin_a, team_a, model_registry)
+        opened = []
+        real_session = model_registry.DB.session
+
+        def tracking_session():
+            session = real_session()
+            state = {"closed": False}
+            real_close = session.close
+
+            def close():
+                state["closed"] = True
+                real_close()
+
+            session.close = close
+            opened.append(state)
+            return session
+
+        monkeypatch.setattr(model_registry.DB, "session", tracking_session)
+        for _ in range(3):
+            by_id = BLL_Invitations._lookup_by_id(invitation.id, model_registry)
+            by_code = BLL_Invitations._lookup_by_code(invitation.code, model_registry)
+            assert by_id is not None and by_id["id"] == invitation.id
+            assert by_code is not None and by_code["id"] == invitation.id
+        monkeypatch.undo()
+
+        assert opened, "the lookups read through model_registry.DB.session"
+        left_open = sum(not state["closed"] for state in opened)
+        assert left_open == 0, f"{left_open} of {len(opened)} sessions left open"
+
+    def test_an_unknown_or_empty_code_names_no_invitation(self, model_registry):
+        assert BLL_Invitations._lookup_by_code("", model_registry) is None
+        assert (
+            BLL_Invitations._lookup_by_code(f"NOPE{uuid.uuid4().hex}", model_registry)
+            is None
+        )
+
+    def test_a_generated_code_is_eight_readable_characters(
+        self, admin_a, team_a, model_registry
+    ):
+        invitation = self._create(admin_a, team_a, model_registry)
+        assert len(invitation.code) == BLL_Invitations.GENERATED_CODE_LENGTH == 8
+        assert set(invitation.code) <= set(BLL_Invitations._GENERATED_CODE_ALPHABET)
+
+    @pytest.mark.parametrize("weak", ["A", "TEAMCODE", "short_code_15ch", "a b" * 8])
+    def test_a_weak_chosen_code_is_refused(self, admin_a, team_a, model_registry, weak):
+        with pytest.raises(HTTPException) as refused:
+            self._create(admin_a, team_a, model_registry, code=weak)
+        assert refused.value.status_code == 422
+
+    def test_a_chosen_code_another_live_invitation_holds_is_refused(
+        self, admin_a, team_a, model_registry
+    ):
+        code = f"chosen_{uuid.uuid4().hex}"
+        first = self._create(admin_a, team_a, model_registry, code=code)
+        assert first.code == code
+        with pytest.raises(HTTPException) as refused:
+            self._create(admin_a, team_a, model_registry, code=code)
+        assert refused.value.status_code == 409
+
+        # Nor may an update take a code another invitation holds.
+        other = self._create(admin_a, team_a, model_registry)
+        with InvitationManager(
+            requester_id=admin_a.id, model_registry=model_registry
+        ) as mgr:
+            with pytest.raises(HTTPException) as taken:
+                mgr.update(other.id, code=code)
+            assert taken.value.status_code == 409
+            # Its own code is not "taken" from itself.
+            mgr.update(first.id, code=code)
+
+    def test_the_database_holds_one_live_invitation_per_code(self, model_registry):
+        from sqlalchemy.exc import IntegrityError
+
+        InvitationDB = InvitationModel.DB(model_registry.DB.manager.Base)
+        code = f"DBLEVEL_{uuid.uuid4().hex}"
+        InvitationDB.create(
+            requester_id=env("ROOT_ID"), model_registry=model_registry, code=code
+        )
+        with pytest.raises((HTTPException, IntegrityError)):
+            InvitationDB.create(
+                requester_id=env("ROOT_ID"), model_registry=model_registry, code=code
+            )
+
+    def test_accepting_an_invitation_is_rate_limited(self, server):
+        from fastapi.routing import iter_route_contexts
+
+        accept = [
+            context
+            for context in iter_route_contexts(server.app.routes)
+            if context.path == "/v1/invitation/{id}"
+            and "PATCH" in (getattr(context.route, "methods", None) or ())
+        ]
+        assert len(accept) == 1, "PATCH /v1/invitation/{id} is mounted once"
+        endpoint = accept[0].route.endpoint
+        assert getattr(endpoint, "_rate_limit_spec", None)
+        assert getattr(endpoint, "_rate_limit_scope", None) == "ip"
+
+
+class TestAnswerWireShape(ExtensionServerMixin):
+    """PATCH /v1/invitation/{id} answers exactly as it did as a custom_routes
+    entry (item 15 moved it to a typed @custom_route): 200, an acceptance
+    with user_team_id, a decline without that key."""
+
+    extension_class = AuthInvitationsExtension
+
+    @pytest.fixture(autouse=True)
+    def fresh_counters(self):
+        from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
+
+        reset_rate_limit_counts()
+        yield
+        reset_rate_limit_counts()
+
+    def _answer(self, server, admin_a, team_a, action=None):
+        from zephyrex.testing.factories import create_user
+
+        with InvitationManager(
+            requester_id=admin_a.id, model_registry=server.app.state.model_registry
+        ) as mgr:
+            invitation = mgr.create(team_id=team_a.id, role_id=env("USER_ROLE_ID"))
+        answer = {"invitation_code": invitation.code}
+        if action:
+            answer["action"] = action
+        invitee = create_user(server, email=f"shape_{uuid.uuid4().hex[:8]}@example.com")
+        return invitation, server.patch(
+            f"/v1/invitation/{invitation.id}",
+            json={"invitation": answer},
+            headers={"Authorization": f"Bearer {invitee.jwt}"},
+        )
+
+    def test_an_acceptance(self, server, admin_a, team_a):
+        invitation, response = self._answer(server, admin_a, team_a)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert set(body) == {"success", "message", "team_id", "role_id", "user_team_id"}
+        assert body["success"] is True
+        assert body["message"] == "Invitation accepted successfully via code"
+        assert body["team_id"] == team_a.id
+
+    def test_a_decline(self, server, admin_a, team_a):
+        _, response = self._answer(server, admin_a, team_a, action="decline")
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert set(body) == {"success", "message", "team_id", "role_id"}
+        assert body["message"] == "Invitation declined successfully via code"
+
+    def test_a_missing_answer_is_a_400(self, server, admin_a, team_a):
+        response = server.patch(
+            f"/v1/invitation/{uuid.uuid4()}",
+            json={},
+            headers={"Authorization": f"Bearer {admin_a.jwt}"},
+        )
+        assert response.status_code == 400, response.text
+        assert response.json() == {"detail": "Missing invitation data"}
