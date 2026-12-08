@@ -83,6 +83,11 @@ from zephyrex.lib.AuthProvider import get_auth_provider
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
+from zephyrex.lib.InboundSecurity import (
+    DEFAULT_MUTATING_RATE_LIMIT,
+    DEFAULT_READ_RATE_LIMIT,
+    rate_limit,
+)
 from zephyrex.lib.ContentNegotiation import accept_form_bodies
 from zephyrex.lib.SessionCookies import accept_cross_site_writes
 from zephyrex.logic.AbstractLogicManager import (
@@ -125,6 +130,13 @@ NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 
 NameIDFormat = Literal["persistent", "email"]
 T = TypeVar("T")
+
+
+PURGE_INTERVAL = timedelta(minutes=1)
+# The IdP's flow routes answer anonymous browsers, each request parsing and
+# verifying XML and parking a row: limited per IP, as generously as a
+# mutating route is (an office signs in through one NAT address).
+FLOW_RATE_LIMIT = DEFAULT_MUTATING_RATE_LIMIT
 
 
 def _now() -> datetime:
@@ -482,9 +494,20 @@ class SamlSubjectManager(AbstractBLLManager):
 class SamlPendingRequestManager(AbstractBLLManager):
     _model = SamlPendingRequestModel
 
+    # When this process last purged: a purge is a search and a delete per
+    # lapsed row, so it runs at most once per PURGE_INTERVAL, not on every
+    # anonymous AuthnRequest (a lapsed request is refused by its expiry
+    # whether or not it has been purged yet).
+    _last_purge: ClassVar[Optional[datetime]] = None
+
     def purge_expired(self, now: datetime) -> None:
         """Forget requests past their lapse; by then their AuthnRequest ids
-        are also too old to be accepted again."""
+        are also too old to be accepted again. At most once per
+        PURGE_INTERVAL in each process."""
+        last = SamlPendingRequestManager._last_purge
+        if last is not None and now - last < PURGE_INTERVAL:
+            return
+        SamlPendingRequestManager._last_purge = now
         for lapsed in self.search(expires_at={"before": now}, deleted_at=None):
             self.delete(id=lapsed.id)
 
@@ -879,6 +902,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("SAML Identity Provider",),
         summary="The IdP's SAML metadata",
     )
+    @rate_limit(DEFAULT_READ_RATE_LIMIT, scope="ip")
     def metadata_route(self) -> Response:
         identity = signing_identity(self.model_registry)
         site = idp_site()
@@ -894,6 +918,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("SAML Identity Provider",),
         summary="Single sign-on, HTTP-Redirect binding (SAMLRequest, RelayState, SigAlg, Signature)",
     )
+    @rate_limit(FLOW_RATE_LIMIT, scope="ip")
     def sso_redirect_route(self, request: Request) -> Response:
         encoded = request.query_params.get("SAMLRequest")
         if not encoded:
@@ -915,6 +940,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("SAML Identity Provider",),
         summary="Single sign-on, HTTP-POST binding",
     )
+    @rate_limit(FLOW_RATE_LIMIT, scope="ip")
     def sso_post_route(self, body: PostBindingForm) -> Response:
         return self._receive(body.SAMLRequest, BINDING_HTTP_POST, body.RelayState, None)
 
@@ -927,6 +953,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("SAML Identity Provider",),
         summary="IdP-initiated sign-in to an SP that allows it",
     )
+    @rate_limit(FLOW_RATE_LIMIT, scope="ip")
     def initiate_route(self, sp: str, relay_state: Optional[str] = None) -> Response:
         registration = self._registrations().enabled_by_entity_id(sp)
         if registration is None:
@@ -951,6 +978,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("SAML Identity Provider",),
         summary="Answer a parked request for the signed-in user",
     )
+    @rate_limit(FLOW_RATE_LIMIT, scope="ip")
     def continue_route(self, request: Request, ticket: str) -> Response:
         pending_requests = self._pending()
         found = pending_requests.by_ticket(ticket)

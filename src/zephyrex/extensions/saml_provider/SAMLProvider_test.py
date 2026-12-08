@@ -37,6 +37,9 @@ from saml2.xmldsig import DIGEST_SHA256, SIG_RSA_SHA256
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.saml_provider import IdP
 from zephyrex.extensions.saml_provider.BLL_SAMLProvider import (
+    CONTINUE_PATH,
+    PURGE_INTERVAL,
+    SSO_PATH,
     SamlPendingRequestManager,
     SamlServiceProviderManager,
     acs_url_problem,
@@ -49,6 +52,7 @@ from zephyrex.extensions.saml_provider.PRV_SAMLSigning import (
     PRV_SAMLSigningKey,
 )
 from zephyrex.lib.Environment import env, refresh_settings
+from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
 from zephyrex.lib.SessionCookies import SESSION_COOKIE
 from zephyrex.logic.BLL_Providers import (
     ProviderInstanceManager,
@@ -218,6 +222,14 @@ class ServiceProvider:
 
 class TestSAMLIdentityProvider(ExtensionServerMixin):
     extension_class = EXT_SAMLProvider
+
+    @pytest.fixture(autouse=True)
+    def fresh_counters(self) -> Any:
+        """The flow routes are rate-limited per IP: each test starts with no
+        requests counted against the test client."""
+        reset_rate_limit_counts()
+        yield
+        reset_rate_limit_counts()
 
     @pytest.fixture(scope="module")
     def signing(self, server) -> Dict[str, Any]:
@@ -835,10 +847,56 @@ class TestSAMLIdentityProvider(ExtensionServerMixin):
             expires_at=now - timedelta(minutes=1),
         )
         assert pending.by_ticket(ticket) is not None
+        SamlPendingRequestManager._last_purge = None
         pending.purge_expired(now)
         assert pending.by_ticket(ticket) is None
         # Root sees deleted rows; purging again must not trip over them.
+        SamlPendingRequestManager._last_purge = None
         pending.purge_expired(now)
+
+    def test_a_purge_runs_at_most_once_an_interval(self, server, monkeypatch):
+        """Each anonymous AuthnRequest parks a row; purging on every one was
+        a search and a delete per lapsed row per request."""
+        registry = server.app.state.model_registry
+        pending = SamlPendingRequestManager(
+            model_registry=registry, requester_id=env("ROOT_ID")
+        )
+        searches: List[Any] = []
+        real_search = pending.search
+
+        def counting_search(*args: Any, **kwargs: Any) -> Any:
+            searches.append(kwargs)
+            return real_search(*args, **kwargs)
+
+        monkeypatch.setattr(pending, "search", counting_search)
+        SamlPendingRequestManager._last_purge = None
+        now = datetime.now(timezone.utc)
+        pending.purge_expired(now)
+        pending.purge_expired(now + PURGE_INTERVAL / 2)
+        assert len(searches) == 1
+        pending.purge_expired(now + PURGE_INTERVAL)
+        assert len(searches) == 2
+
+    def test_the_flow_routes_are_rate_limited(self, server):
+        from fastapi.routing import iter_route_contexts
+
+        limited = {
+            (method, context.path): getattr(
+                context.route.endpoint, "_rate_limit_spec", None
+            )
+            for context in iter_route_contexts(server.app.routes)
+            if context.path.startswith(PREFIX)
+            for method in getattr(context.route, "methods", None) or ()
+        }
+        for method, path in (
+            ("GET", f"{PREFIX}/metadata"),
+            ("GET", f"{PREFIX}{SSO_PATH}"),
+            ("POST", f"{PREFIX}{SSO_PATH}"),
+            ("GET", f"{PREFIX}/initiate"),
+            ("GET", f"{PREFIX}{CONTINUE_PATH}"),
+        ):
+            assert (method, path) in limited, (method, path, sorted(limited))
+            assert limited[(method, path)], f"{method} {path} has no rate limit"
 
     def test_a_deleted_sp_is_refused(self, server, make_sp, admin_a):
         """Lookups run as root, who sees deleted rows: a deleted
