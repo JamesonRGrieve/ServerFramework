@@ -160,3 +160,28 @@ def test_a_disposed_app_is_no_longer_the_attached_registry(
     dispose_test_app(newer_app)
     assert ModelRegistry.attached() is None
     assert disposed == ["older", "newer"]
+
+
+def test_a_disposed_app_is_freed(tmp_path: Any) -> None:
+    """sf-tests-23b: every app booted and disposed stayed alive, with all it
+    built (about 20-30 MB each: routes, schemas, mappers), so a worker that
+    boots many apps (Extension_boot_test: 3.85 GB) only grows. Disposing an
+    app lets it be collected."""
+    import gc
+    import weakref
+
+    from zephyrex.testing.apps import boot
+    from zephyrex.testing.fixtures import dispose_test_app
+
+    app = boot("meta_logging", tmp_path, "freed")
+    registry = app.state.model_registry
+    refs = {
+        "app": weakref.ref(app),
+        "registry": weakref.ref(registry),
+        "database_manager": weakref.ref(registry.database_manager),
+    }
+    dispose_test_app(app)
+    del app, registry
+    gc.collect()
+    alive = [name for name, ref in refs.items() if ref() is not None]
+    assert alive == [], f"still alive after dispose: {alive}"

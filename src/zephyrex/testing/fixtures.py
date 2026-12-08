@@ -202,6 +202,9 @@ def dispose_test_app(app) -> None:
     db_manager = registry.database_manager
     db_manager.cleanup_thread()
     db_manager.dispose_all()
+    from zephyrex.app import release_app_caches
+
+    release_app_caches()
 
 
 def remove_test_database(app) -> None:

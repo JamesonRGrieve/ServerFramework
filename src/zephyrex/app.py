@@ -347,8 +347,35 @@ def _dispose_failed_boot(db_manager: DatabaseManager) -> None:
     try:
         db_manager.cleanup_thread()
         db_manager.dispose_all()
+        release_app_caches()
     except Exception as cleanup_error:  # the boot's own exception wins
         logger.error(f"Disposing a failed boot's database failed: {cleanup_error}")
+
+
+# FastAPI (0.142) classifies every dependency callable through lru_caches
+# keyed by the callable (4096 entries each). Ours are per-app closures over
+# the app's ModelRegistry, so a disposed app stayed reachable from them, with
+# everything it built (20-30 MB), until 4096 newer callables pushed it out
+# (sf-tests-23f). Private API: each name is looked up, never required.
+_FASTAPI_CALLABLE_CACHES = (
+    "_is_gen_callable_cached",
+    "_is_async_gen_callable_cached",
+    "_is_coroutine_callable_cached",
+)
+
+
+def release_app_caches() -> None:
+    """Drop what process-wide caches keep of disposed apps. Called when an
+    app is disposed in a process that goes on (a failed boot, a test app);
+    a live app only recomputes what it next asks for."""
+    try:
+        from fastapi.dependencies import models as fastapi_models
+    except ImportError:  # pragma: no cover - fastapi is a dependency
+        return
+    for name in _FASTAPI_CALLABLE_CACHES:
+        cache_clear = getattr(getattr(fastapi_models, name, None), "cache_clear", None)
+        if cache_clear is not None:
+            cache_clear()
 
 
 # Sentinel exit code used by the SIGHUP handler so the supervisor can tell
