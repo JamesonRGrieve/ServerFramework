@@ -17,7 +17,7 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Dict, List, Optional, Tuple, Type
 
 import semver
-import stringcase
+from zephyrex.lib import Naming
 from pydantic import BaseModel, Field
 
 from zephyrex.lib.Logging import logger
@@ -1562,16 +1562,14 @@ def _parse_requirements_file(
             line,
         )
         if match:
-            package_name = stringcase.spinalcase(
-                match.group(1)
-            )  # Normalize package name
+            package_name = Naming.spinalcase(match.group(1))  # Normalize package name
             version_spec = match.group(2).strip() if match.group(2) else None
             requirements[package_name] = version_spec
         else:
             # Try simpler parsing for edge cases
             parts = re.split(r"[<>=!~\s]", line, maxsplit=1)
             if parts:
-                package_name = stringcase.spinalcase(parts[0].strip())
+                package_name = Naming.spinalcase(parts[0].strip())
                 if package_name:
                     requirements[package_name] = (
                         line[len(parts[0]) :].strip() if len(parts) > 1 else None

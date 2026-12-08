@@ -25,7 +25,7 @@ from typing import (
 )
 
 import pytest
-import stringcase
+from zephyrex.lib import Naming
 from zephyrex.testing.fake import lazy_faker
 
 from zephyrex.AbstractTest import (
@@ -478,7 +478,7 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
                         related_model = _resolve_related_model(field.annotation)
                         if related_model is self.class_under_test:
                             base_name = candidate.__name__.removesuffix("Model")
-                            relationship_name = stringcase.snakecase(base_name)
+                            relationship_name = Naming.snakecase(base_name)
                             plural_name = inflection.plural(relationship_name)
                             _add_relationship(plural_name or relationship_name)
                             break

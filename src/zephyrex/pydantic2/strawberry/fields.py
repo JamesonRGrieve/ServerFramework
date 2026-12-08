@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional, Tuple, Type
 
 import strawberry
-import stringcase
+from zephyrex.lib import Naming
 from pydantic import BaseModel
 from strawberry.schema_directive import Location
 
@@ -21,7 +21,7 @@ def convert_field_name(field_name: str) -> str:
     """The GraphQL (camelCase) name of a Python field name."""
     if field_name in ["id", "__typename"]:
         return field_name
-    return str(stringcase.camelcase(field_name))
+    return str(Naming.camelcase(field_name))
 
 
 @dataclass

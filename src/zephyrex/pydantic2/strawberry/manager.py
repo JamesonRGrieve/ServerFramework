@@ -28,7 +28,7 @@ from typing import (
 )
 
 import strawberry
-import stringcase
+from zephyrex.lib import Naming
 from graphql import GraphQLError
 from pydantic import BaseModel
 from strawberry.types import Info
@@ -1552,7 +1552,7 @@ class GraphQLManager(ErrorHandlerMixin):
                         # Convert camelCase teamId to snake_case team_id
                         filter_params = {"team_id": teamId}
                         for key, value in kwargs.items():
-                            snake_key = stringcase.snakecase(key)
+                            snake_key = Naming.snakecase(key)
                             filter_params[snake_key] = value  # type: ignore[assignment]
 
                         page_limit, page_offset = _page(limit, offset)
@@ -2088,7 +2088,7 @@ class GraphQLManager(ErrorHandlerMixin):
         result: Dict[str, Any] = {}
         for key, value in data.items():
             # Convert camelCase to snake_case
-            snake_key = stringcase.snakecase(key)
+            snake_key = Naming.snakecase(key)
             result[snake_key] = value
 
         return result
@@ -2258,7 +2258,7 @@ class GraphQLManager(ErrorHandlerMixin):
                         # Generate plural field name for reverse relationship
                         model_name = model_class.__name__.removesuffix("Model")
                         reverse_field_name = inflection.plural(
-                            stringcase.snakecase(model_name)
+                            Naming.snakecase(model_name)
                         )
 
                         self._reverse_relationships[object_field_type][

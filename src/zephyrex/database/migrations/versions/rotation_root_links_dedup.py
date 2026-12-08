@@ -15,7 +15,7 @@ after the second). The seeder now gives each link a stable id and seeds
 a rotation only while it has none; this cleans up what it left before.
 
 For each root rotation (named ``Root_`` and its extension's name, each
-``_``-separated part PascalCased by ``stringcase.pascalcase``, the rule of
+``_``-separated part PascalCased by ``Naming.pascalcase`` (stringcase's rule), the rule of
 ``BLL_Providers.root_rotation_name``, frozen here), its live links are
 grouped by provider instance. The oldest of each group (earliest
 ``created_at``, then smallest id) is kept; a live link whose parent is one

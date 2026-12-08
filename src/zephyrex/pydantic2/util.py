@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 
-import stringcase
+from zephyrex.lib import Naming
 
 #: The primary-key column, which is NOT a reference to another model.
 PRIMARY_KEY_FIELD = "id"
@@ -45,7 +45,7 @@ def reference_target_model_name(name: str) -> str:
 
     ``team_id`` -> ``TeamModel``. Confirm :func:`is_reference_field_name` first.
     """
-    return f"{stringcase.pascalcase(reference_relationship_name(name))}Model"
+    return f"{Naming.pascalcase(reference_relationship_name(name))}Model"
 
 
 # A word boundary inside a class name: lower/digit then upper ("MagicLink"),

@@ -3,7 +3,7 @@ import json
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import pytest
-import stringcase
+from zephyrex.lib import Naming
 
 from zephyrex.lib.Environment import env, plural_noun
 from zephyrex.lib.Logging import logger
@@ -97,7 +97,7 @@ class AbstractGraphQLTest:
     def _gql_singular_name(self) -> str:
         """Return entity_name converted to camelCase for GraphQL field/mutation names."""
         if "_" in self.entity_name:
-            return str(stringcase.camelcase(self.entity_name))
+            return str(Naming.camelcase(self.entity_name))
         return self.entity_name
 
     def _gql_response_fields(self) -> list[str]:
@@ -559,7 +559,7 @@ class AbstractGraphQLTest:
 
         # Convert to plural camelCase for GraphQL field name
         if "_" in self.entity_name:
-            plural_name = stringcase.camelcase(plural_noun(self.entity_name))
+            plural_name = Naming.camelcase(plural_noun(self.entity_name))
         else:
             plural_name = plural_noun(self.entity_name)
         # Note: GraphQL list resolvers don't accept parent entity arguments like teamId
@@ -687,7 +687,7 @@ class AbstractGraphQLTest:
 
         # Convert to plural camelCase for GraphQL field name
         if "_" in self.resource_name_plural:
-            plural_name = stringcase.camelcase(self.resource_name_plural)
+            plural_name = Naming.camelcase(self.resource_name_plural)
         else:
             plural_name = self.resource_name_plural
 
@@ -737,7 +737,7 @@ class AbstractGraphQLTest:
     def test_GQL_mutation_create(self, server: Any, admin_a: Any, team_a: Any):
         """Test GraphQL create mutation."""
         camel_case_entity = self._gql_singular_name
-        mutation_name = f"create{stringcase.pascalcase(camel_case_entity)}"
+        mutation_name = f"create{Naming.pascalcase(camel_case_entity)}"
 
         # Build input data using the configured string field
         input_data = {}
@@ -858,7 +858,7 @@ class AbstractGraphQLTest:
         )
 
         camel_case_entity = self._gql_singular_name
-        mutation_name = f"update{stringcase.pascalcase(camel_case_entity)}"
+        mutation_name = f"update{Naming.pascalcase(camel_case_entity)}"
 
         # Build update data using the configured string field if it exists
         update_data = {}
@@ -938,7 +938,7 @@ class AbstractGraphQLTest:
         )
 
         camel_case_entity = self._gql_singular_name
-        mutation_name = f"delete{stringcase.pascalcase(camel_case_entity)}"
+        mutation_name = f"delete{Naming.pascalcase(camel_case_entity)}"
 
         # Use API key for system entities
         headers = self._get_appropriate_headers(
@@ -981,7 +981,7 @@ class AbstractGraphQLTest:
     def test_GQL_mutation_validation(self, server: Any, admin_a: Any, team_a: Any):
         """Test GraphQL mutation validation."""
         camel_case_entity = self._gql_singular_name
-        mutation_name = f"create{stringcase.pascalcase(camel_case_entity)}"
+        mutation_name = f"create{Naming.pascalcase(camel_case_entity)}"
 
         # Build invalid mutation (missing required field)
         mutation = f"""
@@ -1161,7 +1161,7 @@ class AbstractGraphQLTest:
     def test_GQL_security_unauthenticated_mutation(self, server: Any):
         """GQL mutations without auth must be rejected."""
         singular = self._gql_singular_name
-        mutation_name = f"create{stringcase.pascalcase(singular)}"
+        mutation_name = f"create{Naming.pascalcase(singular)}"
         mutation = f'mutation {{ {mutation_name}(input: {{name: "hacked"}}) {{ id }} }}'
         response = server.post("/graphql", json={"query": mutation})
         assert response.status_code in (200, 401, 403)
@@ -1276,8 +1276,8 @@ class AbstractGraphQLTest:
         singular = self._gql_singular_name
         query = (
             f'{{ {singular}(id: "00000000-0000-0000-0000-000000000000") {{ ...A }} }} '
-            f"fragment A on {stringcase.pascalcase(singular)} {{ ...B id }} "
-            f"fragment B on {stringcase.pascalcase(singular)} {{ ...A id }}"
+            f"fragment A on {Naming.pascalcase(singular)} {{ ...B id }} "
+            f"fragment B on {Naming.pascalcase(singular)} {{ ...A id }}"
         )
         headers = self._get_appropriate_headers(
             admin_a.jwt, api_key=env("ROOT_API_KEY") if self.system_entity else None
@@ -1301,7 +1301,7 @@ class AbstractGraphQLTest:
     def test_GQL_security_mutation_with_extra_fields(self, server: Any, admin_a: Any):
         """GQL mutation with unknown/forbidden fields must not cause 500."""
         singular = self._gql_singular_name
-        mutation_name = f"create{stringcase.pascalcase(singular)}"
+        mutation_name = f"create{Naming.pascalcase(singular)}"
         mutation = f"""mutation {{ {mutation_name}(input: {{
             name: "test", __proto__: "polluted", password_hash: "hacked"
         }}) {{ id }} }}"""
@@ -1345,7 +1345,7 @@ class AbstractGraphQLTest:
     def test_GQL_security_mutation_xss_in_input(self, server: Any, admin_a: Any):
         """XSS payloads in GQL mutation input must not render or cause 500."""
         singular = self._gql_singular_name
-        mutation_name = f"create{stringcase.pascalcase(singular)}"
+        mutation_name = f"create{Naming.pascalcase(singular)}"
         mutation = f"""mutation {{ {mutation_name}(input: {{
             name: "<script>alert(1)</script>"
         }}) {{ id name }} }}"""
@@ -1424,7 +1424,7 @@ class AbstractGraphQLTest:
     def test_GQL_security_mutation_over_GET(self, server: Any, admin_a: Any):
         """Mutations over GET must be rejected (prevents CSRF via img/link tags)."""
         singular = self._gql_singular_name
-        mutation_name = f"create{stringcase.pascalcase(singular)}"
+        mutation_name = f"create{Naming.pascalcase(singular)}"
         mutation = (
             f'mutation {{ {mutation_name}(input: {{name: "via-get"}}) {{ id }} }}'
         )
@@ -1485,7 +1485,7 @@ class AbstractGraphQLTest:
                 name isDeprecated deprecationReason
             }
         }}
-        """ % stringcase.pascalcase(self._gql_singular_name)
+        """ % Naming.pascalcase(self._gql_singular_name)
         headers = self._get_appropriate_headers(
             admin_a.jwt, api_key=env("ROOT_API_KEY") if self.system_entity else None
         )
@@ -1534,7 +1534,7 @@ class AbstractGraphQLTest:
     def test_GQL_security_recursive_input_limit(self, server: Any, admin_a: Any):
         """Deeply nested input objects must not cause stack overflow."""
         singular = self._gql_singular_name
-        mutation_name = f"create{stringcase.pascalcase(singular)}"
+        mutation_name = f"create{Naming.pascalcase(singular)}"
         nested_input = (
             '{{name: "test"' + ", nested: " * 20 + '{{name: "deep"}}' + "}" * 20
         )

@@ -6,7 +6,7 @@ from collections import OrderedDict
 from enum import Enum as PyEnum  # Import Python Enum
 from typing import Any, Dict, List, Optional, Sequence, Type, TypeVar
 
-import stringcase
+from zephyrex.lib import Naming
 from sqlalchemy import (  # Import inspect and Integer
     Integer,
     and_,
@@ -113,7 +113,7 @@ def referenced_class(db_cls: Any, ref_name: str) -> Optional[Any]:
         from zephyrex.lib.AbstractPydantic2 import default_name_processor
 
         target_name = default_name_processor.generate_resource_name(
-            stringcase.pascalcase(ref_name), use_plural=True
+            Naming.pascalcase(ref_name), use_plural=True
         )
     for mapper in db_cls.registry.mappers:
         if mapper.local_table.name == target_name:
@@ -658,7 +658,7 @@ def can_manage_permissions(
         extension_names = parse_extension_csv(app_extensions_str)
         for ext_name in extension_names:
             bll_modules.append(
-                f"zephyrex.extensions.{ext_name}.BLL_{stringcase.pascalcase(ext_name)}"
+                f"zephyrex.extensions.{ext_name}.BLL_{Naming.pascalcase(ext_name)}"
             )
 
     # The resource's mapped class, from the declarative registry the grant

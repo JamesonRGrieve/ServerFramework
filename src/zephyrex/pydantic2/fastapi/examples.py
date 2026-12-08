@@ -17,7 +17,7 @@ from typing import (
     get_origin,
 )
 
-import stringcase
+from zephyrex.lib import Naming
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
 
@@ -286,8 +286,8 @@ class ExampleGenerator:
         if clean_field.endswith("_name") or clean_field.endswith("_id"):
             clean_field = "_".join(clean_field.split("_")[:-1])
 
-        # Use stringcase to convert to title case
-        human_readable = stringcase.titlecase(clean_field)
+        # Convert to title case
+        human_readable = Naming.titlecase(clean_field)
         return f"Example {human_readable}"
 
     @staticmethod
