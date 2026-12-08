@@ -66,12 +66,17 @@ def _restore_derived(model: Type[BaseModel], state: Dict[str, object]) -> None:
                 delattr(model, name)
             continue
         cls, own, annotations, fields = nested[name]
-        cls.__annotations__ = dict(annotations)
-        cls.model_fields = dict(fields)
-        try:
-            cls.model_rebuild(force=True)
-        except Exception:
-            pass
+        # In place, and only what an extension changed: a nested class is
+        # often inherited (UserModel.Reference is a base of every model
+        # holding a user_id), and assigning its model_fields would shadow
+        # every subclass's own fields.
+        changed = _put_back(vars(cls).get("__annotations__"), annotations)
+        changed = _put_back(getattr(cls, "model_fields", None), fields) or changed
+        if changed:
+            try:
+                cls.model_rebuild(force=True)
+            except Exception:
+                pass
         if own and vars(model).get(name) is not cls:
             setattr(model, name, cls)
     network = state[NETWORK]
@@ -79,6 +84,16 @@ def _restore_derived(model: Type[BaseModel], state: Dict[str, object]) -> None:
         _forget_network(model)
     else:
         setattr(model, NETWORK, network)
+
+
+def _put_back(current: object, original: dict) -> bool:
+    """Make the dict ``current`` hold ``original`` again, in place; whether
+    it differed."""
+    if not isinstance(current, dict) or current == original:
+        return False
+    current.clear()
+    current.update(original)
+    return True
 
 
 def _forget_network(model: Type[BaseModel]) -> None:
