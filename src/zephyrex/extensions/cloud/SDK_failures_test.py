@@ -72,6 +72,11 @@ def _dropbox_unanswered() -> Exception:
     return error
 
 
+class _RequestsUnreachable(OSError):
+    """How requests (Dropbox's transport) reports no answer: its
+    ``ConnectionError`` is a ``RequestException``, an ``OSError``."""
+
+
 def _azure(status: int, headers: Dict[str, str] | None = None) -> Exception:
     from azure.core.exceptions import HttpResponseError
 
@@ -264,4 +269,15 @@ async def test_gcs_credentials_refused_on_refresh_are_an_auth_failure(monkeypatc
     with pytest.raises(AuthExternalError) as raised:
         await provider.list(_instance("first"), "")
 
+    _never_repeats_the_sdk(raised.value)
+
+
+async def test_dropbox_transport_never_answering_is_transient(monkeypatch):
+    error = _RequestsUnreachable(f"HTTPSConnectionPool(host='{SECRET}')")
+    provider = _failing(monkeypatch, "dropbox", error, [])
+
+    with pytest.raises(TransientExternalError) as raised:
+        await provider.list(_instance("first"), "")
+
+    assert raised.value.upstream_status is None
     _never_repeats_the_sdk(raised.value)

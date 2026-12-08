@@ -16,7 +16,7 @@ from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 def _status(exc: BaseException) -> Optional[int]:
     """The HTTP status of Dropbox's answer: an endpoint's own error (an
     ``ApiError``: no such path, a conflict) comes as 409; the rest carry
-    theirs."""
+    theirs. A connection or TLS failure has none."""
     from dropbox.exceptions import ApiError
 
     if isinstance(exc, ApiError):
@@ -78,7 +78,9 @@ class PRV_Dropbox_Cloud(AbstractCloudProvider):
         return await run_sdk_call(
             call,
             provider=cls.name,
-            errors=(DropboxException,),
+            # The SDK sends with requests, whose failures to reach Dropbox
+            # (a ``RequestException``) are ``OSError``s: never an answer.
+            errors=(DropboxException, OSError),
             status_of=_status,
             retry_after_of=_retry_after,
         )
