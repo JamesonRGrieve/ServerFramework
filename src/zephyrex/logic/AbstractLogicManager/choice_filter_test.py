@@ -124,7 +124,6 @@ def _refused(engine: Any, criteria: Dict[str, Any]) -> Dict[str, Any]:
         # As the query string carries it, and as a search body does.
         ({"in": "open, held"}, [1, 3]),
         ({"in": ["open", "held"]}, [1, 3]),
-        ({"sw": "cl"}, [2]),
         ({"eq": None}, [1, 2, 3]),
     ],
 )
@@ -184,6 +183,9 @@ def test_a_field_in_no_category_is_a_422_naming_it(engine, field, criterion) -> 
     [
         ("title", {"lt": "m"}),
         ("status", {"gt": "a"}),
+        # A Literal is matched whole: a text operator on it is refused.
+        ("status", {"sw": "cl"}),
+        ("colour", {"inc": "re"}),
         ("priority", {"sw": "1"}),
         ("title", {"eq": "a", "before": "2026-01-01"}),
     ],

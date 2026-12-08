@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Canonical metadata model and managers (Scope #3 — moved from core).
 
 Owns:
@@ -24,6 +25,7 @@ from pydantic import Field
 from pydantic import BaseModel as RouteModel
 
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
+from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.lib.RecordTarget import can_edit, can_view
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
 from zephyrex.pydantic2.fastapi.limits import MAX_BATCH_SIZE
@@ -156,11 +158,21 @@ class MetadataManager(AbstractBLLManager):
         user_id: Optional[str] = None,
         team_id: Optional[str] = None,
     ) -> Dict[str, str]:
-        """Set or update a metadata preference"""
+        """Set or update a metadata preference. A user's own preference is
+        written as that user, so only they (or the server, as ROOT or
+        SYSTEM) may set it: anyone else is answered as if the user were not
+        there, never handed a write made in their name."""
         if not user_id and not team_id:
             raise HTTPException(
                 status_code=400, detail="Either user_id or team_id is required"
             )
+        if (
+            user_id
+            and not team_id
+            and str(user_id) != str(self.requester.id)
+            and not server_side(self.requester.id)
+        ):
+            raise HTTPException(status_code=404, detail="User not found")
 
         exact_matches = self._preference_rows(key, user_id, team_id)
         if exact_matches:

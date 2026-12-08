@@ -3,6 +3,10 @@
 
 1. The system prompt is the agent's context prompts (or a default) with the
    turn's state filled in; the model is offered the agent's granted tools.
+   Text from outside the server's own (the payload, memories, the last
+   thought, in-band tool results) never goes in the system prompt: it is
+   fenced as untrusted data (``UntrustedText``) in the turn's user message,
+   and a placeholder for it in a template says where it is.
 2. The model is called, and each tool it asks for is run, until it answers
    without asking or ``max_steps`` round trips have passed.
 3. Every tool call is a child Activity of the turn's root ``thinking_turn``
@@ -65,6 +69,7 @@ from zephyrex.extensions.ai_agents.BLL_AI_Agents import (
     ProviderInstanceAgentManager,
     tool_names,
 )
+from zephyrex.extensions.ai_agents.UntrustedText import UNTRUSTED_NOTICE, untrusted
 from zephyrex.extensions.ai_memories.BLL_AI_Memories import MemoryManager
 from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
@@ -90,6 +95,12 @@ RECENT_TURNS = 5
 
 # Model <-> tool round trips a turn may take before it must conclude.
 DEFAULT_MAX_STEPS = 8
+# Tool calls a turn runs, however many its model's replies list: the rest
+# are refused unrun.
+MAX_TOOL_CALLS_PER_TURN = 32
+# The most of one tool's result a turn keeps (in its messages and its
+# activity); the rest is cut, saying how much.
+MAX_TOOL_RESULT_CHARACTERS = 20_000
 
 THINKING_TURN_ABILITY = "thinking_turn"
 SPEAK_ABILITY = "speak"
@@ -114,6 +125,21 @@ IN_BAND_CALL = re.compile(r"```tool\b\s*(.*?)```", re.DOTALL)
 PLACEHOLDER = re.compile(
     r"\{\{(?P<double>[A-Za-z_][A-Za-z0-9_]*)\}\}|\{(?P<single>[A-Za-z_][A-Za-z0-9_]*)\}"
 )
+
+# Placeholders whose values are text from outside the server's own, and the
+# name each is fenced under in the turn's user message. The payload's two
+# (the payload, and the sensory inputs that repeat it) fence it once, as
+# "payload"; the others are fenced only when the template names them.
+UNTRUSTED_PLACEHOLDERS: Dict[str, str] = {
+    "ADDITIONAL_CONTEXT": "payload",
+    "SENSORY_INPUTS": "payload",
+    "AGENT_MEMORY": "long-term memory",
+    "SHORT_TERM_MEMORIES": "short-term memory",
+    "PREVIOUS_THOUGHT": "previous thought",
+}
+PAYLOAD = "payload"
+NOTHING_TO_FENCE = frozenset({"", "none", "{}"})
+NO_PAYLOAD = "Take your turn."
 
 # Used when the agent has no context prompts; the same {VARIABLE}s as a
 # configured thinking-turn prompt, so state is filled in either way.
@@ -151,6 +177,8 @@ class TurnContext:
         self.acting = acting
         self.allowed = allowed
         self.invoker = invoker
+        # The turn's user message: its untrusted text, fenced.
+        self.context = NO_PAYLOAD
 
     def ability_id(self, tool: Optional[str]) -> str:
         """The Ability an activity for ``tool`` is typed by: the grant's,
@@ -275,7 +303,7 @@ class AgentTurnExecutor:
         turn = TurnContext(instance, root, agent, acting, allowed, invoker)
 
         in_band = self.tool_mode == IN_BAND
-        system_prompt = self._build_system_prompt(agent, instance, acting)
+        system_prompt, turn.context = self._turn_prompts(agent, instance, acting)
         tools = None if in_band else self._build_tools(turn)
         if in_band:
             system_prompt += self._in_band_tool_instructions(turn)
@@ -296,7 +324,7 @@ class AgentTurnExecutor:
         instance = turn.instance
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": instance.payload or "Take your turn."},
+            {"role": "user", "content": turn.context},
         ]
         final_content = ""
         final_reasoning = ""
@@ -325,11 +353,19 @@ class AgentTurnExecutor:
 
             in_band_results: List[str] = []
             for call_id, name, arguments in calls:
-                tool_calls_made += 1
-                result, did_speak = await self._dispatch_tool(name, arguments, turn)
+                if tool_calls_made >= MAX_TOOL_CALLS_PER_TURN:
+                    result, did_speak = (
+                        f"Refused: this turn has made its {MAX_TOOL_CALLS_PER_TURN} "
+                        "tool calls; conclude it.",
+                        False,
+                    )
+                else:
+                    tool_calls_made += 1
+                    result, did_speak = await self._dispatch_tool(name, arguments, turn)
+                result = bounded(result)
                 spoke = spoke or did_speak
                 if in_band:
-                    in_band_results.append(f"{name}: {result}")
+                    in_band_results.append(untrusted(f"{name} result", result))
                 else:
                     messages.append(
                         {"role": "tool", "tool_call_id": call_id, "content": result}
@@ -396,8 +432,8 @@ class AgentTurnExecutor:
                 return await self._do_speak(args, turn, name)
             if performed is not None:
                 return await self._do_self(performed, args, turn, name), False
-            outcome = self._stringify(
-                await turn.invoker.invoke(name, args, turn.allowed)
+            outcome = bounded(
+                self._stringify(await turn.invoker.invoke(name, args, turn.allowed))
             )
         except AbilityAccessDenied as denied:
             await call_off_loop(
@@ -439,8 +475,9 @@ class AgentTurnExecutor:
     async def _do_speak(
         self, args: Dict[str, Any], turn: TurnContext, tool: str
     ) -> Tuple[str, bool]:
-        """Post the agent's message in the conversation the turn is about
-        (or the one named), as the agent."""
+        """Post the agent's message, as the agent, in the conversation the
+        turn is about, or the one named if the agent may speak there (see
+        :meth:`_speakable_conversations`)."""
         text = args.get("message") or args.get("content") or args.get("body") or ""
         if not text:
             return "Nothing was said (empty message).", False
@@ -454,9 +491,16 @@ class AgentTurnExecutor:
     ) -> Tuple[str, bool]:
         from zephyrex.extensions.conversations.BLL_Conversations import MessageManager
 
-        conversation_id = args.get("conversation_id") or self._resolve_conversation(
-            turn
-        )
+        speakable = self._speakable_conversations(turn)
+        asked = args.get("conversation_id")
+        if asked and str(asked) not in speakable:
+            # Text the model read anywhere may name a conversation: it
+            # speaks only where the turn is, or where the agent sits.
+            raise ToolInvocationError(
+                f"speak refused: {asked} is not a conversation this agent "
+                "takes part in"
+            )
+        conversation_id = str(asked) if asked else next(iter(speakable), None)
         if not conversation_id:
             self._record(turn, tool, SPEAK_ABILITY, text, ActivityState.WARNING)
             return "No conversation available to speak into; message not sent.", False
@@ -486,20 +530,26 @@ class AgentTurnExecutor:
         content = args.get("body") or args.get("content") or ""
         if not content:
             return "Nothing memorized (empty content)."
-        if args.get("long"):
-            await self._long_term(turn.acting).keep(turn.agent.id, content, key=key)
-            return f"Stored to long-term memory{f' under {key!r}' if key else ''}."
-        if not key:
-            return "Short-term memory requires a key."
-        await call_off_loop(
-            self._short_term(turn.acting).remember, turn.agent.id, key, content
-        )
+        if key and str(key).startswith(RESERVED_MEMORY_PREFIX):
+            return f"Nothing memorized: keys starting {RESERVED_MEMORY_PREFIX!r} are reserved."
+        try:
+            if args.get("long"):
+                await self._long_term(turn.acting).keep(turn.agent.id, content, key=key)
+                return f"Stored to long-term memory{f' under {key!r}' if key else ''}."
+            if not key:
+                return "Short-term memory requires a key."
+            await call_off_loop(
+                self._short_term(turn.acting).remember, turn.agent.id, key, content
+            )
+        except HTTPException as refused:
+            return f"Nothing memorized: {refused.detail}"
         return f"Remembered {key!r} in short-term memory."
 
     def _do_trim(self, args: Dict[str, Any], turn: TurnContext) -> str:
         keys = args.get("memories") or args.get("keys") or []
         if isinstance(keys, str):
             keys = [keys]
+        keys = [k for k in keys if not str(k).startswith(RESERVED_MEMORY_PREFIX)]
         removed = self._short_term(turn.acting).forget(turn.agent.id, list(keys))
         return (
             f"Trimmed {removed} short-term memory entr{'y' if removed == 1 else 'ies'}."
@@ -600,9 +650,15 @@ class AgentTurnExecutor:
         ]
         return tools or None
 
-    def _build_system_prompt(self, agent: Any, instance: Any, acting: str) -> str:
-        """The agent's context prompts (else the default) with the turn's
-        state in their {VARIABLE} placeholders."""
+    def _turn_prompts(self, agent: Any, instance: Any, acting: str) -> Tuple[str, str]:
+        """The turn's system prompt and its user message.
+
+        The system prompt is the agent's context prompts (else the default)
+        with the turn's state in their {VARIABLE} placeholders, and the
+        notice that fenced text is data. A placeholder whose value came
+        from outside (UNTRUSTED_PLACEHOLDERS) is filled with where that
+        value is instead: the user message, fenced as untrusted data, after
+        the payload (or a plain request to take the turn)."""
         base = "\n\n".join(
             self._as(AgentContextPromptManager, acting).contents(agent.id)
         )
@@ -618,7 +674,23 @@ class AgentTurnExecutor:
         substitutions.update(
             self._sentience_substitutions(agent, instance, acting, invocation, recent)
         )
-        return self._inject(base or DEFAULT_THINKING_TURN_PROMPT, substitutions)
+        template = base or DEFAULT_THINKING_TURN_PROMPT
+        named = {
+            match.group("double") or match.group("single")
+            for match in PLACEHOLDER.finditer(template)
+        }
+        fenced: List[str] = []
+        for key, name in UNTRUSTED_PLACEHOLDERS.items():
+            value = str(substitutions.get(key, ""))
+            substitutions[key] = f"[{name}: in the turn's message, as untrusted data]"
+            if name == PAYLOAD or key not in named:
+                continue
+            if value.strip() not in NOTHING_TO_FENCE:
+                fenced.append(untrusted(name, value))
+        payload = instance.payload or ""
+        fenced.append(untrusted(PAYLOAD, payload) if payload else NO_PAYLOAD)
+        system = self._inject(template, substitutions)
+        return f"{system}\n\n{UNTRUSTED_NOTICE}", "\n\n".join(fenced)
 
     def _sentience_substitutions(
         self,
@@ -833,24 +905,26 @@ class AgentTurnExecutor:
             if instance.id not in restricted or restricted[instance.id] & ability_ids
         ]
 
-    def _resolve_conversation(self, turn: TurnContext) -> Optional[str]:
-        """The conversation to speak into: the triggering message's, else
-        one the agent actively takes part in."""
+    def _speakable_conversations(self, turn: TurnContext) -> Dict[str, None]:
+        """The conversations the agent may speak into, in order: the
+        triggering message's, then each it actively takes part in."""
         from zephyrex.extensions.conversations.BLL_Conversations import MessageManager
 
+        found: Dict[str, None] = {}
         if turn.instance.trigger_message_id:
             try:
                 message = self._as(MessageManager, turn.acting).get(
                     id=turn.instance.trigger_message_id
                 )
-                return str(message.conversation_id)
+                found[str(message.conversation_id)] = None
             except HTTPException as error:
                 if error.status_code != 404:
                     raise
-        seats = self._as(ConversationAgentManager, turn.acting).list(
+        for seat in self._as(ConversationAgentManager, turn.acting).list(
             agent_id=turn.agent.id, active=True
-        )
-        return str(seats[0].conversation_id) if seats else None
+        ):
+            found.setdefault(str(seat.conversation_id), None)
+        return found
 
     @staticmethod
     def _assistant_message_dict(message: Mapping[str, Any]) -> Dict[str, Any]:
@@ -882,6 +956,21 @@ class AgentTurnExecutor:
             return "" if match.group("double") else match.group(0)
 
         return PLACEHOLDER.sub(replace, template)
+
+
+_CUT_NOTE = re.compile(r"\n\[\d+ more characters cut\]\Z")
+
+
+def bounded(text: str, limit: int = MAX_TOOL_RESULT_CHARACTERS) -> str:
+    """``text``, cut to ``limit`` characters with a note of how many went.
+    Text it already cut is returned as is, so bounding twice (the dispatch,
+    then the turn's loop) keeps the first, true count."""
+    if len(text) <= limit:
+        return text
+    note = _CUT_NOTE.search(text)
+    if note is not None and note.start() <= limit:
+        return text
+    return f"{text[:limit]}\n[{len(text) - limit} more characters cut]"
 
 
 def _speak_signature(message: str, conversation_id: str = "") -> None:

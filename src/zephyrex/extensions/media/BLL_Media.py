@@ -38,6 +38,7 @@ from zephyrex.extensions.media.EXT_Media import MEDIA_KINDS, EXT_Media
 from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.extensions.privacy.Export import register_exporter
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
+from zephyrex.logic.UserVisibility import require_visible_user
 from zephyrex.logic.RootAccess import (
     create_as,
     live_rows,
@@ -447,6 +448,9 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
     )
     def add_member_route(self, list_id: str, body: NewMember) -> WatchListEntry:
         watch_list = self._kept(list_id)
+        # Only someone the keeper can see: a known id never puts a stranger
+        # on the list, nor learns that an account exists.
+        require_visible_user(self.model_registry, self._me, body.user_id)
         members = self._members(list_id)
         if body.user_id == self._me or body.user_id in members:
             raise HTTPException(status_code=409, detail="They are already on the list")

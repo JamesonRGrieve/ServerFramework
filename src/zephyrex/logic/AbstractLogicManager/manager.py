@@ -166,6 +166,9 @@ STRING_OPS = frozenset({"eq", "neq", "inc", "sw", "ew", "in"})
 NUMERIC_OPS = frozenset({"eq", "neq", "lt", "gt", "lteq", "gteq", "in"})
 DATE_OPS = frozenset({"eq", "on", "before", "after", "in"})
 BOOLEAN_OPS = frozenset({"eq", "in"})
+# A Literal or enum of text holds one of a few words: matched whole, never
+# in part (a text operator on it is refused rather than matching all).
+CHOICE_TEXT_OPS = frozenset({"eq", "neq", "in"})
 
 
 # Wide enough for money, explicit because MySQL's bare DECIMAL is (10, 0) and
@@ -922,6 +925,8 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                 supported: FrozenSet[str]
                 if field_name in decimal_fields:
                     supported = NUMERIC_OPS
+                elif field_name in string_fields and field_name in choice_fields:
+                    supported = CHOICE_TEXT_OPS
                 elif field_name in string_fields:
                     supported = STRING_OPS
                 elif field_name in numeric_fields:

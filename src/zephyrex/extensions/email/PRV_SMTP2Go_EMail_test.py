@@ -154,7 +154,9 @@ class TestSmtp2goOperatorEnvironment:
         assert bonded.sdk["api_key"] == "bond-test-key"
         assert bonded.sdk["from_email"] == "test@example.com"
         assert "api.smtp2go.com" in bonded.sdk["api_url"]
-        assert "client" in bonded.sdk
+        # Sends go through the provider's persistent guarded client; a bond
+        # opens no client of its own that nothing would close.
+        assert "client" not in bonded.sdk
 
     def test_bond_no_key_returns_none(self):
         assert Smtp2goProvider.bond_instance(None) is None

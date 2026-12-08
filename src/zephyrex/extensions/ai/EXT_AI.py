@@ -778,13 +778,13 @@ class EXT_AI(AbstractStaticExtension):
     }
 
     @classmethod
-    @ability("list_ai_models")
+    @ability("list_ai_models", authority="open")
     async def list_ai_models(cls) -> list[dict[str, Any]]:
         """The configured model instances: id, name and provider."""
         return cls.instances_of()
 
     @classmethod
-    @ability("list_instance_models")
+    @ability("list_instance_models", server_only=("as_user",))
     async def list_instance_models(
         cls, instance_id: str, as_user: str | None = None
     ) -> list[str]:
@@ -802,7 +802,7 @@ class EXT_AI(AbstractStaticExtension):
         return result
 
     @classmethod
-    @ability("count_tokens")
+    @ability("count_tokens", server_only=("as_user", "instance_ids"))
     async def count_tokens(
         cls,
         text: str,
@@ -830,7 +830,7 @@ class EXT_AI(AbstractStaticExtension):
         return count
 
     @classmethod
-    @ability("chat")
+    @ability("chat", server_only=("as_user", "instance_ids", "params"))
     async def chat(
         cls,
         messages: list[dict[str, Any]],
@@ -867,7 +867,11 @@ class EXT_AI(AbstractStaticExtension):
         return result
 
     @classmethod
-    @ability("chat_stream")
+    @ability(
+        "chat_stream",
+        server_only=("as_user", "instance_ids", "params"),
+        agent_invocable=False,
+    )
     async def chat_stream(
         cls,
         messages: list[dict[str, Any]],
@@ -902,7 +906,7 @@ class EXT_AI(AbstractStaticExtension):
             yield event
 
     @classmethod
-    @ability("complete_text")
+    @ability("complete_text", server_only=("as_user", "instance_ids", "params"))
     async def complete_text(
         cls,
         prompt: str,
@@ -932,7 +936,11 @@ class EXT_AI(AbstractStaticExtension):
         return result
 
     @classmethod
-    @ability("complete_text_stream")
+    @ability(
+        "complete_text_stream",
+        server_only=("as_user", "instance_ids", "params"),
+        agent_invocable=False,
+    )
     async def complete_text_stream(
         cls,
         prompt: str,
@@ -962,7 +970,7 @@ class EXT_AI(AbstractStaticExtension):
             yield event
 
     @classmethod
-    @ability("decide")
+    @ability("decide", server_only=("as_user", "instance_ids", "params"))
     async def decide(
         cls,
         state: str,
@@ -1036,7 +1044,7 @@ class EXT_AI(AbstractStaticExtension):
         }
 
     @classmethod
-    @ability("generate_text")
+    @ability("generate_text", server_only=("as_user", "instance_ids", "params"))
     async def generate_text(
         cls,
         prompt: str,
@@ -1067,7 +1075,7 @@ class EXT_AI(AbstractStaticExtension):
         }
 
     @classmethod
-    @ability("embed")
+    @ability("embed", server_only=("as_user", "instance_ids"))
     async def embed(
         cls,
         texts: list[str],
@@ -1106,7 +1114,7 @@ class EXT_AI(AbstractStaticExtension):
         return found.get("embeddings") or None, found.get("model")
 
     @classmethod
-    @ability("generate_image")
+    @ability("generate_image", server_only=("as_user", "instance_ids"))
     async def generate_image(
         cls,
         prompt: str,
@@ -1132,7 +1140,7 @@ class EXT_AI(AbstractStaticExtension):
         return result
 
     @classmethod
-    @ability("transcribe")
+    @ability("transcribe", server_only=("as_user", "instance_ids"))
     async def transcribe(
         cls,
         audio_base64: str,
@@ -1159,7 +1167,7 @@ class EXT_AI(AbstractStaticExtension):
         return result
 
     @classmethod
-    @ability("transcribe_timed")
+    @ability("transcribe_timed", server_only=("as_user", "instance_ids"))
     async def transcribe_timed(
         cls,
         audio_base64: str,
@@ -1187,7 +1195,7 @@ class EXT_AI(AbstractStaticExtension):
         return result
 
     @classmethod
-    @ability("speak")
+    @ability("speak", server_only=("as_user", "instance_ids"))
     async def speak(
         cls,
         text: str,
@@ -1223,11 +1231,22 @@ class EXT_AI(AbstractStaticExtension):
         usages = ProviderInstanceUsageManager(
             model_registry=root.model_registry, requester_id=env("ROOT_ID")
         )
-        totals: dict[str, dict[str, Any]] = {}
-        for instance in cls.instances_of():
-            entry = {**instance, "input_tokens": 0, "output_tokens": 0}
-            for row in usages.list(provider_instance_id=instance["id"]):
-                if row.key in ("input_tokens", "output_tokens"):
-                    entry[row.key] += row.value or 0
-            totals[instance["id"]] = entry
+        counted = ("input_tokens", "output_tokens")
+        totals: dict[str, dict[str, Any]] = {
+            instance["id"]: {**instance, "input_tokens": 0, "output_tokens": 0}
+            for instance in cls.instances_of()
+        }
+        if not totals:
+            return []
+        # One query for every instance's usage, not one per instance.
+        rows = usages.list(
+            filters=[
+                usages.DB.provider_instance_id.in_(list(totals)),
+                usages.DB.key.in_(counted),
+            ]
+        )
+        for row in rows or []:
+            entry = totals.get(str(row.provider_instance_id))
+            if entry is not None and row.key in counted:
+                entry[row.key] += row.value or 0
         return list(totals.values())
