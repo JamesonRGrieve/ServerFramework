@@ -239,6 +239,74 @@ class TestEntitlements(ExtensionServerMixin):
         )
         assert given.status_code == 200, given.text
 
+    def test_a_plan_reads_the_same_however_many_seats_are_held(self, server):
+        """Resolving a plan reads subscriptions, payments and seats a fixed
+        number of times, not once more per seat held (and per giver)."""
+        import re
+
+        from sqlalchemy import event
+        from sqlalchemy.engine import Engine
+
+        from zephyrex.extensions.entitlements.BLL_Entitlements import (
+            EntitlementSeatModel,
+        )
+        from zephyrex.extensions.payment.BLL_Payment import (
+            PaymentModel,
+            PaymentSubscriptionModel,
+        )
+        from zephyrex.testing.factories import add_user_to_team, create_team
+
+        base = server.app.state.model_registry.DB.manager.Base
+        patterns = {
+            model.__name__: re.compile(
+                rf"\bfrom\s+\"?{model.DB(base).__tablename__}\"?\b"
+            )
+            for model in (EntitlementSeatModel, PaymentModel, PaymentSubscriptionModel)
+        }
+        holder = self._new_user(server)
+        givers: list = []
+
+        def give(n: int) -> None:
+            for _ in range(n):
+                giver = self._new_user(server)
+                team = create_team(
+                    server, giver.id, name=f"Givers {uuid.uuid4().hex[:8]}"
+                )
+                add_user_to_team(server, holder.id, team.id, env("USER_ROLE_ID"))
+                self._subscribe(server, giver.id, active=True)
+                given = server.post(
+                    "/v1/entitlement/seats",
+                    json={"user_id": holder.id},
+                    headers=self._headers(giver),
+                )
+                assert given.status_code == 200, given.text
+                givers.append(str(giver.id))
+
+        def reads() -> Dict[str, int]:
+            seen = {key: 0 for key in patterns}
+
+            def before(conn, cursor, statement, parameters, context, many):
+                lowered = statement.lower().strip()
+                if lowered.startswith("select"):
+                    for key, pattern in patterns.items():
+                        if pattern.search(lowered):
+                            seen[key] += 1
+
+            event.listen(Engine, "before_cursor_execute", before)
+            try:
+                body = self._plan(server, holder)
+            finally:
+                event.remove(Engine, "before_cursor_execute", before)
+            assert (body["plan"], body["seats"], body["seats_given"]) == ("plus", 0, 0)
+            assert body["via_seat_from"] in givers
+            return seen
+
+        give(1)
+        one = reads()
+        give(4)
+        five = reads()
+        assert one == five, (one, five)
+
     def test_a_seat_is_for_someone_else(self, server):
         subscriber = self._new_user(server)
         self._subscribe(server, subscriber.id, active=True)
