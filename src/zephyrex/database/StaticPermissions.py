@@ -1445,6 +1445,27 @@ def _live_membership_in(
     return exists().where(and_(*conditions))
 
 
+def administers_team(
+    db: Session, declarative_base: Any, user_id: str, team_id: Any
+) -> bool:
+    """Whether ``user_id`` administers the live team ``team_id``: a live
+    membership of it under the admin role or one that extends it (the rule
+    the team-record DELETE filter applies)."""
+    if not team_id:
+        return False
+    found = db.execute(
+        select(literal(1)).where(
+            _live_membership_in(
+                literal(str(team_id)),
+                user_id,
+                declarative_base,
+                role_ids=admin_role_ids(declarative_base),
+            )
+        )
+    )
+    return found.first() is not None
+
+
 def _server_rows_kept(
     resource_db_cls: Any, required_permission_level: PermissionType
 ) -> list[Any]:

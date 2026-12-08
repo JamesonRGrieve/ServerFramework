@@ -2088,6 +2088,7 @@ class UpdateMixin(SoftDeleteMixin):
         from zephyrex.database.StaticPermissions import (
             PermissionResult,
             PermissionType,
+            administers_team,
             is_any_internal_id,
             is_root_id,
             is_system_id,
@@ -2147,12 +2148,20 @@ class UpdateMixin(SoftDeleteMixin):
         _check_creator_ownership(entity, requester_id)
         _check_version(entity)
 
-        # Non-system users can only delete records they created
+        # Non-system users can only delete records they created, except
+        # that an admin of a team-scoped record's team may delete it: the
+        # DELETE permission filter already admitted them for that reason.
         if hasattr(entity, "created_by_user_id"):
             if (
                 entity.created_by_user_id is not None
                 and entity.created_by_user_id != requester_id
                 and not (is_root_id(requester_id) or is_system_id(requester_id))
+                and not (
+                    getattr(entity, "team_id", None)
+                    and administers_team(
+                        db, declarative_base, requester_id, entity.team_id
+                    )
+                )
             ):
                 raise HTTPException(
                     status_code=403,
