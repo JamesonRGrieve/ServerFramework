@@ -11,7 +11,6 @@ from typing import Any, ClassVar, Dict, List, Optional, Tuple
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
-    TransientExternalError,
 )
 from zephyrex.extensions.media.EXT_Media import AbstractMediaProvider
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
@@ -31,12 +30,8 @@ class PRV_TMDb_Media(AbstractMediaProvider):
     description: ClassVar[str] = "The Movie Database: movies and TV"
     _env: ClassVar[Dict[str, Any]] = {"TMDB_API_KEY": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "TMDb v3 API key or v4 read access token",
-            env="TMDB_API_KEY",
-            secret=True,
-            field="api_key",
+        InstanceSetting.api_key(
+            "TMDb v3 API key or v4 read access token", env="TMDB_API_KEY"
         ),
     )
 
@@ -45,11 +40,7 @@ class PRV_TMDb_Media(AbstractMediaProvider):
         cls, instance: ProviderInstanceModel
     ) -> Tuple[Dict[str, str], Dict[str, str]]:
         """``(params, headers)`` carrying the credential."""
-        key = cls.setting(instance, "api_key")
-        if not key:
-            raise TransientExternalError(
-                "TMDb API key not configured", provider=cls.name
-            )
+        key = cls.token(instance)
         if key.startswith(_JWT_PREFIX):
             return {}, {"Authorization": f"Bearer {key}"}
         return {"api_key": key}, {}

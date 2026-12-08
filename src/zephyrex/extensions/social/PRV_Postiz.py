@@ -62,13 +62,7 @@ class PRV_Postiz_Social(AbstractSocialProvider):
         "POSTIZ_INTEGRATION_ID": "",
     }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Postiz API key",
-            env="POSTIZ_API_KEY",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("Postiz API key", env="POSTIZ_API_KEY"),
         InstanceSetting(
             "base_url",
             "Postiz API (self-hosted: https://<host>/api/public/v1)",

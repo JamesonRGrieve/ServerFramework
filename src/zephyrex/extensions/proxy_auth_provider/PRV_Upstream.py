@@ -13,7 +13,6 @@ from typing import Any, ClassVar, Dict, FrozenSet, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticProvider,
     InstanceSetting,
 )
@@ -123,10 +122,6 @@ class PRV_Upstream_ProxyAuthProvider(AbstractStaticProvider):
             default=str(DEFAULT_MAX_RESPONSE_BYTES),
         ),
     )
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     def upstream(cls, instance: ProviderInstanceModel) -> Upstream:

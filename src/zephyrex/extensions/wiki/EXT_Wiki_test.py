@@ -8,7 +8,7 @@ import pytest
 
 from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
-    TransientExternalError,
+    NotConfiguredExternalError,
 )
 from zephyrex.extensions.wiki.EXT_Wiki import (
     NO_SUMMARY,
@@ -155,13 +155,13 @@ class TestConfiguration:
     ):
         set_env("KANKA_CAMPAIGN_ID", "")
         instance = provider_instance(PRV_Kanka_Wiki, api_key="token")
-        with pytest.raises(TransientExternalError, match="campaign_id"):
+        with pytest.raises(NotConfiguredExternalError, match="campaign_id"):
             await PRV_Kanka_Wiki.search(instance, "dragon")
 
     async def test_kanka_without_a_token_fails_over(self, provider_instance, set_env):
         set_env("KANKA_API_TOKEN", "")
         instance = provider_instance(PRV_Kanka_Wiki, settings={"campaign_id": "1"})
-        with pytest.raises(TransientExternalError, match="token"):
+        with pytest.raises(NotConfiguredExternalError, match="api_key not configured"):
             await PRV_Kanka_Wiki.search(instance, "dragon")
 
     async def test_kanka_refuses_an_empty_search(self, provider_instance):

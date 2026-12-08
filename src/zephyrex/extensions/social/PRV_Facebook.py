@@ -26,12 +26,9 @@ class PRV_Facebook_Social(AbstractSocialProvider):
     description: ClassVar[str] = "A Facebook Page"
     _env: ClassVar[Dict[str, Any]] = {"FACEBOOK_PAGE_TOKEN": "", "FACEBOOK_PAGE_ID": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
+        InstanceSetting.api_key(
             "Page access token (pages_manage_posts, pages_read_engagement)",
             env="FACEBOOK_PAGE_TOKEN",
-            secret=True,
-            field="api_key",
         ),
         InstanceSetting("page_id", "Page id", env="FACEBOOK_PAGE_ID"),
     )

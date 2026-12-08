@@ -24,12 +24,8 @@ class PRV_Forgejo_Source(GitHubStyleProvider):
         "FORGEJO_URL": DEFAULT_BASE_URL,
     }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Access token (empty: public repositories only)",
-            env="FORGEJO_TOKEN",
-            secret=True,
-            field="api_key",
+        InstanceSetting.api_key(
+            "Access token (empty: public repositories only)", env="FORGEJO_TOKEN"
         ),
         InstanceSetting(
             "base_url",

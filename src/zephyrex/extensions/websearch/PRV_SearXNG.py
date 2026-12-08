@@ -7,7 +7,7 @@ named in ``EGRESS_ALLOWED_HOSTS``. No key is needed."""
 from typing import Any, ClassVar, Dict, List, Mapping, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
-from zephyrex.extensions.ExternalErrors import TransientExternalError
+from zephyrex.extensions.ExternalErrors import NotConfiguredExternalError
 from zephyrex.extensions.websearch.EXT_Websearch import (
     AbstractWebsearchProvider,
     plain,
@@ -46,7 +46,7 @@ class PRV_SearXNG_Websearch(AbstractWebsearchProvider):
     ) -> List[Dict[str, Any]]:
         base = str(cls.setting(instance, "base_url") or "").rstrip("/")
         if not base:
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "SearXNG server address not configured", provider=cls.name
             )
         answer = await cls.get_json(f"{base}/search", {"q": query, "format": "json"})

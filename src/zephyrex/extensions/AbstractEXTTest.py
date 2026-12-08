@@ -95,6 +95,19 @@ def server_extensions(
 _MODULE_SERVERS = "_zephyrex_extension_servers"
 
 
+def server_db_prefix(extension_name: str, optional: Sequence[str] = ()) -> str:
+    """The test database an extension server uses: one per extension and
+    xdist worker, and one more per set of optional extensions booted with
+    it. A file is never shared by two extension lists: a migration that
+    found its table missing in one (ai_prompts' messages.prompt_id, without
+    conversations) is recorded as applied and never runs for the other."""
+    prefix = f"test.{extension_name}"
+    if optional:
+        prefix += "+" + "+".join(sorted(optional))
+    worker_id = os.environ.get("PYTEST_XDIST_WORKER", "")
+    return f"{prefix}.{worker_id}" if worker_id else prefix
+
+
 class ExtensionServerMixin:
     """Simplified mixin for extension server fixtures."""
 
@@ -116,14 +129,8 @@ class ExtensionServerMixin:
 
         from fastapi.testclient import TestClient
 
-        extension_name = self.extension_class.name.lower()
-        # Include the xdist worker id in the DB prefix so two workers
-        # exercising the same extension don't share a SQLite file.
-        worker_id = os.environ.get("PYTEST_XDIST_WORKER", "")
-        test_db_prefix = (
-            f"test.{extension_name}.{worker_id}"
-            if worker_id
-            else f"test.{extension_name}"
+        test_db_prefix = server_db_prefix(
+            self.extension_class.name.lower(), self.with_optional_extensions
         )
         extension_list = ",".join(
             server_extensions(self.extension_class, self.with_optional_extensions)
@@ -498,12 +505,8 @@ class AbstractEXTTest(AbstractTest, ExtensionServerMixin):
         if not self.extension_class:
             pytest.skip("extension_class not defined")
 
-        extension_name = self.extension_class.name.lower()
-        worker_id = os.environ.get("PYTEST_XDIST_WORKER", "")
-        expected_db_prefix = (
-            f"test.{extension_name}.{worker_id}"
-            if worker_id
-            else f"test.{extension_name}"
+        expected_db_prefix = server_db_prefix(
+            self.extension_class.name.lower(), self.with_optional_extensions
         )
 
         db_manager = server.app.state.model_registry.database_manager

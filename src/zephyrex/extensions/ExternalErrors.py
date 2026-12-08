@@ -93,6 +93,17 @@ class AuthExternalError(BaseExternalError):
     )
 
 
+class NotConfiguredExternalError(AuthExternalError):
+    """The provider instance lacks a setting no call can go without (an API
+    key, an account id). Like any refused credential it is skipped at once
+    for the next account in the chain, without retries: retrying an
+    account that can never succeed only delays the one that can."""
+
+    runbook_url: ClassVar[Optional[str]] = (
+        "https://docs.zephyrex.dev/runbooks/auth-external-error"
+    )
+
+
 class InvalidInputExternalError(BaseExternalError):
     """4xx-shaped request defects (validation, missing required fields,
     operator-detected bad arguments). Never triggers rotation."""

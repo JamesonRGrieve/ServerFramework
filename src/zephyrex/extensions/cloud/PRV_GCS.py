@@ -10,6 +10,7 @@ from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.cloud.EXT_Cloud import AbstractCloudProvider, run_sdk_call
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     InvalidInputExternalError,
     TransientExternalError,
 )
@@ -86,7 +87,9 @@ class PRV_GCS_Cloud(AbstractCloudProvider):
             )
         bucket = cls.setting(instance, "bucket")
         if not bucket:
-            raise TransientExternalError("GCS bucket not configured", provider=cls.name)
+            raise NotConfiguredExternalError(
+                "GCS bucket not configured", provider=cls.name
+            )
         from google.cloud import storage
         from google.oauth2 import service_account
 

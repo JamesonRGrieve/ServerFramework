@@ -31,12 +31,9 @@ class PRV_Threads_Social(AbstractSocialProvider):
     description: ClassVar[str] = "Threads"
     _env: ClassVar[Dict[str, Any]] = {"THREADS_ACCESS_TOKEN": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
+        InstanceSetting.api_key(
             "Threads user access token (threads_basic, threads_content_publish)",
             env="THREADS_ACCESS_TOKEN",
-            secret=True,
-            field="api_key",
         ),
     )
 

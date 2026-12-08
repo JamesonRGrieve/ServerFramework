@@ -39,6 +39,7 @@ from zephyrex.testing.factories import (
     if_match_of,
     internal_account_email,
 )
+from zephyrex.testing.tools import tool_path
 
 SP_KEY, SP_CERT = key_pair("zephyrex-sp")
 RETURN_TO = "/signed-in"
@@ -99,6 +100,7 @@ class Browser:
 
 @pytest.fixture(scope="module")
 def idp() -> Iterator[LocalIdP]:
+    tool_path("xmlsec1", "pysaml2 signs and verifies with it")
     local = LocalIdP()
     yield local
     local.close()

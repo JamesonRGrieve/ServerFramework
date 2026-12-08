@@ -38,7 +38,6 @@ from mcp.shared.exceptions import MCPError
 from mcp_types import INVALID_PARAMS
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
@@ -147,10 +146,6 @@ class AbstractMCPServerProvider(AbstractStaticProvider):
     }
     _env: ClassVar[Dict[str, Any]] = {}
     http_timeout_seconds: ClassVar[float] = MCP_REQUEST_TIMEOUT_SECONDS
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     @abstractmethod

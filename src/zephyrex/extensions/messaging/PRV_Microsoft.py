@@ -14,8 +14,8 @@ from urllib.parse import urlparse
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     InvalidInputExternalError,
-    TransientExternalError,
 )
 from zephyrex.extensions.messaging.EXT_Messaging import AbstractMessagingProvider
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
@@ -43,7 +43,7 @@ class PRV_Microsoft_Messaging(AbstractMessagingProvider):
     def _webhook(cls, instance: ProviderInstanceModel) -> str:
         url = cls.setting(instance, "webhook_url")
         if not url:
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "Teams webhook_url not configured", provider=cls.name
             )
         parsed = urlparse(url)

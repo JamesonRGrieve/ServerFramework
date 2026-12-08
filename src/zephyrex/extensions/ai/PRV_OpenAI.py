@@ -39,9 +39,7 @@ class PRV_OpenAI_AI(OpenAICompatibleProvider):
     timed_transcription_model: ClassVar[str] = "whisper-1"
     speech_model: ClassVar[str] = "gpt-4o-mini-tts"
     instance_settings: ClassVar[tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key", "API key", env="OPENAI_API_KEY", secret=True, field="api_key"
-        ),
+        InstanceSetting.api_key("API key", env="OPENAI_API_KEY"),
         InstanceSetting(
             "model", "Chat model", default="gpt-5-mini", field="model_name"
         ),

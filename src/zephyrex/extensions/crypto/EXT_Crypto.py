@@ -21,15 +21,14 @@ from typing import Any, ClassVar, Dict, List, Optional, Set, Union
 from fastapi import HTTPException, status
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
 )
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     InvalidInputExternalError,
     PermanentExternalError,
-    TransientExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies
 from zephyrex.lib.ProviderHTTPClient import SSRFGuardError, validate_outbound_url
@@ -93,10 +92,6 @@ class AbstractCryptoProvider(AbstractStaticProvider):
     http_timeout_seconds: ClassVar[float] = CRYPTO_REQUEST_TIMEOUT_SECONDS
 
     @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
-
-    @classmethod
     def private_key(cls, instance: ProviderInstanceModel) -> str:
         key = cls.setting(instance, "api_key")
         if not key:
@@ -110,7 +105,7 @@ class AbstractCryptoProvider(AbstractStaticProvider):
         """A configured node or API address, held to the SSRF guard."""
         url = str(cls.setting(instance, key) or "").rstrip("/")
         if not url:
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 f"{cls.friendly_name} {key} not configured", provider=cls.name
             )
         try:

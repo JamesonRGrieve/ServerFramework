@@ -9,7 +9,6 @@ Message Content intent for the text to be returned.
 from typing import Any, ClassVar, Dict, List, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
-from zephyrex.extensions.ExternalErrors import TransientExternalError
 from zephyrex.extensions.messaging.EXT_Messaging import AbstractMessagingProvider
 from zephyrex.lib.ProviderHTTPClient import path_segment
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
@@ -22,24 +21,10 @@ class PRV_Discord_Messaging(AbstractMessagingProvider):
     friendly_name: ClassVar[str] = "Discord"
     description: ClassVar[str] = "Discord, as a bot"
     _env: ClassVar[Dict[str, Any]] = {"DISCORD_BOT_TOKEN": ""}
+    auth_scheme: ClassVar[str] = "Bot"
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Discord bot token",
-            env="DISCORD_BOT_TOKEN",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("Discord bot token", env="DISCORD_BOT_TOKEN"),
     )
-
-    @classmethod
-    def _headers(cls, instance: ProviderInstanceModel) -> Dict[str, str]:
-        token = cls.setting(instance, "api_key")
-        if not token:
-            raise TransientExternalError(
-                "Discord bot token not configured", provider=cls.name
-            )
-        return {"Authorization": f"Bot {token}"}
 
     @classmethod
     def _channel(cls, recipient: str) -> str:
@@ -49,10 +34,11 @@ class PRV_Discord_Messaging(AbstractMessagingProvider):
     async def send_message(
         cls, instance: ProviderInstanceModel, recipient: str, text: str
     ) -> Dict[str, Any]:
-        sent = await cls.http().post(
+        sent = await cls.api(
+            instance,
+            "POST",
             f"{cls._channel(recipient)}/messages",
             json={"content": text},
-            headers=cls._headers(instance),
         )
         return {"message_id": sent["id"], "recipient": recipient, "provider": cls.name}
 
@@ -60,10 +46,11 @@ class PRV_Discord_Messaging(AbstractMessagingProvider):
     async def get_message_history(
         cls, instance: ProviderInstanceModel, recipient: str, limit: int
     ) -> List[Dict[str, Any]]:
-        messages = await cls.get_json(
+        messages = await cls.api(
+            instance,
+            "GET",
             f"{cls._channel(recipient)}/messages",
-            {"limit": limit},
-            cls._headers(instance),
+            params={"limit": limit},
         )
         return [
             {
@@ -79,8 +66,9 @@ class PRV_Discord_Messaging(AbstractMessagingProvider):
     async def delete_message(
         cls, instance: ProviderInstanceModel, recipient: str, message_id: str
     ) -> Dict[str, Any]:
-        await cls.http().delete(
+        await cls.api(
+            instance,
+            "DELETE",
             f"{cls._channel(recipient)}/messages/{path_segment(message_id, 'Discord message')}",
-            headers=cls._headers(instance),
         )
         return {"deleted": True, "message_id": message_id, "provider": cls.name}

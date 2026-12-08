@@ -23,6 +23,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
+    NotConfiguredExternalError,
     PermanentExternalError,
     TransientExternalError,
 )
@@ -365,7 +366,8 @@ class TestStreamableHTTP:
 
     async def test_no_endpoint(self, http_server):
         await raises(
-            TransientExternalError, PRV_StreamableHTTP_MCPClient.tools(http_server(""))
+            NotConfiguredExternalError,
+            PRV_StreamableHTTP_MCPClient.tools(http_server("")),
         )
 
 
@@ -397,7 +399,7 @@ class TestStdio:
     async def test_no_servers_file(self, provider_instance, set_env):
         set_env(SERVERS_FILE_ENV, "")
         instance = provider_instance(PRV_Stdio_MCPClient, settings={"server": "echo"})
-        await raises(TransientExternalError, PRV_Stdio_MCPClient.tools(instance))
+        await raises(NotConfiguredExternalError, PRV_Stdio_MCPClient.tools(instance))
 
 
 ROOT = env("ROOT_ID")

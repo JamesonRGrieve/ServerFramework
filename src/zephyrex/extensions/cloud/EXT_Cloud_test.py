@@ -30,6 +30,7 @@ from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
+    NotConfiguredExternalError,
     PermanentExternalError,
     TransientExternalError,
 )
@@ -135,7 +136,7 @@ class TestConfiguration:
     ):
         for variable in variables:
             set_env(variable, "")
-        with pytest.raises(TransientExternalError, match="not configured"):
+        with pytest.raises(NotConfiguredExternalError, match="not configured"):
             await provider.list(provider_instance(provider), "")
 
     async def test_gcs_refuses_a_key_that_is_not_one(self, provider_instance):

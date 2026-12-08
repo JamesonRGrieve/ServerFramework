@@ -26,7 +26,6 @@ from pydantic import BaseModel as RouteModel
 from pydantic import ConfigDict, Field, ValidationError
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticProvider,
     InstanceSetting,
 )
@@ -159,12 +158,7 @@ class PRV_SCIM_SCIMProvider(AbstractStaticProvider):
     http_timeout_seconds: ClassVar[float] = SCIM_REQUEST_TIMEOUT_SECONDS
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting("base_url", "SCIM base URL (https://api.example.com/scim/v2)"),
-        InstanceSetting(
-            "api_key",
-            "Bearer token the service provider issued",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("Bearer token the service provider issued"),
         InstanceSetting(
             "delete_mode",
             "What a removed user becomes: deactivate (active=false) or delete",
@@ -181,19 +175,6 @@ class PRV_SCIM_SCIMProvider(AbstractStaticProvider):
         ),
         InstanceSetting("push_groups", "Push teams as SCIM groups", default="true"),
     )
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
-
-    @classmethod
-    def required(cls, instance: ProviderInstanceModel, key: str) -> str:
-        value = (cls.setting(instance, key) or "").strip()
-        if not value:
-            raise PermanentExternalError(
-                f"SCIM target {key} not configured", provider=cls.name
-            )
-        return value
 
     @classmethod
     def choice(

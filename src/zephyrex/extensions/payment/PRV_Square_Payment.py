@@ -89,13 +89,7 @@ class PRV_Square_Payment(AbstractPaymentProvider):
         "webhook_process",
     }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Access token",
-            env="SQUARE_ACCESS_TOKEN",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("Access token", env="SQUARE_ACCESS_TOKEN"),
         InstanceSetting(
             "location_id",
             "The location subscriptions are billed at",

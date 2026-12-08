@@ -22,15 +22,14 @@ from abc import abstractmethod
 from typing import Any, ClassVar, Dict, List, Mapping, Optional, Set, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     InstanceSetting,
     ability,
 )
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     InvalidInputExternalError,
-    TransientExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
@@ -125,18 +124,14 @@ class AbstractPrinterProvider(AbstractStaticProvider):
         InstanceSetting(
             "base_url", "The printer's address on the LAN (http://192.168.1.50)"
         ),
-        InstanceSetting("api_key", "API key", secret=True, field="api_key"),
+        InstanceSetting.api_key("API key"),
     )
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     def base_url(cls, instance: ProviderInstanceModel) -> str:
         url = str(cls.setting(instance, "base_url") or "").rstrip("/")
         if not url:
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 f"{cls.friendly_name} printer address not configured",
                 provider=cls.name,
             )

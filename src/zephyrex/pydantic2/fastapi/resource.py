@@ -245,23 +245,25 @@ def _field_acl_applies(manager: Any, model_cls: Optional[Type[BaseModel]]) -> bo
     )
 
 
-# (bound model, include key) -> the included object's model. Bound models
-# belong to one committed registry, so the answer never changes.
-_INCLUDED_MODELS: Dict[Tuple[Type[BaseModel], str], Optional[Type[BaseModel]]] = {}
-
-
 def _included_model_finder(
     model_cls: Type[BaseModel], model_registry: Any
 ) -> Callable[[str], Optional[Type[BaseModel]]]:
     """``key -> model`` for the objects an include attaches to a
     ``model_cls`` payload: a ``user``/``*_user`` include, a reverse
-    relationship, or a field typed as another model."""
+    relationship, or a field typed as another model.
+
+    Remembered per committed registry, as the reverse relationships are: a
+    bound model is the class every app in the process shares, and which
+    includes it has depends on the extensions an app loads."""
+    from zephyrex.pydantic2.fastapi.query import _per_committed_registry
 
     def find(key: str) -> Optional[Type[BaseModel]]:
-        memo_key = (model_cls, key)
-        if memo_key not in _INCLUDED_MODELS:
-            _INCLUDED_MODELS[memo_key] = _included_model(model_cls, key, model_registry)
-        return _INCLUDED_MODELS[memo_key]
+        return _per_committed_registry(  # type: ignore[no-any-return]
+            model_registry,
+            "included_model",
+            (model_cls, key),
+            lambda: _included_model(model_cls, key, model_registry),
+        )
 
     return find
 

@@ -48,17 +48,24 @@ dependencies = [
     "cryptography>=50.0.0",
     "pyjwt>=2.15.0",
     "httpx",
-    "colorama",
+    # ProviderHTTPClient's pinned transports (the SSRF connect-time check) swap
+    # httpx's pool for an httpcore pool on a checking network backend: they rest
+    # on httpcore internals (the transport's _pool, the pool's network backend),
+    # so a minor bump is a deliberate review. ProviderHTTPClient_pinned_test
+    # fails if that shape changes.
+    "httpcore>=1.0.9,<1.1",
+    # Imported directly (core and its extensions), not only through fastapi/pydantic.
+    "anyio",
+    "pydantic-core",
+    "typing-extensions",
     "defusedxml",
     "distro",
     "faker",
     "filelock",
     "inflect",
     "loguru",
-    "networkx",
     "numpy",
     "python-dotenv>=1.2.2",
-    "resolvelib",
     "semver>=3.1.3",  # GHSA-3qgw-g8j9-rcg4
     "tldextract",
     "tomli_w",
@@ -163,7 +170,7 @@ radius-consumer = ["pyrad>=2.5.4"]
 radius-provider = ["pyrad>=2.5.4"]
 rooms = []
 rota = []
-saml-consumer = ["defusedxml>=0.7.1", "pysaml2>=7.5.5,<8"]
+saml-consumer = ["defusedxml>=0.7.1", "pysaml2>=7.5.5"]
 saml-provider = ["pysaml2>=7.5.5"]
 scim-consumer = []
 scim-provider = []
@@ -188,6 +195,11 @@ dev = [
     "pytest-cov",
     "pytest-dependency",
     "pytest-order",
+    # Imported by tests only: the WebAuthn tests' CBOR, the packaging and
+    # declared-imports checks.
+    "cbor2",
+    "packaging",
+    "setuptools",
     "black",
     "coverage",
     "mypy>=1.0",

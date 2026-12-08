@@ -42,7 +42,6 @@ from typing import Any, ClassVar
 from fastapi import HTTPException, status
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     InstanceSetting,
@@ -336,10 +335,6 @@ class AbstractAIProvider(AbstractStaticProvider):
     _abilities: ClassVar[set[str]] = {CHAT}
     _env: ClassVar[dict[str, Any]] = {}
     http_timeout_seconds: ClassVar[float] = AI_REQUEST_TIMEOUT_SECONDS
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     def unsupported(cls, what: str) -> PermanentExternalError:

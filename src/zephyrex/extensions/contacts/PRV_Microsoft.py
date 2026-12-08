@@ -37,12 +37,8 @@ class PRV_Microsoft_Contacts(AbstractContactsProvider):
     description: ClassVar[str] = "Microsoft 365 / Outlook contacts"
     _env: ClassVar[Dict[str, Any]] = {"MICROSOFT_GRAPH_TOKEN": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Delegated access token (Contacts.ReadWrite)",
-            env="MICROSOFT_GRAPH_TOKEN",
-            secret=True,
-            field="api_key",
+        InstanceSetting.api_key(
+            "Delegated access token (Contacts.ReadWrite)", env="MICROSOFT_GRAPH_TOKEN"
         ),
     )
 
@@ -53,17 +49,6 @@ class PRV_Microsoft_Contacts(AbstractContactsProvider):
                 f"{contact_id!r} is not a Microsoft contact id"
             )
         return f"{CONTACTS_URL}/{quote(contact_id, safe='')}"
-
-    @classmethod
-    async def _call(
-        cls, instance: ProviderInstanceModel, method: str, url: str, **kwargs: Any
-    ) -> Any:
-        return await cls.http().request(
-            method,
-            url,
-            headers={"Authorization": f"Bearer {cls.token(instance)}"},
-            **kwargs,
-        )
 
     @classmethod
     def _contact(cls, found: Mapping[str, Any]) -> Dict[str, Any]:
@@ -113,7 +98,7 @@ class PRV_Microsoft_Contacts(AbstractContactsProvider):
         params: Dict[str, Any] = {"$top": limit, "$orderby": "displayName"}
         if query is not None:
             params["$filter"] = f"startswith(displayName,{odata_text(query)})"
-        found = await cls._call(instance, "GET", CONTACTS_URL, params=params)
+        found = await cls.api(instance, "GET", CONTACTS_URL, params=params)
         return [cls._contact(contact) for contact in found.get("value", [])]
 
     @classmethod
@@ -121,7 +106,7 @@ class PRV_Microsoft_Contacts(AbstractContactsProvider):
         cls, instance: ProviderInstanceModel, contact_id: str
     ) -> Dict[str, Any]:
         return cls._contact(
-            await cls._call(instance, "GET", cls._contact_url(contact_id))
+            await cls.api(instance, "GET", cls._contact_url(contact_id))
         )
 
     @classmethod
@@ -129,7 +114,7 @@ class PRV_Microsoft_Contacts(AbstractContactsProvider):
         cls, instance: ProviderInstanceModel, fields: Dict[str, Any]
     ) -> Dict[str, Any]:
         return cls._contact(
-            await cls._call(instance, "POST", CONTACTS_URL, json=cls._body(fields))
+            await cls.api(instance, "POST", CONTACTS_URL, json=cls._body(fields))
         )
 
     @classmethod
@@ -137,7 +122,7 @@ class PRV_Microsoft_Contacts(AbstractContactsProvider):
         cls, instance: ProviderInstanceModel, contact_id: str, changes: Dict[str, Any]
     ) -> Dict[str, Any]:
         return cls._contact(
-            await cls._call(
+            await cls.api(
                 instance, "PATCH", cls._contact_url(contact_id), json=cls._body(changes)
             )
         )
@@ -146,5 +131,5 @@ class PRV_Microsoft_Contacts(AbstractContactsProvider):
     async def delete_contact(
         cls, instance: ProviderInstanceModel, contact_id: str
     ) -> Dict[str, Any]:
-        await cls._call(instance, "DELETE", cls._contact_url(contact_id))
+        await cls.api(instance, "DELETE", cls._contact_url(contact_id))
         return {"id": contact_id, "deleted": True, "provider": cls.name}

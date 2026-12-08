@@ -20,6 +20,7 @@ from zephyrex.extensions.external_vtt.EXT_External_VTT import (
 from zephyrex.extensions.external_vtt.PRV_Foundry import PRV_Foundry, tool_value
 from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
+    NotConfiguredExternalError,
     PermanentExternalError,
     TransientExternalError,
 )
@@ -173,7 +174,7 @@ class TestFoundry:
     async def test_an_unconfigured_world_is_passed_over(
         self, provider_instance, server
     ):
-        with pytest.raises(TransientExternalError, match="mcp_server"):
+        with pytest.raises(NotConfiguredExternalError, match="mcp_server"):
             await PRV_Foundry.status(provider_instance(PRV_Foundry, settings={}))
         assert server == []
 

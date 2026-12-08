@@ -19,7 +19,6 @@ from abc import abstractmethod
 from typing import Any, ClassVar, Dict, FrozenSet, List, Optional, Set
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
@@ -138,10 +137,6 @@ class AbstractVTTProvider(AbstractStaticProvider):
         *WRITE_ABILITIES,
     }
     _env: ClassVar[Dict[str, Any]] = {}
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     def services(cls) -> List[str]:

@@ -19,7 +19,6 @@ from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple
 from urllib.parse import urljoin, urlparse
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
@@ -166,10 +165,6 @@ class AbstractWebsearchProvider(AbstractStaticProvider):
     _abilities: ClassVar[Set[str]] = {"web_search", "research"}
     _env: ClassVar[Dict[str, Any]] = {}
     http_timeout_seconds: ClassVar[float] = SEARCH_REQUEST_TIMEOUT_SECONDS
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     def result(cls, title: str, url: str, snippet: str) -> Dict[str, Any]:

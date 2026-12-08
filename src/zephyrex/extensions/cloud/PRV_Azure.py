@@ -9,6 +9,7 @@ from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.cloud.EXT_Cloud import AbstractCloudProvider, run_sdk_call
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     InvalidInputExternalError,
     TransientExternalError,
 )
@@ -56,13 +57,7 @@ class PRV_Azure_Cloud(AbstractCloudProvider):
         InstanceSetting(
             "account_name", "Storage account name", env="AZURE_STORAGE_ACCOUNT"
         ),
-        InstanceSetting(
-            "api_key",
-            "Storage account key",
-            env="AZURE_STORAGE_KEY",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("Storage account key", env="AZURE_STORAGE_KEY"),
         InstanceSetting("container", "Container name", env="AZURE_STORAGE_CONTAINER"),
     )
     dependencies: ClassVar[Dependencies] = Dependencies(
@@ -93,7 +88,7 @@ class PRV_Azure_Cloud(AbstractCloudProvider):
         )
         container = cls.setting(instance, "container")
         if not (account and key and container):
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "Azure account, key and container not configured", provider=cls.name
             )
         if not account.isalnum():

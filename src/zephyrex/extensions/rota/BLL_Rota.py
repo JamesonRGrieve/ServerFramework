@@ -17,13 +17,16 @@ swaps applied), ``GET``/``POST /{rota_id}/swaps`` and
 ``POST /swaps/{swap_id}/answer``.
 """
 
+from collections import defaultdict
 from datetime import date, datetime, timedelta
 from typing import Any, ClassVar, Dict, List, Literal, Optional, Set, Type
 
 from fastapi import HTTPException
+from sqlalchemy import update
 from pydantic import BaseModel as ResponseModel
 from pydantic import Field
 
+from zephyrex.database.AbstractDatabaseEntity import utc_now
 from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.extensions.privacy.Export import register_exporter
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
@@ -189,6 +192,19 @@ def members(rota: Any, nights: List[Any]) -> Set[str]:
     return {str(rota.created_by_user_id)} | {str(night.user_id) for night in nights}
 
 
+def _day(value: Any) -> date:
+    """A night as a date. The model's own reads give a date; a row read
+    straight from the table gives what the column holds: the builder maps
+    ``date`` to a String column (its ISO text), and a Date column on another
+    schema may come back as midnight's datetime."""
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, str):
+        return date.fromisoformat(value[:10])
+    day: date = value
+    return day
+
+
 def scheduled(
     starts_on: date,
     cycle_days: int,
@@ -198,15 +214,18 @@ def scheduled(
     days: int,
 ) -> List[ScheduledNight]:
     """Who each night from ``start`` is with, for ``days`` nights: the cycle's
-    night, unless an accepted swap of that night moved it."""
+    night, then each accepted swap of that night in the order it was
+    accepted, from whoever held it then (one from someone who no longer
+    held it moves nothing)."""
     by_index = {night.day_index: str(night.user_id) for night in nights}
-    accepted = {
-        (swap.night, str(swap.from_user_id)): str(swap.to_user_id)
-        for swap in sorted(
-            swaps, key=lambda swap: swap.updated_at or swap.created_at or datetime.min
-        )
-        if swap.status == ACCEPTED
-    }
+    accepted: Dict[date, List[tuple[str, str]]] = defaultdict(list)
+    for swap in sorted(
+        swaps, key=lambda swap: swap.updated_at or swap.created_at or datetime.min
+    ):
+        if swap.status == ACCEPTED:
+            accepted[_day(swap.night)].append(
+                (str(swap.from_user_id), str(swap.to_user_id))
+            )
     out = []
     for offset in range(days):
         night = start + timedelta(days=offset)
@@ -215,13 +234,83 @@ def scheduled(
             if night >= starts_on
             else None
         )
-        moved = accepted.get((night, base)) if base is not None else None
-        out.append(
-            ScheduledNight(
-                night=night, user_id=moved or base, swapped=moved is not None
+        holder = base
+        if base is not None:
+            for giver, taker in accepted.get(night, []):
+                if giver == holder:
+                    holder = taker
+        out.append(ScheduledNight(night=night, user_id=holder, swapped=holder != base))
+    return out
+
+
+def _hand_over(model_registry: Any, rota: Any, swap: Any, requester_id: str) -> None:
+    """Accept ``swap`` in one transaction, only while its asker still holds
+    the night: the night's row of the cycle is claimed first (a row lock on
+    Postgres and MySQL, the write lock on SQLite), so a concurrent accept or
+    reassignment of that night waits; then the holder is read afresh and the
+    status written only if the swap is still pending. 409 otherwise, with
+    nothing changed."""
+    base = model_registry.DB.manager.Base
+    Night, Swap = RotaNightModel.DB(base), RotaSwapModel.DB(base)
+    session = model_registry.DB.session()
+    try:
+        holder = None
+        if swap.night >= rota.starts_on:
+            day_index = (swap.night - rota.starts_on).days % rota.cycle_days
+            claimed = session.execute(
+                update(Night)
+                .where(
+                    Night.rota_id == rota.id,
+                    Night.day_index == day_index,
+                    Night.deleted_at.is_(None),
+                )
+                .values(id=Night.id)
+            )
+            if claimed.rowcount:
+                nights = (
+                    session.query(Night)
+                    .filter(Night.rota_id == rota.id, Night.deleted_at.is_(None))
+                    .all()
+                )
+                # The rota's swaps, not filtered on the night in SQL: the
+                # column holds the night as text (or a datetime), where the
+                # swap holds a date; scheduled() compares them as dates.
+                swaps = (
+                    session.query(Swap)
+                    .filter(Swap.rota_id == rota.id, Swap.deleted_at.is_(None))
+                    .all()
+                )
+                (planned,) = scheduled(
+                    rota.starts_on, rota.cycle_days, nights, swaps, swap.night, 1
+                )
+                holder = planned.user_id
+        if holder != str(swap.from_user_id):
+            session.rollback()
+            raise HTTPException(
+                status_code=409, detail="That night is no longer theirs to hand over"
+            )
+        answered = session.execute(
+            update(Swap)
+            .where(
+                Swap.id == swap.id,
+                Swap.status == PENDING,
+                Swap.deleted_at.is_(None),
+            )
+            .values(
+                status=ACCEPTED,
+                updated_at=utc_now(),
+                updated_by_user_id=requester_id,
             )
         )
-    return out
+        if answered.rowcount != 1:
+            session.rollback()
+            raise HTTPException(status_code=409, detail="That swap has been answered")
+        session.commit()
+    except BaseException:
+        session.rollback()
+        raise
+    finally:
+        session.close()
 
 
 def _swap_entry(swap: Any) -> SwapEntry:
@@ -471,11 +560,18 @@ class RotaSwapManager(AbstractBLLManager, RouterMixin):
             )
         if swap.status != PENDING:
             raise HTTPException(status_code=409, detail="That swap has been answered")
-        answered = root_update(
-            RotaSwapModel,
-            self.model_registry,
-            swap.id,
-            status=ACCEPTED if body.accept else DECLINED,
+        if not body.accept:
+            return _swap_entry(
+                root_update(
+                    RotaSwapModel, self.model_registry, swap.id, status=DECLINED
+                )
+            )
+        rota = _rota(str(swap.rota_id), self.model_registry)
+        if rota is None:
+            raise HTTPException(status_code=404, detail="Swap not found")
+        _hand_over(self.model_registry, rota, swap, me)
+        (answered,) = live_rows(
+            RotaSwapModel, self.model_registry, where=lambda db: [db.id == swap.id]
         )
         return _swap_entry(answered)
 

@@ -147,6 +147,10 @@ class AccountView(ResponseModel):
     calendar_url: Optional[str] = None
     username: Optional[str] = None
     calendar_id: Optional[str] = None
+    updated_at: Optional[datetime] = Field(
+        None,
+        description="The account's version: disconnecting it names it in If-Match",
+    )
 
 
 class AccountList(ResponseModel):
@@ -307,6 +311,7 @@ def _view(account: Any) -> AccountView:
         calendar_url=account.calendar_url,
         username=account.username,
         calendar_id=account.calendar_id,
+        updated_at=account.updated_at or account.created_at,
     )
 
 
@@ -450,8 +455,12 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
         expose_in=(ExposeIn.REST,),
     )
     def disconnect_route(self, account_id: str, body: NoDetails) -> AccountList:
-        if not any(a.id == account_id for a in self._accounts(self._me)):
+        found = [a for a in self._accounts(self._me) if a.id == account_id]
+        if not found:
             raise HTTPException(status_code=404, detail="Calendar not found")
+        # Disconnecting names the account as the client read it: a stale
+        # If-Match is 412 with the account as it stands, nothing removed.
+        check_route_row(found[0], lambda: _view(found[0]).model_dump(mode="json"))
         root_delete(
             CalendarAccountModel,
             self.model_registry,

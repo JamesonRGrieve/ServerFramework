@@ -11,6 +11,7 @@ from typing import Any, ClassVar, Dict, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     AuthExternalError,
     InvalidInputExternalError,
     TransientExternalError,
@@ -37,13 +38,7 @@ class PRV_Twilio_SMS(AbstractSMSProvider):
         InstanceSetting(
             "account_sid", "Twilio account SID (AC…)", env="TWILIO_ACCOUNT_SID"
         ),
-        InstanceSetting(
-            "api_key",
-            "Twilio auth token",
-            env="TWILIO_AUTH_TOKEN",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("Twilio auth token", env="TWILIO_AUTH_TOKEN"),
         InstanceSetting(
             "from_number", "Sending number, E.164", env="TWILIO_FROM_NUMBER"
         ),
@@ -68,7 +63,7 @@ class PRV_Twilio_SMS(AbstractSMSProvider):
         account_sid = cls.setting(instance, "account_sid")
         token = cls.setting(instance, "api_key")
         if not (account_sid and token):
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "Twilio account_sid and auth token not configured", provider=cls.name
             )
         from twilio.rest import Client
@@ -101,7 +96,7 @@ class PRV_Twilio_SMS(AbstractSMSProvider):
     ) -> Dict[str, Any]:
         sender = cls.setting(instance, "from_number")
         if not sender:
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "Twilio from_number not configured", provider=cls.name
             )
         client = cls._client(instance)

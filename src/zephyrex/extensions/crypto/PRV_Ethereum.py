@@ -106,7 +106,7 @@ class PRV_Ethereum_Crypto(AbstractCryptoProvider):
         ]
     )
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting("api_key", "Private key (hex)", secret=True, field="api_key"),
+        InstanceSetting.api_key("Private key (hex)"),
         InstanceSetting("address", "Address, for a watch-only wallet"),
         InstanceSetting(
             "rpc_url", "JSON-RPC node (its chain: mainnet, Sepolia, Polygon, …)"

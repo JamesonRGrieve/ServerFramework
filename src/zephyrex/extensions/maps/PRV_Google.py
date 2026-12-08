@@ -54,12 +54,9 @@ class PRV_Google_Maps(AbstractMapsProvider):
     description: ClassVar[str] = "Google Maps Platform geocoding, places and routes"
     _env: ClassVar[Dict[str, Any]] = {"GOOGLE_MAPS_API_KEY": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
+        InstanceSetting.api_key(
             "Maps Platform API key (Geocoding, Places (New) and Routes enabled)",
             env="GOOGLE_MAPS_API_KEY",
-            secret=True,
-            field="api_key",
         ),
     )
     modes: ClassVar[Mapping[str, str]] = {
@@ -71,11 +68,7 @@ class PRV_Google_Maps(AbstractMapsProvider):
 
     @classmethod
     def _key(cls, instance: ProviderInstanceModel) -> str:
-        key = cls.setting(instance, "api_key")
-        if not key:
-            raise TransientExternalError(
-                "Google Maps API key not configured", provider=cls.name
-            )
+        key = cls.token(instance)
         return str(key)
 
     @classmethod
