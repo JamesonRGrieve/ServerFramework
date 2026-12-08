@@ -172,7 +172,7 @@ async def verify_request_token(token: str, model_registry: Any) -> Dict[str, Any
     from zephyrex.logic.BLL_Auth import UserManager
 
     payload = UserManager._decode_jwt(token)
-    remember_authentication("session", token_issued_at(payload))
+    remember_authentication("session", token_authenticated_at(payload))
     if model_registry is not None:
         # asyncio.to_thread copies this context: the worker sees the
         # request's memo, so what it verifies is remembered for the request.
@@ -182,10 +182,24 @@ async def verify_request_token(token: str, model_registry: Any) -> Dict[str, Any
     return payload
 
 
-def token_issued_at(payload: Dict[str, Any]) -> Optional[float]:
-    """A verified token's ``iat`` in epoch seconds (it is required)."""
-    issued_at = payload.get("iat")
+# The claim a session token carries for when its user last proved who they
+# are. ``iat`` is when the token was minted; they differ when a token is
+# minted without a proof (a paired device inherits its approver's).
+AUTH_TIME_CLAIM = "auth_time"
+
+
+def token_authenticated_at(payload: Dict[str, Any]) -> float:
+    """When a verified token's user last authenticated, in epoch seconds: its
+    ``auth_time``. What step-up and OIDC ``max_age`` judge.
+
+    A token without one (minted before the claim) is the epoch, never its
+    ``iat``: device pairing minted a fresh ``iat`` with no proof, so falling
+    back to it would keep that bypass until such tokens expire. Failing
+    closed costs a session from before the claim one step-up prompt."""
+    value = payload.get(AUTH_TIME_CLAIM)
+    if isinstance(value, bool):
+        return 0.0
     try:
-        return float(issued_at) if issued_at is not None else None
+        return float(value) if value is not None else 0.0
     except (TypeError, ValueError):
-        return None
+        return 0.0
