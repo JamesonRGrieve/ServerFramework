@@ -57,7 +57,11 @@ class TestInvitationEditPermission(ExtensionServerMixin):
             requester_id=member.id, model_registry=model_registry
         )
 
-        _refused(lambda: theirs.update(invitation.id, code="CHOSEN01", max_uses=1000))
+        _refused(
+            lambda: theirs.update(
+                invitation.id, code="ChosenByAMember01", max_uses=1000
+            )
+        )
 
         kept = self._as_root(model_registry, invitation.id)
         assert kept.code == invitation.code
@@ -71,7 +75,7 @@ class TestInvitationEditPermission(ExtensionServerMixin):
         create_team(server, below.id, name="below", parent_id=team.id)
         theirs = InvitationManager(requester_id=below.id, model_registry=model_registry)
 
-        _refused(lambda: theirs.update(invitation.id, code="CHOSEN02"))
+        _refused(lambda: theirs.update(invitation.id, code="ChosenByAMember02"))
 
         assert self._as_root(model_registry, invitation.id).code == invitation.code
 

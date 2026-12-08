@@ -24,7 +24,7 @@ from zephyrex.lib.DateTimeUtils import ensure_utc
 
 from fastapi import HTTPException, status
 from pydantic import ConfigDict, Field, RootModel, model_validator
-from sqlalchemy import or_
+from sqlalchemy import or_, select
 from sqlalchemy import update as sa_update
 
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
@@ -146,6 +146,55 @@ def _give_back_use(invitation_id: str, model_registry: Any) -> None:
     """Undo ``_take_use`` for an acceptance that failed after taking it."""
     InvitationDB = InvitationModel.DB(model_registry.DB.manager.Base)
     _change_uses(invitation_id, model_registry, -1, InvitationDB.uses > 0)
+
+
+def _mark_use_taken(invitee_id: Any, model_registry: Any) -> None:
+    """Record on the invitee row that its acceptance took one of the
+    invitation's uses (``_take_use``), so deleting it gives that use back."""
+    InviteeDB = InviteeModel.DB(model_registry.DB.manager.Base)
+    session = model_registry.DB.session()
+    try:
+        session.execute(
+            sa_update(InviteeDB)
+            .where(InviteeDB.id == str(invitee_id))
+            .values(took_use=True)
+        )
+        session.commit()
+    finally:
+        session.close()
+
+
+def _return_use_of(invitee_id: str, model_registry: Any) -> None:
+    """Give back the use a deleted acceptance took, exactly once: the row's
+    ``took_use`` is cleared by one conditional UPDATE, and only the delete
+    that clears it returns the use, in the same transaction. A row that
+    never took one (an address only, a declined invitation), a second
+    delete, or a delete after a restore returns nothing."""
+    InviteeDB = InviteeModel.DB(model_registry.DB.manager.Base)
+    InvitationDB = InvitationModel.DB(model_registry.DB.manager.Base)
+    session = model_registry.DB.session()
+    try:
+        row = session.execute(
+            select(InviteeDB.invitation_id).where(
+                InviteeDB.id == invitee_id, InviteeDB.took_use == True
+            )
+        ).first()
+        if row is None:
+            return
+        cleared = session.execute(
+            sa_update(InviteeDB)
+            .where(InviteeDB.id == invitee_id, InviteeDB.took_use == True)
+            .values(took_use=False)
+        ).rowcount
+        if cleared == 1:
+            session.execute(
+                sa_update(InvitationDB)
+                .where(InvitationDB.id == row[0], InvitationDB.uses > 0)
+                .values(uses=InvitationDB.uses - 1)
+            )
+        session.commit()
+    finally:
+        session.close()
 
 
 def _live(model: Any, model_registry: Any, not_found: str, **match: Any) -> Any:
@@ -780,6 +829,7 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
                     accepted_at=datetime.now(timezone.utc),
                     user_id=user_id,
                 )
+                _mark_use_taken(invitee.id, self.model_registry)
 
                 user_team_id = None
                 if invitation.team_id and invitation.role_id:
@@ -871,6 +921,10 @@ class InviteeModel(
     accepted_at: Optional[datetime] = Field(
         None, description="When the invitation was accepted"
     )
+    took_use: bool = Field(
+        False,
+        description="Set by the server: this acceptance took one of the invitation's uses",
+    )
 
     table_comment: ClassVar[str] = "Tracks specific individuals invited to join a team"
 
@@ -897,6 +951,11 @@ class InviteeModel(
 
 class InviteeManager(AbstractBLLManager):
     _model = InviteeModel
+
+    def delete(self, id: str) -> None:
+        """Delete the row; an acceptance that took a use gives it back."""
+        super().delete(id)
+        _return_use_of(str(id), self.model_registry)
 
     def create_validation(self, entity):
         if "@" not in entity.email:
@@ -1025,13 +1084,15 @@ class InviteeManager(AbstractBLLManager):
                 id=invitees[0].id,
                 accepted_at=datetime.now(timezone.utc),
             )
+            _mark_use_taken(invitees[0].id, self.model_registry)
         elif not for_email:
-            self.create(
+            accepted = self.create(
                 invitation_id=invitation.id,
                 email=user.email,
                 accepted_at=datetime.now(timezone.utc),
                 user_id=user_id,
             )
+            _mark_use_taken(accepted.id, self.model_registry)
 
         user_team_id = _grant_membership(
             user_id=user_id,
@@ -1212,16 +1273,18 @@ def _apply_to_user(invitation, user_id, model_registry, vouched_email=None):
                 accepted_at=datetime.now(timezone.utc),
                 user_id=user_id,
             )
+            _mark_use_taken(existing_invitees[0].id, model_registry)
         elif not user_email or not invitee_manager.list(
             invitation_id=invitation["id"], email=user_email
         ):
             # A row already for this address (unverified) is left as it is.
-            invitee_manager.create(
+            accepted = invitee_manager.create(
                 invitation_id=invitation["id"],
                 email=user_email,
                 accepted_at=datetime.now(timezone.utc),
                 user_id=user_id,
             )
+            _mark_use_taken(accepted.id, model_registry)
         if invitation.get("team_id") and invitation.get("role_id"):
             _grant_membership(
                 user_id=user_id,

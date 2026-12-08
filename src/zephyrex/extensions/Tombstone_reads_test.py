@@ -15,11 +15,11 @@ No route deletes an unused token today (neither manager serves CRUD), and an
 account's erasure wipes a token's fingerprint before deleting it; a pairing
 approved by an account that is then erased is soft-deleted as it stands."""
 
-from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import update as sa_update
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.auth_device_pairing.BLL_Auth_DevicePairing import (
@@ -31,6 +31,7 @@ from zephyrex.extensions.auth_device_pairing.EXT_Auth_DevicePairing import (
 )
 from zephyrex.extensions.auth_invitations.BLL_Invitations import (
     InvitationManager,
+    InviteeManager,
     InviteeModel,
     _assert_redeemable,
 )
@@ -55,6 +56,19 @@ from zephyrex.testing.factories import create_team, create_user
 def _soft_delete(model_registry: Any, model: Any, row_id: Any) -> None:
     DB = model.DB(model_registry.DB.manager.Base)
     DB.delete(requester_id=env("ROOT_ID"), model_registry=model_registry, id=row_id)
+
+
+def _restore(model_registry: Any, model: Any, row_id: Any) -> None:
+    """Undelete a row in place (an admin's restore)."""
+    DB = model.DB(model_registry.DB.manager.Base)
+    session = model_registry.DB.session()
+    try:
+        session.execute(
+            sa_update(DB).where(DB.id == str(row_id)).values(deleted_at=None)
+        )
+        session.commit()
+    finally:
+        session.close()
 
 
 def _raw_token(payload: str) -> str:
@@ -165,33 +179,83 @@ class TestPairingRequests(ExtensionServerMixin):
 
 @pytest.mark.security
 class TestInvitationUses(ExtensionServerMixin):
+    """An invitation's uses are a counter an acceptance takes atomically
+    (``invitations.uses``); deleting the acceptance gives its use back, once,
+    and only if it took one."""
+
     extension_class = AuthInvitationsExtension
 
-    def _accepted(self, model_registry: Any, invitation: Any, email: str) -> Any:
-        InviteeDB = InviteeModel.DB(model_registry.DB.manager.Base)
-        return InviteeDB.create(
-            requester_id=env("ROOT_ID"),
-            model_registry=model_registry,
-            invitation_id=invitation.id,
-            email=email,
-            accepted_at=datetime.now(timezone.utc),
-            return_type="dto",
-            override_dto=InviteeModel,
-        )
-
-    def test_a_deleted_acceptance_does_not_use_up_the_invitation(
-        self, server, model_registry
-    ):
+    def _invitation(self, server: Any, model_registry: Any) -> Any:
         owner = create_user(server)
         team = create_team(server, owner.id, name="tombstone uses")
         invitation = InvitationManager(
             requester_id=owner.id, model_registry=model_registry
         ).create(team_id=team.id, role_id=env("USER_ROLE_ID"), max_uses=1)
+        return owner, invitation
 
-        accepted = self._accepted(model_registry, invitation, "first@example.com")
-        with pytest.raises(HTTPException) as spent:
-            _assert_redeemable(invitation, model_registry)
-        assert spent.value.status_code == 410
+    def _now(self, model_registry: Any, invitation_id: str) -> Any:
+        return InvitationManager(
+            requester_id=env("ROOT_ID"), model_registry=model_registry
+        ).get(id=invitation_id)
 
-        _soft_delete(model_registry, InviteeModel, accepted.id)
-        _assert_redeemable(invitation, model_registry)  # one use left again
+    def _redeem(self, server: Any, model_registry: Any, invitation_id: str) -> Any:
+        """A newcomer redeems the code; their acceptance row."""
+        code = self._now(model_registry, invitation_id).code
+        newcomer = create_user(server)
+        InviteeManager(
+            requester_id=newcomer.id, model_registry=model_registry
+        ).accept_invitation(code, newcomer.id)
+        rows = InviteeManager.as_root(model_registry).list(
+            invitation_id=invitation_id, user_id=newcomer.id
+        )
+        assert len(rows) == 1
+        return rows[0]
+
+    def _spent(self, model_registry: Any, invitation_id: str) -> bool:
+        try:
+            _assert_redeemable(self._now(model_registry, invitation_id), model_registry)
+        except HTTPException as refused:
+            assert refused.status_code == 410
+            return True
+        return False
+
+    def test_a_deleted_acceptance_does_not_use_up_the_invitation(
+        self, server, model_registry
+    ):
+        owner, invitation = self._invitation(server, model_registry)
+        accepted = self._redeem(server, model_registry, invitation.id)
+        assert self._spent(model_registry, invitation.id)
+
+        InviteeManager(requester_id=owner.id, model_registry=model_registry).delete(
+            accepted.id
+        )
+        assert not self._spent(model_registry, invitation.id)  # one use left again
+
+    def test_a_use_comes_back_only_once(self, server, model_registry):
+        owner, invitation = self._invitation(server, model_registry)
+        accepted = self._redeem(server, model_registry, invitation.id)
+        theirs = InviteeManager(requester_id=owner.id, model_registry=model_registry)
+        theirs.delete(accepted.id)
+        assert self._now(model_registry, invitation.id).uses == 0
+
+        # The use is taken again; a second delete of the same row, after it
+        # is restored, gives nothing back.
+        self._redeem(server, model_registry, invitation.id)
+        _restore(model_registry, InviteeModel, accepted.id)
+        theirs.delete(accepted.id)
+        assert self._now(model_registry, invitation.id).uses == 1
+        assert self._spent(model_registry, invitation.id)
+
+    def test_deleting_a_row_that_took_no_use_gives_none_back(
+        self, server, model_registry
+    ):
+        owner, invitation = self._invitation(server, model_registry)
+        theirs = InviteeManager(requester_id=owner.id, model_registry=model_registry)
+        addressed = theirs.create(
+            invitation_id=invitation.id, email="addressed@example.com"
+        )
+        self._redeem(server, model_registry, invitation.id)
+
+        theirs.delete(addressed.id)
+        assert self._now(model_registry, invitation.id).uses == 1
+        assert self._spent(model_registry, invitation.id)
