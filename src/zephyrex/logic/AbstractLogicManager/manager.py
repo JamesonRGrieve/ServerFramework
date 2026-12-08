@@ -1443,7 +1443,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                             ref_table_name = getattr(ref_table, "name", None)
                             if ref_table_name:
                                 try:
-                                    import stringcase
+                                    from zephyrex.lib import Naming
                                     from zephyrex.lib.Environment import inflection
 
                                     # Derive candidate class names (likely Pydantic model names -> SQLAlchemy model classes)
@@ -1461,7 +1461,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                                         )
 
                                     candidate_class = (
-                                        stringcase.pascalcase(singular) + "Model"
+                                        Naming.pascalcase(singular) + "Model"
                                     )
                                     # Create a view-only relationship using the candidate class name string
                                     from sqlalchemy.orm import (
@@ -2076,6 +2076,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             column = getattr(self.DB, sort_by)
             ascending = (sort_order or "asc").lower() == "asc"
             order_by = [asc(column) if ascending else desc(column)]
+        order_by = self._stable_order(order_by, sort_by, sort_order, partition_by)
 
         search_filters = self.build_search_filters(complex_search_params)
         combined_filters = filters + search_filters if filters else search_filters
@@ -2113,6 +2114,36 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             partition_by=partition_by,
             **simple_kwargs,
         )
+
+    def _stable_order(
+        self,
+        order_by: Optional[List[Any]],
+        sort_by: Optional[str],
+        sort_order: Optional[str],
+        partition_by: Optional[Tuple[Any, int, int]],
+    ) -> Optional[List[Any]]:
+        """The read's order made total, so paging neither repeats nor skips a
+        row: creation order (``created_at``, then id) when the caller named
+        no sort, by id alone on a row type with no ``created_at``, and id as
+        the last tiebreak, in the sort's direction, after a sort that may not
+        be unique. Without it, ``LIMIT``/``OFFSET`` ran over no ``ORDER BY``
+        at all; Postgres and MySQL may return the rows in any order, query to
+        query (SQLite's rowid order hid it). A partitioned read with no sort
+        keeps the database's own order (the partition column, then id)."""
+        identity = getattr(self.DB, "id", None)
+        if identity is None:
+            return order_by
+        if order_by is None:
+            if partition_by is not None:
+                return None
+            created = getattr(self.DB, "created_at", None)
+            if created is None:
+                return [identity.asc()]
+            return [created.asc(), identity.asc()]
+        if sort_by == "id":
+            return order_by
+        ascending = (sort_order or "asc").lower() == "asc"
+        return [*order_by, identity.asc() if ascending else identity.desc()]
 
     def _normalize_filters(self, filters: Optional[List[Any]]) -> Optional[List[Any]]:
         if not filters:

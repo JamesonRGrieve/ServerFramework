@@ -13,7 +13,7 @@ from typing import (
 
 import inspect
 
-import stringcase
+from zephyrex.lib import Naming
 from fastapi import APIRouter, Request
 from starlette.concurrency import run_in_threadpool
 
@@ -133,7 +133,7 @@ def create_router_from_manager(
         getattr(manager_class, "prefix", None) or f"/{version_token}/{resource_name}"
     )
     tags: List[str] = getattr(manager_class, "tags", None) or [
-        f"{stringcase.titlecase(resource_name.replace('_', ' '))} Management"
+        f"{Naming.titlecase(resource_name.replace('_', ' '))} Management"
     ]
     auth_type: AuthType = getattr(manager_class, "auth_type", AuthType.JWT)
     # Copy: the system-entity defaults below must not leak into the manager's

@@ -13,7 +13,7 @@ from typing import (
     get_type_hints,
 )
 
-import stringcase
+from zephyrex.lib import Naming
 from pydantic import BaseModel
 from sqlalchemy import (
     JSON,
@@ -109,11 +109,11 @@ def _reference_target_candidates(entity_name: str) -> List[str]:
     first: the whole name (``owner_user`` -> ``OwnerUserModel``), then each
     shorter tail of it (``UserModel``), so ``owner_user_id`` reaches the user
     table when no ``OwnerUser`` model exists."""
-    whole = stringcase.pascalcase(entity_name)
+    whole = Naming.pascalcase(entity_name)
     candidates = [f"{whole}Model", whole, f"{whole}Entity", f"{whole}Table"]
     segments = entity_name.split("_")
     for index in range(1, len(segments)):
-        tail = stringcase.pascalcase("_".join(segments[index:]))
+        tail = Naming.pascalcase("_".join(segments[index:]))
         candidates += [f"{tail}Model", tail]
     return candidates
 
@@ -701,7 +701,7 @@ def _process_reference_fields(
             continue
 
         entity_name = reference_relationship_name(name)
-        entity_class_name = stringcase.pascalcase(entity_name)
+        entity_class_name = Naming.pascalcase(entity_name)
         entity_class_name_with_model = reference_target_model_name(name)
         is_optional = name in all_optional_fields
 
@@ -1032,7 +1032,7 @@ def _analyze_model_dependencies(bll_models: Dict[str, Type[BaseModel]]) -> List[
             for name, field_type in ref_fields.items():
                 if is_reference_field_name(name):
                     entity_name = reference_relationship_name(name)
-                    entity_class_name = stringcase.pascalcase(entity_name)
+                    entity_class_name = Naming.pascalcase(entity_name)
 
                     # Look for the referenced model
                     ref_model_name = reference_target_model_name(name)

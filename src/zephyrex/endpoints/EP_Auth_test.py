@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 
 from zephyrex.testing.fake import lazy_faker
 import pytest
-import stringcase
+from zephyrex.lib import Naming
 
 from zephyrex.AbstractTest import ParentEntity, SkipThisTest
 from zephyrex.endpoints.AbstractEPTest import AbstractEPTest, HttpMethod, StatusCode
@@ -2477,7 +2477,7 @@ class TestRoleEndpoints(AbstractEPTest):
             # Full payload
             return {
                 "name": role_name,
-                "friendly_name": stringcase.titlecase(role_name),
+                "friendly_name": Naming.titlecase(role_name),
                 "team_id": resolved_team_id,
                 "mfa_count": 1,
                 "password_change_frequency_days": 90,

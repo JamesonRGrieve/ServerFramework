@@ -15,6 +15,7 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from unittest.mock import patch
 
 EXTENSIONS_DIR = Path(__file__).resolve().parents[1] / "extensions"
 
@@ -30,12 +31,29 @@ def every_extension() -> List[str]:
     )
 
 
+def _process_environment() -> Dict[str, str]:
+    """What the boot needs from the process environment, beyond what the
+    deployment set, restored when the export is done.
+
+    Migrations are off (read once at boot, as the admin commands do). The
+    extensions that store secrets encrypted (``auth_mfa``,
+    ``oauth_consumer``) refuse to initialize without an encryption key; the
+    export stores nothing, so an unset ``FRAMEWORK_FERNET_KEY`` gets a
+    throwaway one. ``ALLOW_PLAINTEXT_SECRETS`` is never set. ``JWT_SECRET``
+    and ``ROOT_API_KEY`` need nothing here: outside production the settings
+    generate them."""
+    needed = {"RUN_MIGRATIONS": "false"}
+    if not (os.environ.get("FRAMEWORK_FERNET_KEY") or os.environ.get("MFA_FERNET_KEY")):
+        from cryptography.fernet import Fernet
+
+        needed["FRAMEWORK_FERNET_KEY"] = Fernet.generate_key().decode("ascii")
+    return needed
+
+
 def openapi_document() -> Dict[str, Any]:
     """The OpenAPI document of an app with every in-framework extension."""
     from zephyrex.app import environment_overrides, instance
 
-    # Read once at boot, as ``zephyrex``'s admin commands do.
-    os.environ["RUN_MIGRATIONS"] = "false"
     with tempfile.TemporaryDirectory(prefix="zephyrex-openapi-") as databases:
         overrides = {
             "DATABASE_TYPE": "sqlite",
@@ -44,7 +62,10 @@ def openapi_document() -> Dict[str, Any]:
             "SEED_DATA": "false",
             "VALKEY_URI": "",
         }
-        with environment_overrides(overrides):
+        with (
+            patch.dict(os.environ, _process_environment()),
+            environment_overrides(overrides),
+        ):
             app = instance(extensions=",".join(every_extension()))
             try:
                 document: Dict[str, Any] = app.openapi()

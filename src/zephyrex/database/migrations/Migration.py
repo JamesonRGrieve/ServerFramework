@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import stringcase
+from zephyrex.lib import Naming
 from filelock import FileLock, Timeout
 
 # Get the current file's directory
@@ -1426,7 +1426,7 @@ class MigrationManager:
         logger.debug(f"Creating sample BLL model file for extension {extension_name}")
 
         # Format extension name for class name (capitalize first letter)
-        class_name = stringcase.pascalcase(extension_name)
+        class_name = Naming.pascalcase(extension_name)
 
         # Default table name based on extension name
         table_name = f"{extension_name}_items"

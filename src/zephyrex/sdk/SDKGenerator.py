@@ -44,7 +44,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, List, Tuple, Type
 
-import stringcase
+from zephyrex.lib import Naming
 
 from zephyrex.sdk.SDKModel import (
     _is_router_mixin_manager,
@@ -94,15 +94,13 @@ def _method_version_suffix_for(version: str) -> str:
 
 def _sdk_class_name_for(resource_name: str, version: str = "v1") -> str:
     """Generated SDK class name (PascalCase + version suffix + ``SDK``)."""
-    return (
-        f"{stringcase.pascalcase(resource_name)}" f"{_version_suffix_for(version)}SDK"
-    )
+    return f"{Naming.pascalcase(resource_name)}" f"{_version_suffix_for(version)}SDK"
 
 
 def _sdk_filename_for(resource_name: str, version: str = "v1") -> str:
     """Generated file name (PascalCase + version suffix + ``SDK_generated.py``)."""
     return (
-        f"{stringcase.pascalcase(resource_name)}"
+        f"{Naming.pascalcase(resource_name)}"
         f"{_version_suffix_for(version)}SDK_generated.py"
     )
 
