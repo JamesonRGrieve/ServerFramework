@@ -336,6 +336,14 @@ FINDING_TEXT = {
     8: "the delete path refuses a team admin's DELETE of a team record",
     9: "a departed author keeps their grants on a team record",
     12: "a create naming a team needs no membership of it",
+    13: "the generic filter and check grant a server-written or admin-only "
+    "record's creator EDIT, DELETE and SHARE (SF Logic's server_written "
+    "attribute, with owner declarations)",
+    14: "provisional, number pending with Zephyrex Server: the manager "
+    "refuses a team admin EDIT on a conversation's messages and feedback "
+    "that the generic rule grants",
+    15: "provisional, number pending with Zephyrex Server: an admin-only "
+    "team record is created by plain members",
 }
 # Finding 6, by the paths it shows on (sf-tests-36).
 FINDING_6: Dict[Tuple[str, ...], Tuple[Tuple[str, str], ...]] = {
@@ -384,6 +392,7 @@ FINDING_6: Dict[Tuple[str, ...], Tuple[Tuple[str, str], ...]] = {
     ),
 }
 FINDING_8: Tuple[Tuple[str, str], ...] = (
+    ("auth_marketplace", "team_payment_portals"),
     ("ai_agents", "activities"),
     ("ai_agents", "agent_abilities"),
     ("ai_agents", "agent_context_prompts"),
@@ -451,6 +460,33 @@ FINDING_12: Tuple[Tuple[str, str], ...] = (
 )
 
 
+# Seen on more paths once the harness could ask them (sf-tests-37).
+FINDING_6_MANAGER: Tuple[Tuple[str, str], ...] = (
+    ("ai_agents", "invocation_triggers"),
+    ("ai_chains", "chain_steps"),
+)
+# Finding 13: the creator's generic grants on server-written and admin-only
+# records, and the manager's DELETE where it agrees with them.
+FINDING_13: Tuple[Tuple[str, str], ...] = (
+    ("auth_marketplace", "team_payment_portals"),
+    ("ldap_consumer", "ldap_identities"),
+    ("radius_consumer", "radius_identities"),
+    ("webhooks", "webhook_deliveries"),
+    ("x509_consumer", "user_x509_links"),
+)
+FINDING_13_MANAGER_DELETE: Tuple[Tuple[str, str], ...] = (
+    ("webhooks", "webhook_deliveries"),
+    ("x509_consumer", "user_x509_links"),
+)
+FINDING_14: Tuple[Tuple[str, str], ...] = (
+    ("conversations", "feedbacks"),
+    ("conversations", "messages"),
+)
+FINDING_15: Tuple[Tuple[str, str], ...] = (
+    ("auth_privacy", "data_residency_preferences"),
+)
+
+
 def _findings() -> Dict[Tuple[str, ...], str]:
     cells: Dict[Tuple[str, ...], str] = {}
 
@@ -469,14 +505,246 @@ def _findings() -> Dict[Tuple[str, ...], str]:
                 note((extension, table, f"departed_{path}", level), 9)
     for extension, table in FINDING_12:
         note((extension, table, "manager", "CREATE"), 12)
+    for extension, table in FINDING_6_MANAGER:
+        note((extension, table, "manager", "VIEW"), 6)
+    for extension, table in FINDING_13:
+        for path in ("filter", "check"):
+            for level in ("EDIT", "DELETE", "SHARE"):
+                note((extension, table, path, level), 13)
+    for extension, table in FINDING_13_MANAGER_DELETE:
+        note((extension, table, "manager", "DELETE"), 13)
+    for extension, table in FINDING_14:
+        note((extension, table, "manager", "EDIT"), 14)
+    for extension, table in FINDING_15:
+        note((extension, table, "manager", "CREATE"), 15)
     return cells
 
 
 # Cells that disagree on main: (extension, table, path, level) -> reason.
 FINDINGS: Dict[Tuple[str, ...], str] = _findings()
 
+# Values a table's own validators insist on that no field type says.
+HINTS: Dict[Tuple[str, str], Any] = {
+    ("multifactor_methods", "method_type"): "totp",
+}
+
 # Manager cells that cannot be asked, and why.
 MANAGER_NOT_ASKED: Dict[Tuple[str, str, str], str] = {
+    (
+        "ai_agents",
+        "agent_abilities",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "ai_agents",
+        "agent_context_prompts",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "ai_agents",
+        "invocation_triggers",
+        "EDIT",
+    ): "422: A scheduled trigger needs a valid cron expression",
+    (
+        "ai_agents",
+        "project_context_prompts",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "ai_agents",
+        "project_conversations",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "ai_agents",
+        "provider_instance_agents",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "ai_chains",
+        "chain_step_results",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "ai_chains",
+        "chain_steps",
+        "EDIT",
+    ): "422: a step's name is an identifier other than 'end', not '",
+    ("attachments", "assets", "EDIT"): "its Update takes no field that grants nothing",
+    (
+        "attachments",
+        "attachments",
+        "DELETE",
+    ): "422: target_entity_type is not a record type",
+    (
+        "attachments",
+        "attachments",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "auth_device_pairing",
+        "device_pairing_requests",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "auth_marketplace",
+        "team_payment_portals",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "auth_marketplace",
+        "user_payment_portals",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "auth_privacy",
+        "data_residency_preferences",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "billing",
+        "cost_summaries",
+        "DELETE",
+    ): "405: Cost summaries are written by the roll-up service only",
+    (
+        "billing",
+        "cost_summaries",
+        "EDIT",
+    ): "405: Cost summaries are written by the roll-up service only",
+    (
+        "conversations",
+        "conversation_users",
+        "DELETE",
+    ): "400: The owner cannot leave their conversation",
+    (
+        "conversations",
+        "conversation_users",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "ecommerce",
+        "store_orders",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "ecommerce",
+        "store_products",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "ecommerce",
+        "store_returns",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "entitlements",
+        "entitlement_purchases",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "entitlements",
+        "entitlement_seats",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "forward_auth_consumer",
+        "forward_auth_identities",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "kerberos_consumer",
+        "kerberos_principals",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "ldap_consumer",
+        "ldap_identities",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "live_sync",
+        "live_devices",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "meta_labels",
+        "label_links",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    ("meta_logging", "audit_logs", "DELETE"): "405: Audit log entries are append-only",
+    ("meta_logging", "audit_logs", "EDIT"): "405: Audit log entries are append-only",
+    (
+        "oauth_consumer",
+        "o_auth_login_states",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "proxy_auth_consumer",
+        "user_proxy_auth_links",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "radius_consumer",
+        "radius_challenges",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "radius_consumer",
+        "radius_servers",
+        "EDIT",
+    ): "422: hosts lists 1-8 RADIUS servers",
+    ("rooms", "room_events", "EDIT"): "its Update takes no field that grants nothing",
+    ("rota", "rota_nights", "EDIT"): "its Update takes no field that grants nothing",
+    (
+        "saml_consumer",
+        "saml_authn_requests",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "saml_consumer",
+        "saml_identity_providers",
+        "EDIT",
+    ): "400: IdP metadata is not well-formed XML: syntax error: line 1, column 0",
+    (
+        "saml_consumer",
+        "saml_spent_messages",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "saml_provider",
+        "saml_subjects",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "scim_consumer",
+        "scim_provisioning_logs",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "scim_consumer",
+        "scim_resources",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "webauthn_consumer",
+        "web_authn_ceremonies",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "webhooks",
+        "webhook_subscriptions",
+        "EDIT",
+    ): "422: target_url must be an absolute http(s) URL",
+    (
+        "x509_provider",
+        "x509_issued_certificates",
+        "DELETE",
+    ): "405: Issued certificates are kept; revoke instead",
+    (
+        "x509_provider",
+        "x509_issued_certificates",
+        "EDIT",
+    ): "405: An issued certificate is only ever revoked",
     ("saml_consumer", "saml_spent_messages", "DELETE"): "its model has no delete",
     ("social", "social_publications", "EDIT"): "its model has no update",
     ("social", "social_publications", "DELETE"): "its model has no delete",
@@ -484,6 +752,28 @@ MANAGER_NOT_ASKED: Dict[Tuple[str, str, str], str] = {
 
 # CREATE cells that cannot be asked here, and why.
 CREATE_NOT_ASKED: Dict[Tuple[str, str], str] = {
+    (
+        "ai_agents",
+        "invocation_triggers",
+    ): "422: A scheduled trigger needs a valid cron expression",
+    (
+        "billing",
+        "cost_summaries",
+    ): "405: Cost summaries are written by the roll-up service only",
+    (
+        "ldap_provider",
+        "ldap_service_accounts",
+    ): "422: A service account secret is at least 16 characters",
+    ("radius_consumer", "radius_servers"): "422: hosts lists 1-8 RADIUS servers",
+    (
+        "saml_consumer",
+        "saml_identity_providers",
+    ): "400: IdP metadata is not well-formed XML: syntax error: line 1, column 0",
+    (
+        "scim_consumer",
+        "scim_connections",
+    ): "400: Register a connection: POST /v1/scim/connection/register",
+    ("x509_consumer", "x509_trust_anchors"): "400: No PEM certificate found",
     ("ecommerce", "store_orders"): "its Create takes no team_id",
     ("ecommerce", "store_products"): "its Create takes no team_id",
     ("ecommerce", "store_returns"): "its Create takes no team_id",
@@ -498,7 +788,7 @@ def _server_written(world: Any, table: str) -> str:
     factory = world.factory
     db_cls = factory.classes()[table]
     creator, team = world.ids["creator"], world.team
-    values: Dict[str, Any] = {}
+    values: Dict[str, Any] = factory.parent_placement(table, world.ids["root"], team)
     if "user_id" in db_cls.__table__.columns:
         values["user_id"] = creator
     if inherits_access(db_cls):
@@ -512,7 +802,7 @@ def _server_written(world: Any, table: str) -> str:
                 creator,
                 team,
             )
-    return factory.write(table, values, world.ids["root"], team)
+    return str(factory.write(table, values, world.ids["root"], team))
 
 
 class _Worlds:
@@ -543,7 +833,7 @@ class _Worlds:
             )
             self.extension = extension
             self.world = build_world(
-                TestClient(self.app), self.app.state.model_registry
+                TestClient(self.app), self.app.state.model_registry, HINTS
             )
             self.managers = managers_by_table(self.world)
             self.records = {}
@@ -566,6 +856,7 @@ class _Worlds:
 
     def record(self, table: str) -> str:
         if table not in self.records:
+            assert self.extension is not None
             declared = EXPECTED[self.extension][table]
             if declared is SYSTEM_CONFIG:
                 # Written by ROOT or SYSTEM, as it is in use.
@@ -595,7 +886,7 @@ def extension(request) -> str:
     each extension's cells together (one boot each), and grouped per
     extension under ``--dist loadgroup`` so the extensions spread across
     workers."""
-    return request.param
+    return str(request.param)
 
 
 def _mark(key: Tuple[str, ...]) -> List[Any]:

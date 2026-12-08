@@ -153,6 +153,14 @@ def _annotated_value(annotation: Any) -> Any:
             return dt.datetime.now(dt.timezone.utc)
         if issubclass(annotation, dt.date):
             return dt.date.today()
+        if issubclass(annotation, bool):
+            return False
+        if issubclass(annotation, int):
+            return 0
+        if issubclass(annotation, float):
+            return 0.0
+        if issubclass(annotation, decimal.Decimal):
+            return decimal.Decimal(0)
     return _NO_VALUE
 
 
@@ -185,6 +193,9 @@ class RowFactory:
     models: Optional[FrozenSet[type]] = None
     # Each table's model field types, so a value is one the model reads back.
     annotations: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    # Values a table's validators insist on that no type says (a method type
+    # checked against a list): (table, column) -> value.
+    hints: Dict[Tuple[str, str], Any] = field(default_factory=dict)
     _not_null: Dict[str, FrozenSet[str]] = field(default_factory=dict)
 
     def not_null(self, table: str) -> FrozenSet[str]:
@@ -270,6 +281,8 @@ class RowFactory:
     ) -> Any:
         targets = [fk.column.table.name for fk in column.foreign_keys]
         if not targets:
+            if (column.table.name, column.name) in self.hints:
+                return self.hints[(column.table.name, column.name)]
             annotation = self.annotations.get(column.table.name, {}).get(column.name)
             value = _annotated_value(annotation)
             return _plain_value(column) if value is _NO_VALUE else value
@@ -327,7 +340,11 @@ class World:
         return self.model_registry.DB.manager.get_session()
 
 
-def build_world(server: Any, model_registry: Any) -> World:
+def build_world(
+    server: Any,
+    model_registry: Any,
+    hints: Optional[Dict[Tuple[str, str], Any]] = None,
+) -> World:
     from zephyrex.testing.factories import create_user
 
     manager = model_registry.DB.manager
@@ -337,6 +354,7 @@ def build_world(server: Any, model_registry: Any) -> World:
         session_factory=manager.get_session,
         defaults={"roles": env("USER_ROLE_ID")},
         models=frozenset(model_registry.db_models.values()),
+        hints=dict(hints or {}),
         annotations={
             db_cls.__tablename__: {
                 name: info.annotation for name, info in model.model_fields.items()
@@ -584,7 +602,10 @@ def editable_field(manager: Any, db_cls: Any) -> Optional[Tuple[str, Any]]:
             continue
         if columns[name].foreign_keys:
             continue
-        annotation = info.annotation
+        # The model's own type: an Update schema can say str where the model
+        # takes a Literal (a run's status).
+        stored = getattr(manager.Model, "model_fields", {}).get(name)
+        annotation = stored.annotation if stored is not None else info.annotation
         if typing.get_origin(annotation) is typing.Union:
             options = [a for a in typing.get_args(annotation) if a is not type(None)]
             annotation = options[0] if len(options) == 1 else annotation
@@ -615,11 +636,13 @@ def editable_field(manager: Any, db_cls: Any) -> Optional[Tuple[str, Any]]:
 def ask_manager(
     world: World, manager: Any, table: str, record: str, actor: str, level: str
 ) -> str:
-    """The manager's answer, as a request gets it: a 403 or 404 refuses."""
-    instance = manager(
-        requester_id=world.ids[actor], model_registry=world.model_registry
-    )
+    """The manager's answer, as a request gets it: a 403 or 404 refuses,
+    from the manager's construction too (a root-managed table refuses
+    anyone else there)."""
     try:
+        instance = manager(
+            requester_id=world.ids[actor], model_registry=world.model_registry
+        )
         if level == "VIEW":
             instance.get(id=record)
         elif level == "EDIT":
@@ -722,10 +745,10 @@ def ask_create(world: World, manager: Any, actor: str, in_team: bool = True) -> 
     (or anywhere, ``in_team=False``) through the manager, as a request
     would."""
     payload = create_payload(world, manager, actor, in_team)
-    instance = manager(
-        requester_id=world.ids[actor], model_registry=world.model_registry
-    )
     try:
+        instance = manager(
+            requester_id=world.ids[actor], model_registry=world.model_registry
+        )
         instance.create(**payload)
     except HTTPException as refused:
         if refused.status_code in (403, 404):
