@@ -816,8 +816,9 @@ class TestReauthentication:
 
     def test_the_ceremony_is_bound_to_its_session(self, server: TestClient) -> None:
         user, key = new_user(server), SoftwareAuthenticator()
-        register(server, user, key)
+        # Signed in twice before the passkey makes password sign-in two-step.
         second_session = authorize_user(server, user.email)
+        register(server, user, key)
         begun = self._begin(server, user.jwt)
 
         refused = self._finish(
