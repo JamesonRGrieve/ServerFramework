@@ -241,9 +241,9 @@ class TestQuotaLedger(ExtensionServerMixin):
         assert held.limit_usd == Decimal("1")
         held.reserve(Decimal("0.60"))
         with pytest.raises(QuotaExhaustedError):
-            persisted_usd_quota(model_registry, USER, None, ability).reserve(
-                Decimal("0.50")
-            )
+            other = persisted_usd_quota(model_registry, USER, None, ability)
+            assert other is not None
+            other.reserve(Decimal("0.50"))
         held.settle(Decimal("0.20"))  # cost less than held: the rest comes back
         assert self._now(model_registry, row).consumed_usd_micros == 200_000
         held.reserve(Decimal("0.70"))

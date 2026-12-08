@@ -147,7 +147,7 @@ class PersistedTokenQuotaLedger(TokenQuotaLedger):
     def _left(rows: List[Any]) -> Optional[int]:
         if not rows:
             return None
-        return min(row.unit_limit - row.consumed for row in rows)
+        return int(min(row.unit_limit - row.consumed for row in rows))
 
     def overall_remaining(self) -> Optional[int]:
         return self._left(self._rows(self.ability))
