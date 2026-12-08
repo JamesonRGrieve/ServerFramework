@@ -225,9 +225,44 @@ class BackupCommand(ABC):
     def restore(self, artifact: bytes, target_db: str) -> None:
         """Restore ``artifact`` into ``target_db`` (a scratch database identifier)."""
 
+    def restore_stream(self, stream: IO[bytes], target_db: str) -> None:
+        """Restore the artifact ``stream`` reads into ``target_db``
+        (memory-safe). The default buffers via :meth:`restore`; the engine
+        commands pipe the stream to their client, so a large snapshot is
+        never held whole in memory (the mirror of :meth:`dump_stream`)."""
+        self.restore(stream.read(), target_db)
+
     @abstractmethod
     def smoke_test(self, target_db: str) -> bool:
         """Run a minimal post-restore query. Return True on success."""
+
+
+def _pipe_into(cmd: List[str], stream: IO[bytes], **popen: Any) -> None:
+    """Run ``cmd`` with ``stream`` copied to its stdin a chunk at a time;
+    CalledProcessError (with its stderr) when it fails."""
+    proc = subprocess.Popen(  # noqa: S603 - explicit args, no shell
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        **popen,
+    )
+    assert proc.stdin is not None
+    try:
+        shutil.copyfileobj(stream, proc.stdin)
+    except BrokenPipeError:  # it exited early: its return code says why
+        pass
+    finally:
+        try:
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+    stderr = proc.stderr.read() if proc.stderr else b""
+    if proc.stderr:
+        proc.stderr.close()
+    rc = proc.wait()
+    if rc != 0:
+        raise subprocess.CalledProcessError(rc, cmd, stderr=stderr)
 
 
 def libpq_connection(database_url: str) -> Tuple[str, Dict[str, str]]:
@@ -311,6 +346,10 @@ class PgDumpBackupCommand(BackupCommand):
             env=environment,
         )
 
+    def restore_stream(self, stream: IO[bytes], target_db: str) -> None:
+        url, environment = libpq_connection(target_db)
+        _pipe_into([self.psql_path, url], stream, env=environment)
+
     def smoke_test(self, target_db: str) -> bool:
         url, environment = libpq_connection(target_db)
         result = subprocess.run(  # noqa: S603
@@ -370,6 +409,11 @@ class SqliteBackupCommand(BackupCommand):
             check=True,
             capture_output=True,
         )
+
+    def restore_stream(self, stream: IO[bytes], target_db: str) -> None:
+        if os.path.exists(target_db):
+            os.remove(target_db)
+        _pipe_into([self.sqlite3_path, target_db], stream)
 
     def smoke_test(self, target_db: str) -> bool:
         result = subprocess.run(  # noqa: S603
@@ -549,9 +593,9 @@ class RestoreDrillService(_BackupServiceBase):  # type: ignore[misc, valid-type]
             if key is None:
                 report.error = "no backup keys present at target"
                 return report
+            # Streamed: a snapshot is never held whole in memory.
             with active_target.download(key) as stream:
-                artifact = stream.read()
-            self.command.restore(artifact, self.scratch_db)
+                self.command.restore_stream(stream, self.scratch_db)
             smoke = self.command.smoke_test(self.scratch_db)
             report.smoke_test_pass = smoke
             report.success = bool(smoke)
