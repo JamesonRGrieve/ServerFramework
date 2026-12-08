@@ -40,6 +40,7 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel as RouteModel
 from pydantic import ConfigDict, Field
 
+from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
 from zephyrex.extensions.ai_memories.BLL_AI_Memories import MAX_MEMORY_CHARACTERS
 from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptManager, PromptModel
@@ -1273,6 +1274,15 @@ class ActivityModel(
         "invocation_instance_id; sub-actions (e.g., steps in a web search) are "
         "indicated with the parent_id field. Activities are typed using "
         "ability_id and can optionally produce an Artifact."
+    )
+    # The list reads this table serves, matched to their filter (SF Data,
+    # created_at index plan); its migration builds them CONCURRENTLY.
+    table_indexes: ClassVar[tuple[TableIndex, ...]] = (
+        TableIndex(
+            name="ix_activities_invocation_created_live",
+            columns=("invocation_instance_id", "created_at", "id"),
+            where="deleted_at IS NULL",
+        ),
     )
     permission_references: ClassVar[List[str]] = ["invocation_instance"]
 
