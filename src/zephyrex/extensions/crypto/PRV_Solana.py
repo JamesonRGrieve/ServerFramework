@@ -34,10 +34,11 @@ def pinned_session() -> Any:
     addresses the SSRF guard checked: solana-py's own would resolve the
     node's name again, past endpoint()'s check, so the name could answer
     that check one address and the connection another."""
+    import httpcore2
     import httpx2
 
     return httpx2.AsyncClient(
-        transport=pinned_async_transport2(),
+        transport=pinned_async_transport2(httpx2, httpcore2),
         timeout=httpx2.Timeout(CRYPTO_REQUEST_TIMEOUT_SECONDS),
         trust_env=False,
     )

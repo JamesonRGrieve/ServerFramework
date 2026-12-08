@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 SDK handler generator for ``RouterMixin``-tagged BLL managers.
 
@@ -375,11 +376,46 @@ def _method_lines(resource: Any, manager_attr: str, method_suffix: str) -> List[
                 f"        return {manager}.batch_delete(resource_ids, if_match=if_match)",
             ]
         )
+    for operation in resource.operations:
+        if operation.custom:
+            blocks.append(_custom_method_lines(resource, operation, method_suffix))
     lines: List[str] = []
     for block in blocks:
         lines.extend(block)
         lines.append("")
     return lines
+
+
+def _custom_method_lines(
+    resource: Any, operation: Any, method_suffix: str
+) -> List[str]:
+    """A manager's own ``@custom_route``: its path parameters as arguments,
+    its input model's fields as ``body``, any query parameters as keywords,
+    and on a write the version it is based on, sent as ``If-Match``."""
+    path = f"{resource.endpoint}{operation.path_suffix}"
+    params = [f"        {name}: str," for name in operation.path_params]
+    takes_body = bool(operation.body)
+    writes = operation.http_method != "GET"
+    signature = [f"    def {operation.name}{method_suffix}(", "        self,", *params]
+    if takes_body:
+        signature.append("        body: Dict[str, Any],")
+    if writes:
+        signature.append("        if_match: Optional[str] = None,")
+    signature.append("        **query: Any,")
+    signature.append("    ) -> Dict[str, Any]:")
+    headers = '{"If-Match": if_match} if if_match else None' if writes else "None"
+    return [
+        *signature,
+        f'        """``{operation.http_method} {path}``."""',
+        "        return self._request(",
+        f'            "{operation.http_method}",',
+        f'            f"{path}",',
+        f"            data={'body' if takes_body else 'None'},",
+        "            query_params=query or None,",
+        f"            headers={headers},",
+        f'            resource_name="{resource.name}",',
+        "        )",
+    ]
 
 
 def _path_for(manager_cls: Type, output_dir: Path) -> Path:

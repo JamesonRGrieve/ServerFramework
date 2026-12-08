@@ -43,6 +43,7 @@ def _restore_framework_backend_globals():
         (_replay, "_GLOBAL_REPLAY_CACHE", _replay._GLOBAL_REPLAY_CACHE),
         (_response, "_response_cache", _response._response_cache),
         (_inbound, "_rate_limit_counter", _inbound._rate_limit_counter),
+        (_inbound, "_lockout_backend", _inbound._lockout_backend),
     )
     # The wiring swaps the event bus and closes the in-memory one it replaced:
     # each test gets a bus of its own, and the real one comes back through
