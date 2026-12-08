@@ -304,3 +304,28 @@ def test_the_resource_lookup_finds_a_real_table(model_registry):
     base = model_registry.DB.manager.Base
     assert _mapped_class_for_table(base, "rotations") is RotationModel.DB(base)
     assert _mapped_class_for_table(base, "no_such_table") is None
+
+
+def test_the_gate_matches_whatever_class_maps_the_permissions_table(model_registry):
+    """Guard against the bug class itself. The management check is gated on
+    recognising the Permission class, and twice that recognition keyed on a
+    name the generated class did not have, so the check silently never ran.
+    Here the class is found from the table, not named: whatever the registry
+    maps to ``permissions`` must pass the gate, and no other mapped class
+    may."""
+    from zephyrex.database.StaticPermissions import (
+        _is_permission_class,
+        _mapped_class_for_table,
+    )
+
+    base = model_registry.DB.manager.Base
+    permission_cls = _mapped_class_for_table(base, "permissions")
+    assert permission_cls is not None, "no class maps the permissions table"
+    assert _is_permission_class(permission_cls)
+    others = [
+        mapper.class_
+        for mapper in base.registry.mappers
+        if getattr(mapper.class_, "__tablename__", None) != "permissions"
+    ]
+    assert others, "the registry maps nothing else to compare against"
+    assert not any(_is_permission_class(cls) for cls in others)
