@@ -2123,9 +2123,10 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         partition_by: Optional[Tuple[Any, int, int]],
     ) -> Optional[List[Any]]:
         """The read's order made total, so paging neither repeats nor skips a
-        row: by id when the caller named no sort, with id as the last
-        tiebreak after a sort that may not be unique (in the sort's
-        direction). Without it, ``LIMIT``/``OFFSET`` ran over no ``ORDER BY``
+        row: creation order (``created_at``, then id) when the caller named
+        no sort, by id alone on a row type with no ``created_at``, and id as
+        the last tiebreak, in the sort's direction, after a sort that may not
+        be unique. Without it, ``LIMIT``/``OFFSET`` ran over no ``ORDER BY``
         at all; Postgres and MySQL may return the rows in any order, query to
         query (SQLite's rowid order hid it). A partitioned read with no sort
         keeps the database's own order (the partition column, then id)."""
@@ -2133,7 +2134,12 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         if identity is None:
             return order_by
         if order_by is None:
-            return None if partition_by is not None else [identity.asc()]
+            if partition_by is not None:
+                return None
+            created = getattr(self.DB, "created_at", None)
+            if created is None:
+                return [identity.asc()]
+            return [created.asc(), identity.asc()]
         if sort_by == "id":
             return order_by
         ascending = (sort_order or "asc").lower() == "asc"

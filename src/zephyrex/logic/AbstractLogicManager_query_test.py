@@ -89,7 +89,7 @@ def _order_of(
     return [term.strip() for term in clause.split(",")]
 
 
-def test_a_page_with_no_sort_is_in_id_order(
+def test_a_page_with_no_sort_is_in_creation_order(
     server: Any, model_registry: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """LIMIT/OFFSET with no ORDER BY: Postgres and MySQL may hand back the
@@ -98,8 +98,22 @@ def test_a_page_with_no_sort_is_in_id_order(
     teams, only_tagged, _ = _teams_named(server, model_registry, 1)
     table = teams.DB.__tablename__
     assert _order_of(monkeypatch, teams, filters=only_tagged, page=1, page_size=2) == [
-        f"{table}.id ASC"
+        f"{table}.created_at ASC",
+        f"{table}.id ASC",
     ]
+
+
+def test_a_row_type_with_no_creation_time_falls_back_to_id() -> None:
+    from types import SimpleNamespace
+
+    from sqlalchemy import Column, MetaData, String, Table
+
+    from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
+
+    table = Table("no_created_at", MetaData(), Column("id", String, primary_key=True))
+    manager = SimpleNamespace(DB=SimpleNamespace(id=table.c.id))
+    order = AbstractBLLManager._stable_order(manager, None, None, None, None)  # type: ignore[arg-type]
+    assert [str(term) for term in order or []] == ["no_created_at.id ASC"]
 
 
 def test_a_sort_that_may_tie_ends_with_id(
@@ -138,12 +152,13 @@ def test_a_sort_by_id_is_not_repeated(
     ) == [f"{table}.id DESC"]
 
 
-def test_pages_with_no_sort_cover_every_row_once(
+def test_pages_with_no_sort_cover_every_row_once_in_creation_order(
     server: Any, model_registry: Any
 ) -> None:
-    teams, only_tagged, _ = _teams_named(server, model_registry, 5)
+    teams, only_tagged, tag = _teams_named(server, model_registry, 5)
     pages = [
         teams.list(filters=only_tagged, page=page, page_size=2) for page in (1, 2, 3)
     ]
-    ids = [team.id for page in pages for team in page]
-    assert ids == sorted(ids) and len(set(ids)) == 5
+    assert [team.name for page in pages for team in page] == [
+        f"q-{tag}-{index}" for index in range(5)
+    ]
