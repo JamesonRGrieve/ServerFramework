@@ -4,7 +4,8 @@
 Owns:
 - ``InvitationModel`` / ``InvitationManager`` — invitation entity + business logic.
 - ``InviteeModel`` / ``InviteeManager`` — per-recipient tracking + acceptance flow.
-- ``InvitationAcceptanceResponse`` — the typed response shape for the patch route.
+- ``InvitationAcceptanceResponse`` — the fields of the patch route's answer
+  (``InvitationAnswerResponse``: a decline has no ``user_team_id``).
 
 Hooks registered with core when this module is imported so
 ``BLL_Auth.UserManager.register`` can validate and apply invitations without
@@ -21,9 +22,10 @@ from urllib.parse import urlencode
 from zephyrex.lib.DateTimeUtils import ensure_utc
 
 from fastapi import HTTPException, status
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, RootModel, model_validator
 from sqlalchemy import or_
 
+from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
 from zephyrex.lib.Logging import logger
@@ -281,6 +283,22 @@ class InvitationAcceptanceResponse(BaseModel):
     )
 
 
+class InvitationAnswerRequest(BaseModel):
+    """PATCH /v1/invitation/{id}: ``invitation`` holds ``invitation_code``
+    or ``invitee_id``, and ``action`` ("accept", the default, or
+    "decline")."""
+
+    model_config = ConfigDict(extra="allow")
+    invitation: Optional[Dict[str, Any]] = Field(
+        None, description="invitation_code or invitee_id, and action"
+    )
+
+
+class InvitationAnswerResponse(RootModel[Dict[str, Any]]):
+    """success, message, team_id and role_id; an acceptance adds
+    user_team_id (see InvitationAcceptanceResponse for each field)."""
+
+
 class InvitationManager(AbstractBLLManager, RouterMixin):
     _model = InvitationModel
 
@@ -288,17 +306,6 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
     tags: ClassVar[Optional[List[str]]] = ["Team Management"]
     auth_type: ClassVar[AuthType] = AuthType.JWT
     auth_dependency: ClassVar[Optional[str]] = "get_invitation_manager"
-    custom_routes: ClassVar[List[Dict[str, Any]]] = [
-        {
-            "path": "/{id}",
-            "method": "patch",
-            "function": "patch_invitation_endpoint",
-            "summary": "Accept invitation",
-            "description": "Accept or decline an invitation via code or invitee_id.",
-            "response_model": "InvitationAcceptanceResponse",
-            "status_code": 200,
-        }
-    ]
     # Who an invitation went to and whether each accepted or declined:
     # GET /v1/invitation/{invitation_id}/invitee.
     nested_resources: ClassVar[Dict[str, Any]] = {
@@ -744,11 +751,24 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
 
     # Accepting with a code admits whoever holds it: guesses are limited as
     # a sign-in's are.
+    # The answer keeps the shape it had as a custom_routes entry: a decline
+    # carries no user_team_id key (EXT_Invitations_test pins both).
+    @custom_route(
+        method="PATCH",
+        path="/{id}",
+        input_model=InvitationAnswerRequest,
+        output_model=InvitationAnswerResponse,
+        authentication_type="jwt",
+        expose_in=(ExposeIn.REST,),
+        summary="Accept invitation",
+        description="Accept or decline an invitation via code or invitee_id.",
+    )
     @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
     def patch_invitation_endpoint(
-        self, id: str, body: Dict[str, Any]
+        self, id: str, body: Union[BaseModel, Dict[str, Any]]
     ) -> Dict[str, Any]:
-        patch_data = body.get("invitation")
+        fields = body.model_dump() if isinstance(body, BaseModel) else dict(body)
+        patch_data = fields.get("invitation")
         if not patch_data:
             raise HTTPException(status_code=400, detail="Missing invitation data")
         patch_model = InvitationModel.Patch(**patch_data)

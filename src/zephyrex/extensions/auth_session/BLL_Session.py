@@ -21,12 +21,13 @@ from typing import Any, ClassVar, Dict, List, Literal, Optional, Type
 
 from zephyrex.lib.DateTimeUtils import ensure_utc
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from pydantic import Field
 
 from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.extensions.privacy.Export import register_exporter
 from zephyrex.logic.RootAccess import live_rows
+from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.pydantic2.registry import BaseModel
 from zephyrex.pydantic2.fastapi import (
@@ -275,16 +276,6 @@ class SessionManager(AbstractBLLManager, RouterMixin):
         RouteType.GET,
     ]
     auth_dependency: ClassVar[Optional[str]] = "get_user_session_manager"
-    custom_routes: ClassVar[List[Dict[str, Any]]] = [
-        {
-            "path": "/{id}",
-            "method": "delete",
-            "function": "revoke_session",
-            "summary": "Revoke session",
-            "description": "Revokes a user session.",
-            "status_code": 204,
-        }
-    ]
 
     def __init__(
         self,
@@ -308,6 +299,21 @@ class SessionManager(AbstractBLLManager, RouterMixin):
             session_key=entity.session_key,
         ):
             raise HTTPException(status_code=400, detail="Session key already exists")
+
+    @custom_route(
+        method="DELETE",
+        path="/{id}",
+        response_class=Response,
+        status_code=204,
+        authentication_type="jwt",
+        expose_in=(ExposeIn.REST,),
+        summary="Revoke session",
+        description="Revokes a user session.",
+    )
+    def revoke_session_route(self, id: str) -> Response:
+        """DELETE /v1/session/{id}: 204 and no body, as before."""
+        self.revoke_session(id)
+        return Response(status_code=204)
 
     def revoke_session(self, id: str) -> Dict[str, str]:
         # Sessions are minted by the framework as ROOT (the user is not

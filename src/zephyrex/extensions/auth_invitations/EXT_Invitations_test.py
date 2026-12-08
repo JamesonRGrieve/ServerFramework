@@ -525,3 +525,61 @@ class TestInvitationCodesAndHookLookups(ExtensionServerMixin):
         endpoint = accept[0].route.endpoint
         assert getattr(endpoint, "_rate_limit_spec", None)
         assert getattr(endpoint, "_rate_limit_scope", None) == "ip"
+
+
+class TestAnswerWireShape(ExtensionServerMixin):
+    """PATCH /v1/invitation/{id} answers exactly as it did as a custom_routes
+    entry (item 15 moved it to a typed @custom_route): 200, an acceptance
+    with user_team_id, a decline without that key."""
+
+    extension_class = AuthInvitationsExtension
+
+    @pytest.fixture(autouse=True)
+    def fresh_counters(self):
+        from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
+
+        reset_rate_limit_counts()
+        yield
+        reset_rate_limit_counts()
+
+    def _answer(self, server, admin_a, team_a, action=None):
+        from zephyrex.testing.factories import create_user
+
+        with InvitationManager(
+            requester_id=admin_a.id, model_registry=server.app.state.model_registry
+        ) as mgr:
+            invitation = mgr.create(team_id=team_a.id, role_id=env("USER_ROLE_ID"))
+        answer = {"invitation_code": invitation.code}
+        if action:
+            answer["action"] = action
+        invitee = create_user(server, email=f"shape_{uuid.uuid4().hex[:8]}@example.com")
+        return invitation, server.patch(
+            f"/v1/invitation/{invitation.id}",
+            json={"invitation": answer},
+            headers={"Authorization": f"Bearer {invitee.jwt}"},
+        )
+
+    def test_an_acceptance(self, server, admin_a, team_a):
+        invitation, response = self._answer(server, admin_a, team_a)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert set(body) == {"success", "message", "team_id", "role_id", "user_team_id"}
+        assert body["success"] is True
+        assert body["message"] == "Invitation accepted successfully via code"
+        assert body["team_id"] == team_a.id
+
+    def test_a_decline(self, server, admin_a, team_a):
+        _, response = self._answer(server, admin_a, team_a, action="decline")
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert set(body) == {"success", "message", "team_id", "role_id"}
+        assert body["message"] == "Invitation declined successfully via code"
+
+    def test_a_missing_answer_is_a_400(self, server, admin_a, team_a):
+        response = server.patch(
+            f"/v1/invitation/{uuid.uuid4()}",
+            json={},
+            headers={"Authorization": f"Bearer {admin_a.jwt}"},
+        )
+        assert response.status_code == 400, response.text
+        assert response.json() == {"detail": "Missing invitation data"}
