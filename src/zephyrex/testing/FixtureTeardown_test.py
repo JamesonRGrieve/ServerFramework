@@ -187,6 +187,26 @@ def test_a_disposed_app_is_freed(tmp_path: Any) -> None:
     assert alive == [], f"still alive after dispose: {alive}"
 
 
+def test_a_disposed_apps_graphql_manager_leaves_the_contribution_registry(
+    tmp_path: Any,
+) -> None:
+    """sf-tests-24b: the process-wide GraphQL contribution registry kept each
+    disposed app's GraphQLManager subscribed for rebuilds, and through it the
+    app. Disposing the app unsubscribes it."""
+    from zephyrex.pydantic2.strawberry.contributions import (
+        gql_contribution_registry,
+    )
+    from zephyrex.testing.apps import boot
+    from zephyrex.testing.fixtures import dispose_test_app
+
+    app = boot("meta_logging", tmp_path, "gql")
+    manager = app.state.model_registry.graphql_manager
+    subscribers = gql_contribution_registry()._rebuild_subscribers
+    assert manager._on_contributions_changed in subscribers
+    dispose_test_app(app)
+    assert manager._on_contributions_changed not in subscribers
+
+
 def test_fastapis_dependency_caches_are_still_where_release_looks() -> None:
     """release_app_caches clears FastAPI's private dependency caches by name
     (0.142.2 and 0.165.2 both have them in fastapi.dependencies.models). If an

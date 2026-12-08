@@ -1664,9 +1664,13 @@ class ModelRegistry:
         """Stop being the process's attached registry, if this is it. A
         process that disposes an app and goes on (a test worker, a reload)
         must not resolve request-less APIs to the disposed app: they reopen
-        its database and keep the app alive."""
+        its database and keep the app alive. Its GraphQL manager also leaves
+        the process-wide contribution registry, which would hold it."""
         if ModelRegistry._attached is self:
             ModelRegistry._attached = None
+        graphql_manager = getattr(self, "graphql_manager", None)
+        if graphql_manager is not None:
+            graphql_manager.close()
 
     @classmethod
     def attached(cls) -> Optional["ModelRegistry"]:
