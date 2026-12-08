@@ -122,7 +122,6 @@ __all__ = [
     "parse_cors_origins",
     "parse_rate_spec",
     "rate_limit",
-    "rate_limit_counter",
     "register_rate_limited_route",
     "reset_rate_limit_state",
     "resolve_client_ip",
@@ -1058,14 +1057,6 @@ def _get_counter() -> Any:
 
 
 _rate_limit_counter: Any | None = None
-
-
-def rate_limit_counter() -> Any:
-    """The rate-limit counter backend in force (``incr(key, window_seconds)
-    -> int``): the one wired by :func:`set_rate_limit_counter`, else the
-    in-memory one. The public face of ``_get_counter``, for an extension
-    that keeps a budget of its own on the same counter."""
-    return _get_counter()
 
 
 def set_rate_limit_counter(counter: Any) -> None:

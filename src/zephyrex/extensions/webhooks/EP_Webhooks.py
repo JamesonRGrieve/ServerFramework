@@ -29,9 +29,9 @@ from zephyrex.extensions.webhooks.BLL_Webhooks import (
     release_replay,
 )
 from zephyrex.lib.InboundSecurity import (
+    _get_counter,
     parse_rate_spec,
     rate_limit,
-    rate_limit_counter,
 )
 from zephyrex.lib.Logging import logger
 
@@ -46,7 +46,7 @@ _WEBHOOK_COUNT, _WEBHOOK_WINDOW = parse_rate_spec(_WEBHOOK_RATE)
 
 def _enforce_webhook_rate(extension: str, provider: str, peer: Optional[str]) -> bool:
     """Returns True when the request is within budget."""
-    counter = rate_limit_counter()
+    counter = _get_counter()
     key = f"webhook:{extension}:{provider}:{peer or '?'}"
     try:
         return counter.incr(key, _WEBHOOK_WINDOW) <= _WEBHOOK_COUNT  # type: ignore[no-any-return]
