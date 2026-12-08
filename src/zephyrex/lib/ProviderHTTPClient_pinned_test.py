@@ -306,6 +306,38 @@ async def test_tls_verifies_the_host_name_on_a_pinned_address(monkeypatch):
     }
 
 
+@pytest.mark.parametrize(
+    "stock, pinned, pool, backend",
+    [
+        (
+            httpx.AsyncHTTPTransport,
+            pinned_async_transport,
+            httpcore.AsyncConnectionPool,
+            module._CheckedAsyncBackend,
+        ),
+        (
+            httpx.HTTPTransport,
+            module.pinned_sync_transport,
+            httpcore.ConnectionPool,
+            module._CheckedSyncBackend,
+        ),
+    ],
+    ids=["async", "sync"],
+)
+def test_the_pinned_transport_replaces_the_pool_httpx_sends_through(
+    stock, pinned, pool, backend
+):
+    """The pinning rests on httpx and httpcore internals: httpx's transport
+    sends through its ``_pool``, and the pool connects through its
+    ``_network_backend``. If either is renamed, the replacement would sit
+    beside the real pool unused and every connection would go unchecked, so
+    an httpx or httpcore bump that moves them fails here by name."""
+    assert "_pool" in vars(stock()), "httpx's transport no longer keeps _pool"
+    transport = pinned()
+    assert isinstance(transport._pool, pool)
+    assert isinstance(transport._pool._network_backend, backend)
+
+
 def test_a_client_behind_a_proxy_is_not_pinned(monkeypatch):
     """The proxy resolves the host, so the request-time check stands."""
     assert module._pins(ClientPolicy())

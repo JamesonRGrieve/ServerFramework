@@ -48,6 +48,16 @@ dependencies = [
     "cryptography>=50.0.0",
     "pyjwt>=2.15.0",
     "httpx",
+    # ProviderHTTPClient's pinned transports (the SSRF connect-time check) swap
+    # httpx's pool for an httpcore pool on a checking network backend: they rest
+    # on httpcore internals (the transport's _pool, the pool's network backend),
+    # so a minor bump is a deliberate review. ProviderHTTPClient_pinned_test
+    # fails if that shape changes.
+    "httpcore>=1.0.9,<1.1",
+    # Imported directly (core and its extensions), not only through fastapi/pydantic.
+    "anyio",
+    "pydantic-core",
+    "typing-extensions",
     "colorama",
     "defusedxml",
     "distro",
@@ -188,6 +198,11 @@ dev = [
     "pytest-cov",
     "pytest-dependency",
     "pytest-order",
+    # Imported by tests only: the WebAuthn tests' CBOR, the packaging and
+    # declared-imports checks.
+    "cbor2",
+    "packaging",
+    "setuptools",
     "black",
     "coverage",
     "mypy>=1.0",
