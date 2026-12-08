@@ -9,8 +9,9 @@ second pass finds it and sends nothing.
 """
 
 import asyncio
+import calendar
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import (
     Any,
     Dict,
@@ -21,6 +22,8 @@ from typing import (
     Set,
     Tuple,
 )
+
+from sqlalchemy import or_
 
 from zephyrex.extensions.genealogy.Birthdays import Birthday, parse_birthday
 from zephyrex.logic.RootAccess import live_rows, root_id
@@ -135,25 +138,45 @@ def _birthday(value: Any) -> Optional[Birthday]:
         return None
 
 
+def _due_day_suffixes(today: date) -> List[str]:
+    """The ``-MM-DD`` endings of the birth dates whose birthday may be due
+    today (on a ``LEAD_DAYS`` day): a stored birth date is canonical,
+    ``YYYY-MM-DD`` or ``--MM-DD``, so its ending names its day. In a year
+    without 29 February, the 28th also stands for it."""
+    endings: Set[str] = set()
+    for lead in LEAD_DAYS:
+        day = today + timedelta(days=lead)
+        endings.add(f"-{day.month:02d}-{day.day:02d}")
+        if (
+            day.month == FEBRUARY
+            and day.day == LAST_FEBRUARY_DAY
+            and not calendar.isleap(day.year)
+        ):
+            endings.add(f"-{FEBRUARY:02d}-{LEAP_DAY:02d}")
+    return sorted(endings)
+
+
 def occasions_for_all(model_registry: Any, today: date) -> Dict[str, List[Occasion]]:
-    """Every account's occasions, by account: the birthdays in its tree (not
-    its own), and the anniversaries of its own current partnerships."""
+    """Every account's occasions that may be due today, by account: the
+    birthdays in its tree (not its own) falling on a reminder day, and the
+    anniversaries of its own current partnerships. Only the people whose
+    birthday falls on such a day are read, with the self persons and the
+    due partners' names, not every person there is."""
     from zephyrex.extensions.genealogy.BLL_Genealogy import (
         PersonModel,
         RelationshipModel,
     )
     from zephyrex.extensions.genealogy.Relationships import PARTNERSHIP
 
-    # Every live person in one read: names, birthdays and self persons all
-    # come from it.
-    everyone = live_rows(PersonModel, model_registry)
+    endings = _due_day_suffixes(today)
     found: Dict[str, List[Occasion]] = {}
-    names: Dict[str, str] = {
-        str(person.id): person.name or "Someone" for person in everyone
-    }
-    for person in everyone:
-        if person.birth_date is None:
-            continue
+    for person in live_rows(
+        PersonModel,
+        model_registry,
+        where=lambda db: [
+            or_(*(db.birth_date.like(f"%{ending}") for ending in endings))
+        ],
+    ):
         owner = person.created_by_user_id
         born = _birthday(person.birth_date)
         if owner is None or born is None or person.linked_user_id == owner:
@@ -162,7 +185,7 @@ def occasions_for_all(model_registry: Any, today: date) -> Dict[str, List[Occasi
             occasion(
                 "birthday",
                 str(person.id),
-                names[str(person.id)],
+                person.name or "Someone",
                 born.origin,
                 today,
                 year_known=born.year is not None,
@@ -170,9 +193,14 @@ def occasions_for_all(model_registry: Any, today: date) -> Dict[str, List[Occasi
         )
     selves = {
         person.id
-        for person in everyone
-        if person.linked_user_id is not None
-        and person.linked_user_id == person.created_by_user_id
+        for person in live_rows(
+            PersonModel,
+            model_registry,
+            where=lambda db: [
+                db.linked_user_id.isnot(None),
+                db.linked_user_id == db.created_by_user_id,
+            ],
+        )
     }
     ties = live_rows(
         RelationshipModel,
@@ -183,6 +211,8 @@ def occasions_for_all(model_registry: Any, today: date) -> Dict[str, List[Occasi
             db.valid_to.is_(None),
         ],
     )
+    # The anniversaries due today, then their partners' names in a few reads.
+    anniversaries: List[Tuple[str, str, date]] = []
     for tie in ties:
         began = _as_date(tie.valid_from)
         owner = tie.created_by_user_id
@@ -191,9 +221,24 @@ def occasions_for_all(model_registry: Any, today: date) -> Dict[str, List[Occasi
         partner = tie.target_person_id
         if partner is None:  # A partnership always names someone; never guess.
             continue
+        if occasion("anniversary", partner, "", began, today).days in LEAD_DAYS:
+            anniversaries.append((owner, partner, began))
+    names: Dict[str, str] = {}
+    partners = sorted({str(partner) for _, partner, _ in anniversaries})
+    for start in range(0, len(partners), REMINDER_LOOKUP_BATCH):
+        batch = partners[start : start + REMINDER_LOOKUP_BATCH]
+        for person in live_rows(
+            PersonModel, model_registry, where=lambda db: [db.id.in_(batch)]
+        ):
+            names[str(person.id)] = person.name or "Someone"
+    for owner, partner, began in anniversaries:
         found.setdefault(owner, []).append(
             occasion(
-                "anniversary", partner, names.get(partner, "your partner"), began, today
+                "anniversary",
+                partner,
+                names.get(str(partner), "your partner"),
+                began,
+                today,
             )
         )
     return found
