@@ -15,6 +15,7 @@ from typing import ClassVar, List, Optional, Type
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
+from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.lib.CustomRoute import custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
@@ -95,6 +96,15 @@ class UserNotificationModel(
     acknowledged_at: Optional[datetime] = Field(None, description="When acknowledged")
 
     table_comment: ClassVar[str] = "Per-user notification delivery state"
+    # The list reads this table serves, matched to their filter (SF Data,
+    # created_at index plan); its migration builds them CONCURRENTLY.
+    table_indexes: ClassVar[tuple[TableIndex, ...]] = (
+        TableIndex(
+            name="ix_user_notifications_user_created_live",
+            columns=("user_id", "created_at", "id"),
+            where="deleted_at IS NULL",
+        ),
+    )
 
     class Create(BaseModel, UserModel.Reference.ID):
         notification_id: str
