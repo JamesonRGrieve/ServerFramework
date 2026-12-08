@@ -125,8 +125,10 @@ class PRV_Ethereum_Crypto(AbstractCryptoProvider):
         provider = AsyncWeb3.AsyncHTTPProvider(cls.endpoint(instance, "rpc_url"))
         # web3 posts with aiohttp, which would resolve the node's name again
         # past endpoint()'s check, and follow a redirect anywhere: its posts
-        # go through this provider's client instead (GuardedPosts).
-        provider._request_session_manager = GuardedPosts(cls.http())
+        # go through this provider's client instead (GuardedPosts, which has
+        # the one method of web3's session manager that a provider posts
+        # through, so it stands in without being one).
+        setattr(provider, "_request_session_manager", GuardedPosts(cls.http()))
         # No CCIP Read (EIP-3668): a token contract is the caller's to name,
         # and its OffchainLookup would have web3 fetch any URL the contract
         # gives, past the SSRF guard (CVE-2026-40072). ERC-20 reads never
