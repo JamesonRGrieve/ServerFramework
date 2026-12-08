@@ -25,7 +25,7 @@ from alembic.operations import Operations
 from zephyrex.testing import fixtures
 from zephyrex.testing.apps import boot
 
-EXTENSIONS = Path(__file__).resolve().parents[2] / "zephyrex" / "extensions"
+EXTENSIONS = Path(__file__).resolve().parents[2] / "extensions"
 LIVE = "deleted_at IS NULL"
 
 # extension -> (migration file, [(index, table, columns, predicate)])

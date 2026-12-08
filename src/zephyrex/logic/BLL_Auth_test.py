@@ -2768,7 +2768,7 @@ class TestInviteeManager(AbstractBLLTest):
         team = TeamManager(requester_id=admin.id, model_registry=model_registry).create(
             name=f"Midway {uuid.uuid4().hex[:8]}"
         )
-        code = f"MIDWAY_{uuid.uuid4().hex[:8].upper()}"
+        code = f"MIDWAY_{uuid.uuid4().hex.upper()}"  # 16-128 characters
         InvitationManager(
             requester_id=admin.id, target_team_id=team.id, model_registry=model_registry
         ).create(

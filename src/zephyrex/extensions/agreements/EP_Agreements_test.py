@@ -337,7 +337,8 @@ class TestAgreements(ExtensionServerMixin):
         def fail_on_the_parties(model: Any, *args: Any, **kwargs: Any) -> int:
             if model is agreements.AgreementPartyModel:
                 raise RuntimeError("the database went away")
-            return real_delete(model, *args, **kwargs)
+            deleted: int = real_delete(model, *args, **kwargs)
+            return deleted
 
         monkeypatch.setattr(agreements, "root_delete", fail_on_the_parties)
         with pytest.raises(RuntimeError, match="went away"):
