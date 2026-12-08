@@ -108,6 +108,9 @@ class FailedLoginAttemptManager(AbstractBLLManager, RouterMixin):
     def record_failure(
         self, user_id: str, ip_address: Optional[str], model_registry
     ) -> None:
+        # Direct write (no manager hooks): the counter is written
+        # inside the login path; hooks there could recurse into login or
+        # turn a refused login into a different error.
         FailedLoginAttemptModel.DB(model_registry.DB.manager.Base).create(
             requester_id=user_id,
             model_registry=model_registry,
@@ -125,20 +128,12 @@ FailedLoginAttemptModel.Manager = FailedLoginAttemptManager
 
 
 def _assert_within_threshold(user_id, model_registry):
-    from zephyrex.lib.Environment import env
-
-    mgr = FailedLoginAttemptManager(
-        requester_id=env("ROOT_ID"), model_registry=model_registry
-    )
+    mgr = FailedLoginAttemptManager.as_root(model_registry)
     mgr.assert_user_within_threshold(user_id, model_registry)
 
 
 def _record_failure(user_id, ip_address, model_registry):
-    from zephyrex.lib.Environment import env
-
-    mgr = FailedLoginAttemptManager(
-        requester_id=env("ROOT_ID"), model_registry=model_registry
-    )
+    mgr = FailedLoginAttemptManager.as_root(model_registry)
     mgr.record_failure(user_id, ip_address, model_registry)
 
 

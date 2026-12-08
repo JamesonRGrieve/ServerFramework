@@ -1106,6 +1106,24 @@ class BaseNetworkModel(BaseModel):
     )
 
 
+# Per-table field redactors: ``{tablename: redactor}``. ``obj_to_dict`` runs
+# a table's redactor on the dict of every row of it that it converts, a
+# top-level record or one loaded by an include, so a field some readers may
+# not see is blanked on every read path (REST, includes, GraphQL, the SDK).
+# The redactor learns who is reading from the database layer
+# (``current_reader``); it blanks when no reader is known.
+_row_redactors: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {}
+
+
+def register_row_redactor(
+    tablename: str, redactor: Callable[[Dict[str, Any]], Dict[str, Any]]
+) -> None:
+    """Run ``redactor`` on the dict of every ``tablename`` row converted for
+    output. It returns the dict to keep (the input, or a copy with fields
+    blanked)."""
+    _row_redactors[tablename] = redactor
+
+
 def obj_to_dict(obj, _visited=None):
     """
     Convert an entity to a dictionary, handling both DB entities and regular objects.
@@ -1189,7 +1207,10 @@ def obj_to_dict(obj, _visited=None):
             for key, value in obj.__dict__.items():
                 if not key.startswith("_"):
                     result[key] = obj_to_dict(value, _visited)
-            return result
+            redactor = _row_redactors.get(
+                getattr(type(obj), "__tablename__", None) or ""
+            )
+            return redactor(result) if redactor is not None else result
 
         # Handle objects without __dict__ by using dir() and getattr()
         else:

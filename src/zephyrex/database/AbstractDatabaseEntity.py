@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import contextlib
 import contextvars
 import functools
 import uuid
@@ -544,7 +545,57 @@ def _filter_dict_fields(entity_dict: dict, fields: List[str]) -> None:
         del entity_dict[key]
 
 
+class Reader:
+    """Who a conversion for output is for: the requester and the registry,
+    plus a memo a row redactor may keep its per-read answers in."""
+
+    def __init__(self, requester_id: str, model_registry: Any) -> None:
+        self.requester_id = str(requester_id)
+        self.model_registry = model_registry
+        self.memo: Dict[Any, Any] = {}
+
+
+_reader: contextvars.ContextVar[Optional[Reader]] = contextvars.ContextVar(
+    "zephyrex_reader", default=None
+)
+
+
+def current_reader() -> Optional[Reader]:
+    """The reader of the conversion in progress (see ``register_row_redactor``),
+    or None outside one."""
+    return _reader.get()
+
+
+@contextlib.contextmanager
+def reading_as(requester_id: str, model_registry: Any) -> Iterator[Reader]:
+    """Convert rows for ``requester_id`` inside the block: row redactors
+    decide each row's fields for them. The reader is reset on leaving, after
+    a failure too."""
+    token = _reader.set(Reader(requester_id, model_registry))
+    try:
+        yield _reader.get()  # type: ignore[misc]
+    finally:
+        _reader.reset(token)
+
+
 def db_to_return_type(
+    entity: Union[T, List[T]],
+    return_type: Literal["db", "dict", "dto", "model"] = "dict",
+    dto_type: Optional[Type[DtoT]] | None = None,
+    fields: List[str] = [],
+    reader: Optional[Tuple[str, Any]] = None,
+) -> Union[T, DtoT, ModelT, List[Union[T, DtoT, ModelT]]]:
+    """:func:`_db_to_return_type` for ``reader`` (``(requester_id,
+    model_registry)``): row redactors decide each row's fields for them."""
+    # The same rows go through: typed loosely so the inner TypeVars bind.
+    rows: Any = entity
+    if reader is None:
+        return _db_to_return_type(rows, return_type, dto_type, fields)
+    with reading_as(*reader):
+        return _db_to_return_type(rows, return_type, dto_type, fields)
+
+
+def _db_to_return_type(
     entity: Union[T, List[T]],
     return_type: Literal["db", "dict", "dto", "model"] = "dict",
     dto_type: Optional[Type[DtoT]] | None = None,
@@ -1141,7 +1192,7 @@ class BaseMixin:
                     hook(entity, db)
 
         # Convert to requested return type
-        return db_to_return_type(entity, return_type, override_dto, fields)  # type: ignore[arg-type, return-value]
+        return db_to_return_type(entity, return_type, override_dto, fields, reader=(requester_id, model_registry))  # type: ignore[arg-type, return-value]
 
     @classmethod
     @with_session
@@ -1423,6 +1474,7 @@ class BaseMixin:
                 return_type,
                 get_dto_class(cls, override_dto),
                 fields=fields,
+                reader=(requester_id, model_registry),
             )
 
             return to_return  # type: ignore[return-value]
@@ -1434,6 +1486,7 @@ class BaseMixin:
                     return_type,
                     get_dto_class(cls, override_dto),
                     fields=fields,
+                    reader=(requester_id, model_registry),
                 )
             if allow_nonexistent:
                 return None  # type: ignore[return-value]
@@ -1579,6 +1632,7 @@ class BaseMixin:
             return_type,
             get_dto_class(cls, override_dto),
             fields=fields,
+            reader=(requester_id, model_registry),
         )
 
 
@@ -1895,7 +1949,7 @@ class UpdateMixin(SoftDeleteMixin):
                 hook(entity, updated, db)
 
         # Convert to requested return type
-        return db_to_return_type(entity, return_type, override_dto, fields)  # type: ignore[arg-type, return-value]
+        return db_to_return_type(entity, return_type, override_dto, fields, reader=(requester_id, model_registry))  # type: ignore[arg-type, return-value]
 
     # `deleted_at` is provided by SoftDeleteMixin (parent of UpdateMixin)
     # so the DB-layer auto-filter applies uniformly.

@@ -40,6 +40,9 @@ from zephyrex.logic.AbstractLogicManager.models import (
     UpdateMixinModel as UpdateMixinModel,
     gen_not_found_msg as gen_not_found_msg,
 )
+from zephyrex.logic.AbstractLogicManager.children import (
+    child_manager as child_manager,
+)
 from zephyrex.logic.AbstractLogicManager import manager as _manager
 from zephyrex.logic.AbstractLogicManager.manager import (
     AbstractBLLManager as AbstractBLLManager,

@@ -101,9 +101,28 @@ class TestResponseHeaders:
             "/v1/proxy/up",
         )
         assert [(n.decode().lower(), v.decode()) for n, v in kept] == [
-            ("set-cookie", "app=1; Path=/"),
+            ("set-cookie", "app=1; Path=/v1/proxy/up/"),
             ("content-type", "text/plain"),
         ]
+
+    @pytest.mark.parametrize(
+        "cookie, expected",
+        [
+            ("a=1; Path=/", "a=1; Path=/v1/proxy/up/"),
+            ("a=1; Path=/app", "a=1; Path=/v1/proxy/up/"),
+            ("a=1; Path=/app/admin", "a=1; Path=/v1/proxy/up/admin"),
+            ("a=1; Path=/elsewhere", "a=1; Path=/v1/proxy/up/"),
+            ("a=1; Domain=.example.com; Secure", "a=1; Secure"),
+            ("a=1; HttpOnly", "a=1; HttpOnly"),
+        ],
+    )
+    def test_an_upstreams_cookie_is_confined_to_its_prefix(self, cookie, expected):
+        """One upstream's cookie never reaches another upstream or this
+        server's own routes, and cannot shadow theirs."""
+        [(_, value)] = client_response_headers(
+            raw(("Set-Cookie", cookie)), "http://up.internal/app/", "/v1/proxy/up"
+        )
+        assert value.decode() == expected
 
     @pytest.mark.parametrize(
         "location, expected",

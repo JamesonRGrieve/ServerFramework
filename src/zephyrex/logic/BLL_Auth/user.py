@@ -57,9 +57,9 @@ from zephyrex.logic.BLL_Auth._shared import (
     PasswordlessGrantRegistry,
     _BCRYPT_ROUNDS,
     _DUMMY_BCRYPT_HASH,
-    _api_key_hooks,
+    resolve_api_key_principal_slot,
     _invitation_hooks,
-    _lockout_hooks,
+    lockout_slots,
     _metadata_hooks,
     _session_hooks,
     mfa_login_methods,
@@ -750,7 +750,7 @@ class UserManager(AbstractBLLManager, RouterMixin):
         core only knows that login failures should be tracked, not how
         to durably record them."""
         if self._failed_logins is None:
-            factory = _lockout_hooks["manager_factory"]
+            factory = lockout_slots.manager_factory.provider
             if factory is None:
                 raise HTTPException(
                     status_code=503,
@@ -1296,6 +1296,74 @@ class UserManager(AbstractBLLManager, RouterMixin):
         )
 
     @staticmethod
+    def provision_external(
+        model_registry: Any,
+        *,
+        email: Optional[str],
+        closed_detail: str,
+        **profile: Any,
+    ) -> "UserModel":
+        """A new account for an identity a sign-in consumer vouches for
+        (SAML, X.509, proxy-auth, forward-auth), as ``REGISTRATION_MODE``
+        allows:
+        - closed: 403 ``closed_detail`` (the consumer's own wording);
+        - invite: the invitations pending for ``email``, else 403;
+        - otherwise: an account.
+
+        ``email`` must be one the consumer vouches for (a verified
+        assertion, an operator-trusted certificate or proxy), or None; it
+        is the address invitations are matched and applied by. ``profile``
+        holds the other user fields (``display_name``, names). The account
+        is stored by ``store_external``."""
+        from zephyrex.lib import Environment
+
+        # Read through the module: the settings snapshot is replaced when
+        # the environment is reloaded, so an imported name goes stale.
+        mode = Environment.settings.REGISTRATION_MODE
+        invitations: List[Dict[str, Any]] = []
+        if mode == "closed":
+            raise HTTPException(status_code=403, detail=closed_detail)
+        if mode == "invite":
+            pending_for = _invitation_hooks["pending_invitations_for_user"]
+            if email and pending_for is not None:
+                invitations = pending_for("", email, model_registry)
+            if not invitations:
+                raise HTTPException(
+                    status_code=403, detail="User registration requires an invitation"
+                )
+        user = UserManager.store_external(model_registry, email=email, **profile)
+        apply_invitation = _invitation_hooks["apply_to_user"]
+        for invitation in invitations:
+            if apply_invitation is not None:
+                apply_invitation(
+                    invitation, str(user.id), model_registry, vouched_email=email
+                )
+        return user
+
+    @staticmethod
+    def store_external(
+        model_registry: Any, *, email: Optional[str], **profile: Any
+    ) -> "UserModel":
+        """Store a passwordless account a sign-in consumer made, after its
+        own registration rules: the user row as ROOT, through
+        ``_store_account`` as ``register`` and ``create`` do.
+
+        The email is normalized as registration stores it. One another live
+        user signs in by (their email or username: login matches either,
+        ``_identifier_taken``) is refused with 409, as ``register`` refuses
+        it: a second holder would make login match two users and lock the
+        first out. The consumers link an identity to the account that has
+        its email before they get here, so what this refuses is an address
+        that is someone's username."""
+        fields: Dict[str, Any] = {k: v for k, v in profile.items() if v is not None}
+        if email:
+            email = UserManager._normalize_identifier(email)
+            if UserManager._identifier_taken(email, model_registry):
+                raise HTTPException(status_code=409, detail="Email already in use")
+        fields["email"] = email or None
+        return UserManager._store_account(fields, None, model_registry)
+
+    @staticmethod
     def user_id_for_verified_email(
         email: Optional[str], model_registry: Any
     ) -> Optional[str]:
@@ -1329,13 +1397,13 @@ class UserManager(AbstractBLLManager, RouterMixin):
     ) -> Optional[str]:
         """Resolve the first issued API key among ``candidates`` to its user id.
 
-        Dispatches through ``_api_key_hooks["resolve_principal"]`` (registered
+        Dispatches through ``resolve_api_key_principal_slot`` (registered
         by the auth_api_keys extension); returns ``None`` when the extension is
         not loaded or no candidate is a live user-bound key. JWT-shaped values
         are skipped: an issued key is opaque (no ``.`` separators), so a JWT
         can never match and hashing it would cost a lookup on every request.
         """
-        resolve_principal = _api_key_hooks["resolve_principal"]
+        resolve_principal = resolve_api_key_principal_slot.provider
         if resolve_principal is None:
             return None
         seen: set[str] = set()
@@ -1793,13 +1861,13 @@ class UserManager(AbstractBLLManager, RouterMixin):
 
         # Per-user threshold gate (auth_lockout extension when loaded).
         # The IP-keyed in-memory lockout above is the always-on defense.
-        if _lockout_hooks["assert_within_threshold"] is not None:
-            _lockout_hooks["assert_within_threshold"](user["id"], model_registry)
+        lockout_slots.assert_within_threshold.call_or(None, user["id"], model_registry)
 
         # Check if user account is active
         if not user["active"]:
-            if _lockout_hooks["record_failure"] is not None:
-                _lockout_hooks["record_failure"](user["id"], ip_address, model_registry)
+            lockout_slots.record_failure.call_or(
+                None, user["id"], ip_address, model_registry
+            )
             raise HTTPException(status_code=401, detail="Invalid credentials")
 
         # Handle password-based login
@@ -1857,10 +1925,9 @@ class UserManager(AbstractBLLManager, RouterMixin):
                         detail="Invalid credentials",
                     )
                 else:
-                    if _lockout_hooks["record_failure"] is not None:
-                        _lockout_hooks["record_failure"](
-                            user["id"], ip_address, model_registry
-                        )
+                    lockout_slots.record_failure.call_or(
+                        None, user["id"], ip_address, model_registry
+                    )
                     # H-8 — record IP-keyed failure too.
                     UserManager._lockout_tracker.record_failure(
                         lockout_key, "password_login"
@@ -2066,8 +2133,9 @@ class UserManager(AbstractBLLManager, RouterMixin):
         password = str((body or {}).get("password") or "")
         if not UserManager._password_is_current(user_id, password, model_registry):
             UserManager._lockout_tracker.record_failure(lockout_key, "password_login")
-            if _lockout_hooks["record_failure"] is not None:
-                _lockout_hooks["record_failure"](user_id, ip_address, model_registry)
+            lockout_slots.record_failure.call_or(
+                None, user_id, ip_address, model_registry
+            )
             UserManager._within_reauthentication_threshold(
                 user_id, session_key, model_registry
             )
@@ -2085,7 +2153,7 @@ class UserManager(AbstractBLLManager, RouterMixin):
     ) -> None:
         """The per-user lockout's verdict (auth_lockout, when loaded); a
         refusal revokes the session it was asked from, then is raised."""
-        assert_within = _lockout_hooks["assert_within_threshold"]
+        assert_within = lockout_slots.assert_within_threshold.provider
         if assert_within is None:
             return
         try:

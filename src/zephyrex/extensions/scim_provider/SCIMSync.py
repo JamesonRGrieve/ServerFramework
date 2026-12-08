@@ -236,15 +236,13 @@ def live_one(manager: Any, record_id: str) -> Any:
 
 
 def scim_provider_id(registry: Any) -> str:
-    provider = ProviderManager(model_registry=registry, requester_id=env("ROOT_ID"))
+    provider = ProviderManager.as_root(registry)
     return str(provider.get(name=Client.name).id)
 
 
 def target_instances(registry: Any) -> List[ProviderInstanceModel]:
     """The enabled SCIM targets."""
-    instances = ProviderInstanceManager(
-        model_registry=registry, requester_id=env("ROOT_ID")
-    )
+    instances = ProviderInstanceManager.as_root(registry)
     return [
         ProviderInstanceModel.model_validate(instance, from_attributes=True)
         for instance in live(instances, provider_id=scim_provider_id(registry))

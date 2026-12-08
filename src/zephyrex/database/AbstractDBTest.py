@@ -10,6 +10,7 @@ from zephyrex.AbstractTest import AbstractTest, CategoryOfTest, ClassOfTestsConf
 
 # Database session will be provided by the db fixture from conftest.py
 from zephyrex.database.StaticPermissions import check_permission
+from zephyrex.database.AbstractDatabaseEntity import reading_as
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.pydantic2.registry import obj_to_dict
@@ -989,7 +990,10 @@ class AbstractDBTest(AbstractTest):
             self.tracked_entities[tracked_index] is not None
         ), f"{assertion_index}: Failed to update entity"
 
-        entity_dict = obj_to_dict(self.tracked_entities[tracked_index])
+        # The test reads the row it holds as ROOT: a row redactor blanks
+        # what no known reader may see (an invitation's code).
+        with reading_as(env("ROOT_ID"), self._get_model_registry()):
+            entity_dict = obj_to_dict(self.tracked_entities[tracked_index])
         assert "id" in entity_dict, f"{assertion_index}: Entity missing ID"
 
         for field, expected_value in updated_fields.items():

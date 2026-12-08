@@ -11,5 +11,5 @@ author = "ZephyrexTechnologies"
 entry_module = "EXT_X509Provider"
 minimum_framework_version = "0.0.0"
 
-pip_dependencies = ["cryptography>=45.0.0"]
+pip_dependencies = ["cryptography>=50.0.0"]
 system_dependencies = []

@@ -39,6 +39,7 @@ from zephyrex.lib.ClassMembers import decorated_functions
 from zephyrex.lib.Dependencies import Dependencies
 from zephyrex.lib.Environment import env, env_is_set
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.TokenCache import Fetch, TokenCache, fingerprint
 from zephyrex.lib.Paths import (
     extension_roots as _extension_roots,
     extensions_dir as _resolve_extensions_dir,
@@ -1535,6 +1536,11 @@ class HealthReport:
         )
 
 
+# Short-lived access tokens providers trade their credentials for, by
+# provider and instance.
+_ACCESS_TOKENS = TokenCache()
+
+
 class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
     """
     Base class for all service providers.
@@ -1689,7 +1695,7 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
     @classmethod
     async def api(
         cls,
-        instance: Optional[ProviderInstanceModel],
+        instance: ProviderInstanceModel,
         method: str,
         path: str,
         *,
@@ -1698,14 +1704,62 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
     ) -> Any:
         """One authenticated call through ``http()``: ``path`` is joined to
         ``api_url`` unless it is already a URL, and the caller's
-        ``headers`` add to (and may override) ``auth_headers``."""
+        ``headers`` add to (and may override) ``request_headers``. A
+        refused credential drops the instance's cached access token, so
+        the next call exchanges a fresh one."""
+        from zephyrex.extensions.ExternalErrors import AuthExternalError
+
         url = path if "://" in path else f"{cls.api_url}{path}"
-        return await cls.http().request(
-            method,
-            url,
-            headers={**cls.auth_headers(instance), **(headers or {})},
-            **kwargs,
+        sent = {**(await cls.request_headers(instance)), **(headers or {})}
+        try:
+            return await cls.http().request(method, url, headers=sent, **kwargs)
+        except AuthExternalError:
+            cls.drop_token(instance)
+            raise
+
+    @classmethod
+    async def request_headers(cls, instance: ProviderInstanceModel) -> Dict[str, str]:
+        """The headers ``api()`` authenticates a call with: ``auth_headers``
+        by default. A provider that trades its credentials for a short-lived
+        token (``access_token``) overrides this one, which may await."""
+        return cls.auth_headers(instance)
+
+    @classmethod
+    async def access_token(
+        cls, instance: ProviderInstanceModel, fetch: Fetch, *credentials: str
+    ) -> str:
+        """A short-lived token traded for ``credentials`` by ``fetch``,
+        reused until shortly before it expires. A refused exchange is
+        refused credentials, whatever status the upstream answers with
+        (Walmart: 400, Etsy: 403, eBay and Amazon: 401)."""
+        from zephyrex.extensions.ExternalErrors import (
+            AuthExternalError,
+            InvalidInputExternalError,
         )
+
+        async def exchange() -> Tuple[str, float]:
+            try:
+                return await fetch()
+            except (InvalidInputExternalError, AuthExternalError) as exc:
+                raise AuthExternalError(
+                    f"{getattr(cls, 'friendly_name', None) or cls.name} "
+                    "refused the credentials",
+                    provider=cls.name,
+                    upstream_status=exc.upstream_status,
+                ) from exc
+
+        return await _ACCESS_TOKENS.obtain(
+            cls.token_key(instance), fingerprint(*credentials), exchange
+        )
+
+    @classmethod
+    def token_key(cls, instance: ProviderInstanceModel) -> str:
+        return f"{cls.name}:{instance.id}"
+
+    @classmethod
+    def drop_token(cls, instance: ProviderInstanceModel) -> None:
+        """Forget the instance's cached access token (a refused one)."""
+        _ACCESS_TOKENS.drop(cls.token_key(instance))
 
     @classmethod
     def http(cls) -> Any:
@@ -2112,7 +2166,7 @@ class AbstractStaticExtension(
         if cached is not None and cached.model_registry is registry:
             return cached
 
-        manager = RotationManager(model_registry=registry, requester_id=env("ROOT_ID"))
+        manager = RotationManager.as_root(registry)
         try:
             # Looked up live: a ROOT read also returns a deleted rotation.
             rotation = RotationManager.trusted(registry).get(

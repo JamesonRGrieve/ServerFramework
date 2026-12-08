@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import re
 from dataclasses import dataclass
 from enum import Enum
@@ -396,6 +397,55 @@ class _RouteBinding:
         return input_model.model_validate(payload)
 
 
+# Debug only: with this set to a directory, every custom route's response is
+# compared with what its response_model lets out, and each key the model
+# would drop (or a result it would refuse) is appended to
+# ``<dir>/drops-<pid>.jsonl``. Unset (always, outside an audit) it costs one
+# environment read per response.
+RESPONSE_DROP_LOG_ENV = "ZEPHYREX_RESPONSE_DROP_LOG"
+
+
+def _missing_paths(sent: Any, kept: Any, where: str = "") -> List[str]:
+    """The key paths in ``sent`` that ``kept`` lacks (lists by ``[]``)."""
+    found: List[str] = []
+    if isinstance(sent, dict) and isinstance(kept, dict):
+        for key, value in sent.items():
+            path = f"{where}.{key}" if where else str(key)
+            if key not in kept:
+                found.append(path)
+            else:
+                found.extend(_missing_paths(value, kept[key], path))
+    elif isinstance(sent, list) and isinstance(kept, list):
+        for one, other in zip(sent, kept):
+            found.extend(_missing_paths(one, other, f"{where}[]"))
+    return sorted(set(found))
+
+
+def _record_dropped_keys(route: str, spec: CustomRouteSpec, output: Any) -> None:
+    directory = os.environ.get(RESPONSE_DROP_LOG_ENV)
+    if not directory or spec.output_model is None or isinstance(output, Response):
+        # A Response the method built goes out as built: FastAPI applies
+        # no response_model to it.
+        return
+    from fastapi.encoders import jsonable_encoder
+
+    entry: Dict[str, Any] = {"route": route, "path": f"{spec.method} {spec.path}"}
+    try:
+        kept = spec.output_model.model_validate(output).model_dump(
+            mode="json", by_alias=True
+        )
+        dropped = _missing_paths(jsonable_encoder(output), kept)
+        if not dropped:
+            return
+        entry["dropped"] = dropped
+    except Exception as exc:  # the model refuses what the route returns
+        entry["invalid"] = f"{type(exc).__name__}: {exc}"[:800]
+    with open(
+        os.path.join(directory, f"drops-{os.getpid()}.jsonl"), "a", encoding="utf-8"
+    ) as log:
+        log.write(json.dumps(entry, sort_keys=True) + "\n")
+
+
 def _make_rest_endpoint(
     manager_cls: type, method_name: str, spec: CustomRouteSpec
 ) -> Callable[..., Any]:
@@ -458,7 +508,8 @@ def _make_rest_endpoint(
                 return _checked_response(result, spec.response_class)
             output = _coerce_output(result, spec.output_model)
             if isinstance(output, BaseModel):
-                return output.model_dump()
+                output = output.model_dump()
+            _record_dropped_keys(f"{manager_cls.__name__}.{method_name}", spec, output)
             return output
         except Exception as err:
             if spec.plain_error_detail and isinstance(err, HTTPException):
@@ -501,6 +552,11 @@ def register_custom_routes(router, manager_cls) -> int:
             # The method builds its own Response: no model describes it, and
             # FastAPI refuses one on a bodiless status (a 204) at boot.
             options["response_model"] = None
+        else:
+            # The route's declared contract is its published response: the
+            # OpenAPI document names the body, and FastAPI serializes the
+            # result through it (only the model's fields go out).
+            options["response_model"] = spec.output_model
         if spec.status_code is not None:
             options["status_code"] = spec.status_code
         route_method(
