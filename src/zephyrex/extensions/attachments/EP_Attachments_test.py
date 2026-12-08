@@ -412,23 +412,30 @@ class TestAttachments(ExtensionServerMixin):
         assert gone.status_code in (200, 204), gone.text
         assert self._upload(server, admin_a).status_code == 201
 
+    @pytest.mark.parametrize("account", ["SYSTEM_ID", "ROOT_ID", "TEMPLATE_ID"])
     def test_the_server_itself_holds_no_quota(
-        self, server: Any, admin_a: Any, set_env: Any
+        self, server: Any, set_env: Any, account: str
     ) -> None:
         """ROOT, SYSTEM and TEMPLATE (a consumer's import, many megabytes a
         map; shared art re-owned to TEMPLATE) are not held to the per-user
-        quota; an ordinary user still is."""
+        quota: each is put one picture short of its own, and its second
+        upload, past it, is taken all the same."""
         from zephyrex.extensions.attachments.BLL_Attachments import (
             USER_QUOTA_SETTING,
         )
 
-        exempt = [env("SYSTEM_ID"), env("ROOT_ID"), env("TEMPLATE_ID")]
-        for user_id in exempt:
-            # Room for one more picture than this one holds: the second
-            # upload passes the quota, and is taken all the same.
-            set_env(USER_QUOTA_SETTING, str(self._held(server, user_id) + len(PNG)))
-            assert self._upload_as(server, user_id) == 201
-            assert self._upload_as(server, user_id) == 201
+        user_id = env(account)
+        set_env(USER_QUOTA_SETTING, str(self._held(server, user_id) + len(PNG)))
+        assert self._upload_as(server, user_id) == 201
+        assert self._upload_as(server, user_id) == 201
+
+    def test_an_ordinary_user_is_still_held_to_the_quota(
+        self, server: Any, admin_a: Any, set_env: Any
+    ) -> None:
+        from zephyrex.extensions.attachments.BLL_Attachments import (
+            USER_QUOTA_SETTING,
+        )
+
         set_env(USER_QUOTA_SETTING, str(self._held(server, admin_a.id) + len(PNG)))
         assert self._upload(server, admin_a).status_code == 201
         assert self._upload(server, admin_a).status_code == 413
