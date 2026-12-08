@@ -1081,7 +1081,8 @@ class InviteeManager(AbstractBLLManager):
         )
         # Addressed to them only by a row naming their user: the account's
         # email is not verified, so a row for the address proves nothing
-        # and is left as it is. The code admits them either way.
+        # and is left as it is. The code admits them either way, and the
+        # acceptance is then a row of their own, which records the use.
         invitees = [r for r in for_email if str(r.user_id or "") == str(user_id)]
         if invitees:
             InviteeManager.as_root(self.model_registry).update(
@@ -1089,7 +1090,7 @@ class InviteeManager(AbstractBLLManager):
                 accepted_at=datetime.now(timezone.utc),
             )
             _mark_use_taken(invitees[0].id, self.model_registry)
-        elif not for_email:
+        else:
             # Written as the server's, like every other acceptance: the
             # acceptor reads it (its user_id) but cannot delete it.
             accepted = InviteeManager.as_root(self.model_registry).create(
@@ -1114,6 +1115,121 @@ class InviteeManager(AbstractBLLManager):
             "role_id": invitation.role_id,
             "user_team_id": user_team_id,
         }
+
+
+NO_SUCH_INVITATION = "Invitation not found"
+
+
+def _not_found() -> HTTPException:
+    """The one answer for a code that answers nothing: unknown, expired,
+    used up, revoked, or not a team invitation. A code is a bearer secret,
+    so which of these it is stays unsaid."""
+    return HTTPException(status_code=404, detail=NO_SUCH_INVITATION)
+
+
+def _is_live_member(user_id: str, team_id: str, model_registry: Any) -> bool:
+    from zephyrex.database.StaticPermissions import _live_membership_in
+
+    session = model_registry.DB.session()
+    try:
+        return bool(
+            session.query(
+                _live_membership_in(
+                    str(team_id), str(user_id), model_registry.DB.manager.Base
+                )
+            ).scalar()
+        )
+    finally:
+        session.close()
+
+
+def _answer_by_code(
+    user_id: str, code: str, action: str, model_registry: Any
+) -> Dict[str, Any]:
+    """POST /v1/user/invitation/answer for ``user_id`` (see
+    ``UserManager.answer_invitation_by_code``, which authenticates and
+    limits). Accepting goes through ``InviteeManager.accept_invitation``,
+    as the per-id answer does: the same use counter and membership grant,
+    and a row bound to the caller. Declining marks the caller's own pending
+    row. Every state of a code that answers nothing is the same 404."""
+    action = action.strip().lower()
+    if action not in ("accept", "decline"):
+        raise HTTPException(
+            status_code=422, detail="action must be 'accept' or 'decline'"
+        )
+    if not code:
+        raise _not_found()
+    try:
+        invitation = _invitation_by_code(code, model_registry)
+        _assert_unexpired(invitation)
+    except HTTPException as refused:
+        if refused.status_code in (404, 410):
+            raise _not_found()
+        raise
+    if not (invitation.team_id and invitation.role_id):
+        raise _not_found()
+
+    user_team_id = None
+    if action == "decline":
+        InviteeDB = InviteeModel.DB(model_registry.DB.manager.Base)
+        own = InviteeDB.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            invitation_id=invitation.id,
+            user_id=user_id,
+            override_dto=InviteeModel,
+            return_type="dto",
+            filters=[
+                InviteeDB.accepted_at.is_(None),
+                InviteeDB.declined_at.is_(None),
+            ],
+        )
+        if not own:
+            raise _not_found()
+        InviteeManager.as_root(model_registry).update(
+            id=own[0].id, declined_at=datetime.now(timezone.utc)
+        )
+    else:
+        if _is_live_member(user_id, invitation.team_id, model_registry):
+            raise HTTPException(status_code=409, detail="Already a member of this team")
+        invitees = InviteeManager(requester_id=user_id, model_registry=model_registry)
+        try:
+            result = invitees.accept_invitation(code, user_id)
+        except HTTPException as refused:
+            if refused.status_code in (404, 410):
+                raise _not_found()
+            raise
+        user_team_id = result.get("user_team_id")
+
+    base = model_registry.DB.manager.Base
+    team = TeamModel.DB(base).get(
+        requester_id=env("ROOT_ID"),
+        model_registry=model_registry,
+        id=invitation.team_id,
+        return_type="dto",
+        override_dto=TeamModel,
+    )
+    role = RoleModel.DB(base).get(
+        requester_id=env("ROOT_ID"),
+        model_registry=model_registry,
+        id=invitation.role_id,
+        return_type="dto",
+        override_dto=RoleModel,
+    )
+    answer: Dict[str, Any] = {
+        "action": "accepted" if action == "accept" else "declined",
+        "invitation": {
+            "id": str(invitation.id),
+            "team_id": str(invitation.team_id),
+            "role_id": str(invitation.role_id),
+            "expires_at": invitation.expires_at,
+        },
+        "team": {"id": str(team.id), "name": team.name},
+        "role": {"id": str(role.id), "name": role.name},
+    }
+    if user_team_id is not None:
+        answer["user_team_id"] = str(user_team_id)
+    return answer
 
 
 APP_LEVEL_NEEDS_A_USER = (
@@ -1456,6 +1572,7 @@ try:
         invitation_manager_factory=_invitation_manager_factory,
         invitee_manager_factory=_invitee_manager_factory,
         pending_invitations_for_user=_pending_invitations_for_user,
+        answer_by_code=_answer_by_code,
         invitation_db_class=_invitation_db_class,
         invitee_db_class=_invitee_db_class,
     )
