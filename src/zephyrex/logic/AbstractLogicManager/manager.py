@@ -1549,7 +1549,18 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         later ``self.db.commit()`` act on one transaction. The session is
         closed when the manager's ``with`` block ends, when the request that
         made it ends (``RequestSessions``), or by :meth:`close_db`; closing
-        rolls back what was not committed."""
+        rolls back what was not committed.
+
+        Inside an open unit of work (``DatabaseManager.unit_of_work``) it is
+        the unit's session for this manager instead, whenever the manager
+        was made: its writes join the unit's transaction."""
+        from zephyrex.database.UnitOfWork import current_unit
+
+        database_manager = self.model_registry.database_manager
+        unit = current_unit(database_manager)
+        if unit is not None and unit.state == "open":
+            unit.check_thread()
+            return unit.session_for(self, self.model_registry.DB.session)
         session = self.__dict__.get("_db_session")
         if session is None:
             session = self.model_registry.DB.session()

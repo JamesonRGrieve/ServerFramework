@@ -15,6 +15,7 @@ from typing import (
 )
 
 from zephyrex.database.DatabaseManager import RollbackScope
+from zephyrex.database.UnitOfWork import current_unit
 from zephyrex.lib.ClassMembers import instance_methods
 from zephyrex.lib.Logging import logger
 
@@ -882,57 +883,81 @@ def _call_with_hooks(
 
     # Execute after hooks; a dry run (an open rollback scope) records them
     # instead, since their effects (mail, uploads, webhooks) don't roll back.
-    rollback = getattr(
-        getattr(getattr(self, "model_registry", None), "database_manager", None),
-        "rollback",
-        None,
+    # Inside a committing unit of work they wait for its commit, and a
+    # rollback drops them.
+    database_manager = getattr(
+        getattr(self, "model_registry", None), "database_manager", None
     )
-    for hook_info in hooks["after"]:
-        if isinstance(rollback, RollbackScope):
-            rollback.skipped_hooks.append(
-                f"{type(self).__name__}.{method_name}: "
-                f"{getattr(hook_info['func'], '__qualname__', hook_info['func'])}"
-            )
-            continue
-        if _should_execute_hook(hook_info, context):
-            try:
-                import asyncio
+    rollback = getattr(database_manager, "rollback", None)
+    unit = current_unit(database_manager) if database_manager is not None else None
+    if unit is not None and (unit.state != "open" or not unit.commits):
+        unit = None
 
-                from zephyrex.logic.BackgroundWork import fire_and_forget
+    def run_after_hook(hook_info: Dict[str, Any]) -> None:
+        nonlocal result
+        if not _should_execute_hook(hook_info, context):
+            return
+        try:
+            import asyncio
 
-                func = hook_info["func"]
-                if asyncio.iscoroutinefunction(func):
-                    fire_and_forget(
-                        _observed(func(context), hook_info, method_name),
-                        owner=getattr(
-                            getattr(self, "model_registry", None),
-                            "database_manager",
-                            None,
-                        ),
-                    )
-                else:
-                    func(context)
+            from zephyrex.logic.BackgroundWork import fire_and_forget
 
-                # Check if hook modified the result
-                if context.modified_result is not None:
-                    result = context.modified_result
-            except Exception as e:
-                # Item 22: AFTER hooks default blocking=False; observers
-                # should not break the operation they are observing.
-                # Authors that opt in via blocking=True get the
-                # propagation path.
-                if _hook_blocking(hook_info, default=False):
-                    logger.error(
-                        f"Error in after hook {hook_info['func'].__name__}: {e}"
-                    )
-                    raise
+            func = hook_info["func"]
+            if asyncio.iscoroutinefunction(func):
+                fire_and_forget(
+                    _observed(func(context), hook_info, method_name),
+                    owner=database_manager,
+                )
+            else:
+                func(context)
+
+            # Check if hook modified the result
+            if context.modified_result is not None:
+                result = context.modified_result
+        except Exception as e:
+            # Item 22: AFTER hooks default blocking=False; observers
+            # should not break the operation they are observing.
+            # Authors that opt in via blocking=True get the
+            # propagation path.
+            if _hook_blocking(hook_info, default=False):
                 logger.error(f"Error in after hook {hook_info['func'].__name__}: {e}")
+                raise
+            logger.error(f"Error in after hook {hook_info['func'].__name__}: {e}")
+            _emit_non_blocking_failure_metric(
+                method_name=method_name,
+                timing="after",
+                hook_func=hook_info["func"],
+                error=e,
+            )
+
+    def after_commit(hook_info: Dict[str, Any]) -> Callable[[], None]:
+        def run() -> None:
+            try:
+                run_after_hook(hook_info)
+            except Exception as e:
+                # A blocking hook can no longer undo the commit it follows.
                 _emit_non_blocking_failure_metric(
                     method_name=method_name,
                     timing="after",
                     hook_func=hook_info["func"],
                     error=e,
                 )
+                raise
+
+        return run
+
+    for hook_info in hooks["after"]:
+        label = (
+            f"{type(self).__name__}.{method_name}: "
+            f"{getattr(hook_info['func'], '__qualname__', hook_info['func'])}"
+        )
+        if isinstance(rollback, RollbackScope):
+            rollback.skipped_hooks.append(label)
+            continue
+        if unit is not None:
+            unit.after_commit(after_commit(hook_info), label)
+            continue
+        run_after_hook(hook_info)
 
     return result
 

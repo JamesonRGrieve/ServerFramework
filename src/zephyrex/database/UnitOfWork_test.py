@@ -1,0 +1,261 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""``DatabaseManager.unit_of_work``: several manager writes, one transaction."""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import threading
+import uuid
+from typing import Any, List
+
+import pytest
+
+from zephyrex.database import UnitOfWork as uow
+from zephyrex.database.ReadReplica import primary_write_seen, set_read_only
+from zephyrex.database.RequestSessions import RequestSessionScope
+from zephyrex.lib.Environment import env
+from zephyrex.lib.Logging import logger
+from zephyrex.logic.BLL_Auth import TeamManager
+
+
+def _teams(model_registry: Any) -> TeamManager:
+    return TeamManager(model_registry=model_registry, requester_id=env("ROOT_ID"))
+
+
+def _named(model_registry: Any, name: str) -> list:
+    return _teams(model_registry).list(name=name)
+
+
+def _name() -> str:
+    return f"unit-{uuid.uuid4().hex[:8]}"
+
+
+def _recorded(monkeypatch: pytest.MonkeyPatch, level: str) -> List[str]:
+    lines: List[str] = []
+    original = getattr(logger, level)
+
+    def record(message: Any, *args: Any, **kwargs: Any) -> None:
+        lines.append(str(message) % args if args else str(message))
+        original(message, *args, **kwargs)
+
+    monkeypatch.setattr(logger, level, record)
+    return lines
+
+
+def test_writes_commit_together_on_a_clean_exit(model_registry):
+    first, second = _name(), _name()
+    with model_registry.database_manager.unit_of_work():
+        teams = _teams(model_registry)
+        teams.create(name=first)
+        teams.create(name=second)
+        assert teams.list(name=first)[0].name == first  # read-your-writes
+    assert len(_named(model_registry, first)) == 1
+    assert len(_named(model_registry, second)) == 1
+
+
+def test_an_error_rolls_every_write_back(model_registry):
+    first, second = _name(), _name()
+    with pytest.raises(RuntimeError, match="midway"):
+        with model_registry.database_manager.unit_of_work():
+            _teams(model_registry).create(name=first)
+            _teams(model_registry).create(name=second)
+            raise RuntimeError("midway")
+    assert _named(model_registry, first) == []
+    assert _named(model_registry, second) == []
+
+
+def test_a_manager_made_before_the_unit_joins_it(model_registry):
+    name = _name()
+    teams = _teams(model_registry)
+    teams.list(name="warm-up")  # its own session exists before the unit
+    with pytest.raises(RuntimeError):
+        with model_registry.database_manager.unit_of_work():
+            teams.create(name=name)
+            raise RuntimeError("stop")
+    assert _named(model_registry, name) == []
+    teams.create(name=name)  # its own session again, outside the unit
+    assert len(_named(model_registry, name)) == 1
+
+
+def test_a_nested_unit_is_a_savepoint(model_registry):
+    kept, dropped = _name(), _name()
+    db_manager = model_registry.database_manager
+    with db_manager.unit_of_work():
+        _teams(model_registry).create(name=kept)
+        with pytest.raises(RuntimeError):
+            with db_manager.unit_of_work():
+                _teams(model_registry).create(name=dropped)
+                raise RuntimeError("inner only")
+        assert _teams(model_registry).list(name=dropped) == []
+    assert len(_named(model_registry, kept)) == 1
+    assert _named(model_registry, dropped) == []
+
+
+def test_only_the_outermost_unit_commits(model_registry):
+    name = _name()
+    db_manager = model_registry.database_manager
+    with pytest.raises(RuntimeError):
+        with db_manager.unit_of_work():
+            with db_manager.unit_of_work():
+                _teams(model_registry).create(name=name)
+            raise RuntimeError("outer fails after the inner one ended")
+    assert _named(model_registry, name) == []
+
+
+def test_another_thread_cannot_join_the_unit(model_registry):
+    db_manager = model_registry.database_manager
+    errors: List[BaseException] = []
+    with db_manager.unit_of_work():
+        context = contextvars.copy_context()
+
+        def other() -> None:
+            try:
+                context.run(db_manager.get_session)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        thread = threading.Thread(target=other)
+        thread.start()
+        thread.join()
+    assert len(errors) == 1 and "bound to the thread" in str(errors[0])
+
+
+def test_async_sessions_are_refused_inside_a_unit(model_registry):
+    db_manager = model_registry.database_manager
+    with db_manager.unit_of_work():
+        with pytest.raises(RuntimeError, match="do not join a unit of work"):
+            db_manager._select_async_session_factory()
+    db_manager._select_async_session_factory()  # fine again outside
+
+
+def test_after_hooks_run_after_commit_and_are_dropped_on_rollback(model_registry):
+    from zephyrex.logic.AbstractLogicManager import HookTiming, hook_bll
+
+    ran: List[str] = []
+    db_manager = model_registry.database_manager
+
+    @hook_bll(TeamManager.create, timing=HookTiming.AFTER)
+    def note_unit_team(context) -> None:
+        # Runs outside the unit: the team is committed and visible.
+        ran.append(_named(model_registry, context.result.name)[0].name)
+
+    try:
+        committed = _name()
+        with db_manager.unit_of_work():
+            _teams(model_registry).create(name=committed)
+            assert ran == []
+        assert ran == [committed]
+
+        with pytest.raises(RuntimeError):
+            with db_manager.unit_of_work() as unit:
+                _teams(model_registry).create(name=_name())
+                raise RuntimeError("roll back")
+        assert ran == [committed]
+        assert any("note_unit_team" in label for label in unit.dropped)
+    finally:
+        registry = TeamManager._hook_registry
+        after = registry.hooks["create"]["after"]
+        after[:] = [h for h in after if h["func"] is not note_unit_team]
+        registry._invalidate()
+
+
+def test_after_commit_work_from_a_nested_unit_waits_for_the_outer_commit(
+    model_registry,
+):
+    ran: List[str] = []
+    db_manager = model_registry.database_manager
+    with db_manager.unit_of_work():
+        with db_manager.unit_of_work() as inner:
+            inner.after_commit(lambda: ran.append("inner"))
+        assert ran == []
+    assert ran == ["inner"]
+
+
+def test_a_failing_after_commit_callback_does_not_undo_the_commit(
+    model_registry, monkeypatch
+):
+    errors = _recorded(monkeypatch, "error")
+    name = _name()
+    with model_registry.database_manager.unit_of_work() as unit:
+        _teams(model_registry).create(name=name)
+
+        def boom() -> None:
+            raise ValueError("mail server down")
+
+        unit.after_commit(boom, "send-mail")
+    assert len(_named(model_registry, name)) == 1
+    assert any("send-mail" in line and "mail server down" in line for line in errors)
+
+
+def test_reads_stay_on_primary_inside_and_after(model_registry):
+    db_manager = model_registry.database_manager
+
+    def run() -> None:
+        with db_manager.unit_of_work() as unit:
+            set_read_only(True)
+            try:
+                assert db_manager._select_session_factory() is unit.session_factory
+                _teams(model_registry).create(name=_name())
+            finally:
+                set_read_only(False)
+        assert primary_write_seen()
+
+    contextvars.copy_context().run(run)
+
+
+def test_rollback_scope_cannot_open_inside_a_unit(model_registry):
+    db_manager = model_registry.database_manager
+    with db_manager.unit_of_work():
+        with pytest.raises(RuntimeError, match="inside a unit of work"):
+            with db_manager.rollback_scope():
+                pass
+
+
+def test_a_unit_inside_a_rollback_scope_rolls_back_with_it(model_registry):
+    name = _name()
+    db_manager = model_registry.database_manager
+    with db_manager.rollback_scope() as scope:
+        with db_manager.unit_of_work() as unit:
+            assert unit.commits is False
+            _teams(model_registry).create(name=name)
+        assert _teams(model_registry).list(name=name)[0].name == name
+    assert _named(model_registry, name) == []
+    assert scope.state == "rolled_back"
+
+
+def test_a_unit_left_open_at_request_end_is_rolled_back(model_registry, monkeypatch):
+    errors = _recorded(monkeypatch, "error")
+    name = _name()
+    db_manager = model_registry.database_manager
+    left: List[Any] = []
+
+    async def app(scope, receive, send):
+        from starlette.concurrency import run_in_threadpool
+
+        def endpoint() -> None:
+            unit_cm = db_manager.unit_of_work()
+            left.append(unit_cm.__enter__())  # never exited
+            _teams(model_registry).create(name=name)
+
+        await run_in_threadpool(endpoint)
+
+    async def receive():
+        return {"type": "http.request"}
+
+    async def send(message):
+        return None
+
+    asyncio.run(RequestSessionScope(app)({"type": "http"}, receive, send))
+
+    assert left[0].state == "rolled_back"
+    assert _named(model_registry, name) == []
+    assert any("still open when its request ended" in line for line in errors)
+
+
+def test_a_long_unit_warns(model_registry, monkeypatch):
+    warnings = _recorded(monkeypatch, "warning")
+    monkeypatch.setattr(uow, "warn_seconds", lambda: 0.0)
+    with model_registry.database_manager.unit_of_work():
+        pass
+    assert any("DATABASE_UNIT_OF_WORK_WARN_SECONDS" in line for line in warnings)

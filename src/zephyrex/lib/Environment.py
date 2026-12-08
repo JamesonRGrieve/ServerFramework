@@ -191,6 +191,9 @@ class AppSettings(BaseModel):
     DATABASE_PORT: str = "5432"
     DATABASE_USER: Optional[str] = None
     DATABASE_PASSWORD: str = ""
+    # A unit of work open longer than this logs a warning when it ends: on
+    # SQLite it held the only write lock that long (zephyrex.database.UnitOfWork).
+    DATABASE_UNIT_OF_WORK_WARN_SECONDS: float = 5.0
 
     EXTENSIONS_PATH: str = ""
 
