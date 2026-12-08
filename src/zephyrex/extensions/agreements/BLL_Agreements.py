@@ -31,6 +31,7 @@ from pydantic import Field
 from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.extensions.privacy.Export import register_exporter
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
+from zephyrex.lib.Preconditions import check_route_row
 from zephyrex.logic.UserVisibility import require_visible_user
 from zephyrex.logic.RootAccess import (
     create_as,
@@ -321,6 +322,16 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
             )
         return agreement, parties
 
+    def _held(self, agreement: Any) -> None:
+        """Every action on an agreement names it as the client read it: the
+        If-Match is the agreement's version, checked before anything is
+        written, so a stale one is 412 with the agreement as it now stands
+        (a party confirms only terms they have seen; a term changed or
+        removed, or a party taken out, from a stale view writes nothing)."""
+        check_route_row(
+            agreement, lambda: self._shown(agreement.id).model_dump(mode="json")
+        )
+
     def _shown(self, agreement_id: str) -> AgreementEntry:
         agreement, parties = self._party_to(agreement_id)
         return _entry(agreement, parties, self._terms(agreement_id))
@@ -443,6 +454,7 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
     )
     def change_route(self, agreement_id: str, body: AgreementChange) -> AgreementEntry:
         agreement, _ = self._party_to(agreement_id)
+        self._held(agreement)
         fields: dict[str, Any] = {}
         if body.title is not None:
             fields["title"] = body.title.strip()
@@ -466,6 +478,7 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
     )
     def remove_route(self, agreement_id: str, body: NoDetails) -> AgreementList:
         agreement, _ = self._owned(agreement_id)
+        self._held(agreement)
         erase_agreement(agreement.id, self.model_registry)
         return self._mine()
 
@@ -481,6 +494,7 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
     )
     def add_party_route(self, agreement_id: str, body: PartyRequest) -> AgreementEntry:
         agreement, parties = self._owned(agreement_id)
+        self._held(agreement)
         require_visible_user(self.model_registry, self._me, body.user_id)
         if body.user_id in {str(p.user_id) for p in parties}:
             raise HTTPException(status_code=409, detail="They are already in it")
@@ -512,6 +526,7 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
         self, agreement_id: str, body: PartyRequest
     ) -> AgreementList:
         agreement, parties = self._party_to(agreement_id)
+        self._held(agreement)
         owner = str(agreement.created_by_user_id)
         if body.user_id != self._me and self._me != owner:
             raise HTTPException(
@@ -547,6 +562,7 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
     )
     def add_term_route(self, agreement_id: str, body: TermRequest) -> AgreementEntry:
         agreement, _ = self._party_to(agreement_id)
+        self._held(agreement)
         terms = self._terms(agreement.id)
         if len(terms) >= MAX_TERMS:
             raise HTTPException(
@@ -577,6 +593,7 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
     )
     def change_term_route(self, term_id: str, body: TermChange) -> AgreementEntry:
         agreement, term = self._term(term_id)
+        self._held(agreement)
         fields: dict[str, Any] = {}
         if body.kind is not None and _kind(body.kind) != term.kind:
             fields["kind"] = body.kind
@@ -605,6 +622,7 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
     )
     def remove_term_route(self, term_id: str, body: NoDetails) -> AgreementEntry:
         agreement, term = self._term(term_id)
+        self._held(agreement)
         root_delete(
             AgreementTermModel, self.model_registry, where=lambda db: [db.id == term.id]
         )
@@ -622,6 +640,7 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
     )
     def confirm_route(self, agreement_id: str, body: NoDetails) -> AgreementEntry:
         agreement, parties = self._party_to(agreement_id)
+        self._held(agreement)
         (mine,) = [p for p in parties if str(p.user_id) == self._me]
         root_update(
             AgreementPartyModel,
@@ -638,7 +657,12 @@ AgreementTermModel.Manager = AgreementTermManager
 
 
 def erase_agreement(agreement_id: str, model_registry: Any) -> None:
-    """An agreement goes, with its parties and terms."""
+    """An agreement goes, with its parties and terms. The agreement row goes
+    first: a delete refused there (a stale If-Match) leaves everything as it
+    was, and parties and terms of a deleted agreement are never shown."""
+    root_delete(
+        AgreementModel, model_registry, where=lambda db: [db.id == agreement_id]
+    )
     root_delete(
         AgreementTermModel,
         model_registry,
@@ -648,9 +672,6 @@ def erase_agreement(agreement_id: str, model_registry: Any) -> None:
         AgreementPartyModel,
         model_registry,
         where=lambda db: [db.agreement_id == agreement_id],
-    )
-    root_delete(
-        AgreementModel, model_registry, where=lambda db: [db.id == agreement_id]
     )
 
 
