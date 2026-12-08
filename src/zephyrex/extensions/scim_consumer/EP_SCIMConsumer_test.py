@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
+from zephyrex.lib.SecretDigest import secret_digest
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.scim_consumer.EXT_SCIMConsumer import EXT_SCIMConsumer
 from zephyrex.extensions.scim_consumer.SCIMPatch import PATCH_OP_URN
@@ -145,7 +146,6 @@ class TestConnections(ScimServer):
         assert "token_hash" not in listed.text
         from zephyrex.extensions.scim_consumer.BLL_SCIMConsumer import (
             ScimConnectionModel,
-            token_digest,
         )
 
         ConnectionDB = ScimConnectionModel.DB(registry.DB.manager.Base)
@@ -155,7 +155,7 @@ class TestConnections(ScimServer):
             filters=[ConnectionDB.id == okta["id"]],
             return_type="db",
         )
-        assert rows[0].token_hash == token_digest(okta["token"])
+        assert rows[0].token_hash == secret_digest(okta["token"])
 
     def test_other_users_cannot_see_or_change_connections(
         self, server, admin_a, okta, root

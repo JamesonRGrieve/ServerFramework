@@ -41,6 +41,8 @@ from zephyrex.pydantic2.registry import BaseModel
 
 READ_ONLY = [RouteType.GET, RouteType.LIST, RouteType.SEARCH]
 TOP_SKUS = 10
+# The sales report reads orders this many at a time, adding as it goes.
+SALES_REPORT_PAGE = 500
 # Platform ids looked up per read when mirroring (under SQLite's 999 bound).
 MIRROR_LOOKUP_BATCH = 500
 # Orders whose money did not stay with the store.
@@ -313,21 +315,39 @@ def sales_report(
     search: Dict[str, Any] = {"order_date": {"after": since}}
     if provider_instance_id:
         search["provider_instance_id"] = {"eq": provider_instance_id}
-    found = orders.search(**search) or []
     revenue: Dict[str, Decimal] = defaultdict(Decimal)
     quantities: Counter = Counter()
-    for record in found:
-        if record.status in UNSOLD:
-            continue
-        if record.total and record.currency:
-            revenue[record.currency] += Decimal(record.total)
-        for line in record.line_items or []:
-            if line.get("sku"):
-                quantities[line["sku"]] += int(line.get("quantity") or 0)
+    statuses: Counter = Counter()
+    seen = 0
+    # A page at a time, in a stable order, adding as it goes: never every
+    # order since ``since`` in memory at once.
+    while True:
+        page = (
+            orders.search(
+                **search,
+                sort_by="id",
+                sort_order="asc",
+                limit=SALES_REPORT_PAGE,
+                offset=seen,
+            )
+            or []
+        )
+        for record in page:
+            statuses[record.status] += 1
+            if record.status in UNSOLD:
+                continue
+            if record.total and record.currency:
+                revenue[record.currency] += Decimal(record.total)
+            for line in record.line_items or []:
+                if line.get("sku"):
+                    quantities[line["sku"]] += int(line.get("quantity") or 0)
+        seen += len(page)
+        if len(page) < SALES_REPORT_PAGE:
+            break
     return {
         "since": since,
-        "orders": len(found),
-        "by_status": dict(Counter(record.status for record in found)),
+        "orders": seen,
+        "by_status": dict(statuses),
         "revenue": {
             currency: format(total, "f") for currency, total in revenue.items()
         },

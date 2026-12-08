@@ -13,10 +13,10 @@ os.environ.setdefault("PYTEST_CURRENT_TEST", "auth_api_keys_test")
 
 import hashlib
 
+from zephyrex.lib.SecretDigest import secret_digest
 from zephyrex.extensions.auth_api_keys.BLL_Auth_APIKeys import (
     APIKeyManager,
     APIKeyModel,
-    _hash_key,
     resolve_api_key_principal,
 )
 from zephyrex.extensions.auth_api_keys.EXT_Auth_APIKeys import (
@@ -46,13 +46,13 @@ class TestHashing:
     def test_hash_is_sha256_hex(self):
         raw = "abc123"
         expected = hashlib.sha256(raw.encode()).hexdigest()
-        assert _hash_key(raw) == expected
+        assert secret_digest(raw) == expected
 
     def test_hash_changes_with_input(self):
-        assert _hash_key("a") != _hash_key("b")
+        assert secret_digest("a") != secret_digest("b")
 
     def test_hash_stable(self):
-        assert _hash_key("same") == _hash_key("same")
+        assert secret_digest("same") == secret_digest("same")
 
 
 class TestSecurityPosture:

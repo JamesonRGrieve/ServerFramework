@@ -5,7 +5,7 @@ and its migration."""
 import importlib.util
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 import pytest
 import sqlalchemy as sa
@@ -69,12 +69,18 @@ async def test_the_abilities(directory: Directory, directory_id: str) -> None:
     assert found["email"] == directory.people["bob"].mail
 
 
-def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("ldap_consumer_001", _MIGRATION)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def _load_migrations() -> List[ModuleType]:
+    """Every revision, in order (each file name starts with its number)."""
+    modules = []
+    for path in sorted(_MIGRATION.parent.glob("[0-9][0-9][0-9]_*.py")):
+        spec = importlib.util.spec_from_file_location(
+            f"ldap_consumer_{path.stem}", path
+        )
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        modules.append(module)
+    return modules
 
 
 def test_the_migration_matches_the_models(extension_app: Any) -> None:
@@ -82,9 +88,10 @@ def test_the_migration_matches_the_models(extension_app: Any) -> None:
     engine = sa.create_engine("sqlite://")
     with engine.begin() as connection:
         connection.execute(sa.text("CREATE TABLE users (id VARCHAR PRIMARY KEY)"))
-        migration = _load_migration()
         with Operations.context(MigrationContext.configure(connection)):
-            migration.upgrade()
+            migrations = _load_migrations()
+            for migration in migrations:
+                migration.upgrade()
             inspector = sa.inspect(connection)
             for table in ("ldap_directories", "ldap_identities"):
                 migrated = {c["name"]: c for c in inspector.get_columns(table)}
@@ -103,7 +110,11 @@ def test_the_migration_matches_the_models(extension_app: Any) -> None:
             assert [i["column_names"] for i in unique] == [
                 ["ldap_directory_id", "external_id"]
             ]
-            migration.upgrade()
-            migration.downgrade()
+            # Upgrading an upgraded database changes nothing; downgrading
+            # every revision, newest first, removes the tables.
+            for migration in migrations:
+                migration.upgrade()
+            for migration in reversed(migrations):
+                migration.downgrade()
             assert not sa.inspect(connection).has_table("ldap_identities")
             assert not sa.inspect(connection).has_table("ldap_directories")

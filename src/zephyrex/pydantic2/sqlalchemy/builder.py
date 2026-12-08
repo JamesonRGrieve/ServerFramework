@@ -13,9 +13,16 @@ from typing import (
     get_type_hints,
 )
 
-import stringcase
+from zephyrex.lib import Naming
 from pydantic import BaseModel
-from sqlalchemy import JSON, Column, ForeignKey, ForeignKeyConstraint, String
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Column,
+    ForeignKey,
+    ForeignKeyConstraint,
+    String,
+)
 from sqlalchemy.ext.declarative import declared_attr
 from sqlalchemy.orm import relationship
 
@@ -102,11 +109,11 @@ def _reference_target_candidates(entity_name: str) -> List[str]:
     first: the whole name (``owner_user`` -> ``OwnerUserModel``), then each
     shorter tail of it (``UserModel``), so ``owner_user_id`` reaches the user
     table when no ``OwnerUser`` model exists."""
-    whole = stringcase.pascalcase(entity_name)
+    whole = Naming.pascalcase(entity_name)
     candidates = [f"{whole}Model", whole, f"{whole}Entity", f"{whole}Table"]
     segments = entity_name.split("_")
     for index in range(1, len(segments)):
-        tail = stringcase.pascalcase("_".join(segments[index:]))
+        tail = Naming.pascalcase("_".join(segments[index:]))
         candidates += [f"{tail}Model", tail]
     return candidates
 
@@ -311,6 +318,8 @@ def _create_column_from_field(
     else:
         # Get the SQLAlchemy type for regular types
         sa_type = TYPE_MAPPING.get(actual_field_type, String)
+        if actual_field_type is int and is_big_integer(field_info):
+            sa_type = BigInteger  # type: ignore[assignment]
 
     # Extract field parameters
     params: Dict[str, Any] = {}
@@ -692,7 +701,7 @@ def _process_reference_fields(
             continue
 
         entity_name = reference_relationship_name(name)
-        entity_class_name = stringcase.pascalcase(entity_name)
+        entity_class_name = Naming.pascalcase(entity_name)
         entity_class_name_with_model = reference_target_model_name(name)
         is_optional = name in all_optional_fields
 
@@ -768,6 +777,14 @@ def _process_reference_fields(
             )
 
     return reference_configs
+
+
+def is_big_integer(field_info: Optional[Any]) -> bool:
+    """Whether an ``int`` field is stored 64-bit (BIGINT on every dialect):
+    it opts in with ``json_schema_extra={"big_integer": True}``. Without it an
+    int is ``Integer``, 32-bit on Postgres and MySQL."""
+    extra = getattr(field_info, "json_schema_extra", None)
+    return isinstance(extra, dict) and extra.get("big_integer") is True
 
 
 def reference_is_indexed(pydantic_model: Type[BaseModel], name: str) -> bool:
@@ -1015,7 +1032,7 @@ def _analyze_model_dependencies(bll_models: Dict[str, Type[BaseModel]]) -> List[
             for name, field_type in ref_fields.items():
                 if is_reference_field_name(name):
                     entity_name = reference_relationship_name(name)
-                    entity_class_name = stringcase.pascalcase(entity_name)
+                    entity_class_name = Naming.pascalcase(entity_name)
 
                     # Look for the referenced model
                     ref_model_name = reference_target_model_name(name)

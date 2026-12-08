@@ -12,7 +12,6 @@ a user's records, not files (a media exporter lists its files, it does not
 inline them).
 """
 
-import re
 from datetime import datetime, timezone
 from typing import Any, ClassVar, Dict, List, Optional
 
@@ -23,6 +22,7 @@ from zephyrex.extensions.privacy.Export import ACCOUNT, export_user
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import rate_limit
+from zephyrex.lib.SafeFilename import safe_filename
 from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
@@ -35,8 +35,8 @@ def export_filename(moment: datetime, app_name: Optional[str] = None) -> str:
     """``<app>-data-export-<YYYY-MM-DD>.json``, the app's name (``APP_NAME``
     unless given) reduced to characters safe in a header and a file name."""
     name = env("APP_NAME") if app_name is None else app_name
-    app = re.sub(r"[^A-Za-z0-9._-]+", "-", str(name or "")).strip("-.")
-    return f"{app or 'zephyrex'}-data-export-{moment.date().isoformat()}.json"
+    app = safe_filename(name, fallback="zephyrex")
+    return f"{app}-data-export-{moment.date().isoformat()}.json"
 
 
 class UserExport(BaseModel):

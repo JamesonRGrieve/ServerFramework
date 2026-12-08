@@ -93,6 +93,7 @@ from zephyrex.extensions.oauth_provider.OAuthProtocol import (
     string_parameters,
     with_query,
 )
+from zephyrex.lib.PendingRows import claim_once
 from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
 from zephyrex.lib.SecretEncryption import (
@@ -197,14 +198,7 @@ class _Rows:
     def claim(self, id: str, column: str) -> bool:
         """Set ``column`` to now on row ``id`` while it is still unset, in one
         statement: of two concurrent claims exactly one wins."""
-        stamp = getattr(self.db, column)
-        with self.model_registry.DB.manager._get_db_session() as session:
-            count: int = (
-                session.query(self.db)
-                .filter(self.db.id == id, stamp.is_(None), self.db.deleted_at.is_(None))
-                .update({stamp: now_utc()}, synchronize_session=False)
-            )
-        return count == 1
+        return claim_once(self.model_registry, self.db, id, column, now_utc())
 
 
 def _unsigned_bytes(value: int, length: Optional[int] = None) -> bytes:

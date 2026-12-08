@@ -208,7 +208,6 @@ anyio==4.16.0 \
     --hash=sha256:59bb03251907983d1603d27c3087ddb1e93299ea2163adcdba37899a4fb12ffb \
     --hash=sha256:c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026
     # via
-    #   broadcaster
     #   fastapi
     #   gql
     #   httpx
@@ -537,10 +536,6 @@ botocore==1.44.20 \
     #   zephyrex (pyproject.toml)
     #   boto3
     #   s3transfer
-broadcaster==0.3.1 \
-    --hash=sha256:35d1e174a98346d184cc6558979548340e877ae841c65c7e354153a84fe675d6 \
-    --hash=sha256:433023ab6b6b4a8da9cbba95910eff52b1e767141419659be287cfd49f2a3ecb
-    # via zephyrex (pyproject.toml)
 cbor2==6.3.0 \
     --hash=sha256:0078f68b5a652bf391cb03f8a25a20358faf667bf0bb9ef32d3c1f220ce174f8 \
     --hash=sha256:037acb087ed47278489bf85ff36ec6dce82d3d7529568a2d9977e05c8717b8a8 \
@@ -3126,10 +3121,6 @@ opentelemetry-api==1.46.1 \
     #   fastapi
     #   google-api-core
     #   mcp
-ordered-set==4.1.0 \
-    --hash=sha256:046e1132c71fcf3330438a539928932caf51ddbc582496833e23de611de14562 \
-    --hash=sha256:694a8e44c87657c59292ede72891eb91d34131f6531463aab3009191c77364a8
-    # via zephyrex (pyproject.toml)
 packaging==26.4 \
     --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2 \
     --hash=sha256:c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a
@@ -4551,9 +4542,6 @@ stone==3.5.5 \
 strawberry-graphql==0.345.3 \
     --hash=sha256:4840282345d2e5e1668dbda9efe7c11583e2f6c170fb7ab998f9067a077e8420 \
     --hash=sha256:a28ba007df078e65948689e845f5c74ee3f99ec99b3f0d6082802563645f517e
-    # via zephyrex (pyproject.toml)
-stringcase==1.2.0 \
-    --hash=sha256:48a06980661908efe8d9d34eab2b6c13aefa2163b3ced26972902e3bdfd87008
     # via zephyrex (pyproject.toml)
 sympy==1.14.0 \
     --hash=sha256:d3d3fe8df1e5a0b42f0e7bdf50541697dbe7d23746e894990c030e2b05e72517 \
