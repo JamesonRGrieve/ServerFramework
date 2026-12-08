@@ -384,65 +384,6 @@ class IMAPProvider(AbstractEmailProvider):
                 pass
 
     @classmethod
-    def _read_messages(
-        cls,
-        cfg: Dict[str, Any],
-        folder_name: str,
-        text: Optional[str],
-        max_emails: int,
-    ) -> List[Dict[str, Any]]:
-        """The newest ``max_emails`` messages of ``folder_name`` (those whose
-        text holds ``text``, when given), as summaries. Blocking: run it off
-        the event loop. The folder is one quoted IMAP string and the text a
-        literal, so neither can add to the command."""
-        try:
-            mailbox = imap_quoted(folder_name)
-        except ValueError as refused:
-            logger.error(f"{cls.get_platform_name()} folder refused: {refused}")
-            return []
-        try:
-            conn = cls._imap_connect(cfg)
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"Error connecting to {cls.get_platform_name()} IMAP: {e}")
-            return []
-        try:
-            conn.select(mailbox)
-            if text is None:
-                typ, data = conn.search(None, "ALL")
-            else:
-                conn.literal = text.encode("utf-8")
-                typ, data = conn.search("UTF-8", "TEXT")
-            if typ != "OK":
-                return []
-            ids = data[0].split()
-            ids = ids[-max_emails:] if max_emails else ids
-            out: List[Dict[str, Any]] = []
-            for msg_id in reversed(ids):
-                typ, msg_data = conn.fetch(msg_id, "(RFC822)")
-                if typ != "OK" or not msg_data or not msg_data[0]:
-                    continue
-                msg = _email.message_from_bytes(msg_data[0][1])
-                summary = {
-                    "id": msg_id.decode(),
-                    "from": _decode_header_value(msg.get("From")),
-                    "to": _decode_header_value(msg.get("To")),
-                    "subject": _decode_header_value(msg.get("Subject")),
-                    "date": _decode_header_value(msg.get("Date")),
-                }
-                if text is not None:
-                    del summary["to"]
-                out.append(summary)
-            return out
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"Error reading {cls.get_platform_name()} emails: {e}")
-            return []
-        finally:
-            try:
-                conn.logout()
-            except Exception:
-                pass
-
-    @classmethod
     @ability(name="email_get")
     async def get_emails(
         cls,

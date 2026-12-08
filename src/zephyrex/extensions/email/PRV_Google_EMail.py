@@ -253,27 +253,6 @@ class GoogleProvider(AbstractEmailProvider):
         return out
 
     @classmethod
-    def _list_messages(
-        cls, token: str, listing: Dict[str, Any], fields: Tuple[str, ...]
-    ) -> List[Dict[str, Any]]:
-        """The messages ``listing`` (``messages.list`` arguments) names, as
-        summaries holding ``fields``. Blocking: run it off the event loop."""
-        service = cls._build_service(token)
-        messages = service.users().messages()
-        results = messages.list(userId="me", **listing).execute()
-        out: List[Dict[str, Any]] = []
-        for ref in results.get("messages", []):
-            msg = messages.get(userId="me", id=ref["id"], format="metadata").execute()
-            headers = {
-                h["name"].lower(): h["value"]
-                for h in msg.get("payload", {}).get("headers", [])
-            }
-            summary = {"id": ref["id"], "snippet": msg.get("snippet", "")}
-            summary.update({name: headers.get(name, "") for name in fields})
-            out.append(summary)
-        return out
-
-    @classmethod
     @ability(name="email_get")
     async def get_emails(
         cls,
