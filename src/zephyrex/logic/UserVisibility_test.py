@@ -43,7 +43,11 @@ def test_a_stranger_is_not(model_registry: Any, people: Any) -> None:
     assert refused.value.detail == USER_NOT_FOUND
 
 
-@pytest.mark.parametrize("user_id", [str(uuid.uuid4()), "", "   ", None, 42])
+# A fixed id, not uuid4(): xdist workers must collect the same test ids.
+NOBODY = "00000000-0000-4000-8000-00000000dead"
+
+
+@pytest.mark.parametrize("user_id", [NOBODY, "", "   ", None, 42])
 def test_no_one_and_nonsense_are_not_found(
     model_registry: Any, people: Any, user_id: Any
 ) -> None:
