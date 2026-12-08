@@ -124,12 +124,14 @@ MANAGER_NOT_ASKED: Dict[Tuple[str, str], str] = {
             "invitees",
             "permissions",
             "provider_extension_abilities",
+            "provider_extensions",
             "provider_instance_extension_abilities",
             "rotation_provider_instances",
             "user_credentials",
         )
     },
     ("failed_login_attempts", "DELETE"): "its manager has no delete",
+    ("sessions", "EDIT"): "its only text field (pending_state) is a choice",
 }
 
 # Every governed table of the core test server, and its rule. A new table
@@ -275,9 +277,15 @@ FINDING_CELLS = {
         "permissions-check-VIEW-invitee",
         "permissions-filter-VIEW-invitee",
         "permissions-manager-VIEW-invitee",
+        "provider_instance_extension_abilities-check-VIEW-invitee",
+        "provider_instance_extension_abilities-filter-VIEW-invitee",
+        "provider_instance_extension_abilities-manager-VIEW-invitee",
         "provider_instance_settings-check-VIEW-invitee",
         "provider_instance_settings-filter-VIEW-invitee",
         "provider_instance_settings-manager-VIEW-invitee",
+        "provider_instance_usages-check-VIEW-invitee",
+        "provider_instance_usages-filter-VIEW-invitee",
+        "provider_instance_usages-manager-VIEW-invitee",
         "provider_instances-check-VIEW-invitee",
         "provider_instances-filter-VIEW-invitee",
         "provider_instances-manager-VIEW-invitee",
@@ -297,7 +305,9 @@ FINDING_CELLS = {
     8: (
         "metadata-manager-DELETE-admin",
         "permissions-manager-DELETE-admin",
+        "provider_instance_extension_abilities-manager-DELETE-admin",
         "provider_instance_settings-manager-DELETE-admin",
+        "provider_instance_usages-manager-DELETE-admin",
         "provider_instances-manager-DELETE-admin",
         "roles-manager-DELETE-admin",
         "rotation_provider_instances-manager-DELETE-admin",
