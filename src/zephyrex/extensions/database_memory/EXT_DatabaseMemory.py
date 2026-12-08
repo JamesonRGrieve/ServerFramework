@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """DatabaseMemory extension — in-memory data store family (Valkey, Redis, Memcached, KeyDB, DragonflyDB, Garnet).
 
 Owns the framework's connection management for **any in-memory data store

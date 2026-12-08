@@ -63,9 +63,20 @@ def secret_field_names(model_registry: Any) -> FrozenSet[str]:
 
 
 def portable(value: Any, secrets: FrozenSet[str]) -> Any:
-    """``value`` as JSON values, its secrets left out."""
+    """``value`` as JSON values, its secrets left out.
+
+    A model says for itself which of its fields are secret: its write-only
+    (``exclude=True``) fields never leave its dump, and its other fields
+    are kept whatever their names (a model's ``token`` is not secret
+    because another model's is). ``secrets``, the app's write-only names,
+    is the fallback for what has no model: a plain dict, at any depth,
+    including inside a model's field. It used to apply to a model's own
+    fields too, dropping a plain field that shared a secret's name."""
     if isinstance(value, BaseModel):
-        return portable(value.model_dump(mode="json"), secrets)
+        return {
+            str(key): portable(item, secrets)
+            for key, item in value.model_dump(mode="json").items()
+        }
     if isinstance(value, dict):
         return {
             str(key): portable(item, secrets)
@@ -89,8 +100,8 @@ def account_of(user_id: str, model_registry: Any) -> Optional[Any]:
     rows = UserDB.list(
         requester_id=env("ROOT_ID"),
         model_registry=model_registry,
-        # Read as ROOT, which sees soft-deleted rows: a deleted account has
-        # nothing to export.
+        # A deleted account has nothing to export (ROOT's reads are live;
+        # the filter is kept as a guard).
         filters=[UserDB.id == user_id, UserDB.deleted_at.is_(None)],
         return_type="dto",
         override_dto=UserModel,

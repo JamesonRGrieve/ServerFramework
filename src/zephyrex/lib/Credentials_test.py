@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Unit tests for the credential vault primitives (Item 32, Item 50)."""
 
 from __future__ import annotations

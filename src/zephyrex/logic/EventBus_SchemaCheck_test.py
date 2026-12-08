@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the event-schema compatibility checker (Item 42 follow-up)."""
 
 from __future__ import annotations

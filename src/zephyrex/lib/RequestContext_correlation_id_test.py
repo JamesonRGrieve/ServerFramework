@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Item 85 — correlation_id contextvar tests.
 
 Covers the public surface added for the structured-logging contract:

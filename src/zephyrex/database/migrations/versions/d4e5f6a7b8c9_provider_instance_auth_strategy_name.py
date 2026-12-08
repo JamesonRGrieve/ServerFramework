@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """provider_instance_auth_strategy_name
 
 Revision ID: d4e5f6a7b8c9

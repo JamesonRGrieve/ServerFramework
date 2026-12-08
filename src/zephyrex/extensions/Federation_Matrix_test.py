@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Federation matrix homologation tests (Item 16).
 
 This file does three things:

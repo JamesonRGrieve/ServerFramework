@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the Item 43 abstract provider templates.
 
 Covers all six abstract provider categories:

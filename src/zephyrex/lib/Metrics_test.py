@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Item 34 — tests for the pluggable metrics + tracing surface.
 
 These tests exercise the public contract end-to-end without mocks:

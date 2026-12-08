@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Unified per-user / per-team quota model and atomic-decrement helpers.
 
 Item 19. The framework provides a single ``Quota`` model that backs all

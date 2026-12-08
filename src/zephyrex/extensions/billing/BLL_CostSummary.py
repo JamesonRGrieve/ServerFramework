@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """CostSummary model + roll-up aggregator (Item 84).
 
 The audit log is the source of truth for per-request cost; this module

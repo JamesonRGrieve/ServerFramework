@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Admin surface for Item 56 — legal-hold release on RetentionService."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Advisory locking primitive (Item 53).
 
 Canonical advisory-lock abstraction that callers reach for instead of rolling

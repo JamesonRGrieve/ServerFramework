@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """End-to-end tests for the Item 36 residency framework primitives.
 
 Covers the public surface of `extensions.Residency`:
