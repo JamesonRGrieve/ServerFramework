@@ -13,10 +13,10 @@ matching-row resolver, and the atomic-decrement helper. The actual
 ``NotImplementedError`` stub here so consumers fail loudly during the
 phased rollout rather than silently calling a missing implementation.
 
-Atomic decrement uses the ``DistributedCounter`` primitive from
-``lib.DistributedCounter`` (Item 69, owned by Batch C). Until that lands,
-the helpers fall back to an in-process atomic-dict implementation so this
-module is exercisable in tests today.
+``Quota`` here is an in-memory value object, and ``try_consume`` decrements
+such objects under an in-process lock. A cap that must hold across processes
+and restarts is a persisted ``QuotaModel`` row, consumed atomically by the
+database (``BLL_QuotaLedger``).
 """
 
 from __future__ import annotations
@@ -207,33 +207,12 @@ def find_matching_quotas(
 # ---------------------------------------------------------------------------
 
 
-# In-process fallback lock used when ``lib.DistributedCounter`` is not yet
-# available (Batch C owns that primitive). The lock serializes decrement
-# attempts within a single process so the atomicity contract holds for
-# tests today; production deployments depending on cross-process safety
-# will get the real distributed counter once it lands.
+# Serializes check-then-set on in-memory ``Quota`` value objects within one
+# process. It is not a cross-process cap: a cap that must hold across
+# processes is a persisted ``QuotaModel`` row, consumed by
+# ``BLL_QuotaLedger.consume`` (one conditional UPDATE, decided by the
+# database). No shared counter grants here on its own.
 _FALLBACK_LOCK = threading.Lock()
-
-
-def _try_distributed_consume(quotas: List[Quota], amount: int) -> Optional[bool]:
-    """Try to delegate to ``lib.DistributedCounter``. Returns the boolean
-    result if available, ``None`` to signal the caller should fall back."""
-    try:
-        from zephyrex.lib.DistributedCounter import (
-            DistributedCounter,
-        )
-    except ImportError:
-        return None
-    try:
-        counter = DistributedCounter()
-    except TypeError:
-        # DistributedCounter is abstract or requires args we don't have -
-        # fall back to the in-process atomic implementation.
-        return None
-    try:
-        return bool(counter.try_consume(quotas, amount=amount))
-    except Exception:
-        return None
 
 
 def try_consume(quotas: List[Quota], amount: int = 1) -> bool:
@@ -244,9 +223,9 @@ def try_consume(quotas: List[Quota], amount: int = 1) -> bool:
     been exhausted by the operation. Callers raise
     ``QuotaExhaustedError`` on a False return.
 
-    Implementation order:
-      1. If ``lib.DistributedCounter`` is importable, delegate to it.
-      2. Otherwise use an in-process lock for serialized check-then-set.
+    These are in-memory value objects, serialized by an in-process lock: a
+    cap that must hold across processes is a persisted ``QuotaModel``
+    (``BLL_QuotaLedger.consume``).
     """
     if amount < 0:
         raise ValueError("amount must be non-negative")
@@ -256,10 +235,6 @@ def try_consume(quotas: List[Quota], amount: int = 1) -> bool:
         # explicit quota allowance -- so the absence of rows is a hard
         # refusal, not a silent allow.
         return False
-
-    distributed = _try_distributed_consume(quotas, amount)
-    if distributed is not None:
-        return distributed
 
     with _FALLBACK_LOCK:
         # Two-pass: verify all rows have headroom, then commit. This keeps
