@@ -312,3 +312,70 @@ class TestOwnMembership:
         except HTTPException:
             pass
         assert getattr(self._row(world, theirs), field) == before
+
+    def _member_of_fresh_team(self, server, world) -> Tuple[Any, str]:
+        """A new user (with a token) holding a plain membership of a fresh
+        team that has an admin, and that membership's id."""
+        from zephyrex.testing.factories import create_user
+
+        user = create_user(server)
+        factory, root = world.factory, env("ROOT_ID")
+        team = factory.write(
+            "teams",
+            {"name": "pm self", "parent_id": None, "created_by_user_id": root},
+            root,
+            None,
+        )
+        rows = {}
+        for holder, role in (
+            (world.ids["admin"], "ADMIN_ROLE_ID"),
+            (user.id, "USER_ROLE_ID"),
+        ):
+            rows[holder] = factory.write(
+                "user_teams",
+                {
+                    "user_id": holder,
+                    "team_id": team,
+                    "role_id": env(role),
+                    "enabled": True,
+                    "created_by_user_id": root,
+                },
+                root,
+                team,
+            )
+        return user, rows[user.id]
+
+    def test_batch_update_cannot_promote_oneself(self, server, world):
+        """Zephyrex Server: the manager's own-row guard holds only if every
+        write path reaches update(). batch_update is one."""
+        from zephyrex.logic.BLL_Auth import UserTeamManager
+
+        user, mine = self._member_of_fresh_team(server, world)
+        manager = UserTeamManager(
+            requester_id=user.id, model_registry=world.model_registry
+        )
+        try:
+            manager.batch_update([{"id": mine, "role_id": env("ADMIN_ROLE_ID")}])
+        except HTTPException:
+            pass
+        assert self._row(world, mine).role_id == env("USER_ROLE_ID")
+
+    def test_a_graphql_mutation_cannot_promote_oneself(self, server, world):
+        """The GraphQL update mutation, as the member holding the row."""
+        import re
+
+        user, mine = self._member_of_fresh_team(server, world)
+        schema = str(server.app.state.model_registry.gql)
+        found = re.search(r"\b(update\w*UserTeam\w*)\(", schema)
+        assert found is not None, "user_teams exposes no GraphQL update mutation"
+        response = server.post(
+            "/graphql",
+            json={
+                "query": 'mutation { %s(id: "%s", input: {roleId: "%s"}) { id } }'
+                % (found.group(1), mine, env("ADMIN_ROLE_ID"))
+            },
+            headers={"Authorization": f"Bearer {user.jwt}"},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json().get("errors"), response.json()
+        assert self._row(world, mine).role_id == env("USER_ROLE_ID")
