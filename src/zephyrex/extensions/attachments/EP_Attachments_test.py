@@ -423,16 +423,14 @@ class TestAttachments(ExtensionServerMixin):
         )
 
         exempt = [env("SYSTEM_ID"), env("ROOT_ID"), env("TEMPLATE_ID")]
-        held = max(self._held(server, i) for i in [admin_a.id, *exempt])
-        # One more picture than the most any of them holds.
-        set_env(USER_QUOTA_SETTING, str(held + len(PNG)))
         for user_id in exempt:
-            # Past the quota by the second upload, were it held to one.
+            # Room for one more picture than this one holds: the second
+            # upload passes the quota, and is taken all the same.
+            set_env(USER_QUOTA_SETTING, str(self._held(server, user_id) + len(PNG)))
             assert self._upload_as(server, user_id) == 201
             assert self._upload_as(server, user_id) == 201
-        # admin_a fills to the quota, then is refused.
-        while self._held(server, admin_a.id) + len(PNG) <= held + len(PNG):
-            assert self._upload(server, admin_a).status_code == 201
+        set_env(USER_QUOTA_SETTING, str(self._held(server, admin_a.id) + len(PNG)))
+        assert self._upload(server, admin_a).status_code == 201
         assert self._upload(server, admin_a).status_code == 413
 
     def test_a_quota_of_zero_is_no_quota(
