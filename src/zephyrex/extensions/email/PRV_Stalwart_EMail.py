@@ -9,8 +9,6 @@ depends only on ``aiosmtplib`` + the standard-library ``email`` package.
 
 from __future__ import annotations
 
-import mimetypes
-import os
 from decimal import Decimal
 from email.utils import formataddr, parseaddr
 from typing import Any, ClassVar, Dict, List, Mapping, Optional, Set, Tuple, Type
@@ -24,12 +22,13 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.extensions.billing.BLL_CostModel import ConstantCostModel
 from zephyrex.extensions.email.EXT_EMail import (
-    FROM_EMAIL_SETTING,
     AbstractEmailProvider,
+    Attachment,
     Capability,
     EmailDeliveryEvent,
-    Importance,
+    FROM_EMAIL_SETTING,
     from_email_setting,
+    Importance,
 )
 from zephyrex.extensions.email.DeliveryWebhooks import (
     BODY_REPLAY_WINDOW_SECONDS,
@@ -322,7 +321,7 @@ class StalwartProvider(AbstractEmailProvider):
         recipient: str,
         subject: str,
         body: str,
-        attachments: Optional[List[str]] = None,
+        attachments: Optional[List[Attachment]] = None,
         importance: str = "normal",
     ) -> str:
         """Send an email via SMTP submission to a Stalwart server."""
@@ -356,22 +355,13 @@ class StalwartProvider(AbstractEmailProvider):
                 message.set_content(body)
 
             if attachments:
-                for attachment_path in attachments:
-                    if not os.path.exists(attachment_path):
-                        logger.warning(f"Attachment file not found: {attachment_path}")
-                        continue
-                    with open(attachment_path, "rb") as fh:
-                        data = fh.read()
-                    file_type = (
-                        mimetypes.guess_type(attachment_path)[0]
-                        or "application/octet-stream"
-                    )
-                    maintype, _, subtype = file_type.partition("/")
+                for attached in attachments:
+                    maintype, _, subtype = attached.mime_type.partition("/")
                     message.add_attachment(
-                        data,
+                        attached.content,
                         maintype=maintype or "application",
                         subtype=subtype or "octet-stream",
-                        filename=os.path.basename(attachment_path),
+                        filename=attached.filename,
                     )
 
             logger.debug(f"Sending Stalwart email to {recipient} from {from_email}")

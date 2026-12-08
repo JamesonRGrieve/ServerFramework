@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import email as _email
 import imaplib
-import os
 from decimal import Decimal
 from email.header import decode_header
 from email.mime.application import MIMEApplication
@@ -28,9 +27,10 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.extensions.billing.BLL_CostModel import ConstantCostModel
 from zephyrex.extensions.email.EXT_EMail import (
-    FROM_EMAIL_SETTING,
     AbstractEmailProvider,
+    Attachment,
     Capability,
+    FROM_EMAIL_SETTING,
     from_email_setting,
 )
 from zephyrex.extensions.email.InboundIMAP import IMAP_INBOUND_SETTINGS
@@ -255,7 +255,7 @@ class IMAPProvider(AbstractEmailProvider):
         recipient: str,
         subject: str,
         body: str,
-        attachments: Optional[List[str]] = None,
+        attachments: Optional[List[Attachment]] = None,
         importance: str = "normal",
     ) -> str:
         """Send an email over SMTP submission."""
@@ -284,14 +284,10 @@ class IMAPProvider(AbstractEmailProvider):
             subtype = "html" if "<html" in body.lower() else "plain"
             message.attach(MIMEText(body, subtype))
             if attachments:
-                for path in attachments:
-                    if not os.path.exists(path):
-                        logger.warning(f"Attachment file not found: {path}")
-                        continue
-                    with open(path, "rb") as fh:
-                        part = MIMEApplication(fh.read(), Name=os.path.basename(path))
-                    part["Content-Disposition"] = (
-                        f'attachment; filename="{os.path.basename(path)}"'
+                for attached in attachments:
+                    part = MIMEApplication(attached.content)
+                    part.add_header(
+                        "Content-Disposition", "attachment", filename=attached.filename
                     )
                     message.attach(part)
 

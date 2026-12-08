@@ -240,6 +240,18 @@ class Attachment(BaseModel):
         None, description="MIME type; guessed from filename if omitted."
     )
 
+    @property
+    def mime_type(self) -> str:
+        """``content_type``, else the type ``filename`` suggests, else
+        ``application/octet-stream``."""
+        import mimetypes
+
+        return (
+            self.content_type
+            or mimetypes.guess_type(self.filename)[0]
+            or "application/octet-stream"
+        )
+
     @classmethod
     def from_path(cls, path: str) -> "Attachment":
         """Load an attachment from a local filesystem path."""
@@ -253,6 +265,25 @@ class Attachment(BaseModel):
             content=content,
             content_type=guessed,
         )
+
+
+def attachment_error(attachment: Any) -> Optional[str]:
+    """Why ``attachment`` cannot be sent, or None. An attachment is an
+    :class:`Attachment`: its bytes, never a path on the server, so a send
+    cannot be made to mail out a file the server holds."""
+    if not isinstance(attachment, Attachment):
+        return "Failed to send email: invalid attachment (not an Attachment)"
+    if not isinstance(attachment.filename, str) or not attachment.filename:
+        return "Failed to send email: invalid attachment filename"
+    if "\x00" in attachment.filename:
+        return "Failed to send email: rejected NUL byte in attachment filename"
+    if "\r" in attachment.filename or "\n" in attachment.filename:
+        return "Failed to send email: rejected CRLF in attachment filename"
+    if attachment.content is None:
+        return "Failed to send email: attachment content missing"
+    if len(attachment.content) > _EMAIL_MAX_BODY_BYTES:
+        return "Failed to send email: attachment exceeds 10 MiB cap"
+    return None
 
 
 class EmailMessage(BaseModel):
@@ -475,7 +506,7 @@ class AbstractEmailProvider(AbstractStaticProvider):
         recipient: str,
         subject: str,
         body: str,
-        attachments: Optional[List[str]] | None = None,
+        attachments: Optional[List[Attachment]] = None,
     ) -> Optional[str]:
         """
         Reject inputs that could be used to mount header-injection, SSRF,
@@ -530,18 +561,10 @@ class AbstractEmailProvider(AbstractStaticProvider):
         if attachments:
             if not isinstance(attachments, (list, tuple)):
                 return "Failed to send email: attachments must be a list"
-            for path in attachments:
-                if not isinstance(path, str) or not path:
-                    return "Failed to send email: invalid attachment path"
-                if "\x00" in path:
-                    return "Failed to send email: rejected NUL byte in attachment path"
-                if not os.path.isabs(path):
-                    return "Failed to send email: attachment path must be absolute"
-                # Path traversal: even on an absolute path a '..' segment can
-                # walk to a parent directory the operator did not intend.
-                normalized = os.path.normpath(path)
-                if ".." in normalized.split(os.sep):
-                    return "Failed to send email: rejected path traversal in attachment"
+            for attachment in attachments:
+                refused = attachment_error(attachment)
+                if refused:
+                    return refused
 
         return None
 
@@ -606,18 +629,10 @@ class AbstractEmailProvider(AbstractStaticProvider):
             if "\x00" in h_name or "\x00" in h_value:
                 return "Failed to send email: rejected NUL byte in custom header"
 
-        # Attachments: bytes shape — validate filename safety only.
         for att in message.attachments or []:
-            if not isinstance(att.filename, str) or not att.filename:
-                return "Failed to send email: invalid attachment filename"
-            if "\x00" in att.filename:
-                return "Failed to send email: rejected NUL byte in attachment filename"
-            if "\r" in att.filename or "\n" in att.filename:
-                return "Failed to send email: rejected CRLF in attachment filename"
-            if att.content is None:
-                return "Failed to send email: attachment content missing"
-            if len(att.content) > _EMAIL_MAX_BODY_BYTES:
-                return "Failed to send email: attachment exceeds 10 MiB cap"
+            refused = attachment_error(att)
+            if refused:
+                return refused
 
         return None
 
@@ -674,7 +689,7 @@ class AbstractEmailProvider(AbstractStaticProvider):
         recipient: str,
         subject: str,
         body: str,
-        attachments: Optional[List[str]] | None = None,
+        attachments: Optional[List[Attachment]] = None,
         importance: str = "normal",
     ) -> str:
         """Send an email."""
@@ -687,7 +702,7 @@ class AbstractEmailProvider(AbstractStaticProvider):
         recipient: str,
         subject: str,
         body: str,
-        attachments: Optional[List[str]] | None = None,
+        attachments: Optional[List[Attachment]] = None,
         importance: str = "normal",
     ) -> str:
         """Create a draft email."""
@@ -711,7 +726,7 @@ class AbstractEmailProvider(AbstractStaticProvider):
         provider_instance: ProviderInstanceModel,
         message_id: str,
         body: str,
-        attachments: Optional[List[str]] | None = None,
+        attachments: Optional[List[Attachment]] = None,
     ) -> str:
         """Reply to a specific email."""
 
@@ -851,34 +866,14 @@ class AbstractEmailProvider(AbstractStaticProvider):
         # providers that need them must override ``send`` directly.
         recipient = message.to[0].format()
         body = message.body_html or message.body_text or ""
-        # Convert ``Attachment`` objects to filesystem paths via temp-file
-        # if any are byte-only; legacy ``send_email`` only accepts paths.
-        legacy_attachments: Optional[List[str]] | None = None
-        if message.attachments:
-            import tempfile
-
-            legacy_attachments = []
-            for att in message.attachments:
-                safe_name = os.path.basename(att.filename).replace("..", "_")
-                tmp = tempfile.NamedTemporaryFile(delete=False, suffix="_" + safe_name)
-                tmp.write(att.content)
-                tmp.close()
-                legacy_attachments.append(tmp.name)
-        try:
-            return await cls.send_email(  # type: ignore[no-any-return]
-                provider_instance,
-                recipient=recipient,
-                subject=message.subject,
-                body=body,
-                attachments=legacy_attachments,
-                importance=message.importance.value,
-            )
-        finally:
-            for tmp_path in legacy_attachments or []:
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
+        return await cls.send_email(  # type: ignore[no-any-return]
+            provider_instance,
+            recipient=recipient,
+            subject=message.subject,
+            body=body,
+            attachments=list(message.attachments or []) or None,
+            importance=message.importance.value,
+        )
 
     # ------------------------------------------------------------------
     # Item 91 — typed rotation-system send entry points.

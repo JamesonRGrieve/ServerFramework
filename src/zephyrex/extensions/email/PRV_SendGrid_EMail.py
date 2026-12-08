@@ -8,8 +8,6 @@ Fully static implementation compatible with the Provider Rotation System.
 import base64
 import hashlib
 import hmac
-import mimetypes
-import os
 import time
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -50,13 +48,14 @@ from zephyrex.extensions.ExternalErrors import (
 )
 from zephyrex.extensions.email.EXT_EMail import (
     AbstractEmailProvider,
+    Attachment,
     Capability,
     EmailAddress,
     EmailDeliveryEvent,
     EmailMessage,
     FROM_EMAIL_SETTING,
-    Importance,
     from_email_setting,
+    Importance,
 )
 from zephyrex.extensions.email.DeliveryWebhooks import (
     WEBHOOK_SECRET_SETTING,
@@ -560,7 +559,7 @@ class SendgridProvider(AbstractEmailProvider):
         recipient: str,
         subject: str,
         body: str,
-        attachments: Optional[List[str]] = None,
+        attachments: Optional[List[Attachment]] = None,
         importance: str = "normal",
     ) -> str:
         """
@@ -601,36 +600,21 @@ class SendgridProvider(AbstractEmailProvider):
 
             # Add attachments if provided
             if attachments:
+                from sendgrid.helpers.mail import Attachment as SendgridAttachment
                 from sendgrid.helpers.mail import (
-                    Attachment,
                     Disposition,
                     FileContent,
                     FileName,
                     FileType,
                 )
 
-                for attachment_path in attachments:
-                    if not os.path.exists(attachment_path):
-                        logger.warning(f"Attachment file not found: {attachment_path}")
-                        continue
-
-                    with open(attachment_path, "rb") as file:
-                        file_content = file.read()
-                        file_name = os.path.basename(attachment_path)
-                        file_type = (
-                            mimetypes.guess_type(attachment_path)[0]
-                            or "application/octet-stream"
-                        )
-
-                        encoded_file = base64.b64encode(file_content).decode()
-
-                        attachment = Attachment(
-                            FileContent(encoded_file),
-                            FileName(file_name),
-                            FileType(file_type),
-                            Disposition("attachment"),
-                        )
-                        message.attachment = attachment
+                for attached in attachments:
+                    message.attachment = SendgridAttachment(
+                        FileContent(base64.b64encode(attached.content).decode()),
+                        FileName(attached.filename),
+                        FileType(attached.mime_type),
+                        Disposition("attachment"),
+                    )
 
             logger.debug(f"Sending email to {recipient} from {from_email}")
             # Item 97 — route send through the provider's persistent
@@ -672,7 +656,7 @@ class SendgridProvider(AbstractEmailProvider):
         recipient: str,
         subject: str,
         body: str,
-        attachments: Optional[List[str]] = None,
+        attachments: Optional[List[Attachment]] = None,
         importance: str = "normal",
     ) -> str:
         """
@@ -702,7 +686,7 @@ class SendgridProvider(AbstractEmailProvider):
         provider_instance: ProviderInstanceModel,
         message_id: str,
         body: str,
-        attachments: Optional[List[str]] = None,
+        attachments: Optional[List[Attachment]] = None,
     ) -> str:
         """
         Not supported by SendGrid.

@@ -4,8 +4,6 @@
 from __future__ import annotations
 
 import base64
-import mimetypes
-import os
 from decimal import Decimal
 from email.utils import formataddr, parseaddr
 from typing import Any, ClassVar, Dict, List, Mapping, Optional, Set, Tuple, Type
@@ -19,12 +17,13 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.extensions.billing.BLL_CostModel import ConstantCostModel
 from zephyrex.extensions.email.EXT_EMail import (
-    FROM_EMAIL_SETTING,
     AbstractEmailProvider,
+    Attachment,
     Capability,
     EmailDeliveryEvent,
-    Importance,
+    FROM_EMAIL_SETTING,
     from_email_setting,
+    Importance,
 )
 from zephyrex.extensions.email.DeliveryWebhooks import (
     BODY_REPLAY_WINDOW_SECONDS,
@@ -253,7 +252,7 @@ class Smtp2goProvider(AbstractEmailProvider):
         recipient: str,
         subject: str,
         body: str,
-        attachments: Optional[List[str]] = None,
+        attachments: Optional[List[Attachment]] = None,
         importance: str = "normal",
     ) -> str:
         """Send an email via SMTP2go's /email/send REST API."""
@@ -287,20 +286,12 @@ class Smtp2goProvider(AbstractEmailProvider):
 
         if attachments:
             payload_attachments = []
-            for attachment_path in attachments:
-                if not os.path.exists(attachment_path):
-                    logger.warning(f"Attachment file not found: {attachment_path}")
-                    continue
-                with open(attachment_path, "rb") as fh:
-                    encoded = base64.b64encode(fh.read()).decode("ascii")
+            for attached in attachments:
                 payload_attachments.append(
                     {
-                        "filename": os.path.basename(attachment_path),
-                        "fileblob": encoded,
-                        "mimetype": (
-                            mimetypes.guess_type(attachment_path)[0]
-                            or "application/octet-stream"
-                        ),
+                        "filename": attached.filename,
+                        "fileblob": base64.b64encode(attached.content).decode("ascii"),
+                        "mimetype": attached.mime_type,
                     }
                 )
             if payload_attachments:
