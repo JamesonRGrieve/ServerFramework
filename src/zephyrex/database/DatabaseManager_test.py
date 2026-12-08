@@ -302,7 +302,10 @@ class TestDatabaseManager:
 
             assert manager.DATABASE_TYPE == "postgresql"
             assert manager.DATABASE_NAME == "test.static.db"
-            assert manager.DATABASE_URI.startswith("postgresql://")
+            assert (
+                manager.DATABASE_URI
+                == "postgresql+psycopg://user:pass@localhost:5432/test.static.db"
+            )
             from sqlalchemy import UUID
 
             assert manager.PK_TYPE == UUID
@@ -324,13 +327,42 @@ class TestDatabaseManager:
             info = get_database_info()
         assert info["url"] == f"{database_type}://user:pass@db.example:3306/app"
 
+    def test_postgres_urls_name_the_installed_drivers(self, monkeypatch):
+        """A bare postgresql:// loads psycopg2, which the postgresql extra does
+        not install: the sync URL names psycopg (v3), the async one asyncpg,
+        and a bare replica URL is given psycopg too."""
+        from sqlalchemy.engine import make_url
+
+        from zephyrex.database.DatabaseManager import _sync_to_async_url
+
+        env = {
+            "DATABASE_TYPE": "postgresql",
+            "DATABASE_NAME": "app",
+            "DATABASE_USER": "user",
+            "DATABASE_PASSWORD": "pass",
+            "DATABASE_HOST": "db.example",
+            "DATABASE_PORT": "5432",
+            "DATABASE_SSL": "disable",
+            "DB_REPLICA_URLS": "postgresql://user:pass@replica.example:5432/app",
+            # The pool plan reads no limit from a server that isn't there.
+            "DATABASE_MAX_CONNECTIONS": "100",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            sync_url = get_database_info()["url"]
+            manager = DatabaseManager("")
+        assert make_url(sync_url).get_driver_name() == "psycopg"
+        assert make_url(_sync_to_async_url(sync_url)).get_driver_name() == "asyncpg"
+        assert manager.replica_urls == [
+            "postgresql+psycopg://user:pass@replica.example:5432/app"
+        ]
+
     @pytest.mark.parametrize(
         "database_type, packages",
         [
             ("mysql", "mysqlclient, aiomysql"),
             ("mariadb", "mysqlclient, aiomysql"),
             ("mssql", "pyodbc, aioodbc"),
-            ("postgresql", "psycopg2-binary, asyncpg"),
+            ("postgresql", "psycopg, asyncpg"),
         ],
     )
     def test_a_server_database_without_its_drivers_fails_at_startup(

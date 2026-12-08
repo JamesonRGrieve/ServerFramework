@@ -209,7 +209,7 @@ def get_database_info(db_prefix: str = ""):
                 f"{db_user}:{db_pass}@{db_host}:{db_port}/{db_name}?sslmode={db_ssl}"
             )
 
-        db_url = f"{db_type}://{login_uri}"
+        db_url = _sync_driver_url(f"{db_type}://{login_uri}")
         return {"type": db_type, "name": db_name, "url": db_url, "file_path": None}
     else:
         # SQLite connection setup
@@ -324,7 +324,7 @@ SUPPORTED_DATABASE_TYPES = ("sqlite", "postgresql", "mysql", "mariadb", "mssql")
 # (import name, package to install). SQLAlchemy picks the sync driver from
 # the bare scheme; _sync_to_async_url names the async one.
 _SERVER_DRIVERS: Dict[str, Tuple[Tuple[str, str], ...]] = {
-    "postgresql": (("psycopg2", "psycopg2-binary"), ("asyncpg", "asyncpg")),
+    "postgresql": (("psycopg", "psycopg"), ("asyncpg", "asyncpg")),
     "mysql": (("MySQLdb", "mysqlclient"), ("aiomysql", "aiomysql")),
     "mariadb": (("MySQLdb", "mysqlclient"), ("aiomysql", "aiomysql")),
     "mssql": (("pyodbc", "pyodbc"), ("aioodbc", "aioodbc")),
@@ -350,6 +350,20 @@ def require_database_type(database_type: str) -> None:
         )
 
 
+# A bare postgresql:// makes SQLAlchemy load psycopg2, which the postgresql
+# extra does not install; it installs psycopg (v3) for sync and asyncpg for
+# async. Every sync Postgres URL the server builds or is given names psycopg.
+_SYNC_DRIVER_SCHEMES = (("postgresql://", "postgresql+psycopg://"),)
+
+
+def _sync_driver_url(url: str) -> str:
+    """``url`` with the sync driver the server installs named in its scheme."""
+    for bare, explicit in _SYNC_DRIVER_SCHEMES:
+        if url.startswith(bare):
+            return explicit + url[len(bare) :]
+    return url
+
+
 def _sync_to_async_url(sync_url: str) -> str:
     """Convert a synchronous SQLAlchemy database URL to its async equivalent.
 
@@ -364,6 +378,7 @@ def _sync_to_async_url(sync_url: str) -> str:
     """
     _SYNC_TO_ASYNC_SCHEMES = (
         ("sqlite://", "sqlite+aiosqlite://"),
+        ("postgresql+psycopg://", "postgresql+asyncpg://"),
         ("postgresql://", "postgresql+asyncpg://"),
         ("mysql://", "mysql+aiomysql://"),
         ("mariadb://", "mariadb+aiomysql://"),
@@ -522,7 +537,9 @@ class DatabaseManager:
         # DATABASE_URI; per-replica engine/session-factory pairs are built
         # in init_worker().
         replica_env = os.getenv("DB_REPLICA_URLS") or env("DB_REPLICA_URLS") or ""
-        self.replica_urls = [u.strip() for u in replica_env.split(",") if u.strip()]
+        self.replica_urls = [
+            _sync_driver_url(u.strip()) for u in replica_env.split(",") if u.strip()
+        ]
 
         self._ping_idle_seconds = ping_idle_seconds()
         for config in (self.engine_config, self.async_engine_config):

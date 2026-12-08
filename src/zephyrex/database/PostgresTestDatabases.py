@@ -74,7 +74,7 @@ def _admin_engine() -> Any:
 
     s = _settings()
     return create_engine(
-        f"postgresql://{s['user']}@{s['host']}:{s['port']}/postgres",
+        f"postgresql+psycopg://{s['user']}@{s['host']}:{s['port']}/postgres",
         isolation_level="AUTOCOMMIT",
         pool_size=1,
         max_overflow=0,
@@ -143,7 +143,7 @@ def _install() -> None:
         name = server_name(info["name"])
         s = _settings()
         ensure_database(name)
-        url = f"postgresql://{s['user']}@{s['host']}:{s['port']}/{name}"
+        url = f"postgresql+psycopg://{s['user']}@{s['host']}:{s['port']}/{name}"
         return {**info, "name": name, "url": url}
 
     setattr(dbm, "get_database_info", get_database_info)
