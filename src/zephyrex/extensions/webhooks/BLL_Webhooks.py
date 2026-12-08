@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Webhook registry, dispatch, and replay protection.
 
 Inbound webhook handler infrastructure (formerly endpoints/Webhook.py — now

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """metadata extension.
 
 Owns the unified `metadata` table and the user/team-scoped manager surfaces

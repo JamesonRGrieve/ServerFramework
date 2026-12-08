@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Abstract SDK Handler module providing base functionality for all SDK modules.
 
