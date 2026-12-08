@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Initial migration for auth_recovery_questions — owns `user_recovery_questions`.
 
 The `user_recovery_questions` table was originally created by core in

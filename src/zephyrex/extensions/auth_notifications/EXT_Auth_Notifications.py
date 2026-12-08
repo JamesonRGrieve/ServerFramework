@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Extension manifest for auth_notifications.
 
 Owns ``NotificationModel`` (broadcast) and ``UserNotificationModel``
