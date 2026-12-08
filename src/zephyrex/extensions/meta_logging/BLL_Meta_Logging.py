@@ -162,7 +162,15 @@ class SystemLogModel(ApplicationModel, UpdateMixinModel, metaclass=ModelMeta):
         request_id: Optional[StringSearchModel] = None
 
 
+AUDIT_APPEND_ONLY_DETAIL = "Audit log entries are append-only"
+
+
 class AuditLogManager(AbstractBLLManager[AuditLogModel]):
+    """Audit entries are written once and never changed or removed through
+    the manager, whoever asks: an entry anyone could rewrite records
+    nothing. Retention (``audit_retention``) purges expired rows through
+    its own registered callable, not through this manager."""
+
     _model = AuditLogModel
 
     def log_audit_event(self, event: AuditLogModel.Create) -> AuditLogModel:
@@ -170,6 +178,18 @@ class AuditLogManager(AbstractBLLManager[AuditLogModel]):
         as billing's cost-audit emitter)."""
         logged: AuditLogModel = self.create(**event.model_dump())
         return logged
+
+    def update(self, id: str, **kwargs: Any) -> AuditLogModel:
+        raise HTTPException(status_code=405, detail=AUDIT_APPEND_ONLY_DETAIL)
+
+    def batch_update(self, items: List[Dict[str, Any]]) -> List[Any]:
+        raise HTTPException(status_code=405, detail=AUDIT_APPEND_ONLY_DETAIL)
+
+    def delete(self, id: str) -> None:
+        raise HTTPException(status_code=405, detail=AUDIT_APPEND_ONLY_DETAIL)
+
+    def batch_delete(self, ids: List[str]) -> None:
+        raise HTTPException(status_code=405, detail=AUDIT_APPEND_ONLY_DETAIL)
 
 
 class SystemLogManager(AbstractBLLManager[SystemLogModel]):

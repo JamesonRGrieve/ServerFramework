@@ -28,10 +28,9 @@ from zephyrex.extensions.payment.EXT_Payment import (
     MoneyAction,
     PaymentRequest,
     SubscriptionRequest,
-    hmac_sha256,
-    one_matches,
 )
 from zephyrex.lib.ProviderHTTPClient import path_segment
+from zephyrex.lib.SignedRequests import hmac_sha256, one_matches
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 API_VERSION = "2024-10-17"

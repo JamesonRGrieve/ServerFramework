@@ -14,6 +14,8 @@ from zephyrex.extensions.AbstractExtensionProvider import (
     ability,
 )
 from zephyrex.extensions.conversations.BLL_Conversations import (
+    DEFAULT_FEED_STREAMS_PER_USER,
+    FEED_STREAMS_SETTING,
     ConversationManager,
     MessageManager,
 )
@@ -36,7 +38,10 @@ class EXT_Conversations(AbstractStaticExtension):
         "Direct messages and group chats between users and their agents"
     )
 
-    _env: ClassVar[Dict[str, Any]] = {}
+    _env: ClassVar[Dict[str, Any]] = {
+        # Live feeds one user may hold open in a process at once.
+        FEED_STREAMS_SETTING: str(DEFAULT_FEED_STREAMS_PER_USER),
+    }
     dependencies: ClassVar[Dependencies] = Dependencies(
         [
             EXT_Dependency(

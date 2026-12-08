@@ -18,7 +18,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
     ability,
 )
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
-from zephyrex.lib.Dependencies import Dependencies
+from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 MEDIA_REQUEST_TIMEOUT_SECONDS = 10.0
@@ -99,7 +99,15 @@ class EXT_Media(AbstractStaticExtension):
     )
 
     _env: ClassVar[Dict[str, Any]] = {}
-    dependencies: ClassVar[Dependencies] = Dependencies([])
+    dependencies: ClassVar[Dependencies] = Dependencies(
+        [
+            EXT_Dependency(
+                name="acl_rbac",
+                friendly_name="Access control",
+                reason="A watch-list's members are granted access to it",
+            ),
+        ]
+    )
     _abilities: ClassVar[Set[str]] = {
         "search_media",
         "get_media_info",

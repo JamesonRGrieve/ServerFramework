@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import json
 import uuid
 from typing import Any, List
@@ -11,7 +12,7 @@ from zephyrex.extensions.meta_labels.BLL_Meta_Labels import LabelModel
 from zephyrex.extensions.meta_labels.EXT_Meta_Labels import EXT_Meta_Labels
 from zephyrex.lib import Environment
 from zephyrex.lib.Preconditions import IF_MATCH_REQUIRED_SETTING
-from zephyrex.testing.factories import current_if_match
+from zephyrex.testing.factories import create_team, current_if_match
 
 
 @pytest.mark.labels
@@ -139,7 +140,8 @@ class TestLabelEP(AbstractEPTest, ExtensionServerMixin):
         monkeypatch.setattr(Environment.settings, IF_MATCH_REQUIRED_SETTING, "true")
         headers = self._get_appropriate_headers(admin_a.jwt)
         label = self._create(server, admin_a.jwt, admin_a.id, key="detach_versioned")
-        url = f"/v1/{self.base_endpoint}/{label['id']}/attach/note/{uuid.uuid4()}"
+        team = create_team(server, admin_a.id, name=f"Labelled {uuid.uuid4().hex[:8]}")
+        url = f"/v1/{self.base_endpoint}/{label['id']}/attach/team/{team.id}"
         attached = server.post(url, json={}, headers=headers)
         assert attached.status_code in (200, 201), attached.text
         link_url = f"/v1/label-links/{attached.json()['link_id']}"
@@ -169,7 +171,9 @@ class TestLabelEP(AbstractEPTest, ExtensionServerMixin):
         headers_a = self._get_appropriate_headers(admin_a.jwt)
         headers_b = self._get_appropriate_headers(admin_b.jwt)
         label = self._create(server, admin_a.jwt, admin_a.id, key="attach_as_seen")
-        linked = f"/v1/{self.base_endpoint}/{label['id']}/attach/note/{uuid.uuid4()}"
+        theirs = create_team(server, admin_a.id, name=f"A {uuid.uuid4().hex[:8]}")
+        own = create_team(server, admin_b.id, name=f"B {uuid.uuid4().hex[:8]}")
+        linked = f"/v1/{self.base_endpoint}/{label['id']}/attach/team/{theirs.id}"
         attached = server.post(linked, json={}, headers=headers_a)
         assert attached.status_code in (200, 201), attached.text
         link_id = attached.json()["link_id"]
@@ -177,10 +181,10 @@ class TestLabelEP(AbstractEPTest, ExtensionServerMixin):
         onto_theirs = server.post(linked, json={}, headers=headers_b)
         assert onto_theirs.status_code == 404, onto_theirs.text
         assert link_id not in onto_theirs.text
-        fresh = f"/v1/{self.base_endpoint}/{label['id']}/attach/note/{uuid.uuid4()}"
+        fresh = f"/v1/{self.base_endpoint}/{label['id']}/attach/team/{own.id}"
         onto_new = server.post(fresh, json={}, headers=headers_b)
         assert onto_new.status_code == 404, onto_new.text
-        missing = f"/v1/{self.base_endpoint}/{uuid.uuid4()}/attach/note/{uuid.uuid4()}"
+        missing = f"/v1/{self.base_endpoint}/{uuid.uuid4()}/attach/team/{own.id}"
         assert server.post(missing, json={}, headers=headers_b).text == onto_new.text
 
         detach = server.delete(linked, headers={**headers_b, "If-Match": "*"})

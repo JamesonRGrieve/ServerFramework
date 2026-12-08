@@ -8,8 +8,6 @@ Fully static implementation compatible with the Provider Rotation System.
 import base64
 import hashlib
 import hmac
-import mimetypes
-import os
 import time
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -50,16 +48,25 @@ from zephyrex.extensions.ExternalErrors import (
 )
 from zephyrex.extensions.email.EXT_EMail import (
     AbstractEmailProvider,
+    Attachment,
     Capability,
     EmailAddress,
     EmailDeliveryEvent,
     EmailMessage,
     FROM_EMAIL_SETTING,
-    Importance,
-    dispatch_email_delivery_event,
     from_email_setting,
+    Importance,
 )
-from zephyrex.extensions.ExternalErrors import DegradationPolicy, fail_fast
+from zephyrex.extensions.email.DeliveryWebhooks import (
+    WEBHOOK_SECRET_SETTING,
+    DeliveryWebhooks,
+    webhook_secret_setting,
+)
+from zephyrex.extensions.ExternalErrors import (
+    BaseExternalError,
+    DegradationPolicy,
+    fail_fast,
+)
 from zephyrex.extensions.FieldMappings import (
     Compose,
     EnumRemap,
@@ -80,7 +87,6 @@ from zephyrex.extensions.QueryTranslators import (
 )
 from zephyrex.extensions.RateLimit import RateLimit
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
-from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
@@ -143,6 +149,7 @@ def _build_auth_strategy(strategy_name: str, **kwargs):
 # ============================================================================
 
 SENDGRID_API_URL = "https://api.sendgrid.com"
+WEBHOOK_PUBLIC_KEY_SETTING = "webhook_public_key"
 
 
 class SendgridProvider(AbstractEmailProvider):
@@ -222,8 +229,6 @@ class SendgridProvider(AbstractEmailProvider):
     # encoded ECDSA key (preferred) or a shared HMAC secret as fallback
     # (`SENDGRID_WEBHOOK_SECRET`); the latter is documented as a gap
     # because the upstream is ECDSA-only.
-    SENDGRID_WEBHOOK_PUBLIC_KEY_ENV: ClassVar[str] = "SENDGRID_WEBHOOK_PUBLIC_KEY"
-    SENDGRID_WEBHOOK_SECRET_ENV: ClassVar[str] = "SENDGRID_WEBHOOK_SECRET"
     SENDGRID_SIGNATURE_HEADER: ClassVar[str] = "x-twilio-email-event-webhook-signature"
     SENDGRID_TIMESTAMP_HEADER: ClassVar[str] = "x-twilio-email-event-webhook-timestamp"
 
@@ -277,6 +282,12 @@ class SendgridProvider(AbstractEmailProvider):
             "API address (https://api.eu.sendgrid.com for EU data residency)",
             default=SENDGRID_API_URL,
         ),
+        InstanceSetting(
+            WEBHOOK_PUBLIC_KEY_SETTING,
+            "The PEM public key SendGrid's Event Webhook signs with",
+            env="SENDGRID_WEBHOOK_PUBLIC_KEY",
+        ),
+        webhook_secret_setting("SENDGRID_WEBHOOK_SECRET"),
     )
 
     @classmethod
@@ -390,18 +401,17 @@ class SendgridProvider(AbstractEmailProvider):
             logger.debug("SendGrid webhook timestamp outside replay window; rejecting.")
             return False
 
-        public_key_pem = env(cls.SENDGRID_WEBHOOK_PUBLIC_KEY_ENV)
+        public_key_pem = cls.setting(None, WEBHOOK_PUBLIC_KEY_SETTING)
         if public_key_pem:
             return cls._verify_ecdsa(public_key_pem, signature, timestamp, body)
 
-        shared_secret = env(cls.SENDGRID_WEBHOOK_SECRET_ENV)
+        shared_secret = cls.setting(None, WEBHOOK_SECRET_SETTING)
         if shared_secret:
             return cls._verify_hmac(shared_secret, signature, timestamp, body)
 
         logger.warning(
             "SendGrid webhook verification: neither "
-            f"{cls.SENDGRID_WEBHOOK_PUBLIC_KEY_ENV} nor "
-            f"{cls.SENDGRID_WEBHOOK_SECRET_ENV} set; rejecting."
+            "SENDGRID_WEBHOOK_PUBLIC_KEY nor SENDGRID_WEBHOOK_SECRET set; rejecting."
         )
         return False
 
@@ -553,7 +563,7 @@ class SendgridProvider(AbstractEmailProvider):
         recipient: str,
         subject: str,
         body: str,
-        attachments: Optional[List[str]] = None,
+        attachments: Optional[List[Attachment]] = None,
         importance: str = "normal",
     ) -> str:
         """
@@ -594,36 +604,21 @@ class SendgridProvider(AbstractEmailProvider):
 
             # Add attachments if provided
             if attachments:
+                from sendgrid.helpers.mail import Attachment as SendgridAttachment
                 from sendgrid.helpers.mail import (
-                    Attachment,
                     Disposition,
                     FileContent,
                     FileName,
                     FileType,
                 )
 
-                for attachment_path in attachments:
-                    if not os.path.exists(attachment_path):
-                        logger.warning(f"Attachment file not found: {attachment_path}")
-                        continue
-
-                    with open(attachment_path, "rb") as file:
-                        file_content = file.read()
-                        file_name = os.path.basename(attachment_path)
-                        file_type = (
-                            mimetypes.guess_type(attachment_path)[0]
-                            or "application/octet-stream"
-                        )
-
-                        encoded_file = base64.b64encode(file_content).decode()
-
-                        attachment = Attachment(
-                            FileContent(encoded_file),
-                            FileName(file_name),
-                            FileType(file_type),
-                            Disposition("attachment"),
-                        )
-                        message.attachment = attachment
+                for attached in attachments:
+                    message.attachment = SendgridAttachment(
+                        FileContent(base64.b64encode(attached.content).decode()),
+                        FileName(attached.filename),
+                        FileType(attached.mime_type),
+                        Disposition("attachment"),
+                    )
 
             logger.debug(f"Sending email to {recipient} from {from_email}")
             # Item 97 — route send through the provider's persistent
@@ -654,9 +649,13 @@ class SendgridProvider(AbstractEmailProvider):
                 return f"Email sent successfully to {recipient}"
             else:
                 return f"Failed to send email: status {response.status_code}"
-        except Exception as e:
+        except BaseExternalError:
+            raise
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Error sending SendGrid email: {str(e)}")
-            return f"Failed to send email: {str(e)}"
+            # The reason is logged; the answer names only the kind of
+            # failure, never a server's or library's text.
+            return f"Failed to send email: {type(e).__name__}"
 
     @staticmethod
     @ability(name="email_draft")
@@ -665,7 +664,7 @@ class SendgridProvider(AbstractEmailProvider):
         recipient: str,
         subject: str,
         body: str,
-        attachments: Optional[List[str]] = None,
+        attachments: Optional[List[Attachment]] = None,
         importance: str = "normal",
     ) -> str:
         """
@@ -695,7 +694,7 @@ class SendgridProvider(AbstractEmailProvider):
         provider_instance: ProviderInstanceModel,
         message_id: str,
         body: str,
-        attachments: Optional[List[str]] = None,
+        attachments: Optional[List[Attachment]] = None,
     ) -> str:
         """
         Not supported by SendGrid.
@@ -1270,59 +1269,9 @@ def _coerce_sendgrid_event(raw: Dict[str, Any], event_type: str) -> EmailDeliver
     )
 
 
-async def _dispatch_sendgrid_events(payload: Any, fallback_event: str) -> None:
-    """Walk a SendGrid Event-Webhook payload (list-of-dicts, single dict,
-    or `{"events": [...]}` envelope from the webhook router) and fan
-    each row through the canonical hook bus."""
-    rows: List[Dict[str, Any]]
-    if isinstance(payload, list):
-        rows = payload
-    elif isinstance(payload, dict):
-        if isinstance(payload.get("events"), list):
-            rows = payload["events"]
-        else:
-            rows = [payload]
-    else:
-        return
-    for row in rows:
-        event_type = row.get("event") or fallback_event
-        event = _coerce_sendgrid_event(row, event_type)
-        await dispatch_email_delivery_event(event)
-
-
-class _EmailExtensionStub:
-    """Pass-through stub for `webhook_handler`'s `extension_class`
-    parameter. The decorator only reads `extension_name` and uses the
-    class for best-effort provider-class discovery; pinning it to
-    `"email"` here decouples handler registration from `EXT_EMail`'s
-    module-load order so we don't trigger a circular import."""
-
-    extension_name = "email"
-
-
-def _register_sendgrid_webhook_handlers() -> None:
-    """Register handlers for SendGrid's documented Event Webhook event types.
-
-    Idempotent: re-importing this module re-registers the same handlers
-    (`webhook_handler` overwrites with a warning, which is acceptable
-    during reload).
-    """
-    # Lazy import — webhooks is an optional extension. If it isn't loaded,
-    # SendGrid's Event Webhook simply won't be wired and the rest of the
-    # email provider continues to work.
-    try:
-        from zephyrex.extensions.webhooks import (
-            WEBHOOK_REGISTRY,
-            WebhookContext,
-            webhook_handler,
-        )
-        from zephyrex.extensions.webhooks.BLL_Webhooks import (
-            _PROVIDER_CLASSES,
-        )
-    except ImportError:
-        return
-
-    for event_name in (
+SENDGRID_WEBHOOKS = DeliveryWebhooks(
+    SendgridProvider,
+    (
         "bounce",
         "delivered",
         "open",
@@ -1331,18 +1280,10 @@ def _register_sendgrid_webhook_handlers() -> None:
         "unsubscribe",
         "dropped",
         "processed",
-    ):
-
-        @webhook_handler(_EmailExtensionStub, provider="sendgrid", event=event_name)
-        async def _handler(ctx: "WebhookContext", _evt: str = event_name) -> None:
-            await _dispatch_sendgrid_events(ctx.payload, _evt)
-
-    # Wire SendGrid as the verifier for `(email, sendgrid)` so the webhook
-    # router calls `SendgridProvider.verify_signature` at dispatch time.
-    _PROVIDER_CLASSES[("email", "sendgrid")] = SendgridProvider
-
-
-_register_sendgrid_webhook_handlers()
+    ),
+    _coerce_sendgrid_event,
+)
+SENDGRID_WEBHOOKS.register()
 
 
 # ============================================================================

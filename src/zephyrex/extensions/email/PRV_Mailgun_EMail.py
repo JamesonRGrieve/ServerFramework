@@ -11,7 +11,6 @@ where it is configured.
 from __future__ import annotations
 
 import base64
-import os
 from decimal import Decimal
 from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple
 
@@ -24,9 +23,10 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.extensions.billing.BLL_CostModel import ConstantCostModel
 from zephyrex.extensions.email.EXT_EMail import (
-    FROM_EMAIL_SETTING,
     AbstractEmailProvider,
+    Attachment,
     Capability,
+    FROM_EMAIL_SETTING,
     from_email_setting,
 )
 from zephyrex.extensions.ExternalErrors import DegradationPolicy, fail_fast
@@ -157,7 +157,7 @@ class MailgunProvider(AbstractEmailProvider):
         recipient: str,
         subject: str,
         body: str,
-        attachments: Optional[List[str]] = None,
+        attachments: Optional[List[Attachment]] = None,
         importance: str = "normal",
     ) -> str:
         """Send an email via Mailgun's /messages REST API."""
@@ -191,35 +191,21 @@ class MailgunProvider(AbstractEmailProvider):
             data["h:Importance"] = "Low"
             data["h:X-Priority"] = "5"
 
-        open_files = []
-        files = []
-        try:
-            if attachments:
-                for path in attachments:
-                    if not os.path.exists(path):
-                        logger.warning(f"Attachment file not found: {path}")
-                        continue
-                    fh = open(path, "rb")
-                    open_files.append(fh)
-                    files.append(("attachment", (os.path.basename(path), fh)))
-            # A refusal or an upstream error raises a typed error (its status
-            # drives the rotation); the upstream body is never part of the
-            # answer.
-            await cls._send_http_client().post(
-                f"{config['api_url']}/{domain}/messages",
-                headers=basic_auth(config["api_key"]),
-                data=data,
-                files=files or None,
-                raw=True,
-            )
-            logger.debug(f"Mailgun: email sent successfully to {recipient}")
-            return f"Email sent successfully to {recipient}"
-        finally:
-            for fh in open_files:
-                try:
-                    fh.close()
-                except Exception:
-                    pass
+        files = [
+            ("attachment", (attached.filename, attached.content, attached.mime_type))
+            for attached in attachments or []
+        ]
+        # A refusal or an upstream error raises a typed error (its status
+        # drives the rotation); the upstream body is never part of the answer.
+        await cls._send_http_client().post(
+            f"{config['api_url']}/{domain}/messages",
+            headers=basic_auth(config["api_key"]),
+            data=data,
+            files=files or None,
+            raw=True,
+        )
+        logger.debug(f"Mailgun: email sent successfully to {recipient}")
+        return f"Email sent successfully to {recipient}"
 
     @staticmethod
     @ability(name="email_get")
