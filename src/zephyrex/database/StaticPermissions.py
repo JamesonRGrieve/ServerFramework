@@ -2030,23 +2030,47 @@ def _build_permission_filter(
 
     # Special Table Logic for Teams
     if resource_db_cls.__tablename__ == "teams":
-        team_conditions = []
-
-        # Users can see parent teams of teams they're members of
-        parent_team_access = resource_db_cls.id.in_(
-            select(accessible_team_ids_cte.c.id)
+        # For teams, return only these conditions (no default permission logic).
+        # The team's creator holds it at every level.
+        created = resource_db_cls.created_by_user_id == user_id
+        if required_permission_level == PermissionType.VIEW:
+            # A member sees their teams and the parents of their teams.
+            return or_(
+                resource_db_cls.id.in_(select(accessible_team_ids_cte.c.id)), created
+            )
+        # Changing a team takes what changing its records takes: a live
+        # membership in that team under a role that administers it. Neither
+        # a plain membership nor one in a sub-team gives more than VIEW.
+        return or_(
+            _live_membership_in(
+                resource_db_cls.id,
+                user_id,
+                declarative_base,
+                role_ids=admin_role_ids(declarative_base),
+            ),
+            created,
         )
-        team_conditions.append(parent_team_access)
-
-        # Users can see teams they created
-        team_conditions.append(resource_db_cls.created_by_user_id == user_id)
-
-        # For teams, return only these conditions (no default permission logic)
-        return or_(*team_conditions) if team_conditions else false()
 
     # Special Table Logic for Invitations
     if resource_db_cls.__tablename__ == "invitations":
         # For invitations, we use restrictive logic instead of additive logic
+        if required_permission_level != PermissionType.VIEW:
+            # Changing an invitation (its code, uses, expiry) changes who may
+            # join the team, so it takes the team's admin, as a role grant
+            # does (TeamAuthority); a public invitation, its creator. Seeing
+            # one (a member, an invitee) gives nothing above VIEW.
+            return or_(
+                and_(
+                    resource_db_cls.team_id.isnot(None),
+                    _live_membership_in(
+                        resource_db_cls.team_id,
+                        user_id,
+                        declarative_base,
+                        role_ids=admin_role_ids(declarative_base),
+                    ),
+                ),
+                resource_db_cls.created_by_user_id == user_id,
+            )
         invitation_conditions = []
 
         # Users can see invitations to teams they're members of
@@ -2109,12 +2133,21 @@ def _build_permission_filter(
             invitation_db_cls.user_id == user_id
         )
 
-        # Subquery for team invitations to teams the user is a member of
-        team_invitations = select(invitation_db_cls.id).where(
-            and_(
-                invitation_db_cls.team_id.isnot(None),
-                invitation_db_cls.team_id.in_(select(accessible_team_ids_cte.c.id)),
+        # Subquery for team invitations to teams the user is a member of; to
+        # change an invitee (who it names, whether it was accepted), the
+        # team's admin, as for the invitation itself.
+        in_team = (
+            invitation_db_cls.team_id.in_(select(accessible_team_ids_cte.c.id))
+            if required_permission_level == PermissionType.VIEW
+            else _live_membership_in(
+                invitation_db_cls.team_id,
+                user_id,
+                declarative_base,
+                role_ids=admin_role_ids(declarative_base),
             )
+        )
+        team_invitations = select(invitation_db_cls.id).where(
+            and_(invitation_db_cls.team_id.isnot(None), in_team)
         )
 
         # Invitee records are accessible if their invitation_id is in either subquery
