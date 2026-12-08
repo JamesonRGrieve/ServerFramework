@@ -811,7 +811,7 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
             )
 
     def accept_invitation(self, code: str, user_id: str) -> Dict[str, Any]:
-        return self.invitees.accept_invitation(code, user_id)  # type: ignore[no-any-return]
+        return self.invitees.accept_invitation(code, user_id)
 
     # Accepting with a code admits whoever holds it: guesses are limited as
     # a sign-in's are.
