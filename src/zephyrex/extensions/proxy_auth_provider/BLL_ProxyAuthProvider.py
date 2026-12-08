@@ -38,7 +38,11 @@ import httpx
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
-from zephyrex.extensions.IdentityLink import live_team_ids, live_user
+from zephyrex.extensions.IdentityLink import (
+    live_team_ids,
+    live_user,
+    operator_instances,
+)
 from zephyrex.extensions.proxy_auth_provider.PRV_Upstream import (
     PRV_Upstream_ProxyAuthProvider,
     Upstream,
@@ -57,7 +61,6 @@ from zephyrex.extensions.proxy_auth_provider.ProxyHeaders import (
 )
 from zephyrex.lib.ContentNegotiation import skip_negotiation
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.ProviderHTTPClient import (
@@ -68,7 +71,7 @@ from zephyrex.lib.ProviderHTTPClient import (
 )
 from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 from zephyrex.logic.BLL_Auth import UserModel
-from zephyrex.logic.BLL_Providers import ProviderInstanceModel, ProviderManager
+from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.fastapi.types import RouteType
 
@@ -104,25 +107,17 @@ def identity_of(user: UserModel, teams: FrozenSet[str]) -> Identity:
 def declared_upstream(
     model_registry: Any, name: str
 ) -> Optional[ProviderInstanceModel]:
-    """The enabled, undeleted upstream instance ROOT created under
-    ``name``, or None."""
-    root_id = env("ROOT_ID")
-    provider = ProviderManager(model_registry=model_registry, requester_id=root_id).get(
-        name=PRV_Upstream_ProxyAuthProvider.name
-    )
-    InstanceDB = ProviderInstanceModel.DB(model_registry.DB.manager.Base)
-    found: List[ProviderInstanceModel] = InstanceDB.list(
-        requester_id=root_id,
-        model_registry=model_registry,
-        provider_id=provider.id,
-        name=name,
-        enabled=True,
-        created_by_user_id=root_id,
-        filters=[InstanceDB.deleted_at.is_(None)],
-        return_type="dto",
-        override_dto=ProviderInstanceModel,
-    )
-    return found[0] if found else None
+    """The enabled upstream instance named ``name`` that an operator owns
+    (``operator_instances``: created by ROOT or SYSTEM, owned by no user or
+    team), or None. Whoever declares an upstream decides where signed-in
+    users' identities are sent."""
+    for instance in operator_instances(
+        model_registry, PRV_Upstream_ProxyAuthProvider.name
+    ):
+        if instance.name == name and instance.enabled is not False:
+            found: ProviderInstanceModel = instance
+            return found
+    return None
 
 
 def raw_rest_and_query(request: Request, upstream_name: str) -> Tuple[str, str]:

@@ -26,7 +26,7 @@ only by a verified sign-in or by ROOT/SYSTEM, never claimed by a user. A
 success issues the session password login issues (or its MFA challenge).
 """
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, ClassVar, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
@@ -41,6 +41,7 @@ from zephyrex.extensions.ExternalErrors import (
 from zephyrex.extensions.IdentityLink import (
     ExternalIdentityLinkManager,
     SignInResponse,
+    operator_instances,
     register_identity_link,
     sign_in_answer,
     sign_in_user,
@@ -63,19 +64,14 @@ from zephyrex.logic.AbstractLogicManager import (
     StringSearchModel,
     UpdateMixinModel,
 )
-from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.logic.BLL_Auth import UserManager, UserModel
-from zephyrex.logic.BLL_Providers import ProviderInstanceModel, ProviderManager
+from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 from zephyrex.pydantic2.fastapi import RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
 
 ROUTE_PREFIX = "/v1/auth/forward-auth"
 FORWARD_AUTH_TAGS = ("Forward-auth Sign-in",)
 INSTANCE_QUERY_PARAMETER = "instance"
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _not_signed_in() -> HTTPException:
@@ -182,35 +178,10 @@ class ForwardAuthIdentityManager(ExternalIdentityLinkManager, RouterMixin):
     # -- the verifiers ------------------------------------------------------
 
     def _verifier_rows(self) -> List[ProviderInstanceModel]:
-        """The live verifier instances an operator owns, oldest first. An
-        instance a user or team created is never trusted: its verifier
-        would let them vouch for anyone."""
-        root_id = env("ROOT_ID")
-        provider = ProviderManager(
-            model_registry=self.model_registry, requester_id=root_id
-        ).get(name=PRV_ForwardAuthVerifier.name)
-        # ROOT's reads include deleted rows; a deleted instance is gone.
-        InstanceDB = ProviderInstanceModel.DB(self.model_registry.DB.manager.Base)
-        rows: List[ProviderInstanceModel] = InstanceDB.list(
-            requester_id=root_id,
-            model_registry=self.model_registry,
-            return_type="dto",
-            override_dto=ProviderInstanceModel,
-            filters=[
-                InstanceDB.provider_id == provider.id,
-                InstanceDB.deleted_at.is_(None),
-            ],
-        )
-        return sorted(
-            (
-                row
-                for row in rows or []
-                if row.user_id is None
-                and row.team_id is None
-                and server_side(str(row.created_by_user_id))
-            ),
-            key=lambda row: row.created_at or _now(),
-        )
+        """The live verifier instances an operator owns, oldest first
+        (``operator_instances``): an instance a user or team created would
+        let them vouch for anyone."""
+        return operator_instances(self.model_registry, PRV_ForwardAuthVerifier.name)
 
     def trusted_verifier(self, name: Optional[str]) -> Tuple[str, Verifier]:
         """The enabled, configured operator verifier named ``name``, or the

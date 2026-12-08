@@ -103,11 +103,6 @@ def _secret(stored: Optional[str]) -> Optional[str]:
     return decrypt_secret(stored) if stored else None
 
 
-def _live(db_cls: Any) -> List[Any]:
-    """Root reads soft-deleted rows too; this keeps them out."""
-    return [db_cls.deleted_at.is_(None)]
-
-
 def _unprocessable(detail: str) -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=detail
@@ -423,7 +418,7 @@ class RadiusIdentityManager(RootManagedManager, RouterMixin):
 
     def _linked(self, server_id: Any, username: str) -> List[RadiusIdentityModel]:
         found: List[RadiusIdentityModel] = self.list(
-            filters=_live(self.DB), radius_server_id=server_id, username=username
+            radius_server_id=server_id, username=username
         )
         return found
 
@@ -522,9 +517,7 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
     def _servers(self, **criteria: Any) -> List[RadiusServerModel]:
         """Enabled servers that are not deleted, matching ``criteria``."""
         manager = self._root(RadiusServerManager)
-        found: List[RadiusServerModel] = manager.list(
-            filters=_live(manager.DB), is_enabled=True, **criteria
-        )
+        found: List[RadiusServerModel] = manager.list(is_enabled=True, **criteria)
         return found
 
     def _enabled_server(self, server_id: str) -> RadiusServerModel:
@@ -664,7 +657,7 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
         found = ChallengeDB.list(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
-            filters=[ChallengeDB.token_hash == _token_hash(token), *_live(ChallengeDB)],
+            filters=[ChallengeDB.token_hash == _token_hash(token)],
             return_type="dto",
             override_dto=RadiusChallengeModel,
         )
@@ -699,7 +692,6 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
             filters=[
                 IdentityDB.radius_server_id == server.id,
                 IdentityDB.username == username,
-                *_live(IdentityDB),
             ],
             return_type="dto",
             override_dto=RadiusIdentityModel,
@@ -715,7 +707,7 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
             )
             # The account may be disabled or deleted; the identity then
             # signs no one in.
-            if len(users) != 1 or not users[0]["active"] or users[0]["deleted_at"]:
+            if len(users) != 1 or not users[0]["active"]:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail=INVALID_CREDENTIALS,

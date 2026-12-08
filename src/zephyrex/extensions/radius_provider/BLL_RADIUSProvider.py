@@ -154,12 +154,6 @@ class RootManagedManager(AbstractBLLManager):
                 status_code=403, detail="RADIUS configuration is root-managed"
             )
 
-    def _live(self) -> Any:
-        """The filter for rows not deleted. Root reads see deleted rows
-        unless they say otherwise, and a deleted client or policy must stop
-        applying."""
-        return self.DB.deleted_at.is_(None)
-
     def _require_team(self, team_id: str) -> None:
         if not TeamModel.DB(self.model_registry.DB.manager.Base).exists(
             requester_id=self.requester.id,
@@ -179,7 +173,7 @@ class RadiusClientManager(RootManagedManager, RouterMixin):
     def _require_unique_address(
         self, address: str, other_than: Optional[str] = None
     ) -> None:
-        for client in self.list(address=address, filters=[self._live()]):
+        for client in self.list(address=address):
             if client.id != other_than:
                 raise HTTPException(
                     status_code=409, detail="A client already has that address"
@@ -204,9 +198,7 @@ class RadiusClientManager(RootManagedManager, RouterMixin):
         return updated
 
     def enabled(self) -> List[RadiusClientModel]:
-        clients: List[RadiusClientModel] = self.list(
-            is_enabled=True, filters=[self._live()]
-        )
+        clients: List[RadiusClientModel] = self.list(is_enabled=True)
         return clients
 
 
@@ -227,7 +219,7 @@ class RadiusTeamPolicyManager(RootManagedManager, RouterMixin):
         if not wanted:
             return None
         policies: List[RadiusTeamPolicyModel] = self.list(
-            filters=[self.DB.team_id.in_(sorted(wanted)), self._live()]
+            filters=[self.DB.team_id.in_(sorted(wanted))]
         )
         return min(policies, key=lambda p: (p.priority, p.id), default=None)
 

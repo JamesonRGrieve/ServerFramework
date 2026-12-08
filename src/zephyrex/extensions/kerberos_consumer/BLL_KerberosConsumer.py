@@ -42,11 +42,11 @@ from zephyrex.extensions.kerberos_consumer.PRV_KerberosKeytab import (
     principal_realm,
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
 from zephyrex.extensions.IdentityLink import (
     ExternalIdentityLinkManager,
     SignInResponse,
+    operator_instances,
     register_external_account,
     register_identity_link,
     sign_in_answer,
@@ -61,9 +61,7 @@ from zephyrex.logic.AbstractLogicManager import (
     StringSearchModel,
     UpdateMixinModel,
 )
-from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.logic.BLL_Auth import UserModel
-from zephyrex.logic.BLL_Providers import ProviderInstanceModel, ProviderManager
 from zephyrex.pydantic2.fastapi import RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
 
@@ -173,29 +171,12 @@ class KerberosPrincipalManager(ExternalIdentityLinkManager, RouterMixin):
         """The configured keytab instances an operator owns, in creation
         order. An instance a user or team created is never trusted: its
         keytab would let them vouch for any principal."""
-        root_id = env("ROOT_ID")
-        provider = ProviderManager(
-            model_registry=self.model_registry, requester_id=root_id
-        ).get(name=PRV_KerberosKeytab.name)
-        # ROOT's reads include deleted rows; a deleted instance is gone.
-        InstanceDB = ProviderInstanceModel.DB(self.model_registry.DB.manager.Base)
-        instances: List[ProviderInstanceModel] = InstanceDB.list(
-            requester_id=root_id,
-            model_registry=self.model_registry,
-            return_type="dto",
-            override_dto=ProviderInstanceModel,
-            filters=[
-                InstanceDB.provider_id == provider.id,
-                InstanceDB.deleted_at.is_(None),
-            ],
-        )
         acceptors: List[Tuple[str, Acceptor]] = []
-        for instance in sorted(instances or [], key=lambda i: i.created_at):
+        for instance in operator_instances(
+            self.model_registry, PRV_KerberosKeytab.name
+        ):
             if not (
                 instance.enabled is not False
-                and instance.user_id is None
-                and instance.team_id is None
-                and server_side(str(instance.created_by_user_id))
                 and PRV_KerberosKeytab.is_configured_instance(instance)
             ):
                 continue

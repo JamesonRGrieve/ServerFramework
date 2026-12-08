@@ -41,6 +41,10 @@ used to carry its own copy of these reads; they live here:
 - :class:`SignInResponse`: the fields a sign-in answers with (a session,
   or the second factor's challenge); each protocol's response extends it
   with the identity it proved.
+- :func:`operator_instances`: a provider's instances an operator owns
+  (created by ROOT or SYSTEM, owned by no user or team). Only these may
+  vouch for identities (a verifier, a keytab, a proxied upstream): one a
+  user created would let them vouch for anyone.
 - :func:`register_authenticator`: the same for what proves an account
   (passkeys, MFA secrets and recovery codes, recovery answers, sign-in and
   pairing tokens), except that a merge drops the absorbed account's: one
@@ -690,3 +694,42 @@ class ExternalIdentityLinkManager(AbstractBLLManager):
             id=link.id,
             new_properties={"last_login_at": datetime.now(timezone.utc), **columns},
         )
+
+
+# -- who may vouch -------------------------------------------------------------
+
+
+def operator_instances(model_registry: Any, provider_name: str) -> List[Any]:
+    """The live instances of the provider ``provider_name`` that an operator
+    owns, oldest first: created by ROOT or SYSTEM and owned by no user or
+    team. An instance anyone else created, or that ROOT made for a user or
+    a team, is never returned: whoever configures an instance that vouches
+    for identities (a forward-auth verifier, a keytab, a proxied upstream)
+    decides whose identity is believed. Disabled instances are included;
+    the caller decides what ``enabled`` means for it."""
+    from zephyrex.logic.BLL_Providers import ProviderInstanceModel, ProviderManager
+
+    root_id = env("ROOT_ID")
+    provider = ProviderManager(model_registry=model_registry, requester_id=root_id).get(
+        name=provider_name
+    )
+    InstanceDB = ProviderInstanceModel.DB(model_registry.DB.manager.Base)
+    rows: Optional[List[Any]] = InstanceDB.list(
+        requester_id=root_id,
+        model_registry=model_registry,
+        return_type="dto",
+        override_dto=ProviderInstanceModel,
+        filters=[InstanceDB.provider_id == provider.id],
+    )
+    owned = [
+        row
+        for row in rows or []
+        if row.user_id is None
+        and row.team_id is None
+        and server_side(str(row.created_by_user_id))
+    ]
+    earliest = datetime.min.replace(tzinfo=timezone.utc)
+    return sorted(
+        owned,
+        key=lambda row: ensure_utc(row.created_at) if row.created_at else earliest,
+    )

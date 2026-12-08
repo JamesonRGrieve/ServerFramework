@@ -30,6 +30,7 @@ from zephyrex.extensions.proxy_auth_provider.PRV_Upstream import (
 from zephyrex.extensions.proxy_auth_provider.ProxyHeaders import verify_identity
 from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Providers import (
+    ProviderInstanceModel,
     ProviderInstanceManager,
     ProviderInstanceSettingManager,
     ProviderManager,
@@ -330,6 +331,24 @@ class TestProxy(ExtensionServerMixin):
         )
         assert upstream.received == []
 
+    def test_an_upstream_root_made_for_a_user_is_not_the_operators(
+        self, server, declare, upstream, user_b
+    ):
+        """Only an instance an operator owns (no user or team) declares an
+        upstream: one owned by a user is theirs to configure, and would
+        send every signed-in user's identity where they chose."""
+        upstream.routes["/"] = plain()
+        registry = server.app.state.model_registry
+        name, instance_id = declare(upstream.base_url)
+        ProviderInstanceModel.DB(registry.DB.manager.Base).update(
+            requester_id=env("ROOT_ID"),
+            model_registry=registry,
+            id=instance_id,
+            new_properties={"user_id": str(user_b.id)},
+        )
+        assert server.get(f"/v1/proxy/{name}/", headers=auth(user_b)).status_code == 404
+        assert upstream.received == []
+
     def test_a_disabled_or_deleted_upstream_is_gone(
         self, server, declare, upstream, user_b
     ):
@@ -392,7 +411,13 @@ class TestProxy(ExtensionServerMixin):
 
     def test_a_path_cannot_leave_the_base_path(self, server, declare, upstream, user_b):
         name, _ = declare(upstream.base_url + "/app/")
-        for path in ("a/%2e%2e/%2e%2e/admin", "a%2F..%2F..%2Fadmin"):
+        for path in (
+            "a/%2e%2e/%2e%2e/admin",
+            "a%2F..%2F..%2Fadmin",
+            # Encoded twice: an upstream that decodes twice would climb.
+            "a/%252e%252e/%252e%252e/admin",
+            "a%252F..%252Fadmin",
+        ):
             response = server.get(f"/v1/proxy/{name}/{path}", headers=auth(user_b))
             assert response.status_code == 400, path
         assert upstream.received == []

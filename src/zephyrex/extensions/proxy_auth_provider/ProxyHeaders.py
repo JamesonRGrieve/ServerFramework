@@ -339,6 +339,29 @@ class UnsafePath(ValueError):
     """A request path that would leave the upstream's base path."""
 
 
+# How many times a segment is decoded looking for a hidden "..": past
+# this, a segment still changing when decoded is refused outright.
+MAX_PATH_DECODINGS = 4
+
+
+def _safe_segment(segment: str) -> bool:
+    """Whether ``segment`` names no ``.``/``..``, backslash or control
+    character, however many times it is percent-decoded."""
+    text = segment
+    for _ in range(MAX_PATH_DECODINGS):
+        decoded = unquote(text)
+        if (
+            any(part in (".", "..") for part in decoded.split("/"))
+            or "\\" in decoded
+            or any(ch in _CONTROL for ch in decoded)
+        ):
+            return False
+        if decoded == text:
+            return True
+        text = decoded
+    return False
+
+
 def upstream_target(base_url: str, raw_rest: str, query: str) -> Tuple[str, str]:
     """The upstream URL for the path ``raw_rest`` (below the upstream's
     public prefix, still percent-encoded as the client sent it) and the
@@ -346,15 +369,12 @@ def upstream_target(base_url: str, raw_rest: str, query: str) -> Tuple[str, str]
     is always the upstream's: a path can only go below its base path, so
     a ``.``/``..`` segment is refused, encoded or not, and also when it
     hides behind an encoded slash (``a%2F..``, which a server that decodes
-    slashes would climb with), as is a backslash or a control character."""
+    slashes would climb with) or behind more than one encoding
+    (``%252e%252e``, which an upstream that decodes twice would climb
+    with), as is a backslash or a control character at any depth."""
     segments = raw_rest.split("/") if raw_rest else []
     for segment in segments:
-        decoded = unquote(segment)
-        if (
-            any(part in (".", "..") for part in decoded.split("/"))
-            or "\\" in decoded
-            or any(ch in _CONTROL for ch in decoded)
-        ):
+        if not _safe_segment(segment):
             raise UnsafePath(f"path segment {segment!r} is not allowed")
     base = urlsplit(base_url)
     path = base.path.rstrip("/") + "/" + "/".join(segments)

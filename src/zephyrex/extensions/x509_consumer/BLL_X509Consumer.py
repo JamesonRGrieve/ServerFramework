@@ -399,10 +399,7 @@ class X509TrustAnchorManager(AbstractBLLManager, RouterMixin):
         if self.DB.list(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
-            filters=[
-                self.DB.fingerprint_sha256 == fingerprint,
-                self.DB.deleted_at.is_(None),
-            ],
+            filters=[self.DB.fingerprint_sha256 == fingerprint],
         ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -438,7 +435,7 @@ class X509TrustAnchorManager(AbstractBLLManager, RouterMixin):
             model_registry=self.model_registry,
             return_type="dto",
             override_dto=X509TrustAnchorModel,
-            filters=[self.DB.is_enabled.is_(True), self.DB.deleted_at.is_(None)],
+            filters=[self.DB.is_enabled.is_(True)],
         )
         anchors: List[TrustAnchor] = []
         for row in sorted(rows, key=lambda r: r.created_at or _now()):

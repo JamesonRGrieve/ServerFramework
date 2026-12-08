@@ -331,7 +331,6 @@ class ForwardAuthRuleManager(AbstractBLLManager, RouterMixin):
             requester_id=self.requester.id,
             model_registry=self.model_registry,
             id=team_id,
-            filters=[TeamDB.deleted_at.is_(None)],
         ):
             raise HTTPException(status_code=404, detail="No such team")
 
@@ -424,13 +423,12 @@ def enabled_rules(model_registry: Any) -> List[ForwardAuthRuleModel]:
 
 
 def read_enabled_rules(model_registry: Any) -> List[ForwardAuthRuleModel]:
-    """The rules in force, read now: enabled, and not deleted (a ROOT read
-    includes deleted rows)."""
+    """The rules in force, read now: enabled and not deleted."""
     RuleDB = ForwardAuthRuleModel.DB(model_registry.DB.manager.Base)
     rules: List[ForwardAuthRuleModel] = RuleDB.list(
         requester_id=env("ROOT_ID"),
         model_registry=model_registry,
-        filters=[RuleDB.enabled.is_(True), RuleDB.deleted_at.is_(None)],
+        filters=[RuleDB.enabled.is_(True)],
         return_type="dto",
         override_dto=ForwardAuthRuleModel,
     )
