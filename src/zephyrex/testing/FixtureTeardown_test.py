@@ -205,6 +205,11 @@ def test_a_disposed_apps_graphql_manager_leaves_the_contribution_registry(
     assert manager._on_contributions_changed in subscribers
     dispose_test_app(app)
     assert manager._on_contributions_changed not in subscribers
+    # unbind_app can run twice on some paths: a second close is a no-op.
+    others = list(subscribers)
+    app.state.model_registry.unbind_app()
+    manager.close()
+    assert subscribers == others
 
 
 def test_fastapis_dependency_caches_are_still_where_release_looks() -> None:
