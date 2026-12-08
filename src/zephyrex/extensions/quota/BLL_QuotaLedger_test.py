@@ -370,3 +370,65 @@ class TestQuotaLedger(ExtensionServerMixin):
             await guarded_inference(ledger, "m", "x" * 400, inference, max_tokens=50)
         assert called == []
         assert ledger.overall_remaining() == 10
+
+
+class _SettleFails:
+    """A spend cap whose post-call settle fails (the database went away)."""
+
+    limit_usd = Decimal("10")
+    period = "month"
+
+    def __init__(self) -> None:
+        self.held = Decimal(0)
+        self.released = False
+
+    def reserve(self, estimated: Any) -> None:
+        self.held = Decimal(str(estimated or 0))
+
+    def settle(self, actual: Any) -> None:
+        raise RuntimeError("database gone")
+
+    def release(self) -> None:
+        self.released = True
+
+
+def test_a_failed_settle_keeps_the_answer_and_logs_what_to_reconcile(
+    monkeypatch,
+) -> None:
+    """The paid call has run, so its answer stands; the ERROR names who,
+    what and how much, so the charge can be reconciled by hand."""
+    from zephyrex.extensions.billing.BLL_CostModel import ConstantCostModel
+    from zephyrex.lib.Logging import logger
+    from zephyrex.logic.BLL_Providers import RotationManager
+    from zephyrex.logic.RotationTestDoubles import fake_rotation_manager
+
+    provider = MagicMock()
+    provider.name = "prov-A"
+    provider.provider_class = type(
+        "P", (), {"cost_model": ConstantCostModel(per_call_usd=Decimal("0.40"))}
+    )
+    rm = fake_rotation_manager(monkeypatch, [provider])
+    cap = _SettleFails()
+    monkeypatch.setattr(
+        RotationManager, "_persisted_usd_quota", lambda self, ability: cap
+    )
+    errors: List[str] = []
+    sink = logger.add(errors.append, level="ERROR", format="{message}")
+    try:
+        answer = rm.rotate(
+            lambda inst, **kw: "ok", ability="charge.create", model="m-1"
+        )
+    finally:
+        logger.remove(sink)
+    assert answer == "ok"
+    assert not cap.released
+    [line] = [e for e in errors if "settling a call's cost failed" in e]
+    for part in (
+        "requester=r1",
+        "ability=charge.create",
+        "provider=prov-A",
+        "model=m-1",
+        "estimate_usd=0.40",
+        "actual_usd=0.40",
+    ):
+        assert part in line, (part, line)
