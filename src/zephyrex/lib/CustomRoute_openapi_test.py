@@ -96,7 +96,8 @@ def app(request, tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def document(app) -> Dict[str, Any]:
-    return app.openapi()
+    built: Dict[str, Any] = app.openapi()
+    return built
 
 
 @pytest.fixture(scope="module")
@@ -107,7 +108,9 @@ def custom_routes(app) -> List[_Route]:
     for context in iter_route_contexts(app.routes):
         route = context.original_route
         endpoint = getattr(route, "endpoint", None)
-        if getattr(endpoint, "__qualname__", "") != _ENDPOINT_QUALNAME:
+        if endpoint is None or getattr(endpoint, "__qualname__", "") != (
+            _ENDPOINT_QUALNAME
+        ):
             continue
         if not getattr(route, "include_in_schema", True):
             continue
@@ -332,7 +335,7 @@ def _reaches_step_up(route: _Route) -> bool:
     start = ast.parse(textwrap.dedent(inspect.getsource(method)))
     functions = _functions_near(route.manager.__module__)
     shared = _shared_names()
-    pending = [start]
+    pending: List[ast.AST] = [start]
     visited: Set[int] = set()
     while pending:
         node = pending.pop()

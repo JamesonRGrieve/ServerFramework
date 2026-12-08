@@ -42,6 +42,7 @@ from typing import (
     Optional,
     Set,
     Tuple,
+    Union,
 )
 
 from fastapi import HTTPException, status
@@ -240,11 +241,11 @@ PRECONDITION_REQUIRED_RESPONSE: Dict[str, Any] = {
 }
 
 
-def precondition_responses(method: str) -> Dict[int, Dict[str, Any]]:
+def precondition_responses(method: str) -> Dict[Union[int, str], Dict[str, Any]]:
     """The If-Match refusals a ``method`` write can answer with: 412 for any
     write, and 428 for a save (PUT, PATCH, DELETE). A read has none."""
     verb = method.upper()
-    responses: Dict[int, Dict[str, Any]] = {}
+    responses: Dict[Union[int, str], Dict[str, Any]] = {}
     if verb in _WRITE_METHODS:
         responses[status.HTTP_412_PRECONDITION_FAILED] = PRECONDITION_FAILED_RESPONSE
     if verb in _SAVE_METHODS:

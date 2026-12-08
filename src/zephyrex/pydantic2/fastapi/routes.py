@@ -1868,7 +1868,8 @@ def _build_delete_route(
         summary=summary,
         status_code=status.HTTP_204_NO_CONTENT,
         dependencies=dependencies,
-        responses=_mutation_responses,
+        # FastAPI's own 422 (its validation-error body) stands.
+        responses={k: v for k, v in _mutation_responses.items() if k != 422},
     )
     def delete_resource(
         request: Dict = Depends(get_request_info),
@@ -2378,7 +2379,8 @@ def _build_batch_delete_route(
         summary=summary,
         status_code=status.HTTP_204_NO_CONTENT,
         dependencies=dependencies,
-        responses=_mutation_responses,
+        # FastAPI's own 422 (its validation-error body) stands.
+        responses={k: v for k, v in _mutation_responses.items() if k != 422},
     )
     def batch_delete_resources(
         request: Dict = Depends(get_request_info),
