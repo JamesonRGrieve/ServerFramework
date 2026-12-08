@@ -110,7 +110,7 @@ class PRV_OpenAI_Tuning(AbstractTuningProvider):
     description: ClassVar[str] = "Fine-tunes OpenAI models on an OpenAI account"
     finished_statuses: ClassVar[Set[str]] = {"succeeded", "failed", "cancelled"}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting("api_key", "API key", secret=True, field="api_key"),
+        InstanceSetting.api_key("API key"),
         InstanceSetting("base_url", "API address", default="https://api.openai.com/v1"),
     )
 

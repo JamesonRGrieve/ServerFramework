@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from zephyrex.database.AbstractDatabaseEntity import audit_reads
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptManager
 from zephyrex.extensions.ai_prompts.EXT_AI_Prompts import EXT_AI_Prompts
@@ -113,10 +114,18 @@ class TestBuilding(ExtensionServerMixin):
                 saved["id"], {}
             )
 
-    async def test_roots_plain_read_is_still_an_audit_read(self, admin_a, registry):
+    async def test_roots_plain_read_is_live_and_its_audit_read_is_not(
+        self, admin_a, registry
+    ):
+        """ROOT's reads are live like anyone's: a deleted prompt is a 404 to
+        a plain get, and only an explicit audit read returns it."""
         saved = await EXT_AI_Prompts.save_prompt(admin_a.id, "Audited", "{X}")
         PromptManager(requester_id=admin_a.id, model_registry=registry).delete(
             saved["id"]
         )
         root = PromptManager(requester_id=env("ROOT_ID"), model_registry=registry)
-        assert root.get(id=saved["id"]).id == saved["id"]
+        with pytest.raises(HTTPException) as plain:
+            root.get(id=saved["id"])
+        assert plain.value.status_code == 404
+        with audit_reads():
+            assert root.get(id=saved["id"]).id == saved["id"]

@@ -150,8 +150,6 @@ class BookManager(AbstractBLLManager, RouterMixin):
     def manuscript(self, book_id: str) -> Manuscript:
         """The book and its chapters in order, as the requester sees them."""
         book = self.get(id=book_id)
-        if book is None:
-            raise HTTPException(status_code=404, detail="Book not found")
         return Manuscript(
             id=str(book.id),
             title=book.title,

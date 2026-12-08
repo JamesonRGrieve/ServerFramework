@@ -34,17 +34,10 @@ class PRV_Google_Calendar(AbstractCalendarProvider):
     name: ClassVar[str] = "google_calendar"
     friendly_name: ClassVar[str] = "Google Calendar"
     description: ClassVar[str] = "Google Calendar"
-    _env: ClassVar[Dict[str, Any]] = {
-        "GOOGLE_CALENDAR_TOKEN": "",
-        "GOOGLE_CALENDAR_ID": DEFAULT_CALENDAR,
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
+        InstanceSetting.api_key(
             "OAuth access token (calendar.events, calendar.freebusy)",
             env="GOOGLE_CALENDAR_TOKEN",
-            secret=True,
-            field="api_key",
         ),
         InstanceSetting(
             "calendar_id",
@@ -61,17 +54,6 @@ class PRV_Google_Calendar(AbstractCalendarProvider):
     @classmethod
     def _events_url(cls, instance: ProviderInstanceModel) -> str:
         return f"{API_URL}/calendars/{quote(cls._calendar(instance), safe='')}/events"
-
-    @classmethod
-    async def _call(
-        cls, instance: ProviderInstanceModel, method: str, url: str, **kwargs: Any
-    ) -> Any:
-        return await cls.http().request(
-            method,
-            url,
-            headers={"Authorization": f"Bearer {cls.token(instance)}"},
-            **kwargs,
-        )
 
     @classmethod
     def _event(cls, found: Mapping[str, Any]) -> Dict[str, Any]:
@@ -113,7 +95,7 @@ class PRV_Google_Calendar(AbstractCalendarProvider):
     async def list_events(
         cls, instance: ProviderInstanceModel, start: datetime, end: datetime, limit: int
     ) -> List[Dict[str, Any]]:
-        found = await cls._call(
+        found = await cls.api(
             instance,
             "GET",
             cls._events_url(instance),
@@ -132,7 +114,7 @@ class PRV_Google_Calendar(AbstractCalendarProvider):
         cls, instance: ProviderInstanceModel, fields: Dict[str, Any]
     ) -> Dict[str, Any]:
         return cls._event(
-            await cls._call(
+            await cls.api(
                 instance,
                 "POST",
                 cls._events_url(instance),
@@ -146,7 +128,7 @@ class PRV_Google_Calendar(AbstractCalendarProvider):
         cls, instance: ProviderInstanceModel, event_id: str, changes: Dict[str, Any]
     ) -> Dict[str, Any]:
         return cls._event(
-            await cls._call(
+            await cls.api(
                 instance,
                 "PATCH",
                 f"{cls._events_url(instance)}/{quote(event_id, safe='')}",
@@ -159,7 +141,7 @@ class PRV_Google_Calendar(AbstractCalendarProvider):
     async def delete_event(
         cls, instance: ProviderInstanceModel, event_id: str
     ) -> Dict[str, Any]:
-        await cls._call(
+        await cls.api(
             instance,
             "DELETE",
             f"{cls._events_url(instance)}/{quote(event_id, safe='')}",
@@ -172,7 +154,7 @@ class PRV_Google_Calendar(AbstractCalendarProvider):
         cls, instance: ProviderInstanceModel, start: datetime, end: datetime
     ) -> List[Interval]:
         calendar = cls._calendar(instance)
-        found = await cls._call(
+        found = await cls.api(
             instance,
             "POST",
             f"{API_URL}/freeBusy",

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """SessionModel + SessionManager and the hook implementations they back.
 
 Extracted from ``logic/BLL_Auth.py``. Core JWT issuance no longer references
@@ -20,12 +21,13 @@ from typing import Any, ClassVar, Dict, List, Literal, Optional, Type
 
 from zephyrex.lib.DateTimeUtils import ensure_utc
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from pydantic import Field
 
 from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.extensions.privacy.Export import register_exporter
 from zephyrex.logic.RootAccess import live_rows
+from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.pydantic2.registry import BaseModel
 from zephyrex.pydantic2.fastapi import (
@@ -274,16 +276,6 @@ class SessionManager(AbstractBLLManager, RouterMixin):
         RouteType.GET,
     ]
     auth_dependency: ClassVar[Optional[str]] = "get_user_session_manager"
-    custom_routes: ClassVar[List[Dict[str, Any]]] = [
-        {
-            "path": "/{id}",
-            "method": "delete",
-            "function": "revoke_session",
-            "summary": "Revoke session",
-            "description": "Revokes a user session.",
-            "status_code": 204,
-        }
-    ]
 
     def __init__(
         self,
@@ -307,6 +299,22 @@ class SessionManager(AbstractBLLManager, RouterMixin):
             session_key=entity.session_key,
         ):
             raise HTTPException(status_code=400, detail="Session key already exists")
+
+    @custom_route(
+        method="DELETE",
+        path="/{id}",
+        response_class=Response,
+        status_code=204,
+        authentication_type="jwt",
+        expose_in=(ExposeIn.REST,),
+        plain_error_detail=True,
+        summary="Revoke session",
+        description="Revokes a user session.",
+    )
+    def revoke_session_route(self, id: str) -> Response:
+        """DELETE /v1/session/{id}: 204 and no body, as before."""
+        self.revoke_session(id)
+        return Response(status_code=204)
 
     def revoke_session(self, id: str) -> Dict[str, str]:
         # Sessions are minted by the framework as ROOT (the user is not
@@ -628,6 +636,51 @@ def revoke_session_key(*, session_key: str, model_registry: Any) -> None:
     _invalidate_session_cache(session_key)
 
 
+def renew_session(*, session_key: str, user_id: str, model_registry: Any) -> bool:
+    """Record a fresh sign-in on ``user_id``'s live session ``session_key``
+    (reauthentication): its ``jwt_issued_at`` becomes now. One conditional
+    UPDATE, so a revoke racing it wins: a revoked, inactive, pending, expired
+    or deleted session, or another user's, is not renewed. Whether it was.
+
+    A renewal is bookkeeping, not an edit: ``updated_at`` (the row's version,
+    its ETag) stays, so an If-Match the client holds still matches."""
+    from sqlalchemy import update
+
+    SessionDB = SessionModel.DB(model_registry.DB.manager.Base)
+    now = datetime.now(timezone.utc)
+    stamp = (
+        now
+        if getattr(SessionDB.expires_at.type, "timezone", False)
+        else (now.replace(tzinfo=None))
+    )
+    with model_registry.DB.manager._get_db_session(auto_commit=False) as session:
+        try:
+            renewed: int = session.execute(
+                update(SessionDB)
+                .where(
+                    SessionDB.session_key == session_key,
+                    SessionDB.user_id == user_id,
+                    SessionDB.revoked.is_(False),
+                    SessionDB.is_active.is_(True),
+                    SessionDB.pending_state.is_(None),
+                    SessionDB.deleted_at.is_(None),
+                    SessionDB.expires_at > stamp,
+                )
+                .values(
+                    jwt_issued_at=stamp,
+                    last_activity=stamp,
+                    # Named, so the column's onupdate does not move it.
+                    updated_at=SessionDB.updated_at,
+                )
+            ).rowcount
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+    _invalidate_session_cache(session_key)
+    return renewed == 1
+
+
 def revoke_user_sessions(
     *, user_id: str, requester_id: str, model_registry: Any
 ) -> int:
@@ -708,6 +761,7 @@ def register_hooks() -> None:
         manager_factory=session_manager_factory,
         revoke_user_sessions=revoke_user_sessions,
         revoke_session_key=revoke_session_key,
+        renew_session=renew_session,
     )
 
 

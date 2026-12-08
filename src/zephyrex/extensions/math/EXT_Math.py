@@ -19,13 +19,17 @@ from abc import abstractmethod
 from typing import Any, ClassVar, Dict, List, Optional, Set
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
 )
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
-from zephyrex.extensions.math.Symbolic import MAX_EXPRESSION_LENGTH, VARIABLE_NAME
+from zephyrex.extensions.math.Symbolic import (
+    DEFAULT_SYMBOLIC_START_SECONDS,
+    MAX_EXPRESSION_LENGTH,
+    SYMBOLIC_START_SECONDS_SETTING,
+    VARIABLE_NAME,
+)
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
@@ -123,10 +127,6 @@ class AbstractMathProvider(AbstractStaticProvider):
     http_timeout_seconds: ClassVar[float] = MATH_REQUEST_TIMEOUT_SECONDS
 
     @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
-
-    @classmethod
     @abstractmethod
     async def calculate(
         cls, instance: ProviderInstanceModel, expression: str
@@ -173,7 +173,12 @@ class EXT_Math(AbstractStaticExtension):
         "or Wolfram|Alpha"
     )
 
-    _env: ClassVar[Dict[str, Any]] = {}
+    _env: ClassVar[Dict[str, Any]] = {
+        # Seconds a new SymPy worker may take to start (an interpreter and
+        # SymPy's import) before it is killed; the answer timeout then
+        # covers the computation only.
+        SYMBOLIC_START_SECONDS_SETTING: str(DEFAULT_SYMBOLIC_START_SECONDS),
+    }
     dependencies: ClassVar[Dependencies] = Dependencies(
         [
             PIP_Dependency(
@@ -200,7 +205,7 @@ class EXT_Math(AbstractStaticExtension):
     }
 
     @classmethod
-    @ability("calculate_expression")
+    @ability("calculate_expression", authority="open")
     async def calculate_expression(cls, expression: str) -> Dict[str, Any]:
         """The value of a numeric expression, exact and as a decimal."""
         result: Dict[str, Any] = await cls.rotate_provider(
@@ -209,7 +214,7 @@ class EXT_Math(AbstractStaticExtension):
         return result
 
     @classmethod
-    @ability("solve_equation")
+    @ability("solve_equation", authority="open")
     async def solve_equation(
         cls, equation: str, variable: Optional[str] = None
     ) -> Dict[str, Any]:
@@ -222,7 +227,7 @@ class EXT_Math(AbstractStaticExtension):
         return result
 
     @classmethod
-    @ability("differentiate")
+    @ability("differentiate", authority="open")
     async def differentiate(
         cls, expression: str, variable: str = "x", order: int = 1
     ) -> Dict[str, Any]:
@@ -238,7 +243,7 @@ class EXT_Math(AbstractStaticExtension):
         return result
 
     @classmethod
-    @ability("integrate")
+    @ability("integrate", authority="open")
     async def integrate(
         cls,
         expression: str,
@@ -260,13 +265,13 @@ class EXT_Math(AbstractStaticExtension):
         return result
 
     @classmethod
-    @ability("analyze_statistics")
+    @ability("analyze_statistics", authority="open")
     async def analyze_statistics(cls, data: List[float]) -> Dict[str, Any]:
         """Count, sum, mean, median, extremes and spread of ``data``."""
         return describe(data)
 
     @classmethod
-    @ability("create_graph")
+    @ability("create_graph", authority="open")
     async def create_graph(
         cls, x_data: List[float], y_data: List[float], title: str = "Graph"
     ) -> Dict[str, Any]:

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Self-tests for lib.Scalability.
 
 Uses real workloads (linear loops, quadratic loops, constant-time ops, list

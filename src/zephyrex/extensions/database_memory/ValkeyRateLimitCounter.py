@@ -103,3 +103,61 @@ class ValkeyRateLimitCounter:
         # keeps the wider 5s ceiling the inline copy used rather than the 2s
         # default carried by ``incr``.
         _cache_sync_run(self._async_reset(key), timeout=5)
+
+
+class ValkeyLockoutBackend:
+    """Lockout state in Valkey, shared by every worker
+    (``InboundSecurity.set_lockout_backend``): failures counted in the same
+    sliding-window sorted set as the rate-limit counter, a lock as a key
+    with a time to live. Without it each worker keeps its own count, and N
+    workers give an attacker N times the policy's guesses."""
+
+    def __init__(self, client: Any, key_prefix: str = "lockout:") -> None:
+        self._client = client
+        self._prefix = key_prefix
+        self._counter = ValkeyRateLimitCounter(client, key_prefix=key_prefix)
+
+    def _full_key(self, key: str) -> str:
+        return f"{self._prefix}{key}"
+
+    def incr(self, key: str, window_seconds: int) -> int:
+        return self._counter.incr(key, window_seconds)
+
+    @on_home_loop
+    async def _async_lock(self, key: str, milliseconds: int) -> None:
+        await self._client.set(self._full_key(key), "1", px=milliseconds)
+
+    def lock(self, key: str, seconds: float) -> None:
+        _cache_sync_run(
+            self._async_lock(key, max(1, int(seconds * 1000))),
+            timeout=INCR_TIMEOUT_SECONDS,
+        )
+
+    @on_home_loop
+    async def _async_pttl(self, key: str) -> Any:
+        return await self._client.pttl(self._full_key(key))
+
+    def locked_for(self, key: str) -> Optional[float]:
+        """Seconds left on ``key``'s lock: only a positive PTTL is a lock.
+        -2 (no key) and -1 (a key with no expiry, which ``lock`` never
+        writes) are not. An answer that is not an integer is an error, so
+        the tracker falls back to its own state instead of reading it as
+        a lock."""
+        left = _cache_sync_run(self._async_pttl(key), timeout=INCR_TIMEOUT_SECONDS)
+        if isinstance(left, bool) or not isinstance(left, int):
+            raise TypeError(f"PTTL answered {type(left).__name__}, not an integer")
+        if left == -1:
+            # ``lock`` always sets a TTL: something else wrote this key.
+            _logger.warning(
+                "Lockout key %s has no expiry; not treated as a lock",
+                self._full_key(key),
+            )
+        return left / 1000 if left > 0 else None
+
+    @on_home_loop
+    async def _async_clear(self, keys: tuple[str, ...]) -> None:
+        if keys:
+            await self._client.delete(*(self._full_key(key) for key in keys))
+
+    def clear(self, *keys: str) -> None:
+        _cache_sync_run(self._async_clear(keys), timeout=INCR_TIMEOUT_SECONDS)

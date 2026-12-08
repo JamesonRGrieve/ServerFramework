@@ -18,8 +18,6 @@ any that knows only the pairing id, reports state and nothing else.
 (``<app>/user/pair``); the QR payload is ``<base>/approve?token=<code>``.
 """
 
-import hashlib
-import hmac
 import secrets
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -29,6 +27,7 @@ from fastapi import HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from zephyrex.lib.SecretDigest import digest_matches, secret_digest
 from zephyrex.extensions.IdentityLink import register_authenticator
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.DateTimeUtils import ensure_utc
@@ -59,10 +58,6 @@ PAIRING_PREFIX = "/v1/auth/pairing"
 # The requesting device's binding secret, sent only to the pairing routes.
 PAIRING_COOKIE = "zx_pairing"
 _BINDING_BYTES = 32
-
-
-def _binding_hash(binding: str) -> str:
-    return hashlib.sha256(binding.encode()).hexdigest()
 
 
 def _pairing_cookie_scope() -> dict[str, Any]:
@@ -300,6 +295,9 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
         precise_expiry = datetime.now(UTC) + timedelta(seconds=ttl)
 
         DB = DevicePairingRequestModel.DB(self.model_registry.DB.manager.Base)
+        # Direct write (no manager hooks): an unauthenticated device
+        # starts the pairing as SYSTEM; the code hash and binding are
+        # server-held.
         created = DB.create(
             requester_id=env("SYSTEM_ID"),
             model_registry=self.model_registry,
@@ -312,7 +310,7 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
             code_fingerprint=token.code_fingerprint,
             expires_at=precise_expiry,
             is_used=False,
-            binding_hash=_binding_hash(binding),
+            binding_hash=secret_digest(binding),
             token_in_body=token_in_body,
             return_type="dto",
             override_dto=DevicePairingRequestModel,
@@ -326,6 +324,19 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
             qr_payload=qr_payload,
             expires_in=ttl,
             binding=binding,
+        )
+
+    @staticmethod
+    def _approvers_sign_in() -> datetime:
+        """When the approving requester last authenticated (this request's
+        session token's auth_time); the epoch when it is not known, so the
+        paired device is never fresher than its approver."""
+        from zephyrex.logic.RequestAuth import request_authentication
+
+        authentication = request_authentication()
+        signed_in_at = authentication[1] if authentication is not None else None
+        return datetime.fromtimestamp(
+            signed_in_at if signed_in_at is not None else 0, UTC
         )
 
     def approve_pairing(
@@ -343,6 +354,8 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
 
         now = datetime.now(UTC)
         DB = DevicePairingRequestModel.DB(self.model_registry.DB.manager.Base)
+        # Direct write (no manager hooks): server-owned pairing
+        # state, written as ROOT once the token is checked.
         DB.update(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
@@ -377,11 +390,19 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
             override_dto=SessionDB_cls,
         )
         if session_rows:
+            # Direct write (no manager hooks): server-owned session
+            # and pairing state, written as ROOT after the approval above.
+            # The new device signed in by the approver's proof, not its own:
+            # its sign-in time (auth_time, what step-up and OIDC max_age
+            # judge) is the approver's, so pairing never refreshes it.
             SessionDB.update(
                 requester_id=env("ROOT_ID"),
                 model_registry=self.model_registry,
                 id=session_rows[0].id,
-                new_properties={"pending_state": "approved"},
+                new_properties={
+                    "pending_state": "approved",
+                    "jwt_issued_at": self._approvers_sign_in(),
+                },
             )
             DB.update(
                 requester_id=env("ROOT_ID"),
@@ -407,6 +428,8 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
 
         now = datetime.now(UTC)
         DB = DevicePairingRequestModel.DB(self.model_registry.DB.manager.Base)
+        # Direct write (no manager hooks): server-owned pairing
+        # state, written as ROOT once the token is checked.
         DB.update(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
@@ -450,7 +473,7 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
     def _presents_binding(row: DevicePairingRequestModel, binding: str | None) -> bool:
         if row.consumed_at is not None or not row.binding_hash or not binding:
             return False
-        return hmac.compare_digest(row.binding_hash, _binding_hash(binding))
+        return digest_matches(binding, row.binding_hash)
 
     def _deliver(self, row: DevicePairingRequestModel) -> tuple[str, str] | None:
         """Mark the pairing consumed and mint the approved session's token:
@@ -458,6 +481,8 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
         if row.pending_session_id is None:
             return None
         DB = DevicePairingRequestModel.DB(self.model_registry.DB.manager.Base)
+        # Direct write (no manager hooks): server-owned pairing
+        # state, written as ROOT once the token is checked.
         DB.update(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the consumer pip-install experience.
 
 These verify that a consumer who pip-installs zephyrex and provides
@@ -203,7 +204,7 @@ class TestRouterAutoGeneration:
 
     def test_prefix_derived_from_manager_name(self):
         """create_router_from_manager derives /v1/<resource> from the manager name."""
-        import stringcase
+        from zephyrex.lib import Naming
         from zephyrex.pydantic2.fastapi import create_router_from_manager
         from zephyrex.pydantic2.sqlalchemy import ApplicationModel
         from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
@@ -224,9 +225,7 @@ class TestRouterAutoGeneration:
             _model = GadgetModel
 
         expected_prefix = "/v1/gadget"
-        resource_name = stringcase.snakecase(
-            GadgetManager.__name__.replace("Manager", "")
-        )
+        resource_name = Naming.snakecase(GadgetManager.__name__.replace("Manager", ""))
         assert resource_name == "gadget"
         assert expected_prefix == f"/v1/{resource_name}"
 

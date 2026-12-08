@@ -151,7 +151,7 @@ class EXT_AI_Agents(AbstractStaticExtension):
         return [_row(agent) for agent in cls.agents(requester_id).list()]
 
     @classmethod
-    @ability("take_turn", authority=SERVER_AUTHORITY)
+    @ability("take_turn", authority=SERVER_AUTHORITY, agent_invocable=False)
     async def take_turn(
         cls, requester_id: str, agent_id: str, payload: Optional[str] = None
     ) -> Dict[str, Any]:
@@ -218,7 +218,7 @@ class EXT_AI_Agents(AbstractStaticExtension):
         return _row(cls.triggers(requester_id).update(id=task_id, enabled=False))
 
     @classmethod
-    @ability("grant_ability", authority=SERVER_AUTHORITY)
+    @ability("grant_ability", authority=SERVER_AUTHORITY, agent_invocable=False)
     @off_loop
     def grant_ability(
         cls, requester_id: str, agent_id: str, ability_id: str, enabled: bool = True

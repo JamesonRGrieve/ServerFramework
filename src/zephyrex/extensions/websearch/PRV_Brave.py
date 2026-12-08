@@ -9,7 +9,6 @@ from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
-    TransientExternalError,
 )
 from zephyrex.extensions.websearch.EXT_Websearch import (
     AbstractWebsearchProvider,
@@ -26,14 +25,9 @@ class PRV_Brave_Websearch(AbstractWebsearchProvider):
     name: ClassVar[str] = "brave"
     friendly_name: ClassVar[str] = "Brave Search"
     description: ClassVar[str] = "Brave Search API"
-    _env: ClassVar[Dict[str, Any]] = {"BRAVE_SEARCH_API_KEY": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Brave Search API subscription token",
-            env="BRAVE_SEARCH_API_KEY",
-            secret=True,
-            field="api_key",
+        InstanceSetting.api_key(
+            "Brave Search API subscription token", env="BRAVE_SEARCH_API_KEY"
         ),
     )
 
@@ -41,11 +35,7 @@ class PRV_Brave_Websearch(AbstractWebsearchProvider):
     async def search(
         cls, instance: ProviderInstanceModel, query: str, limit: int
     ) -> List[Dict[str, Any]]:
-        token = cls.setting(instance, "api_key")
-        if not token:
-            raise TransientExternalError(
-                "Brave Search API key not configured", provider=cls.name
-            )
+        token = cls.token(instance)
         try:
             answer = await cls.get_json(
                 API_URL,

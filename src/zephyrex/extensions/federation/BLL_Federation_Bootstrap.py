@@ -39,7 +39,7 @@ from typing import (
 )
 from urllib.parse import urlparse
 
-from fastapi import HTTPException
+from fastapi import Depends, HTTPException, Request
 
 from zephyrex.extensions.AbstractExternalModel import _unwrap_provider_call
 from zephyrex.extensions.federation.BLL_Federation_GQL import (
@@ -71,6 +71,87 @@ from zephyrex.lib.Logging import logger
 FEDERATION_EXTENSION = "federation"
 # The field a GraphQL- or OpenAPI-lifted record is named by.
 PROVIDER_KEY_FIELD = "id"
+
+# ---------------------------------------------------------------------------
+# Who may use what the federation serves with the operator's credentials
+# ---------------------------------------------------------------------------
+#
+# A source the federation lifted itself (from an upstream's SDL or OpenAPI
+# document) and the GQL→REST projection both call the upstream with the
+# operator's credentials, so who may use them is the operator's choice:
+# ``FEDERATION_MINIMUM_ROLE`` (``user``: any signed-in user; ``admin``: an
+# administrator of some team; ``root``: ROOT and SYSTEM only), default
+# ``admin``. A provider may name its own (``federation_minimum_role``), and a
+# REST descriptor its own (``minimum_role``). An unknown value admits ROOT
+# and SYSTEM only.
+
+MINIMUM_ROLE_ENV = "FEDERATION_MINIMUM_ROLE"
+DEFAULT_MINIMUM_ROLE = "admin"
+MINIMUM_ROLES = ("user", "admin", "root")
+
+
+def minimum_role(declared: Optional[str] = None) -> str:
+    """The minimum role ``declared`` names, else the operator's
+    (``FEDERATION_MINIMUM_ROLE``), else ``admin``; ``root`` for a value that
+    is none of :data:`MINIMUM_ROLES`."""
+    chosen = (declared or env(MINIMUM_ROLE_ENV) or DEFAULT_MINIMUM_ROLE).strip()
+    if chosen.lower() not in MINIMUM_ROLES:
+        logger.warning(
+            "Federation minimum role %r is not one of %s: ROOT and SYSTEM only",
+            chosen,
+            ", ".join(MINIMUM_ROLES),
+        )
+        return "root"
+    return chosen.lower()
+
+
+def may_use(requester_id: str, model_registry: Any, role: str) -> bool:
+    """Whether ``requester_id`` holds ``role`` (a :func:`minimum_role`)."""
+    from zephyrex.database.StaticPermissions import administers_a_team
+    from zephyrex.logic.AbstractLogicManager.ownership import server_side
+
+    if server_side(requester_id):
+        return True
+    if role == "user":
+        return True
+    if role != "admin":
+        return False
+    manager = model_registry.DB.manager
+    session = manager.get_session()
+    try:
+        return administers_a_team(session, manager.Base, str(requester_id))
+    finally:
+        session.close()
+
+
+def projection_guard(role: str) -> Any:
+    """The dependency every GQL→REST projection route takes: a signed-in
+    requester (401) holding ``role`` (403). ``Request`` is imported at
+    module level: this module's annotations are strings, which FastAPI
+    resolves from the module's globals (a local import is not found, and
+    the parameter becomes a required query field)."""
+    from zephyrex.pydantic2.fastapi import AuthType
+    from zephyrex.pydantic2.fastapi.resource import get_auth_dependency
+
+    signed_in = get_auth_dependency(AuthType.JWT)
+
+    def guard(request: Request, user: Any = signed_in) -> None:
+        requester_id = getattr(user, "id", None)
+        if requester_id is None:
+            raise HTTPException(status_code=401, detail="Not signed in")
+        registry = request.app.state.model_registry
+        if not may_use(str(requester_id), registry, role):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "This upstream is served to administrators only"
+                    if role == "admin"
+                    else "This upstream is not served to you"
+                ),
+            )
+
+    return Depends(guard)
+
 
 # ---------------------------------------------------------------------------
 # Upstream URL validation (SSRF guard)
@@ -375,6 +456,13 @@ def install_external_federation_sync(
                     subgraph=sg,
                     transport=sg.transport,
                     prefix=f"/federated/{provider_cls.__name__.lower()}",
+                    dependencies=[
+                        projection_guard(
+                            minimum_role(
+                                getattr(provider_cls, "federation_minimum_role", None)
+                            )
+                        )
+                    ],
                 )
                 report.rest_routers.append(router)
                 report.subgraphs[provider_cls.__name__] = sg
@@ -441,12 +529,19 @@ def _bind_lifted_models_for_gql(
     transport = provider_cls.upstream_transport()  # type: ignore[attr-defined]
     _bind_upstream_models(
         model_registry=model_registry,
-        source=_ProviderMethodsSource(provider_cls.__name__),
+        source=_ProviderMethodsSource(
+            provider_cls.__name__,
+            minimum_role(getattr(provider_cls, "federation_minimum_role", None)),
+        ),
         upstream_models=[
             (
                 type_name,
                 _synthesize_gql_external_model(
-                    type_name=type_name, model_cls=model_cls, transport=transport
+                    type_name=type_name,
+                    model_cls=model_cls,
+                    transport=transport,
+                    id_type=_id_argument_type(ingested, type_name.lower()),
+                    paging=_paging_arguments(ingested, _pluralize(type_name.lower())),
                 ),
                 None,
                 frozenset({Operation.LIST, Operation.GET}),
@@ -491,19 +586,26 @@ def _bind_lifted_models_for_rest(
         crud_map=crud_map,
     )
 
+    allow_create = descriptor.get("allow_create") is True
+
     def served(type_name: str) -> FrozenSet[Operation]:
         """The operations the spec has an operation for (a save is never
-        served: the spec names no version to hold it to)."""
+        served: the spec names no version to hold it to). A create writes
+        upstream with the operator's credentials, so it is served only when
+        the descriptor opts in (``allow_create``)."""
         actions = crud_map.get(type_name) or _guess_crud_actions(type_name)
         return frozenset(
             Operation(action)
             for action, operation in actions.items()
             if operation in pydantic_result.operations
+            and (action != Operation.CREATE.value or allow_create)
         )
 
     _bind_upstream_models(
         model_registry=model_registry,
-        source=_ProviderMethodsSource(str(name)),
+        source=_ProviderMethodsSource(
+            str(name), minimum_role(descriptor.get("minimum_role"))
+        ),
         upstream_models=[
             (
                 type_name,
@@ -517,11 +619,57 @@ def _bind_lifted_models_for_rest(
     )
 
 
+def _id_argument_type(ingested: Any, field_name: str) -> str:
+    """The GraphQL type of the ``id`` argument of the upstream's root query
+    field ``field_name`` (``ID!``, ``String!``...); ``ID!`` when the SDL
+    does not say."""
+    from graphql import build_schema
+
+    try:
+        query = build_schema(ingested.sdl).query_type
+        argument = query.fields[field_name].args["id"] if query else None
+    except Exception:  # an SDL graphql-core cannot build: the usual type
+        return "ID!"
+    return str(argument.type) if argument is not None else "ID!"
+
+
+# The argument names an upstream list field may page by, for each of the
+# two things a page needs: how many rows, and how many to skip.
+_PAGE_SIZE_ARGUMENTS = ("limit", "first", "take")
+_PAGE_OFFSET_ARGUMENTS = ("offset", "skip")
+
+
+def _paging_arguments(ingested: Any, field_name: str) -> Dict[str, Tuple[str, str]]:
+    """How the upstream's root list field ``field_name`` pages, by role:
+    ``{"limit": (argument, type), "offset": (argument, type)}`` for the
+    arguments it declares (none when the SDL names no such argument, or
+    cannot be built)."""
+    from graphql import build_schema
+
+    try:
+        query = build_schema(ingested.sdl).query_type
+        arguments = query.fields[field_name].args if query else {}
+    except Exception:  # an SDL graphql-core cannot build, a field it lacks
+        return {}
+    found: Dict[str, Tuple[str, str]] = {}
+    for role, names in (
+        ("limit", _PAGE_SIZE_ARGUMENTS),
+        ("offset", _PAGE_OFFSET_ARGUMENTS),
+    ):
+        for name in names:
+            if name in arguments:
+                found[role] = (name, str(arguments[name].type))
+                break
+    return found
+
+
 def _synthesize_gql_external_model(
     *,
     type_name: str,
     model_cls: type,
     transport: GQLUpstreamTransport,
+    id_type: str = "ID!",
+    paging: Optional[Dict[str, Tuple[str, str]]] = None,
 ) -> type:
     """Wrap a GQL-lifted Pydantic model as an :class:`AbstractExternalModel`."""
 
@@ -535,25 +683,65 @@ def _synthesize_gql_external_model(
     def _gql_get(provider_instance, external_id):
         # Default selection: every leaf scalar on the model.
         selection = " ".join(model_cls.model_fields.keys())
+        # The id is a variable, never text in the document: an id from a URL
+        # could otherwise close the string and query anything the
+        # operator's credentials reach.
         document = build_query_document(
-            operation=f'{type_name.lower()}(id: "{external_id}")',
+            operation=f"{type_name.lower()}(id: $id)",
             selection_body=selection,
+            variables_signature=f"$id: {id_type}",
         )
-        response = transport.send_sync(query=document)
+        response = transport.send_sync(query=document, variables={"id": external_id})
         if isinstance(response, dict):
             return (response.get("data") or {}).get(type_name.lower())
         return response
 
+    page_by = dict(paging or {})
+
     def _gql_list(provider_instance, **kwargs):
+        """One page (``limit`` rows after ``offset``): asked of the upstream
+        by the paging arguments its list field declares, and cut here to
+        what was asked for whatever it sends. It used to return every row,
+        whatever page was asked for."""
+        limit = kwargs.get("limit")
+        offset = int(kwargs.get("offset") or 0)
+        variables: Dict[str, Any] = {}
+        signature: List[str] = []
+        arguments: List[str] = []
+        wanted: Dict[str, int] = {}
+        if limit is not None and "limit" in page_by:
+            # Without an offset argument the skipped rows come too.
+            wanted["limit"] = int(limit) + (0 if "offset" in page_by else offset)
+        if offset and "offset" in page_by:
+            wanted["offset"] = offset
+        for role, value in wanted.items():
+            name, gql_type = page_by[role]
+            variables[name] = value
+            signature.append(f"${name}: {gql_type}")
+            arguments.append(f"{name}: ${name}")
+        field = _pluralize(type_name.lower())
         selection = " ".join(model_cls.model_fields.keys())
         document = build_query_document(
-            operation=f"{_pluralize(type_name.lower())}",
+            operation=f"{field}({', '.join(arguments)})" if arguments else field,
             selection_body=selection,
+            variables_signature=", ".join(signature),
         )
-        response = transport.send_sync(query=document)
-        if isinstance(response, dict):
-            return (response.get("data") or {}).get(_pluralize(type_name.lower())) or []
-        return response or []
+        response = (
+            transport.send_sync(query=document, variables=variables)
+            if variables
+            else transport.send_sync(query=document)
+        )
+        rows = (
+            (response.get("data") or {}).get(field) or []
+            if isinstance(response, dict)
+            else response or []
+        )
+        rows = list(rows)
+        if "offset" not in page_by:
+            rows = rows[offset:]
+        if limit is not None:
+            rows = rows[: int(limit)]
+        return rows
 
     def _unsupported_create(*_a, **_kw):  # pragma: no cover - defensive
         return None
@@ -583,7 +771,8 @@ def _synthesize_gql_external_model(
 class _ProviderMethodsSession(FederatedSession):
     """Calls a lifted model's ``*_via_provider`` methods (the upstream's
     transport, synchronous) off the event loop. The upstream's credentials
-    are the operator's: any signed-in requester is served."""
+    are the operator's: its source admits only the requesters holding its
+    minimum role (:func:`may_use`)."""
 
     def __init__(self, models: Mapping[str, Any]) -> None:
         self._models = models
@@ -633,9 +822,10 @@ class _ProviderMethodsSource(AbstractFederatedSource):
     (from its SDL or OpenAPI document), served under the namespace of its
     provider's or descriptor's name."""
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, role: str = DEFAULT_MINIMUM_ROLE) -> None:
         self._name = name
         self._namespace = type_slugs([name])[0]
+        self.role = role
         self.models: Dict[str, Any] = {}
 
     @property
@@ -653,6 +843,11 @@ class _ProviderMethodsSource(AbstractFederatedSource):
         ]
 
     def session(self, call: FederatedCall) -> FederatedSession:
+        """The upstream is called with the operator's credentials: only a
+        requester holding the source's minimum role may use it (404, as
+        for a source that does not exist, to anyone else)."""
+        if not may_use(call.requester_id, call.model_registry, self.role):
+            raise HTTPException(status_code=404, detail="No such source")
         return _ProviderMethodsSession(self.models)
 
 

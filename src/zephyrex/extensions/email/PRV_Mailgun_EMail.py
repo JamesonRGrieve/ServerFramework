@@ -3,11 +3,14 @@
 
 Ported from the pre-zephyrex AGInfrastructure Mailgun provider into the current
 static ``AbstractEmailProvider`` format (modelled on ``PRV_SMTP2Go_EMail``).
+Every call goes through the provider's ``ProviderHTTPClient``, so a user's
+``api_url`` is held to the SSRF guard where it is connected to, not only
+where it is configured.
 """
 
 from __future__ import annotations
 
-import os
+import base64
 from decimal import Decimal
 from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple
 
@@ -20,24 +23,26 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.extensions.billing.BLL_CostModel import ConstantCostModel
 from zephyrex.extensions.email.EXT_EMail import (
-    FROM_EMAIL_SETTING,
     AbstractEmailProvider,
+    Attachment,
     Capability,
+    FROM_EMAIL_SETTING,
     from_email_setting,
 )
-from zephyrex.extensions.ExternalErrors import DegradationPolicy, fail_fast
+from zephyrex.extensions.ExternalErrors import (
+    DegradationPolicy,
+    TransientExternalError,
+    fail_fast,
+)
 from zephyrex.extensions.RateLimit import RateLimit
-from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
-try:
-    import requests as _requests
 
-    _requests_available = True
-except ImportError:  # pragma: no cover - optional driver
-    _requests = None  # type: ignore[assignment]
-    _requests_available = False
+def basic_auth(api_key: str) -> Dict[str, str]:
+    """Mailgun's HTTP basic credentials: the user ``api`` and the key."""
+    pair = base64.b64encode(f"api:{api_key}".encode()).decode()
+    return {"Authorization": f"Basic {pair}"}
 
 
 class MailgunProvider(AbstractEmailProvider):
@@ -59,26 +64,9 @@ class MailgunProvider(AbstractEmailProvider):
         per_call_usd=Decimal("0.0001")
     )
 
-    dependencies: ClassVar[Dependencies] = Dependencies(
-        [
-            PIP_Dependency(
-                name="requests",
-                friendly_name="Requests",
-                semver=">=2.28.0",
-                reason="HTTP client for Mailgun API",
-            )
-        ]
-    )
-
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         *AbstractEmailProvider.instance_settings,
-        InstanceSetting(
-            "api_key",
-            "Mailgun API key",
-            env="MAILGUN_API_KEY",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("Mailgun API key", env="MAILGUN_API_KEY"),
         from_email_setting("MAILGUN_FROM_EMAIL"),
         InstanceSetting(
             "domain", "The sending domain mail goes out through", env="MAILGUN_DOMAIN"
@@ -101,9 +89,6 @@ class MailgunProvider(AbstractEmailProvider):
 
     @classmethod
     def validate_config(cls, instance: Optional[ProviderInstanceModel] = None) -> bool:
-        if not _requests_available:
-            logger.error("requests package not available")
-            return False
         if not cls.setting(instance, "api_key"):
             logger.error("Mailgun API key not configured")
             return False
@@ -118,17 +103,17 @@ class MailgunProvider(AbstractEmailProvider):
         domain = cls.setting(None, "domain")
         if not api_key or not domain:
             return HealthReport(
-                HealthStatus.DOWN, detail="Mailgun api_key/domain not configured"
+                HealthStatus.NOT_CONFIGURED,
+                detail="Mailgun api_key/domain not configured",
             )
-        if not _requests_available:
-            return HealthReport(HealthStatus.DOWN, detail="requests not installed")
         api_url = (cls.setting(None, "api_url") or "").rstrip("/")
         try:
-            response = _requests.get(
+            from zephyrex.lib.ProviderHTTPClient import ClientPolicy, get_sync_client
+
+            response = get_sync_client(ClientPolicy(timeout=5.0)).get(
                 f"{api_url}/{domain}/stats/total",
-                auth=("api", api_key),
+                headers=basic_auth(api_key),
                 params={"event": "delivered"},
-                timeout=5.0,
             )
             status = response.status_code
             if 200 <= status < 300:
@@ -139,15 +124,14 @@ class MailgunProvider(AbstractEmailProvider):
                 )
             return HealthReport(HealthStatus.DOWN, detail=f"stats status {status}")
         except Exception as exc:  # noqa: BLE001 — defensive
-            return HealthReport(HealthStatus.DOWN, detail=f"network error: {exc}")
+            return HealthReport(
+                HealthStatus.DOWN, detail=f"network error: {type(exc).__name__}"
+            )
 
     @classmethod
     def bond_instance(
         cls, instance: Optional[ProviderInstanceModel]
     ) -> Optional[AbstractProviderInstance_SDK]:
-        if not _requests_available:
-            logger.error("requests package not available")
-            return None
         try:
             api_key = cls.setting(instance, "api_key")
             if not api_key:
@@ -174,7 +158,7 @@ class MailgunProvider(AbstractEmailProvider):
         recipient: str,
         subject: str,
         body: str,
-        attachments: Optional[List[str]] = None,
+        attachments: Optional[List[Attachment]] = None,
         importance: str = "normal",
     ) -> str:
         """Send an email via Mailgun's /messages REST API."""
@@ -185,19 +169,24 @@ class MailgunProvider(AbstractEmailProvider):
             logger.error(validation_error)
             return validation_error
 
-        if not _requests_available:
-            return "Failed to send email: requests not installed"
-
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
-            return "Failed to send email: could not bond Mailgun instance"
+            raise TransientExternalError(
+                "Failed to send email: could not bond Mailgun instance",
+                provider=cls.name,
+            )
         config = bonded.sdk
         from_email = config.get("from_email")
         domain = config.get("domain")
         if not from_email:
-            return "Failed to send email: Mailgun from_email not configured"
+            raise TransientExternalError(
+                "Failed to send email: Mailgun from_email not configured",
+                provider=cls.name,
+            )
         if not domain:
-            return "Failed to send email: Mailgun domain not configured"
+            raise TransientExternalError(
+                "Failed to send email: Mailgun domain not configured", provider=cls.name
+            )
 
         data: Dict[str, Any] = {"from": from_email, "to": recipient, "subject": subject}
         if "<html" in body.lower():
@@ -211,37 +200,21 @@ class MailgunProvider(AbstractEmailProvider):
             data["h:Importance"] = "Low"
             data["h:X-Priority"] = "5"
 
-        open_files = []
-        files = []
-        try:
-            if attachments:
-                for path in attachments:
-                    if not os.path.exists(path):
-                        logger.warning(f"Attachment file not found: {path}")
-                        continue
-                    fh = open(path, "rb")
-                    open_files.append(fh)
-                    files.append(("attachment", (os.path.basename(path), fh)))
-            response = _requests.post(
-                f"{config['api_url']}/{domain}/messages",
-                auth=("api", config["api_key"]),
-                data=data,
-                files=files or None,
-                timeout=30.0,
-            )
-            if 200 <= response.status_code < 300:
-                logger.debug(f"Mailgun: email sent successfully to {recipient}")
-                return f"Email sent successfully to {recipient}"
-            return f"Failed to send email: {response.status_code}: {response.text}"
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"Error sending Mailgun email: {e}")
-            return f"Failed to send email: {e}"
-        finally:
-            for fh in open_files:
-                try:
-                    fh.close()
-                except Exception:
-                    pass
+        files = [
+            ("attachment", (attached.filename, attached.content, attached.mime_type))
+            for attached in attachments or []
+        ]
+        # A refusal or an upstream error raises a typed error (its status
+        # drives the rotation); the upstream body is never part of the answer.
+        await cls._send_http_client().post(
+            f"{config['api_url']}/{domain}/messages",
+            headers=basic_auth(config["api_key"]),
+            data=data,
+            files=files or None,
+            raw=True,
+        )
+        logger.debug(f"Mailgun: email sent successfully to {recipient}")
+        return f"Email sent successfully to {recipient}"
 
     @staticmethod
     @ability(name="email_get")

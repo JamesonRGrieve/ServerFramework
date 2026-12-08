@@ -802,10 +802,9 @@ class EXT_MyExtension(AbstractStaticExtension):
 
 ### Automatic Environment Variable Registration
 ```python
-# Environment variables are registered automatically based on extension type:
-# - External extensions: {NAME}_API_KEY, {NAME}_SECRET_KEY, {NAME}_WEBHOOK_SECRET, etc.
-# - Database extensions: {NAME}_DB_CONNECTION, {NAME}_MIGRATION_ENABLED
-# - Internal/endpoint extensions: Typically don't need special env vars
+# An extension's environment variables are the ones it declares in _env
+# (a provider's also come from its instance_settings' env names). Nothing
+# is added for it by extension type.
 
 # Access configuration through class methods
 api_key = MyExtension.get_env_value("MY_EXTENSION_API_KEY")
@@ -1492,7 +1491,7 @@ def federation_matrix_fixtures() -> list[FederationFixture]:
     ]
 ```
 
-The matrix asserts that the same logical operation through `/graphql` and through the REST surface returns equivalent payloads on every shared field. In-process upstreams (a tiny FastAPI ASGI app served via `httpx.ASGITransport`) are the default for CI determinism; live upstreams activate when `requires_credentials=True` and `credentials_present()` returns True (otherwise pytest auto-xfails per [EXT.Test.External.md](EXT.Test.External.md)).
+The matrix asserts that the same logical operation through `/graphql` and through the REST surface returns equivalent payloads on every shared field. In-process upstreams (a tiny FastAPI ASGI app served via `httpx.ASGITransport`) are the default for CI determinism; live upstreams activate when `requires_credentials=True` and `credentials_present()` returns True (otherwise the live tests are skipped, never run, per [EXT.Test.External.md](EXT.Test.External.md)).
 
 #### 5d. Cross-linking external models with local ones
 
@@ -1608,7 +1607,7 @@ local REST surf │   GQL→REST   │   REST→REST   │
 2. Pytest's collection hook in `extensions/Federation_Matrix_test.py` calls `generate_matrix_tests(target_namespace=globals())` at import time, which mutates the test module's globals to inject one `Test_Federation_<extension>_<type>_Matrix` class per discovered fixture.
 3. Run `pytest extensions/Federation_Matrix_test.py -v` and the matrix runs against your upstream alongside the framework's reference suites and every other extension's matrix.
 
-**In-process by default, live runs gated on credentials.** The reference fixtures bind to in-process FastAPI ASGI apps so CI is deterministic. Real-upstream runs activate when the fixture's `requires_credentials=True` and `credentials_present()` returns True; otherwise pytest auto-xfails the suite per [EXT.Test.External.md](EXT.Test.External.md). Payment's `federation_fixtures_test.py` shows the shape.
+**In-process by default, live runs gated on credentials.** The reference fixtures bind to in-process FastAPI ASGI apps so CI is deterministic. Real-upstream runs activate when the fixture's `requires_credentials=True` and `credentials_present()` returns True; otherwise the live suite is skipped, never run, per [EXT.Test.External.md](EXT.Test.External.md). Payment's `federation_fixtures_test.py` shows the shape.
 
 **No mocks.** The matrix uses real Pydantic models, real `Pydantic2{Strawberry,FastAPI}` projections, real `RESTUpstreamTransport` / `GQLUpstreamTransport`, and real httpx ASGI transports. A failing cell points at a real divergence between surfaces, not a quirk of how the test set up its fakes.
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Operational surface: probes, alerts, runbooks, DLQ admin UX (Item 81).
 
 This module mounts the framework's operator-facing endpoints. The router is
@@ -494,8 +495,11 @@ def create_operations_router(
             )
         return {"status": "ok"}
 
-    @router.get("/readyz")
-    def readyz() -> Dict[str, Any]:
+    def readiness_problems() -> List[str]:
+        """Why this server is not ready (empty when it is): database and
+        credential reachability, and critical providers down past the
+        hysteresis window. They name internal providers, so only the
+        admin route shows them."""
         problems: List[str] = []
 
         # DB reachability.
@@ -537,12 +541,35 @@ def create_operations_router(
                 if _record_critical_health(pid, ok=ok):
                     problems.append(f"provider_down:{pid}")
 
+        return problems
+
+    @router.get("/readyz")
+    def readyz() -> Dict[str, Any]:
+        """Readiness for orchestrators and load balancers, unauthenticated:
+        the status code (200, or 503) and the word, never the reasons,
+        which name internal providers. Admins read them at
+        ``GET /v1/health/readiness``."""
+        if readiness_problems():
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={"status": "not_ready"},
+            )
+        return {"status": "ready"}
+
+    @router.get("/v1/health/readiness")
+    @rate_limit("60/min", scope="user")
+    def admin_readiness(
+        _admin: str = Depends(_require_admin_principal),
+    ) -> Dict[str, Any]:
+        """``/readyz`` with its reasons, for administrators: the same check
+        and the same status code (200, or 503), with every problem named."""
+        problems = readiness_problems()
         if problems:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail={"status": "not_ready", "problems": problems},
             )
-        return {"status": "ready"}
+        return {"status": "ready", "problems": []}
 
     # ----- DLQ admin ------------------------------------------------------
 

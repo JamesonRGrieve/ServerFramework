@@ -41,7 +41,7 @@ from pydantic import BaseModel as ResponseModel
 from pydantic import Field, field_validator
 
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.Environment import env
+from zephyrex.lib.Environment import env, env_int
 from zephyrex.lib.EventStream import event_stream
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.AbstractLogicManager import (
@@ -72,6 +72,18 @@ KEEPALIVE_SECONDS = 15.0
 # How many undelivered messages one device may queue before it is dropped
 # as too slow to keep up (it reconnects and resynchronises).
 DEVICE_QUEUE_SIZE = 256
+# How many streams one user may hold open in this process, across all their
+# channels, and on one channel: the operator's settings (EXT_LiveSync._env),
+# else these. Each holds a queue and a connection; a device rejoining
+# replaces its own stream and is not counted twice.
+STREAMS_PER_USER_SETTING = "LIVE_SYNC_MAX_STREAMS_PER_USER"
+STREAMS_PER_CHANNEL_SETTING = "LIVE_SYNC_MAX_STREAMS_PER_CHANNEL"
+DEFAULT_STREAMS_PER_USER = 64
+DEFAULT_STREAMS_PER_CHANNEL = 16
+
+
+class TooManyStreams(Exception):
+    """A join past the user's or the channel's stream limit."""
 
 
 def _valid_name(value: str, what: str) -> str:
@@ -207,6 +219,25 @@ class LiveHub:
         reloaded) replaces its old stream, which is closed: a dropped connection is
         only noticed at the next keepalive, and the device must not wait for it."""
         self._ensure_bus_subscription()
+        held = self._streams.get((user_id, channel), {})
+        if client_id not in held:
+            per_channel = env_int(
+                STREAMS_PER_CHANNEL_SETTING, DEFAULT_STREAMS_PER_CHANNEL
+            )
+            per_user = env_int(STREAMS_PER_USER_SETTING, DEFAULT_STREAMS_PER_USER)
+            if len(held) >= per_channel:
+                raise TooManyStreams(
+                    f"At most {per_channel} devices may join one channel"
+                )
+            open_streams = sum(
+                len(subscribers)
+                for (owner, _), subscribers in self._streams.items()
+                if owner == user_id
+            )
+            if open_streams >= per_user:
+                raise TooManyStreams(
+                    f"At most {per_user} live streams may be open at once"
+                )
         streams = self._streams.setdefault((user_id, channel), {})
         replaced = streams.get(client_id)
         if replaced is not None:
@@ -302,9 +333,7 @@ class LiveSyncManager(AbstractBLLManager, RouterMixin):
         return list(rows or [])
 
     def _as_root(self) -> LiveSyncManager:
-        return LiveSyncManager(
-            requester_id=env("ROOT_ID"), model_registry=self.model_registry
-        )
+        return LiveSyncManager.as_root(self.model_registry)
 
     def device_list(self, channel: str) -> LiveDeviceList:
         connected = HUB.connected(self._user_id, channel)
@@ -437,7 +466,10 @@ class LiveSyncManager(AbstractBLLManager, RouterMixin):
                 status_code=422,
                 detail=f"label may be at most {MAX_LABEL_LENGTH} characters",
             )
-        queue = HUB.join(self._user_id, channel, client_id)
+        try:
+            queue = HUB.join(self._user_id, channel, client_id)
+        except TooManyStreams as refused:
+            raise HTTPException(status_code=429, detail=str(refused)) from None
         try:
             self._register(channel, client_id, label)
         except Exception:

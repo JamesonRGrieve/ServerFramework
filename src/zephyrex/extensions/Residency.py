@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Item 36 — Data residency and regional provider pools (framework primitives + filter).
 

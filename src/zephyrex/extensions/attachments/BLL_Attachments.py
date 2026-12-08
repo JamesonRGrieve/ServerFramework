@@ -6,6 +6,11 @@
   the ``cloud`` extension's provider rotation, and read back by
   ``GET /v1/asset/{asset_id}/content``. Its uploader reads and deletes it; anyone who can view a
   record it is attached to can read its content too, so a picture shows wherever its record does.
+  An upload's bytes must be what its ``Content-Type`` says (415), and one user's uploads hold at
+  most ``ATTACHMENTS_USER_QUOTA_BYTES`` together (413; 512 MiB unless the operator sets it, and
+  0 or less for no quota). ROOT, SYSTEM and TEMPLATE, the server's own imports and shared art,
+  hold no quota. Its content comes back sandboxed: a picture shown in place, anything else as a
+  download, under its name.
 - ``/v1/attachment``: an asset attached to a record by ``target_entity_type`` (the snake-case
   name of the record's model, e.g. ``location`` for ``LocationModel``), ``target_entity_id`` and a
   ``role`` (``primary_image``, ``header_image``, ``document``, ...). Attaching needs one's own
@@ -20,12 +25,18 @@ check is the record manager's own (``get`` for VIEW, the permission layer's EDIT
 import hashlib
 import re
 import uuid
-from typing import Any, ClassVar, Dict, List, Optional
+from typing import Any, ClassVar, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 from fastapi import HTTPException, Request, Response
 from pydantic import BaseModel as RouteModel
 from pydantic import ConfigDict, Field
 
+from zephyrex.database.StaticPermissions import (
+    is_root_id,
+    is_system_id,
+    is_template_id,
+)
 from zephyrex.lib.ContentNegotiation import skip_negotiation
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
@@ -50,12 +61,64 @@ ALLOWED_CONTENT_TYPES = frozenset(
     {"image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf"}
 )
 MAX_NAME = 200
+# The most one user's uploads may hold, all together: the operator's
+# ATTACHMENTS_USER_QUOTA_BYTES (EXT_Attachments._env), else this; 0 or less
+# is no quota.
+USER_QUOTA_SETTING = "ATTACHMENTS_USER_QUOTA_BYTES"
+DEFAULT_USER_QUOTA_BYTES = 512 * 1024 * 1024
+
+
+def user_quota_bytes() -> Optional[int]:
+    """The per-user quota in bytes, or None for none (a setting of 0 or
+    less)."""
+    setting = str(env(USER_QUOTA_SETTING) or "").strip()
+    quota = int(setting) if setting else DEFAULT_USER_QUOTA_BYTES
+    return quota if quota > 0 else None
+
+
+def quota_exempt(user_id: str) -> bool:
+    """ROOT, SYSTEM and TEMPLATE hold no per-user quota: one total for the
+    server's own imports (a consumer's vault, many megabytes a map) and the
+    shared art system_adopt re-owns to TEMPLATE would otherwise refuse them
+    all once it passed one user's figure. The type check and sandboxed
+    serving still apply to them."""
+    return is_root_id(user_id) or is_system_id(user_id) or is_template_id(user_id)
+
+
+# How each allowed type's bytes begin: an upload's bytes must be what its
+# Content-Type says, so a page or script cannot be stored as a "picture".
+SIGNATURES: Dict[str, Tuple[bytes, ...]] = {
+    "image/png": (b"\x89PNG\r\n\x1a\n",),
+    "image/jpeg": (b"\xff\xd8\xff",),
+    "image/gif": (b"GIF87a", b"GIF89a"),
+    "application/pdf": (b"%PDF-",),
+}
+# Shown in the page that asked for them; anything else (a PDF) is a download.
+INLINE_CONTENT_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
 ROLE_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 
 # A file goes up as its own bytes and comes back as them: content negotiation (JSON, YAML, ...)
 # would refuse an image body (415) and a browser's `Accept: image/*` (406).
 skip_negotiation(r"/v1/asset/upload")
 skip_negotiation(r"/v1/asset/[^/]+/content")
+
+
+def is_what_it_claims(content_type: str, content: bytes) -> bool:
+    """Whether ``content`` begins as ``content_type``'s files do."""
+    if content_type == "image/webp":
+        return content[:4] == b"RIFF" and content[8:12] == b"WEBP"
+    return content.startswith(SIGNATURES.get(content_type, (b"\x00\xff",)))
+
+
+def content_disposition(content_type: str, name: str) -> str:
+    """How a browser is to take a file: a picture shown in place, anything
+    else downloaded; under its name (RFC 6266, with an ASCII stand-in for
+    a client that reads only ``filename``)."""
+    kind = "inline" if content_type in INLINE_CONTENT_TYPES else "attachment"
+    plain = "".join(
+        c if c.isascii() and (c.isalnum() or c in " ._-()") else "_" for c in name
+    )
+    return f"{kind}; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}"
 
 
 class AssetModel(ApplicationModel, UpdateMixinModel, metaclass=ModelMeta):
@@ -129,6 +192,21 @@ class AssetManager(AbstractBLLManager, RouterMixin):
         )
         if not content:
             raise HTTPException(status_code=422, detail="The file is empty")
+        if not is_what_it_claims(content_type, content):
+            raise HTTPException(
+                status_code=415, detail=f"The file is not a {content_type} file"
+            )
+        quota = user_quota_bytes()
+        if (
+            quota is not None
+            and not quota_exempt(str(self.requester.id))
+            and self.stored_bytes() + len(content) > quota
+        ):
+            raise HTTPException(
+                status_code=413,
+                detail=f"Your files may hold at most {quota} bytes "
+                "together; delete one to upload another",
+            )
         from zephyrex.extensions.cloud.EXT_Cloud import EXT_Cloud
 
         path = f"attachments/{self.requester.id}/{uuid.uuid4().hex}"
@@ -143,21 +221,22 @@ class AssetManager(AbstractBLLManager, RouterMixin):
         )
         return AssetUploaded(asset=asset)
 
+    def stored_bytes(self) -> int:
+        """How many bytes the requester's own uploads hold now."""
+        mine = self.list(filters=[self.DB.created_by_user_id == str(self.requester.id)])
+        return sum(asset.size for asset in mine or [])
+
     def readable(self, asset_id: str) -> AssetModel:
         """The asset, if the requester uploaded it or can view a record it is attached to;
         otherwise the same 404 as for one that doesn't exist."""
-        root = AssetManager(
-            requester_id=env("SYSTEM_ID"), model_registry=self.model_registry
-        )
+        root = AssetManager.as_system(self.model_registry)
         try:
             asset: AssetModel = self.get(id=asset_id)
             return asset
         except HTTPException as error:
             if error.status_code not in (403, 404):
                 raise
-        links = AttachmentManager(
-            requester_id=env("SYSTEM_ID"), model_registry=self.model_registry
-        ).list(asset_id=asset_id)
+        links = AttachmentManager.as_system(self.model_registry).list(asset_id=asset_id)
         for link in links:
             if _can_view(
                 self.model_registry,
@@ -189,15 +268,18 @@ class AssetManager(AbstractBLLManager, RouterMixin):
             headers={
                 "Cache-Control": "private, max-age=3600",
                 "X-Content-Type-Options": "nosniff",
+                "Content-Disposition": content_disposition(
+                    asset.content_type, asset.name
+                ),
+                # Whatever a file holds, it runs nothing in this origin.
+                "Content-Security-Policy": "sandbox",
             },
         )
 
     def delete(self, id: str) -> None:
         """The uploader deletes an asset; its attachments go with it."""
         asset = self.get(id=id)
-        root = AttachmentManager(
-            requester_id=env("SYSTEM_ID"), model_registry=self.model_registry
-        )
+        root = AttachmentManager.as_system(self.model_registry)
         for link in root.list(asset_id=asset.id):
             root.delete_row(link.id)
         super().delete(id)
@@ -347,15 +429,11 @@ class AttachmentManager(AbstractBLLManager, RouterMixin):
         }
         if role:
             filters["role"] = role
-        rows = AttachmentManager(
-            requester_id=env("SYSTEM_ID"), model_registry=self.model_registry
-        ).list(**filters)
+        rows = AttachmentManager.as_system(self.model_registry).list(**filters)
         # Read as SYSTEM once the record's VIEW check has passed: a viewer may read each file's
         # content, so its name, type and size too. Only rows whose file is still there: a deleted
         # asset's attachments never show.
-        assets = AssetManager(
-            requester_id=env("SYSTEM_ID"), model_registry=self.model_registry
-        )
+        assets = AssetManager.as_system(self.model_registry)
         listed: List[AttachmentOf] = []
         for row in sorted(rows, key=lambda row: str(row.created_at)):
             asset = _found(assets, row.asset_id)
@@ -372,9 +450,7 @@ class AttachmentManager(AbstractBLLManager, RouterMixin):
 
     def delete(self, id: str) -> None:
         """The attacher, or anyone who may edit the record, removes an attachment."""
-        root = AttachmentManager(
-            requester_id=env("SYSTEM_ID"), model_registry=self.model_registry
-        )
+        root = AttachmentManager.as_system(self.model_registry)
         link = root.get(id=id)
         requester = str(self.requester.id)
         mine = str(getattr(link, "created_by_user_id", "")) == requester

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the SIGHUP-driven registry rebuild (Item 20).
 
 These tests invoke ``rebuild_registry`` directly. The actual SIGHUP

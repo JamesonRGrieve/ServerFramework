@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Federation matrix test base class (Item 16 — homologation).
 
 Proves that regardless of whether an external upstream speaks GraphQL or
@@ -21,7 +22,7 @@ The base class then exhaustively walks the matrix for each subclass.
 This file uses NO MOCKS. The fixture either targets:
 
 * a real upstream gated on credentials (mark the subclass ``external_api``;
-  pytest auto-xfails the suite when credentials are absent), or
+  the suite is skipped, never run, when credentials are absent), or
 * an in-process upstream (a tiny FastAPI app served via httpx ASGI
   transport), which is the default for the framework's own homologation.
 """

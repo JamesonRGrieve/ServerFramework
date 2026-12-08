@@ -29,6 +29,7 @@ from zephyrex.extensions.external_vtt.EXT_External_VTT import (
     Doc,
 )
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     InvalidInputExternalError,
     PermanentExternalError,
     TransientExternalError,
@@ -116,7 +117,7 @@ class PRV_Foundry(AbstractVTTProvider):
     def _server(cls, instance: ProviderInstanceModel) -> str:
         server = (cls.setting(instance, "mcp_server") or "").strip()
         if not server:
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "Foundry world not configured: mcp_server", provider=cls.name
             )
         return server

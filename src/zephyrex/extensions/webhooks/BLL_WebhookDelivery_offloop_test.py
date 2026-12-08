@@ -35,6 +35,10 @@ class SlowManager:
     def __init__(self, **_: Any) -> None:
         pass
 
+    @classmethod
+    def as_root(cls, model_registry: Any, **_: Any) -> "SlowManager":
+        return cls()
+
     def list(self, **_: Any) -> List[Any]:
         time.sleep(STEP)
         return [SimpleNamespace(id="d1", attempts=0)]

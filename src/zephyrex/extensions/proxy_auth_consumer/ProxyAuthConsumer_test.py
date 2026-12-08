@@ -33,6 +33,53 @@ EMAIL_HEADER = "X-Forwarded-Email"
 NAME_HEADER = "X-Forwarded-Name"
 PROXY = "10.20.30.40"
 PROXY_NETWORK = "10.20.30.0/24"
+
+
+def _legacy_username_owner(server: Any, username: str) -> Any:
+    """A user whose username is ``username``, an email-shaped one. No route
+    stores such a username since 9679c441; rows stored before it remain and
+    still sign in, so the row is written straight to the table."""
+    import uuid as _uuid
+
+    owner = create_user(server, email=f"owner-{_uuid.uuid4().hex[:10]}@example.com")
+    registry = server.app.state.model_registry
+    UserDB = UserModel.DB(registry.DB.manager.Base)
+    with registry.DB.manager._get_db_session() as session:
+        session.query(UserDB).filter(UserDB.id == owner.id).update(
+            {UserDB.username: username}, synchronize_session=False
+        )
+    return owner
+
+
+def _password_login_user_id(server: Any, identifier: str) -> str:
+    """Who a password login by ``identifier`` signs in as."""
+    import uuid as _uuid
+
+    from fastapi import Response as _Response
+
+    from zephyrex.logic.BLL_Auth import UserManager as _UserManager
+    from zephyrex.testing.factories import TEST_PASSWORD as _PASSWORD
+
+    signed_in = _UserManager.login(
+        {"email": identifier, "password": _PASSWORD},
+        ip_address=f"login-probe-{_uuid.uuid4().hex}",
+        model_registry=server.app.state.model_registry,
+        response=_Response(),
+    )
+    return str(signed_in["user"]["id"])
+
+
+def _accounts_with_email(server: Any, email: str) -> List[Any]:
+    registry = server.app.state.model_registry
+    UserDB = UserModel.DB(registry.DB.manager.Base)
+    found: List[Any] = UserDB.list(
+        requester_id=env("ROOT_ID"),
+        model_registry=registry,
+        filters=[UserDB.email == email, UserDB.deleted_at.is_(None)],
+    )
+    return found
+
+
 STRANGER = "198.51.100.7"
 
 
@@ -174,6 +221,33 @@ class TestProxySignIn(ExtensionServerMixin):
         assert response.status_code == 401
         assert self.links(server, name) == []
 
+    def test_a_stranger_naming_the_proxy_in_x_forwarded_for_is_ignored(
+        self, server, proxied
+    ):
+        """The peer is the connection's, not what X-Forwarded-For claims."""
+        name = unique("forwarded")
+        stranger = TestClient(server.app, client=(STRANGER, 50001))
+        response = self.login(stranger, {USER_HEADER: name, "X-Forwarded-For": PROXY})
+        assert response.status_code == 401
+        assert self.links(server, name) == []
+
+    def test_a_bearer_for_someone_else_changes_nothing(self, server, proxied):
+        """The proxy's assertion alone decides: a bearer for another user is
+        not consulted, not linked, and keeps its own session."""
+        from zephyrex.testing.factories import create_user
+
+        other = create_user(server, email=f"{unique('bearer')}@example.com")
+        name = unique("asserted")
+        response = self.login(
+            proxied, {USER_HEADER: name, "Authorization": f"Bearer {other.jwt}"}
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["user_id"] != other.id
+        [link] = self.links(server, name)
+        assert link.user_id == response.json()["user_id"]
+        me = server.get("/v1/user", headers={"Authorization": f"Bearer {other.jwt}"})
+        assert me.status_code == 200 and me.json()["user"]["id"] == other.id
+
     def test_with_no_trusted_proxy_the_header_is_never_believed(
         self, server, proxied, set_env
     ):
@@ -263,6 +337,22 @@ class TestProxySignIn(ExtensionServerMixin):
         )
         assert response.status_code == 200, response.text
         assert response.json()["user"]["email"] == email
+
+    def test_a_trusted_email_that_is_someones_username_is_refused(
+        self, server, proxied, set_env
+    ):
+        """Login matches email or username, so an account given an email that
+        is another user's username would make a login by it match two
+        users: 409, as registration answers, and the owner still signs in."""
+        set_env("PROXY_AUTH_CONSUMER_TRUST_EMAIL", "true")
+        clash = generate_test_email("proxy_legacy_username")
+        owner = _legacy_username_owner(server, clash)
+        response = self.login(
+            proxied, {USER_HEADER: unique("clash"), EMAIL_HEADER: clash}
+        )
+        assert response.status_code == 409, response.text
+        assert _accounts_with_email(server, clash) == []
+        assert _password_login_user_id(server, clash) == str(owner.id)
 
     def test_a_malformed_trusted_email_is_refused(self, proxied, set_env):
         set_env("PROXY_AUTH_CONSUMER_TRUST_EMAIL", "true")
@@ -408,7 +498,7 @@ class TestProxySignIn(ExtensionServerMixin):
         assert detail(response) == "The account is disabled"
 
     def test_a_deleted_account_cannot_sign_in(self, server, proxied):
-        """ROOT reads include soft-deleted users; the link must not."""
+        """A soft-deleted user is not signed in through their link."""
         user = create_user(server, email=generate_test_email("proxy_deleted"))
         name = unique("gone")
         self.root_links(server).create(user_id=user.id, identity=name)

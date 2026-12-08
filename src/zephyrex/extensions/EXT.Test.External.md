@@ -13,9 +13,11 @@ Marks a test that requires real (sandbox) credentials. The test:
 
 - **Runs end-to-end against the sandbox** when the provider's env vars
   are set to non-empty values.
-- **Is auto-xfailed** (strict=False) when any required env var is
-  missing. The xfail reason names the missing variables so the operator
-  knows what to set.
+- **Is skipped, never run,** when any required env var is missing. The
+  reason, `live: credentials not set: <provider> (...)`, names the missing
+  variables so the operator knows what to set, and the run's summary
+  counts these skips by provider. (It used to be xfailed and still run,
+  calling the real service with an empty key from every gate.)
 
 ```python
 @pytest.mark.external_api(provider="stripe")
@@ -76,8 +78,14 @@ register_external_api_provider(
 ```
 
 After that, tests in the extension can use
-`@pytest.mark.external_api(provider="myext_upstream")` and the auto-xfail
-machinery picks them up.
+`@pytest.mark.external_api(provider="myext_upstream")` and the
+credentials skip picks them up.
+
+A test that needs a command-line tool (`sqlite3`, `xmlsec1`, `ldapsearch`)
+says so with `zephyrex.testing.tools.requires_tool(name, why)` on the test,
+class or module, or calls `tool_path(name, why)` in the fixture that runs
+it. Either skips with `missing tool: <name> (<why>)` on a host without it,
+and the summary counts those skips by tool.
 
 ## Sandbox-credential management policy
 
@@ -125,6 +133,6 @@ No test in the suite uses `unittest.mock` against an external API.
 Extensions that federate an external upstream — REST or GraphQL — get 4 quadrants × 5 CRUD = 20 cells of homologation coverage automatically via the programmatic test generator. The fixtures follow the same credentials-gating contract as `external_api`-marked tests:
 
 - **In-process upstreams** (the default) bind to a tiny FastAPI ASGI app. These run on every CI branch, including PRs from forks, and are deterministic. The fixture's `requires_credentials` is False.
-- **Live upstreams** activate when `requires_credentials=True` and the fixture's `credentials_present()` callable returns True. The same env-var check that gates `external_api` markers gates the matrix's live runs (e.g., Stripe's matrix runs live when `STRIPE_API_KEY` is set; otherwise pytest auto-xfails the suite).
+- **Live upstreams** activate when `requires_credentials=True` and the fixture's `credentials_present()` callable returns True. The same env-var check that gates `external_api` markers gates the matrix's live runs (e.g., Stripe's matrix runs live when `STRIPE_API_KEY` is set; otherwise its tests are skipped, never run, as "live: credentials not set").
 
 A bundled extension ships its fixtures in a test-only `federation_fixtures_test.py` beside its code, whose `federation_matrix_fixtures()` returns them (see `payment/federation_fixtures_test.py`); the generator imports every such module at collection time. Canned seed data never goes on the extension class.

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the extension manifest format and loader (Item 20)."""
 
 from __future__ import annotations

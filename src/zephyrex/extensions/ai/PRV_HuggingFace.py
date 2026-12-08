@@ -17,9 +17,7 @@ class PRV_HuggingFace_AI(OpenAICompatibleProvider):
     _abilities: ClassVar[Set[str]] = {CHAT}
     _env: ClassVar[Dict[str, Any]] = {"HF_TOKEN": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key", "Access token", env="HF_TOKEN", secret=True, field="api_key"
-        ),
+        InstanceSetting.api_key("Access token", env="HF_TOKEN"),
         InstanceSetting(
             "model", "Model", default="openai/gpt-oss-120b", field="model_name"
         ),

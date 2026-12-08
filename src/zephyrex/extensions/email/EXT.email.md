@@ -241,7 +241,7 @@ class TestSendgridProvider(AbstractPRVTest, AbstractEmailProviderSecurityTests):
 
 ## Testing
 
-Providers are tested against real protocol servers in process, configured on real provider instances: `IMAPTestServer` (IMAP4rev1), and `MailAPITestServers` (SendGrid's and SMTP2go's send APIs and PMG's REST API, each recording what it was sent). `EmailTestSupport.email_instance` makes an instance of any scope and owner with settings. `PRV_EMail_InstanceSettings_test.py` holds each provider's declared settings to the variables it reads, its credentials to `secret`, and every user's and team's instance to its own settings (and to the SSRF guard). Each provider's test class in `PRV_SendGrid_EMail_test.py` also inherits `AbstractEmailProviderSecurityTests`, the input-denial matrix.
+Providers are tested against real protocol servers in process, configured on real provider instances: `IMAPTestServer` (IMAP4rev1), and `zephyrex.testing.mail_api_servers` (SendGrid's and SMTP2go's send APIs and PMG's REST API, each recording what it was sent). `EmailTestSupport.email_instance` makes an instance of any scope and owner with settings. `PRV_EMail_InstanceSettings_test.py` holds each provider's declared settings to the variables it reads, its credentials to `secret`, and every user's and team's instance to its own settings (and to the SSRF guard). Each provider's test class in `PRV_SendGrid_EMail_test.py` also inherits `AbstractEmailProviderSecurityTests`, the input-denial matrix.
 
 ## Troubleshooting
 

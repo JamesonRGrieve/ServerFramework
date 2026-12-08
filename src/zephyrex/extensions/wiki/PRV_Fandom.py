@@ -22,7 +22,6 @@ class PRV_Fandom_Wiki(AbstractWikiProvider):
     name: ClassVar[str] = "fandom"
     friendly_name: ClassVar[str] = "Fandom"
     description: ClassVar[str] = "A Fandom (MediaWiki) wiki"
-    _env: ClassVar[Dict[str, Any]] = {"FANDOM_WIKI_DOMAIN": DEFAULT_WIKI_DOMAIN}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "wiki_domain",

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Big-O complexity assertion utilities for scalability tests.
 
 Fits T(n) = a * n^k via log-log linear regression and asserts the observed

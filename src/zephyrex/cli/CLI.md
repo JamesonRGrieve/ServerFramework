@@ -6,7 +6,8 @@ One console script (`zephyrex`, also `python -m zephyrex`) for the server comman
 
 | File | Holds |
 |---|---|
-| `__init__.py` | `main(argv, *, app, stdin, stdout, stderr)`: builds the parser, dispatches server commands (`run`, `migrate`, `bootstrap`, `version`) as before, and admin commands through `Context.execute`. `_boot` boots the app for admin commands. |
+| `OpenAPI.py` | `zephyrex openapi [--out PATH]`: the OpenAPI document of an app with every in-framework extension, booted on SQLite in a temporary directory with no seeding, migrations or Valkey (no network), written as JSON with sorted keys, a two-space indent and no `servers`. Two runs at one commit are byte-identical (`OpenAPI_test`); the push gate publishes it as `openapi-<sha>.json`. |
+| `__init__.py` | `main(argv, *, app, stdin, stdout, stderr)`: builds the parser, dispatches server commands (`run`, `migrate`, `bootstrap`, `version`, `openapi`) as before, and admin commands through `Context.execute`. `_boot` boots the app for admin commands. |
 | `Context.py` | `ExitCode`, `CLIError`, `Command`, `CommandGroup`, `CommandContext`, `global_options`, `execute`, dry runs, audit rows, shared-cache clearing, output. |
 | `Records.py` | `models`, and `record list/get/create/update/delete`, in-process and over `--remote`. |
 | `Admin.py` | The curated groups: `user`, `team`, `role`, `extension`, `cache`, and `seed`. |

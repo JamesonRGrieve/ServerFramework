@@ -12,6 +12,7 @@ own conftest.
 """
 
 import os
+import sys
 import uuid
 from typing import Dict, List
 
@@ -201,6 +202,9 @@ def dispose_test_app(app) -> None:
     db_manager = registry.database_manager
     db_manager.cleanup_thread()
     db_manager.dispose_all()
+    from zephyrex.app import release_app_caches
+
+    release_app_caches()
 
 
 def remove_test_database(app) -> None:
@@ -213,6 +217,73 @@ def remove_test_database(app) -> None:
             os.remove(f"{path}{suffix}")
         except FileNotFoundError:
             pass
+
+
+def pytest_addoption(parser):
+    from zephyrex.testing import syspath
+
+    parser.addini(
+        syspath.INI,
+        "Fail a test, module or module import that leaves sys.path changed "
+        f"(default true; {syspath.ENV}=0 also turns it off)",
+        type="bool",
+        default=True,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _test_leaves_sys_path_alone(request):
+    """Fail the test that leaves ``sys.path`` changed (see
+    zephyrex.testing.syspath): the package directory left on it makes the
+    framework's subpackages top-level for every later test on the worker.
+    The first test of a module whose import changed it fails for that."""
+    from zephyrex.testing import syspath
+
+    if not syspath.enabled(request.config):
+        yield
+        return
+    module = request.node.getparent(pytest.Module)
+    changed = getattr(module, syspath.IMPORT_CHANGE, None)
+    if changed:
+        setattr(module, syspath.IMPORT_CHANGE, None)
+        pytest.fail(syspath.describe("importing this module", changed), pytrace=False)
+    with syspath.kept("this test"):
+        yield
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _module_leaves_sys_path_alone(request):
+    """Fail the module whose module- or class-scoped fixtures leave
+    ``sys.path`` changed (see zephyrex.testing.syspath)."""
+    from zephyrex.testing import syspath
+
+    if not syspath.enabled(request.config):
+        yield
+        return
+    with syspath.kept("this module's fixtures"):
+        yield
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_make_collect_report(collector):
+    """Note a test module whose import changes ``sys.path`` (ff0eec13's
+    import-time append) and put it back; its first test fails for it. Only
+    under ``--import-mode=importlib``, the suite's, in which pytest itself
+    leaves ``sys.path`` alone."""
+    from zephyrex.testing import syspath
+
+    before = list(sys.path)
+    yield
+    if not isinstance(collector, pytest.Module):
+        return
+    if collector.config.getoption("importmode", None) != "importlib":
+        return
+    if not syspath.enabled(collector.config):
+        return
+    changed = syspath.change(before, sys.path)
+    if changed:
+        sys.path[:] = before
+        setattr(collector, syspath.IMPORT_CHANGE, changed)
 
 
 @pytest.fixture(scope="module", autouse=True)

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the broadened service-interface subclasses (Item 28).
 
 These cover the new ``ScheduledService``, ``QueueConsumerService``, and

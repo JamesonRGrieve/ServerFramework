@@ -375,6 +375,8 @@ class OauthClientManager(AbstractBLLManager, RouterMixin):
         if not client.is_confidential:
             raise _bad_request("a public client has no secret")
         raw_secret = mint_secret(CLIENT_SECRET_PREFIX)
+        # Direct write (no manager hooks): client_secret_hash is
+        # server-held, never in the Update body; _owned checked the caller.
         self.DB.update(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,

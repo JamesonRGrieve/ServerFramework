@@ -229,6 +229,11 @@ class TestConfiguration:
         [
             {"username_attribute": "uid)(x"},
             {"id_attribute": ""},
+            # Renamed or reassigned: the new holder would sign in as the
+            # account linked to it.
+            {"id_attribute": "uid"},
+            {"id_attribute": "mail"},
+            {"id_attribute": "cn"},
             {"user_object_filter": "objectClass=person"},
             {"user_object_filter": "(objectClass=person"},
             {"group_source": "search", "group_search_base": None},
@@ -242,6 +247,30 @@ class TestConfiguration:
         self, directory: Directory, overrides: Dict[str, Any]
     ) -> None:
         assert configuration_problems(directory.settings(**overrides))
+
+    @pytest.mark.parametrize(
+        "id_attribute", ["entryUUID", "objectGUID", "nsUniqueId", "ipaUniqueID"]
+    )
+    def test_a_stable_id_attribute_is_usable(
+        self, directory: Directory, id_attribute: str
+    ) -> None:
+        assert (
+            configuration_problems(directory.settings(id_attribute=id_attribute)) == []
+        )
+
+    def test_a_reassignable_id_attribute_says_what_to_change(
+        self, directory: Directory
+    ) -> None:
+        (problem,) = configuration_problems(directory.settings(id_attribute="uid"))
+        assert "'uid'" in problem and "entryUUID" in problem
+        assert "id_attribute_is_stable" in problem
+        # The administrator's promise that it is never reassigned admits it.
+        assert (
+            configuration_problems(
+                directory.settings(id_attribute="uid", id_attribute_is_stable=True)
+            )
+            == []
+        )
 
 
 def test_an_active_directory_object_guid_reads_as_its_guid() -> None:

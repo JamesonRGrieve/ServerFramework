@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """GraphQL federation primitives (Item 16).
 
 Schema-stitching, Apollo Federation v2 composition, selection-set push-down,
@@ -43,6 +44,7 @@ from typing import (
     Tuple,
 )
 
+from fastapi import Request
 from graphql import (
     GraphQLSchema,
     build_client_schema,
@@ -1508,6 +1510,7 @@ def project_gql_as_rest(
     transport: Callable[..., Awaitable[Any]],
     prefix: str,
     operation_types: Sequence[str] = ("query", "mutation"),
+    dependencies: Sequence[Any] = (),
 ) -> Any:
     """Generate a FastAPI router that projects a GQL subgraph as REST routes.
 
@@ -1521,11 +1524,18 @@ def project_gql_as_rest(
 
     The returned router is unmounted; the caller decides where to attach it
     (typically under the framework's ``/extensions/{ext_name}`` umbrella).
+    Every route takes ``dependencies``: the upstream is called with the
+    transport's credentials (the operator's), so the caller names who may
+    call it (the bootstrap's ``projection_guard``).
     """
 
     from fastapi import APIRouter, HTTPException
 
-    router = APIRouter(prefix=prefix, tags=[f"{subgraph.name} (gql→rest)"])
+    router = APIRouter(
+        prefix=prefix,
+        tags=[f"{subgraph.name} (gql→rest)"],
+        dependencies=list(dependencies),
+    )
     schema = subgraph.schema
     for op_type in operation_types:
         root = (
@@ -1595,9 +1605,13 @@ def _mount_gql_to_rest_route(
     selection_body: str,
     transport: Callable[..., Awaitable[Any]],
 ) -> None:
-    from fastapi import HTTPException, Request
+    from fastapi import HTTPException
 
-    async def handler(request: "Request") -> Any:
+    # ``Request`` is the module's (imported at its top): this module's
+    # annotations are strings, which FastAPI resolves from the module's
+    # globals. Imported here it was not found, ``request`` became a
+    # required query field, and every call was answered 422.
+    async def handler(request: Request) -> Any:
         params: Dict[str, Any] = {}
         if method == "POST":
             try:

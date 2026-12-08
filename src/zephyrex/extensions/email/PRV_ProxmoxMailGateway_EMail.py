@@ -19,10 +19,6 @@ email surface uses.
 
 from __future__ import annotations
 
-import hashlib
-import hmac
-import mimetypes
-import os
 from decimal import Decimal
 from email.utils import formataddr, parseaddr
 from typing import Any, ClassVar, Dict, List, Mapping, Optional, Set, Tuple, Type
@@ -36,21 +32,36 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.extensions.billing.BLL_CostModel import ConstantCostModel
 from zephyrex.extensions.email.EXT_EMail import (
-    FROM_EMAIL_SETTING,
     AbstractEmailProvider,
+    Attachment,
     Capability,
     EmailDeliveryEvent,
-    Importance,
-    dispatch_email_delivery_event,
+    FROM_EMAIL_SETTING,
     from_email_setting,
+    Importance,
 )
 from zephyrex.extensions.email.PinnedMail import GUARDED, smtp_target
-from zephyrex.extensions.ExternalErrors import DegradationPolicy, fail_fast
+from zephyrex.extensions.ExternalErrors import (
+    BaseExternalError,
+    DegradationPolicy,
+    TransientExternalError,
+    fail_fast,
+)
 from zephyrex.extensions.FieldMappings import (
     Compose,
     EnumRemap,
     FieldMapping,
     Rename,
+)
+from zephyrex.extensions.email.DeliveryWebhooks import (
+    BODY_REPLAY_WINDOW_SECONDS,
+    WEBHOOK_SECRET_SETTING,
+    body_replay_keys,
+    body_signed,
+    event_time,
+    header,
+    DeliveryWebhooks,
+    webhook_secret_setting,
 )
 from zephyrex.extensions.Paginators import AbstractPaginator, PageTokenPaginator
 from zephyrex.extensions.QueryTranslators import (
@@ -59,11 +70,9 @@ from zephyrex.extensions.QueryTranslators import (
 )
 from zephyrex.extensions.RateLimit import RateLimit
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
-from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.ProviderHTTPClient import ClientPolicy, get_async_client
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
-from zephyrex.lib.ConstantTime import secure_equals
 
 try:
     import aiosmtplib  # noqa: F401
@@ -153,8 +162,11 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
 
     # Item 94 — PMG can POST notification callbacks; verify them with HMAC-SHA256
     # over the raw body keyed by PMG_WEBHOOK_SECRET (X-PMG-Signature).
-    PMG_WEBHOOK_SECRET_ENV: ClassVar[str] = "PMG_WEBHOOK_SECRET"
     PMG_SIGNATURE_HEADER: ClassVar[str] = "x-pmg-signature"
+
+    # Signed over the body only: one delivery of a body per window.
+    replay_window_seconds: ClassVar[int] = BODY_REPLAY_WINDOW_SECONDS
+    extract_replay_keys = staticmethod(body_replay_keys)
 
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         *AbstractEmailProvider.instance_settings,
@@ -167,12 +179,14 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
             "smtp_username",
             "The SMTP AUTH user, when the relay asks for one",
             env="PMG_SMTP_USERNAME",
+            optional=True,
         ),
         InstanceSetting(
             "smtp_password",
             "The SMTP AUTH password",
             env="PMG_SMTP_PASSWORD",
             secret=True,
+            optional=True,
         ),
         InstanceSetting(
             "use_tls",
@@ -184,6 +198,7 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
             "api_url",
             "The REST API's address (https://<host>:8006/api2/json)",
             env="PMG_API_URL",
+            optional=True,
         ),
         InstanceSetting(
             "api_token",
@@ -191,6 +206,7 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
             env="PMG_API_TOKEN",
             secret=True,
             field="api_key",
+            optional=True,
         ),
         InstanceSetting(
             "api_node",
@@ -205,6 +221,7 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
             env="PMG_API_TLS_VERIFY",
             default="true",
         ),
+        webhook_secret_setting("PMG_WEBHOOK_SECRET"),
     )
 
     @classmethod
@@ -320,8 +337,11 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
     @classmethod
     def health_check(cls) -> HealthReport:
         """Probe PMG liveness via ``GET /version`` on the REST API."""
-        if not cls._api_base(None):
-            return HealthReport(HealthStatus.DOWN, detail="PMG api_url not configured")
+        if not (cls._api_base(None) and cls.setting(None, "api_token")):
+            return HealthReport(
+                HealthStatus.NOT_CONFIGURED,
+                detail="PMG api_url/api_token not configured",
+            )
         try:
             import asyncio
 
@@ -343,7 +363,9 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
                 pass
             return HealthReport(HealthStatus.OK, detail=asyncio.run(_probe()))
         except Exception as exc:  # noqa: BLE001 — defensive, never raise
-            return HealthReport(HealthStatus.DOWN, detail=f"PMG API error: {exc}")
+            return HealthReport(
+                HealthStatus.DOWN, detail=f"PMG API error: {type(exc).__name__}"
+            )
 
     # -------------------------------------------------------------------- send
     @classmethod
@@ -354,7 +376,7 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
         recipient: str,
         subject: str,
         body: str,
-        attachments: Optional[List[str]] = None,
+        attachments: Optional[List[Attachment]] = None,
         importance: str = "normal",
     ) -> str:
         """Send an email through the PMG SMTP relay."""
@@ -366,13 +388,19 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
             return validation_error
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
-            return "Failed to bond Proxmox Mail Gateway instance"
+            raise TransientExternalError(
+                "Failed to bond Proxmox Mail Gateway instance", provider=cls.name
+            )
         config = bonded.sdk
         from_email = config.get("from_email")
         if not from_email:
-            return "Failed to send email: PMG from_email not configured"
+            raise TransientExternalError(
+                "Failed to send email: PMG from_email not configured", provider=cls.name
+            )
         if not config.get("host"):
-            return "Failed to send email: PMG SMTP host not configured"
+            raise TransientExternalError(
+                "Failed to send email: PMG SMTP host not configured", provider=cls.name
+            )
         try:
             message = _PMGEmailMessage()
             message["From"] = from_email
@@ -383,22 +411,13 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
             else:
                 message.set_content(body)
 
-            for attachment_path in attachments or []:
-                if not os.path.exists(attachment_path):
-                    logger.warning(f"PMG attachment not found: {attachment_path}")
-                    continue
-                with open(attachment_path, "rb") as fh:
-                    data = fh.read()
-                file_type = (
-                    mimetypes.guess_type(attachment_path)[0]
-                    or "application/octet-stream"
-                )
-                maintype, _, subtype = file_type.partition("/")
+            for attached in attachments or []:
+                maintype, _, subtype = attached.mime_type.partition("/")
                 message.add_attachment(
-                    data,
+                    attached.content,
                     maintype=maintype or "application",
                     subtype=subtype or "octet-stream",
-                    filename=os.path.basename(attachment_path),
+                    filename=attached.filename,
                 )
 
             logger.debug(f"PMG: sending email to {recipient} from {from_email}")
@@ -417,9 +436,15 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
                 start_tls=config["start_tls"],
             )
             return f"Email sent successfully to {recipient}"
-        except Exception as e:
+        except BaseExternalError:
+            raise
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Error sending PMG email: {e}")
-            return f"Failed to send email: {e}"
+            # The reason is logged; the answer names only the kind of
+            # failure, never a server's or library's text.
+            raise TransientExternalError(
+                f"Failed to send email: {type(e).__name__}", provider=cls.name
+            ) from e
 
     # -------------------------------------------------------------- management
     @classmethod
@@ -511,86 +536,33 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
         """Verify a PMG notification callback via HMAC-SHA256 over the raw body
         keyed by ``PMG_WEBHOOK_SECRET`` (``X-PMG-Signature``; a ``sha256=``
         prefix is tolerated). Constant-time compare; never raises."""
-        secret = env(cls.PMG_WEBHOOK_SECRET_ENV)
+        secret = cls.setting(None, WEBHOOK_SECRET_SETTING)
         if not secret:
             logger.warning(
-                f"PMG webhook verification: {cls.PMG_WEBHOOK_SECRET_ENV} not set; "
-                "rejecting."
+                "PMG webhook verification: PMG_WEBHOOK_SECRET not set; rejecting."
             )
             return False
-        normalized = {k.lower(): v for k, v in (headers or {}).items()}
-        provided = normalized.get(cls.PMG_SIGNATURE_HEADER, "") or ""
-        if not provided:
-            logger.debug("PMG webhook missing signature header; rejecting.")
-            return False
-        if provided.lower().startswith("sha256="):
-            provided = provided[7:]
-        expected = hmac.new(
-            secret.encode("utf-8"), body or b"", hashlib.sha256
-        ).hexdigest()
-        return secure_equals(expected, provided)
+        return body_signed(
+            secret, header(dict(headers or {}), cls.PMG_SIGNATURE_HEADER), body
+        )
 
 
 def _coerce_pmg_event(raw: Dict[str, Any], event_type: str) -> EmailDeliveryEvent:
     """Translate one PMG notification row into an ``EmailDeliveryEvent``."""
-
-    def _ts(value: Any) -> Optional[float]:
-        try:
-            return float(value) if value is not None else None
-        except (TypeError, ValueError):
-            return None
 
     return EmailDeliveryEvent(
         message_id=str(raw.get("id", "") or raw.get("msgid", "") or ""),
         provider="proxmox_mail_gateway",
         event_type=event_type,
         recipient=raw.get("receiver", "") or raw.get("to", "") or "",
-        timestamp=_ts(raw.get("time") or raw.get("timestamp")),
+        timestamp=event_time(raw.get("time") or raw.get("timestamp")),
         raw=raw,
     )
 
 
-async def _dispatch_pmg_events(payload: Any, fallback_event: str) -> None:
-    """Fan a PMG notification payload through the canonical hook bus."""
-    rows: List[Dict[str, Any]]
-    if isinstance(payload, list):
-        rows = payload
-    elif isinstance(payload, dict):
-        rows = (
-            payload["events"] if isinstance(payload.get("events"), list) else [payload]
-        )
-    else:
-        return
-    for row in rows:
-        event_type = row.get("event") or row.get("type") or fallback_event
-        await dispatch_email_delivery_event(_coerce_pmg_event(row, event_type))
-
-
-class _EmailExtensionStub:
-    """Pins ``webhook_handler``'s extension name to ``email`` (mirrors the other
-    providers) so registration doesn't depend on ``EXT_EMail`` load order."""
-
-    extension_name = "email"
-
-
-def _register_pmg_webhook_handlers() -> None:
-    """Register PMG notification handlers + wire the verifier. Idempotent; a
-    no-op if the optional ``webhooks`` extension isn't loaded."""
-    try:
-        from zephyrex.extensions.webhooks import WebhookContext, webhook_handler
-        from zephyrex.extensions.webhooks.BLL_Webhooks import _PROVIDER_CLASSES
-    except ImportError:
-        return
-
-    for event_name in ("quarantine", "bounce", "delivered"):
-
-        @webhook_handler(
-            _EmailExtensionStub, provider="proxmox_mail_gateway", event=event_name
-        )
-        async def _handler(ctx: "WebhookContext", _evt: str = event_name) -> None:
-            await _dispatch_pmg_events(ctx.payload, _evt)
-
-    _PROVIDER_CLASSES[("email", "proxmox_mail_gateway")] = ProxmoxMailGatewayProvider
-
-
-_register_pmg_webhook_handlers()
+PMG_WEBHOOKS = DeliveryWebhooks(
+    ProxmoxMailGatewayProvider,
+    ("quarantine", "bounce", "delivered"),
+    _coerce_pmg_event,
+)
+PMG_WEBHOOKS.register()

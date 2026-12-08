@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """auth_lockout extension.
 
 Owns the persisted-failed-login table and the per-user attempt count gate.

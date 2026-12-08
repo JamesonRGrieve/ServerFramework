@@ -98,7 +98,11 @@ def create_user(
             field: getattr(user, field, None) for field in UserModel.model_fields.keys()
         }
 
-    return UserWithJWT(**user_dict, jwt=authorize_user(server, user.email))
+    # Signs in with the password it set (a user made with none signs in
+    # with the default, as before).
+    return UserWithJWT(
+        **user_dict, jwt=authorize_user(server, user.email, password or TEST_PASSWORD)
+    )
 
 
 # The env names of the internal accounts, which no sign-in may reach.
@@ -139,7 +143,10 @@ def authorize_user(server, email: str, password=TEST_PASSWORD):
     response = server.post(
         "/v1/user/authorize", headers={"Authorization": f"Basic {encoded_credentials}"}
     )
-    assert "token" in response.json(), "JWT token missing from authorization response."
+    assert "token" in response.json(), (
+        "JWT token missing from authorization response: "
+        f"{response.status_code} {response.text}"
+    )
     return response.json()["token"]
 
 

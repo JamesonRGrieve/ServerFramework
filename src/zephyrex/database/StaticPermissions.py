@@ -4,9 +4,9 @@ import threading
 import weakref
 from collections import OrderedDict
 from enum import Enum as PyEnum  # Import Python Enum
-from typing import Any, Optional, Type, TypeVar
+from typing import Any, Dict, List, Optional, Sequence, Type, TypeVar
 
-import stringcase
+from zephyrex.lib import Naming
 from sqlalchemy import (  # Import inspect and Integer
     Integer,
     and_,
@@ -48,6 +48,8 @@ ROLES_TABLE = "roles"
 # ROOT (team creation, invitation acceptance), so ROOT's authorship must not
 # hide them; and no SYSTEM-written one is shown to everyone.
 MEMBERSHIPS_TABLE = "user_teams"
+# The auth_invitations tables, named here for their permission rules.
+INVITEES_TABLE = "invitees"
 
 
 def _active(model: Any) -> Any:
@@ -113,7 +115,7 @@ def referenced_class(db_cls: Any, ref_name: str) -> Optional[Any]:
         from zephyrex.lib.AbstractPydantic2 import default_name_processor
 
         target_name = default_name_processor.generate_resource_name(
-            stringcase.pascalcase(ref_name), use_plural=True
+            Naming.pascalcase(ref_name), use_plural=True
         )
     for mapper in db_cls.registry.mappers:
         if mapper.local_table.name == target_name:
@@ -377,6 +379,42 @@ def find_create_permission_reference_chain(cls, db, visited=None):
         )
 
 
+def _is_permission_class(cls: Any) -> bool:
+    """Whether ``cls`` is the Permission table's mapped class (acl_rbac's,
+    through its hook), by identity, not by name: the checks below once
+    keyed on ``cls.__name__ == "Permission"``, which a renamed generated
+    class would have skipped without a sound."""
+    hook = _acl_hooks["permission_db_class"]
+    if hook is None or not isinstance(cls, type):
+        return False
+    # Only a class already mapped to the permissions table is asked about:
+    # the hook builds the Permission class on the base it is given, which on
+    # a base without that table (a minimal test registry) would map a class
+    # with no table behind it.
+    if getattr(cls, "__tablename__", None) != "permissions":
+        return False
+    try:
+        permission_db_cls = hook(declarative_base_of(cls))
+    except ValueError:  # not a mapped class
+        return False
+    return issubclass(cls, permission_db_cls)
+
+
+def granted_flags(kwargs: Dict[str, Any]) -> List["PermissionType"]:
+    """The permission levels a Permission's fields set (``can_view`` ...)."""
+    return [level for level in PermissionType if kwargs.get(level.value)]
+
+
+def _mapped_class_for_table(declarative_base: Any, table_name: str) -> Any:
+    """The class ``declarative_base``'s registry maps to ``table_name``, or
+    None."""
+    for mapper in declarative_base.registry.mappers:
+        mapped = mapper.class_
+        if getattr(mapped, "__tablename__", None) == table_name:
+            return mapped
+    return None
+
+
 def check_permission_table_access(user_id, cls, db, operation=None, **kwargs):
     """
     Special permission check for the Permission table.
@@ -393,7 +431,7 @@ def check_permission_table_access(user_id, cls, db, operation=None, **kwargs):
         tuple: (True/False, error_message) indicating if access is granted and why not if denied
     """
     # If not dealing with a Permission record, don't do special checks
-    if cls.__name__ != "Permission":
+    if not _is_permission_class(cls):
         return (True, None)
 
     # For Permission entities, ensure user can manage permissions on the target resource
@@ -410,8 +448,17 @@ def check_permission_table_access(user_id, cls, db, operation=None, **kwargs):
     if is_system_id(user_id):
         return (True, None)  # SYSTEM_ID can also manage all permissions
 
-    # Check if the user can manage permissions for this resource
-    return can_manage_permissions(user_id, resource_type, resource_id, db, operation)
+    # Check if the user can manage permissions for this resource, and holds
+    # every flag the grant carries
+    return can_manage_permissions(
+        user_id,
+        resource_type,
+        resource_id,
+        db,
+        operation,
+        flags=granted_flags(kwargs),
+        declarative_base=declarative_base_of(cls),
+    )
 
 
 def check_access_to_all_referenced_entities(
@@ -433,7 +480,7 @@ def check_access_to_all_referenced_entities(
                and which entity is missing if access is denied
     """
     # Special handling for Permission table
-    if cls.__name__ == "Permission":  # Use name check
+    if _is_permission_class(cls):
         can_access, error_msg = check_permission_table_access(
             user_id, cls, db, **kwargs
         )
@@ -554,11 +601,20 @@ def _resource_type_model_map(bll_modules: tuple[str, ...]) -> dict[str, Any]:
 
 
 def can_manage_permissions(
-    user_id, resource_type, resource_id, db, operation_type=None
+    user_id,
+    resource_type,
+    resource_id,
+    db,
+    operation_type=None,
+    flags: Sequence["PermissionType"] = (),
+    declarative_base: Any = None,
 ):
     """
-    Check if a user can manage permissions for a resource.
-    Users need SHARE permission or admin access to manage permissions.
+    Check if a user can manage permissions for a resource: SHARE on it, and
+    every one of ``flags`` (the levels the grant being made or changed
+    sets), so a grant carries only what its granter holds. EDIT alone once
+    sufficed, and nothing capped the flags, so an EDIT holder could grant
+    DELETE and SHARE (SF Identity's audit). ROOT and SYSTEM manage anything.
 
     Args:
         user_id: The ID of the user to check
@@ -604,10 +660,19 @@ def can_manage_permissions(
         extension_names = parse_extension_csv(app_extensions_str)
         for ext_name in extension_names:
             bll_modules.append(
-                f"zephyrex.extensions.{ext_name}.BLL_{stringcase.pascalcase(ext_name)}"
+                f"zephyrex.extensions.{ext_name}.BLL_{Naming.pascalcase(ext_name)}"
             )
 
-    model_class = _resource_type_model_map(tuple(bll_modules)).get(resource_type)
+    # The resource's mapped class, from the declarative registry the grant
+    # lives in. The module scan below is the fallback for a caller with no
+    # base; it reads ``obj.DB`` as a mapped class, which a model's ``DB`` (a
+    # classmethod taking the base) never is, so on its own it found nothing
+    # and every grant a user made was refused as an unknown resource type.
+    model_class = (
+        _mapped_class_for_table(declarative_base, resource_type)
+        if declarative_base is not None
+        else None
+    ) or _resource_type_model_map(tuple(bll_modules)).get(resource_type)
 
     if not model_class:
         return (False, f"Could not find model class for resource type: {resource_type}")
@@ -625,45 +690,31 @@ def can_manage_permissions(
     if hasattr(record, "deleted_at") and record.deleted_at is not None:
         return (False, f"Cannot manage permissions for deleted records")
 
-    # Check for explicit SHARE permission using check_permission. The
-    # PermissionType goes to ``required_level``, not the ``declarative_base`` slot.
+    # SHARE on the record, then each flag the grant sets. The PermissionType
+    # goes to ``required_level``, not the ``declarative_base`` slot.
     base = declarative_base_of(model_class)
-    result, _ = check_permission(
-        user_id,
-        model_class,
-        resource_id,
-        db,
-        declarative_base=base,
-        required_level=PermissionType.SHARE,
-    )
-    if result == PermissionResult.GRANTED:
-        return (True, None)
-
-    # Check if the user has EDIT permission to the resource
-    if user_can_edit(user_id, model_class, resource_id, db, declarative_base=base):
-        # For deletion, check if they have DELETE permission as well
-        if (
-            operation_type == "delete"
-            and not check_permission(
-                user_id,
-                model_class,
-                resource_id,
-                db,
-                declarative_base=base,
-                required_level=PermissionType.DELETE,
-            )[0]
-            == PermissionResult.GRANTED
-        ):
+    for level in [PermissionType.SHARE, *flags]:
+        result, _ = check_permission(
+            user_id,
+            model_class,
+            resource_id,
+            db,
+            declarative_base=base,
+            required_level=level,
+        )
+        if result != PermissionResult.GRANTED:
+            if level is PermissionType.SHARE:
+                return (
+                    False,
+                    f"User {user_id} does not have SHARE permission to manage "
+                    f"permissions for {resource_type} {resource_id}",
+                )
             return (
                 False,
-                f"User {user_id} does not have DELETE permission for {resource_type} {resource_id}",
+                f"User {user_id} cannot grant {level.value} on {resource_type} "
+                f"{resource_id}: a grant carries only what its granter holds",
             )
-        return (True, None)
-
-    return (
-        False,
-        f"User {user_id} does not have permission to manage permissions for {resource_type} {resource_id}",
-    )
+    return (True, None)
 
 
 def user_can_create_referenced_entity(cls, user_id, db, minimum_role=None, **kwargs):
@@ -705,19 +756,9 @@ def user_can_create_referenced_entity(cls, user_id, db, minimum_role=None, **kwa
         # No create_permission_reference and no permission_references
         return (True, None)
 
-    # Special handling for Permission table
-    if cls.__name__ == "Permission":  # Use name check
-        resource_type = kwargs.get("resource_type")
-        resource_id = kwargs.get("resource_id")
-
-        if not resource_type or not resource_id:
-            return (False, "Missing resource_type or resource_id for permission")
-
-        # Check if the user can manage permissions for this resource
-        can_manage_result, error_msg = can_manage_permissions(
-            user_id, resource_type, resource_id, db
-        )
-        return (can_manage_result, error_msg)
+    # (The Permission table is checked in check_access_to_all_referenced_
+    # entities, before this: it has no permission references, so a branch
+    # for it here was never reached.)
 
     try:
         # Find the class that determines create permissions
@@ -1054,6 +1095,25 @@ def check_permission(
         return (PermissionResult.ERROR, str(e))
 
 
+def _live_team(team_db_cls: Any, team_id_column: Any) -> Any:
+    """Whether ``team_id_column`` names a team that exists and is not
+    deleted: a lookup of that one team by its primary key.
+
+    Not ``team_id IN (SELECT id FROM teams WHERE deleted_at IS NULL)``:
+    SQLite builds that whole list of live teams for every use, and the
+    filters used it four or five times a statement, a cost that grew with
+    every team in the database rather than the requester's (17 ms a
+    statement at 10k teams, sf-lat-02). Aliased, so it never correlates to
+    a teams table the enclosing query reads.
+
+    ``team_id_column`` must belong to the SELECT directly around this
+    EXISTS: SQLAlchemy correlates only to that one, so a column from further
+    out drags its table into the EXISTS's own FROM and the check passes for
+    any live team."""
+    live = aliased(team_db_cls)
+    return exists().where(and_(live.id == team_id_column, live.deleted_at.is_(None)))
+
+
 def _get_admin_accessible_team_ids_cte(
     user_id: str,
     db: Optional[Session],
@@ -1095,10 +1155,6 @@ def _get_admin_accessible_team_ids_cte(
     team_db_cls = TeamModel.DB(declarative_base)
     user_team_db_cls = UserTeamModel.DB(declarative_base)
 
-    # Aliased, so the subquery never correlates to a teams table the
-    # enclosing query reads.
-    live_team = aliased(team_db_cls)
-    live_team_ids = select(live_team.id).where(live_team.deleted_at.is_(None))
     membership_select = (
         select(
             user_team_db_cls.team_id.label("id"),
@@ -1108,7 +1164,7 @@ def _get_admin_accessible_team_ids_cte(
         .where(user_team_db_cls.user_id == user_id)
         .where(user_team_db_cls.enabled == True)
         .where(_active(user_team_db_cls))
-        .where(user_team_db_cls.team_id.in_(live_team_ids))
+        .where(_live_team(team_db_cls, user_team_db_cls.team_id))
     )
     base_selects = [membership_select]
 
@@ -1133,7 +1189,7 @@ def _get_admin_accessible_team_ids_cte(
     if invitation_db_cls is not None and invitee_db_cls is not None:
         invitation_filters = [
             invitation_db_cls.team_id.isnot(None),
-            invitation_db_cls.team_id.in_(live_team_ids),
+            _live_team(team_db_cls, invitation_db_cls.team_id),
         ]
         if hasattr(invitation_db_cls, "deleted_at"):
             invitation_filters.append(invitation_db_cls.deleted_at.is_(None))
@@ -1199,12 +1255,7 @@ def _get_admin_accessible_team_ids_cte(
         .where(team_alias.parent_id.isnot(None))
         .where(cte_alias.c.depth < max_depth)
     )
-    parent_alias = aliased(team_db_cls)
-    recursive_term = recursive_term.where(
-        team_alias.parent_id.in_(
-            select(parent_alias.id).where(parent_alias.deleted_at.is_(None))
-        )
-    )
+    recursive_term = recursive_term.where(_live_team(team_db_cls, team_alias.parent_id))
 
     recursive_cte = recursive_cte.union(recursive_term)
 
@@ -1226,17 +1277,12 @@ def _live_sub_team_ids_cte(user_id: str, declarative_base: Any) -> CTE:
     team_db_cls = TeamModel.DB(declarative_base)
     user_team_db_cls = UserTeamModel.DB(declarative_base)
 
-    live_team = aliased(team_db_cls)
     memberships = (
         select(user_team_db_cls.team_id.label("id"))
         .where(user_team_db_cls.user_id == user_id)
         .where(user_team_db_cls.enabled == True)
         .where(_active(user_team_db_cls))
-        .where(
-            user_team_db_cls.team_id.in_(
-                select(live_team.id).where(live_team.deleted_at.is_(None))
-            )
-        )
+        .where(_live_team(team_db_cls, user_team_db_cls.team_id))
     )
     sub_teams = memberships.cte(recursive=True)
 
@@ -1273,6 +1319,31 @@ def _in_live_team_hierarchy(
     return or_(
         team_id_column.in_(select(parents.c.id)),
         team_id_column.in_(select(sub_teams.c.id)),
+    )
+
+
+def _shares_live_team(users_db_cls: Any, user_id: str, declarative_base: Any) -> Any:
+    """The users rule's shared-team grant: the users with an enabled,
+    unexpired, undeleted membership in a team the requester reaches through
+    their own live memberships (``_in_live_team_hierarchy``).
+
+    An uncorrelated ``users.id IN (SELECT user_id FROM user_teams ...)``,
+    not an EXISTS correlated to each user: OR'd with the other grants, the
+    EXISTS made SQLite read every user and run it once per row, and after
+    ANALYZE the planner drove the whole statement from it (the users filter
+    for a one-team requester went from 62 ms to 7 s, sf-lat-04). The IN set
+    is built once and every branch of the OR stays an index lookup."""
+    from zephyrex.logic.BLL_Auth import UserTeamModel
+
+    user_team_db_cls = UserTeamModel.DB(declarative_base)
+    return users_db_cls.id.in_(
+        select(user_team_db_cls.user_id).where(
+            _in_live_team_hierarchy(
+                user_team_db_cls.team_id, user_id, declarative_base
+            ),
+            user_team_db_cls.enabled == True,
+            _active(user_team_db_cls),
+        )
     )
 
 
@@ -1321,6 +1392,29 @@ def role_extends_admin(db: Session, declarative_base: Any, role_id: str) -> bool
     return found.first() is not None
 
 
+def administers_a_team(db: Session, declarative_base: Any, user_id: str) -> bool:
+    """Whether ``user_id`` administers any live team: an enabled, unexpired,
+    undeleted membership of an undeleted team under the admin role or one
+    that extends it (``admin_role_ids``)."""
+    from zephyrex.logic.BLL_Auth import TeamModel
+
+    team_db_cls = TeamModel.DB(declarative_base)
+    found = db.execute(
+        select(team_db_cls.id)
+        .where(
+            team_db_cls.deleted_at.is_(None),
+            _live_membership_in(
+                team_db_cls.id,
+                user_id,
+                declarative_base,
+                admin_role_ids(declarative_base),
+            ),
+        )
+        .limit(1)
+    )
+    return found.first() is not None
+
+
 def _live_membership_in(
     team_id_column: Any,
     user_id: str,
@@ -1335,13 +1429,16 @@ def _live_membership_in(
 
     team_db_cls = TeamModel.DB(declarative_base)
     user_team_db_cls = UserTeamModel.DB(declarative_base)
-    live_team = aliased(team_db_cls)
     conditions = [
         user_team_db_cls.user_id == user_id,
         user_team_db_cls.team_id == team_id_column,
         user_team_db_cls.enabled == True,
         _active(user_team_db_cls),
-        team_id_column.in_(select(live_team.id).where(live_team.deleted_at.is_(None))),
+        # The membership's own team_id (equal to team_id_column above), not
+        # team_id_column: SQLAlchemy correlates a subquery only to the
+        # SELECT directly around it, so an outer column (roles.team_id)
+        # would pull its table into the EXISTS and match any live team.
+        _live_team(team_db_cls, user_team_db_cls.team_id),
     ]
     if role_ids is not None:
         conditions.append(user_team_db_cls.role_id.in_(select(role_ids.c.id)))
@@ -1479,33 +1576,32 @@ def _build_direct_permission_filter(
 
     permission_field = getattr(permission_db_cls, required_permission_level.value)
 
+    # Each grant is an uncorrelated ``id IN (SELECT resource_id FROM
+    # permissions ...)``, not an EXISTS correlated to each row: OR'd with
+    # the owner and team grants, the EXISTS made SQLite read the whole
+    # resource table and run it once per row, and after ANALYZE the planner
+    # drove the statement from it (message.list went from 258 ms to 57 s of
+    # database time; sf-lat-04). The IN sets are built once, and every
+    # branch of the OR is an index lookup on the resource's primary key.
+    granted = [
+        permission_db_cls.resource_type == resource_db_cls.__tablename__,
+        permission_field == True,
+        _active(permission_db_cls),  # Check expiration
+    ]
+
     # 1. Direct User Permission
-    user_perm_exists = exists().where(
-        and_(
-            permission_db_cls.resource_type == resource_db_cls.__tablename__,
-            permission_db_cls.resource_id == resource_db_cls.id,
-            permission_db_cls.user_id == user_id,
-            permission_field == True,
-            _active(permission_db_cls),  # Check expiration
-        )
+    by_user = select(permission_db_cls.resource_id).where(
+        permission_db_cls.user_id == user_id, *granted
     )
 
-    # 2. Team Permission (User must be on an accessible team that has the permission)
-    # Join Permission with accessible_team_ids_cte
-    team_perm_exists = exists().where(
-        and_(
-            permission_db_cls.resource_type == resource_db_cls.__tablename__,
-            permission_db_cls.resource_id == resource_db_cls.id,
-            permission_db_cls.team_id.in_(
-                select(accessible_team_ids_cte.c.id)
-            ),  # Check against accessible teams
-            permission_field == True,
-            _active(permission_db_cls),  # Check expiration
-        )
+    # 2. Team Permission (on a team accessible to the user)
+    by_team = select(permission_db_cls.resource_id).where(
+        permission_db_cls.team_id.in_(select(accessible_team_ids_cte.c.id)),
+        *granted,
     )
 
-    # 3. Role Permission (User must have a role on an accessible team, and that role has the permission)
-    # Get user's roles on accessible teams
+    # 3. Role Permission (a role the user holds on an accessible team; a
+    # role grant names neither a user nor a team)
     user_roles_on_accessible_teams = (
         select(user_team_db_cls.role_id)
         .distinct()
@@ -1516,28 +1612,18 @@ def _build_direct_permission_filter(
         .where(user_team_db_cls.user_id == user_id)
         .where(user_team_db_cls.enabled == True)
         .where(_active(user_team_db_cls))
-    )  # Subquery for user's relevant role IDs
-
-    # Check if any of *those* roles have the required permission assigned
-    role_perm_exists_specific = exists().where(
-        and_(
-            permission_db_cls.resource_type == resource_db_cls.__tablename__,
-            permission_db_cls.resource_id == resource_db_cls.id,
-            permission_db_cls.role_id.in_(
-                user_roles_on_accessible_teams
-            ),  # Role must be one the user holds on an accessible team
-            permission_db_cls.user_id
-            == None,  # Role permission (not user/team specific)
-            permission_db_cls.team_id == None,
-            permission_field == True,
-            _active(permission_db_cls),
-        )
+    )
+    by_role = select(permission_db_cls.resource_id).where(
+        permission_db_cls.role_id.in_(user_roles_on_accessible_teams),
+        permission_db_cls.user_id == None,
+        permission_db_cls.team_id == None,
+        *granted,
     )
 
     return or_(
-        user_perm_exists,
-        team_perm_exists,
-        role_perm_exists_specific,
+        resource_db_cls.id.in_(by_user),
+        resource_db_cls.id.in_(by_team),
+        resource_db_cls.id.in_(by_role),
     )
 
 
@@ -1777,8 +1863,6 @@ def _build_permission_filter(
 ):
     """``generate_permission_filter``'s filter, built afresh (the arguments
     are documented there)."""
-    from zephyrex.logic.BLL_Auth import UserTeamModel
-
     if required_permission_level is None:
         required_permission_level = PermissionType.VIEW
 
@@ -1857,20 +1941,20 @@ def _build_permission_filter(
     # 1. Direct Ownership Check
     if hasattr(resource_db_cls, "user_id") and resource_db_cls.__tablename__ not in [
         "invitations",
-        "Invitees",
+        INVITEES_TABLE,
     ]:
         conditions.append(resource_db_cls.user_id == user_id)
 
     # Record Creator Check - Grant access to users who created the record
     if hasattr(
         resource_db_cls, "created_by_user_id"
-    ) and resource_db_cls.__tablename__ not in ["invitations", "Invitees"]:
+    ) and resource_db_cls.__tablename__ not in ["invitations", INVITEES_TABLE]:
         conditions.append(resource_db_cls.created_by_user_id == user_id)
 
     # 2. Team Membership Check with role sufficiency
     if hasattr(resource_db_cls, "team_id") and resource_db_cls.__tablename__ not in [
         "invitations",
-        "Invitees",
+        INVITEES_TABLE,
     ]:
         team_filter = resource_db_cls.team_id.in_(select(accessible_team_ids_cte.c.id))
 
@@ -1912,7 +1996,7 @@ def _build_permission_filter(
     # accounts are SYSTEM-created, so this grant would expose them.
     if hasattr(resource_db_cls, "created_by_user_id") and (
         resource_db_cls.__tablename__
-        not in ["invitations", "Invitees", USERS_TABLE, MEMBERSHIPS_TABLE]
+        not in ["invitations", INVITEES_TABLE, USERS_TABLE, MEMBERSHIPS_TABLE]
     ):
         # SYSTEM_ID-created records: viewable by all only on a model that
         # shares them (shared_when_system); TEMPLATE_ID-created ones always.
@@ -1939,44 +2023,56 @@ def _build_permission_filter(
     # (login, registration, invitation acceptance) runs as ROOT or SYSTEM,
     # never as the requester.
     if resource_db_cls.__tablename__ == USERS_TABLE:
-        user_team_db_cls = UserTeamModel.DB(declarative_base)
         conditions.append(resource_db_cls.id == user_id)
 
         if required_permission_level == PermissionType.VIEW:
             conditions.append(
-                exists().where(
-                    and_(
-                        user_team_db_cls.user_id == resource_db_cls.id,
-                        _in_live_team_hierarchy(
-                            user_team_db_cls.team_id,
-                            user_id,
-                            declarative_base,
-                        ),
-                        user_team_db_cls.enabled == True,
-                        _active(user_team_db_cls),
-                    )
-                )
+                _shares_live_team(resource_db_cls, user_id, declarative_base)
             )
 
     # Special Table Logic for Teams
     if resource_db_cls.__tablename__ == "teams":
-        team_conditions = []
-
-        # Users can see parent teams of teams they're members of
-        parent_team_access = resource_db_cls.id.in_(
-            select(accessible_team_ids_cte.c.id)
+        # For teams, return only these conditions (no default permission logic).
+        # The team's creator holds it at every level.
+        created = resource_db_cls.created_by_user_id == user_id
+        if required_permission_level == PermissionType.VIEW:
+            # A member sees their teams and the parents of their teams.
+            return or_(
+                resource_db_cls.id.in_(select(accessible_team_ids_cte.c.id)), created
+            )
+        # Changing a team takes what changing its records takes: a live
+        # membership in that team under a role that administers it. Neither
+        # a plain membership nor one in a sub-team gives more than VIEW.
+        return or_(
+            _live_membership_in(
+                resource_db_cls.id,
+                user_id,
+                declarative_base,
+                role_ids=admin_role_ids(declarative_base),
+            ),
+            created,
         )
-        team_conditions.append(parent_team_access)
-
-        # Users can see teams they created
-        team_conditions.append(resource_db_cls.created_by_user_id == user_id)
-
-        # For teams, return only these conditions (no default permission logic)
-        return or_(*team_conditions) if team_conditions else false()
 
     # Special Table Logic for Invitations
     if resource_db_cls.__tablename__ == "invitations":
         # For invitations, we use restrictive logic instead of additive logic
+        if required_permission_level != PermissionType.VIEW:
+            # Changing an invitation (its code, uses, expiry) changes who may
+            # join the team, so it takes the team's admin, as a role grant
+            # does (TeamAuthority); a public invitation, its creator. Seeing
+            # one (a member, an invitee) gives nothing above VIEW.
+            return or_(
+                and_(
+                    resource_db_cls.team_id.isnot(None),
+                    _live_membership_in(
+                        resource_db_cls.team_id,
+                        user_id,
+                        declarative_base,
+                        role_ids=admin_role_ids(declarative_base),
+                    ),
+                ),
+                resource_db_cls.created_by_user_id == user_id,
+            )
         invitation_conditions = []
 
         # Users can see invitations to teams they're members of
@@ -2019,8 +2115,16 @@ def _build_permission_filter(
         # For invitations, return only these conditions (no default permission logic)
         return or_(*invitation_conditions) if invitation_conditions else false()
 
-    # Special Table Logic for Invitees
-    if resource_db_cls.__tablename__ == "Invitees":
+    # Special Table Logic for invitee rows. Each names a person invited to a
+    # team (their email), so it is closed like the invitation itself: its
+    # own rule alone decides, with no owner, team, creator or direct-grant
+    # access besides. VIEW goes to the invitation's team admins, the
+    # invitation's creator and the user the row names (its user_id; an
+    # account email is not verified, so it names no one); EDIT and above to
+    # the admins and the creator. An invitee
+    # answers their own invitation through the manager, which writes as
+    # ROOT once it has matched them.
+    if resource_db_cls.__tablename__ == INVITEES_TABLE:
         # Invitation row is owned by ``auth_invitations``; resolved
         # through the hook so core never imports the extension directly.
         invitation_db_class_hook = _invitation_hooks["invitation_db_class"]
@@ -2032,24 +2136,26 @@ def _build_permission_filter(
         if invitation_db_cls is None:
             return false()
 
-        # Users can see invitation invitees if they have access to the associated invitation
-        # This means: invitations they created OR invitations to teams they're members of
-        # Subquery for invitations the user created
-        user_created_invitations = select(invitation_db_cls.id).where(
-            invitation_db_cls.user_id == user_id
-        )
-
-        # Subquery for team invitations to teams the user is a member of
-        team_invitations = select(invitation_db_cls.id).where(
-            and_(
-                invitation_db_cls.team_id.isnot(None),
-                invitation_db_cls.team_id.in_(select(accessible_team_ids_cte.c.id)),
+        handed_out_by_reader = select(invitation_db_cls.id).where(
+            or_(
+                invitation_db_cls.created_by_user_id == user_id,
+                and_(
+                    invitation_db_cls.team_id.isnot(None),
+                    _live_membership_in(
+                        invitation_db_cls.team_id,
+                        user_id,
+                        declarative_base,
+                        role_ids=admin_role_ids(declarative_base),
+                    ),
+                ),
             )
         )
-
-        # Invitee records are accessible if their invitation_id is in either subquery
-        accessible_invitations = user_created_invitations.union(team_invitations)
-        conditions.append(resource_db_cls.invitation_id.in_(accessible_invitations))
+        invitee_conditions = [resource_db_cls.invitation_id.in_(handed_out_by_reader)]
+        if required_permission_level == PermissionType.VIEW:
+            # The row's own user only: an account email is not verified, so
+            # a match on it proves nothing.
+            invitee_conditions.append(resource_db_cls.user_id == user_id)
+        return or_(*invitee_conditions)
 
     # 4. Direct Permissions via Permission Table (``acl_rbac`` extension).
     # Without the extension, no direct/team/role permission rows exist,
@@ -2088,7 +2194,7 @@ def _build_permission_filter(
             final_filter = and_(final_filter, resource_db_cls.deleted_at.is_(None))
         if hasattr(
             resource_db_cls, "user_id"
-        ) and resource_db_cls.__tablename__ not in ["invitations", "Invitees"]:
+        ) and resource_db_cls.__tablename__ not in ["invitations", INVITEES_TABLE]:
             final_filter = and_(
                 final_filter,
                 or_(
@@ -2101,7 +2207,7 @@ def _build_permission_filter(
         # delete them (#275).
         if (
             hasattr(resource_db_cls, "user_id")
-            and resource_db_cls.__tablename__ not in ["invitations", "Invitees"]
+            and resource_db_cls.__tablename__ not in ["invitations", INVITEES_TABLE]
             and not is_system_id(user_id)
             and required_permission_level in SERVER_ROW_MODIFYING_LEVELS
         ):
@@ -2114,7 +2220,7 @@ def _build_permission_filter(
             )
         if hasattr(resource_db_cls, "created_by_user_id") and (
             resource_db_cls.__tablename__
-            not in ["invitations", "Invitees", MEMBERSHIPS_TABLE]
+            not in ["invitations", INVITEES_TABLE, MEMBERSHIPS_TABLE]
         ):
             # ROOT-created records are restricted from non-ROOT viewers, EXCEPT
             # when the row has direct user_id ownership pointing at the viewer.
@@ -2167,15 +2273,12 @@ def live_team_members_filter(
 
     team_db_cls = TeamModel.DB(declarative_base)
     user_team_db_cls = UserTeamModel.DB(declarative_base)
-    live_team = aliased(team_db_cls)
     membership = and_(
         user_team_db_cls.user_id == users_db_cls.id,
         user_team_db_cls.team_id == team_id,
         user_team_db_cls.enabled == True,
         _active(user_team_db_cls),
-        user_team_db_cls.team_id.in_(
-            select(live_team.id).where(live_team.deleted_at.is_(None))
-        ),
+        _live_team(team_db_cls, user_team_db_cls.team_id),
     )
     if is_root_id(requester_id) or is_system_id(requester_id):
         return exists().where(membership)

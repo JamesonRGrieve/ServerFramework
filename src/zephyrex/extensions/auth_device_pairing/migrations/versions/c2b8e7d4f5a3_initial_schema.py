@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """initial schema for auth_device_pairing
 
 Revision ID: c2b8e7d4f5a3

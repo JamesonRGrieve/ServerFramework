@@ -16,6 +16,7 @@ import pytest
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.email.EXT_EMail import FROM_EMAIL_SETTING, EXT_EMail
+from zephyrex.extensions.email.DeliveryWebhooks import WEBHOOK_SECRET_SETTING
 from zephyrex.extensions.email.EmailTestSupport import email_instance
 from zephyrex.extensions.email.InboundEndpoint import SIGNING_SECRET_SETTING
 from zephyrex.extensions.email.PRV_Google_EMail import GoogleProvider
@@ -58,11 +59,17 @@ def _mailbox(prefix: str) -> Set[str]:
 # carried settings: still the operator's defaults, and what the framework
 # seeds the operator's Root_<Provider> instance from (``_env``), by provider.
 OPERATOR_VARIABLES: Dict[str, Set[str]] = {
-    SendgridProvider.name: {"SENDGRID_API_KEY", "SENDGRID_FROM_EMAIL"},
+    SendgridProvider.name: {
+        "SENDGRID_API_KEY",
+        "SENDGRID_FROM_EMAIL",
+        "SENDGRID_WEBHOOK_PUBLIC_KEY",
+        "SENDGRID_WEBHOOK_SECRET",
+    },
     Smtp2goProvider.name: {
         "SMTP2GO_API_KEY",
         "SMTP2GO_FROM_EMAIL",
         "SMTP2GO_API_URL",
+        "SMTP2GO_WEBHOOK_SECRET",
     },
     StalwartProvider.name: {
         "STALWART_HOST",
@@ -71,6 +78,7 @@ OPERATOR_VARIABLES: Dict[str, Set[str]] = {
         "STALWART_PASSWORD",
         "STALWART_FROM_EMAIL",
         "STALWART_USE_TLS",
+        "STALWART_WEBHOOK_SECRET",
     },
     MailgunProvider.name: {
         "MAILGUN_API_KEY",
@@ -98,6 +106,7 @@ OPERATOR_VARIABLES: Dict[str, Set[str]] = {
         "PMG_API_TOKEN",
         "PMG_API_NODE",
         "PMG_API_TLS_VERIFY",
+        "PMG_WEBHOOK_SECRET",
     },
 }
 PROVIDERS = [
@@ -116,6 +125,7 @@ IDS = [provider.name for provider in PROVIDERS]
 # Every setting that holds a credential: stored encrypted, never returned.
 CREDENTIALS = {
     SIGNING_SECRET_SETTING,
+    WEBHOOK_SECRET_SETTING,
     "api_key",
     "password",
     "smtp_password",

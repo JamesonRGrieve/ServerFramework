@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Canonical metadata model and managers (Scope #3 — moved from core).
 
 Owns:
@@ -24,6 +25,7 @@ from pydantic import Field
 from pydantic import BaseModel as RouteModel
 
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
+from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.lib.RecordTarget import can_edit, can_view
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
 from zephyrex.pydantic2.fastapi.limits import MAX_BATCH_SIZE
@@ -156,11 +158,21 @@ class MetadataManager(AbstractBLLManager):
         user_id: Optional[str] = None,
         team_id: Optional[str] = None,
     ) -> Dict[str, str]:
-        """Set or update a metadata preference"""
+        """Set or update a metadata preference. A user's own preference is
+        written as that user, so only they (or the server, as ROOT or
+        SYSTEM) may set it: anyone else is answered as if the user were not
+        there, never handed a write made in their name."""
         if not user_id and not team_id:
             raise HTTPException(
                 status_code=400, detail="Either user_id or team_id is required"
             )
+        if (
+            user_id
+            and not team_id
+            and str(user_id) != str(self.requester.id)
+            and not server_side(self.requester.id)
+        ):
+            raise HTTPException(status_code=404, detail="User not found")
 
         exact_matches = self._preference_rows(key, user_id, team_id)
         if exact_matches:
@@ -336,9 +348,7 @@ class RecordMetadataManager(AbstractBLLManager, RouterMixin):
     def _root(self) -> MetadataManager:
         from zephyrex.lib.Environment import env
 
-        return MetadataManager(
-            requester_id=env("SYSTEM_ID"), model_registry=self.model_registry
-        )
+        return MetadataManager.as_system(self.model_registry)
 
     def _require_edit(self, target_entity_type: str, target_entity_id: str) -> None:
         requester = str(self.requester.id)
@@ -362,7 +372,7 @@ class RecordMetadataManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Metadata",),
         summary="A record's key/values, in order, to anyone who can view it (private ones to its editors)",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def of_route(
         self, target_entity_type: str, target_entity_id: str
@@ -393,7 +403,7 @@ class RecordMetadataManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("Metadata",),
         summary="Add a key/value to a record one may edit (one row per key), or a "
         "batch of them with each row's outcome",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def add_route(
         self,
@@ -501,7 +511,7 @@ class RecordMetadataManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Metadata",),
         summary="Change a record's key/value (its editors)",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def change_route(
         self, id: str, record_metadata: RecordMetadataChange
@@ -540,7 +550,7 @@ class RecordMetadataManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("Metadata",),
         summary="Change many records' key/values, each row its own change, with "
         "each row's outcome",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def change_batch_route(self, record_metadatas: List[Any]) -> JSONResponse:
         """Every row attempted and reported in order, as the generic per-row

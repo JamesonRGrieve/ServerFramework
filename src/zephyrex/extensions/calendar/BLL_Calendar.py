@@ -53,8 +53,10 @@ from zephyrex.extensions.ExternalErrors import (
 from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.extensions.privacy.Export import register_exporter
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
+from zephyrex.logic.UserVisibility import require_visible_user
 from zephyrex.logic.RootAccess import create_as, live_rows, root_delete, root_update
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.Preconditions import check_route_row
 from zephyrex.lib.SecretEncryption import decrypt_secret, encrypt_secret
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -145,6 +147,10 @@ class AccountView(ResponseModel):
     calendar_url: Optional[str] = None
     username: Optional[str] = None
     calendar_id: Optional[str] = None
+    updated_at: Optional[datetime] = Field(
+        None,
+        description="The account's version: disconnecting it names it in If-Match",
+    )
 
 
 class AccountList(ResponseModel):
@@ -163,6 +169,26 @@ class NewAccount(ResponseModel):
 class ShareView(ResponseModel):
     user_id: str
     can_book: bool
+    updated_at: Optional[datetime] = Field(
+        None,
+        description="The share's version: changing whether they may book, or "
+        "stopping the share, names it in If-Match",
+    )
+
+
+def _share_view(share: Any) -> ShareView:
+    return ShareView(
+        user_id=share.viewer_user_id,
+        can_book=bool(share.can_book),
+        updated_at=share.updated_at or share.created_at,
+    )
+
+
+def _share_held(share: Any) -> None:
+    """A change to an existing share names it as the client read it: a stale
+    If-Match is 412 with the share as it stands, before anything is
+    written."""
+    check_route_row(share, lambda: _share_view(share).model_dump(mode="json"))
 
 
 class ShareList(ResponseModel):
@@ -285,6 +311,7 @@ def _view(account: Any) -> AccountView:
         calendar_url=account.calendar_url,
         username=account.username,
         calendar_id=account.calendar_id,
+        updated_at=account.updated_at or account.created_at,
     )
 
 
@@ -406,6 +433,8 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=422, detail="The calendar did not answer; check its address"
             ) from err
+        # Direct write (no manager hooks): the encrypted secret is
+        # server-held and not in the Create body; the account is the caller's.
         account = CalendarAccountModel.DB(self.model_registry.DB.manager.Base).create(
             requester_id=self._me,
             model_registry=self.model_registry,
@@ -426,8 +455,12 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
         expose_in=(ExposeIn.REST,),
     )
     def disconnect_route(self, account_id: str, body: NoDetails) -> AccountList:
-        if not any(a.id == account_id for a in self._accounts(self._me)):
+        found = [a for a in self._accounts(self._me) if a.id == account_id]
+        if not found:
             raise HTTPException(status_code=404, detail="Calendar not found")
+        # Disconnecting names the account as the client read it: a stale
+        # If-Match is 412 with the account as it stands, nothing removed.
+        check_route_row(found[0], lambda: _view(found[0]).model_dump(mode="json"))
         root_delete(
             CalendarAccountModel,
             self.model_registry,
@@ -453,12 +486,7 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
             self.model_registry,
             where=lambda db: [db.created_by_user_id == self._me],
         )
-        return ShareList(
-            shares=[
-                ShareView(user_id=s.viewer_user_id, can_book=bool(s.can_book))
-                for s in shares
-            ]
-        )
+        return ShareList(shares=[_share_view(s) for s in shares])
 
     @custom_route(
         method="POST",
@@ -475,6 +503,7 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=422, detail="Your availability is already yours"
             )
+        require_visible_user(self.model_registry, self._me, body.viewer_user_id)
         existing = live_rows(
             AvailabilityShareModel,
             self.model_registry,
@@ -484,6 +513,8 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
             ],
         )
         if existing:
+            # Sharing again changes an existing share (whether they may book).
+            _share_held(existing[0])
             root_update(
                 AvailabilityShareModel,
                 self.model_registry,
@@ -519,6 +550,7 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
                 db.viewer_user_id == viewer_user_id,
             ],
         ):
+            _share_held(share)
             root_delete(
                 AvailabilityShareModel,
                 self.model_registry,

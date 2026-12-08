@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -1595,7 +1596,7 @@ def test_invited_user_sees_child_and_parent_team(model_registry, use_invitee):
             "id": str(uuid.uuid4()),
             "team_id": child_id,
             "role_id": env("USER_ROLE_ID"),
-            "code": "TESTCODE",
+            "code": f"TESTCODE-{uuid.uuid4().hex}",
             "created_by_user_id": env("ROOT_ID"),
         }
         if use_invitee:

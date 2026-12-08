@@ -17,14 +17,14 @@ from mcp.client.streamable_http import streamable_http_client
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     InvalidInputExternalError,
-    TransientExternalError,
 )
 from zephyrex.extensions.mcp_client.EXT_MCPClient import AbstractMCPServerProvider
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
 from zephyrex.lib.ProviderHTTPClient import (
     SSRFGuardError,
-    checked_async_backend,
+    pinned_async_transport2,
     refuse_statically,
 )
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
@@ -42,7 +42,7 @@ class PRV_StreamableHTTP_MCPClient(AbstractMCPServerProvider):
                 name="httpcore2",
                 friendly_name="HTTPCore2",
                 semver=">=2.13",
-                reason="The connection pool, connecting only to guard-checked addresses",
+                reason="The connection pool, connecting only to guard-checked addresses (pinned_async_transport2)",
             ),
             PIP_Dependency(
                 name="httpx2",
@@ -54,19 +54,14 @@ class PRV_StreamableHTTP_MCPClient(AbstractMCPServerProvider):
     )
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting("url", "The server's MCP endpoint (https://example.com/mcp)"),
-        InstanceSetting(
-            "api_key",
-            "Bearer token, if the server wants one",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("Bearer token, if the server wants one"),
     )
 
     @classmethod
     def endpoint(cls, instance: ProviderInstanceModel) -> str:
         url = str(cls.setting(instance, "url") or "").strip()
         if not url:
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "MCP server endpoint not configured", provider=cls.name
             )
         return url
@@ -96,18 +91,9 @@ class PRV_StreamableHTTP_MCPClient(AbstractMCPServerProvider):
         token = cls.setting(instance, "api_key")
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        transport = httpx2.AsyncHTTPTransport()
-        limits = httpx2.Limits()
-        transport._pool = httpcore2.AsyncConnectionPool(
-            ssl_context=httpx2.create_ssl_context(),
-            max_connections=limits.max_connections,
-            max_keepalive_connections=limits.max_keepalive_connections,
-            keepalive_expiry=limits.keepalive_expiry,
-            network_backend=checked_async_backend(httpcore2),
-        )
         return httpx2.AsyncClient(
             headers=headers,
-            transport=transport,
+            transport=pinned_async_transport2(httpx2, httpcore2),
             timeout=httpx2.Timeout(
                 CONNECT_TIMEOUT_SECONDS, read=cls.http_timeout_seconds
             ),

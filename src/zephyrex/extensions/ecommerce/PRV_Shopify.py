@@ -105,9 +105,7 @@ class PRV_Shopify_ECommerce(AbstractEcommerceProvider):
     friendly_name: ClassVar[str] = "Shopify"
     description: ClassVar[str] = "A Shopify store"
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key", "Admin API access token", secret=True, field="api_key"
-        ),
+        InstanceSetting.api_key("Admin API access token"),
         InstanceSetting("shop_domain", "The store's <name>.myshopify.com"),
         InstanceSetting(
             "api_version", "Admin API version", default=DEFAULT_API_VERSION

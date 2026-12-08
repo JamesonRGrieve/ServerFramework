@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Shared encryption-at-rest primitive used by extensions that persist
 opaque secrets (TOTP seeds, IdP refresh tokens, etc.).
 

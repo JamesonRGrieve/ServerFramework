@@ -19,7 +19,6 @@ from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple
 from urllib.parse import urljoin, urlparse
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
@@ -168,10 +167,6 @@ class AbstractWebsearchProvider(AbstractStaticProvider):
     http_timeout_seconds: ClassVar[float] = SEARCH_REQUEST_TIMEOUT_SECONDS
 
     @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
-
-    @classmethod
     def result(cls, title: str, url: str, snippet: str) -> Dict[str, Any]:
         return {"title": title, "url": url, "snippet": snippet, "provider": cls.name}
 
@@ -199,7 +194,7 @@ class EXT_Websearch(AbstractStaticExtension):
     _abilities: ClassVar[Set[str]] = {"web_search", "fetch_page", "research"}
 
     @classmethod
-    @ability("web_search")
+    @ability("web_search", authority="open")
     async def web_search(
         cls, query: str, limit: int = DEFAULT_RESULTS
     ) -> List[Dict[str, Any]]:
@@ -212,7 +207,7 @@ class EXT_Websearch(AbstractStaticExtension):
         return result
 
     @classmethod
-    @ability("fetch_page")
+    @ability("fetch_page", authority="open")
     async def fetch_page(
         cls, url: str, max_chars: int = DEFAULT_PAGE_CHARS
     ) -> Dict[str, Any]:
@@ -242,7 +237,7 @@ class EXT_Websearch(AbstractStaticExtension):
         return page
 
     @classmethod
-    @ability("research")
+    @ability("research", authority="open")
     async def research(cls, query: str, pages: int = 3) -> Dict[str, Any]:
         """Search, then read the top ``pages`` results (a page that cannot
         be read says why)."""
