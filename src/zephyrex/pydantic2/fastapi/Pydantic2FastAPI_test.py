@@ -1091,6 +1091,20 @@ class TestExampleGenerator:
         assert first == list(reversed(again))
         assert "2020-01-01" <= first[2][:10] <= "2025-12-31"
 
+    def test_seeding_the_examples_leaves_every_other_random_alone(self):
+        """The examples' faker is seeded per instance: the process's random
+        and the generator every other Faker shares are untouched, so seed
+        and test data stay random."""
+        import random
+
+        import faker.generator
+
+        before = (random.getstate(), faker.generator.random.getstate())
+        ExampleGenerator.get_example_value(str, "user_id")
+        ExampleGenerator.get_example_value(str, "display_name")
+        ExampleGenerator.generate_uuid("thing.delete.1")
+        assert (random.getstate(), faker.generator.random.getstate()) == before
+
     def test_get_example_value_string_patterns(self):
         """Test string example generation for different field patterns."""
         # ID patterns
