@@ -43,7 +43,6 @@ dependencies = [
     "alembic",
     "aiosqlite",
     "SQLAlchemy>=2.0",
-    "broadcaster",
     "greenlet",
     "strawberry-graphql[fastapi]>=0.327.2",
     "bcrypt",

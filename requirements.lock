@@ -208,7 +208,6 @@ anyio==4.16.0 \
     --hash=sha256:59bb03251907983d1603d27c3087ddb1e93299ea2163adcdba37899a4fb12ffb \
     --hash=sha256:c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026
     # via
-    #   broadcaster
     #   fastapi
     #   gql
     #   httpx
@@ -537,10 +536,6 @@ botocore==1.44.20 \
     #   zephyrex (pyproject.toml)
     #   boto3
     #   s3transfer
-broadcaster==0.3.1 \
-    --hash=sha256:35d1e174a98346d184cc6558979548340e877ae841c65c7e354153a84fe675d6 \
-    --hash=sha256:433023ab6b6b4a8da9cbba95910eff52b1e767141419659be287cfd49f2a3ecb
-    # via zephyrex (pyproject.toml)
 cbor2==6.3.0 \
     --hash=sha256:0078f68b5a652bf391cb03f8a25a20358faf667bf0bb9ef32d3c1f220ce174f8 \
     --hash=sha256:037acb087ed47278489bf85ff36ec6dce82d3d7529568a2d9977e05c8717b8a8 \

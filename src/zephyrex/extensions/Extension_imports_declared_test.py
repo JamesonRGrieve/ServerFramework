@@ -47,7 +47,6 @@ _CORE_IMPORTS = frozenset(
         "alembic",
         "anyio",
         "bcrypt",
-        "broadcaster",
         "colorama",
         "cryptography",
         "defusedxml",
