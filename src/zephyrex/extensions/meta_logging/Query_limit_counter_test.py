@@ -9,7 +9,7 @@ outage raised its own error out of the hook instead of a decision. Log
 reads are security-relevant, so an outage now refuses the query (429)."""
 
 from dataclasses import dataclass
-from typing import Any, Iterator
+from typing import Any, Iterator, cast
 
 import pytest
 from fastapi import HTTPException
@@ -44,7 +44,8 @@ class _DownCounter:
 
 def _context(requester_id: str) -> HookContext:
     manager = _QueryManager()
-    manager.requester = _Requester(id=requester_id)
+    # A stand-in with only the id the hook reads.
+    manager.requester = cast(Any, _Requester(id=requester_id))
     return HookContext(
         manager=manager,
         method_name="list",
