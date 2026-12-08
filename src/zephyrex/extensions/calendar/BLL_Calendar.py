@@ -53,6 +53,7 @@ from zephyrex.extensions.ExternalErrors import (
 from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.extensions.privacy.Export import register_exporter
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
+from zephyrex.logic.UserVisibility import require_visible_user
 from zephyrex.logic.RootAccess import create_as, live_rows, root_delete, root_update
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.SecretEncryption import decrypt_secret, encrypt_secret
@@ -475,6 +476,7 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=422, detail="Your availability is already yours"
             )
+        require_visible_user(self.model_registry, self._me, body.viewer_user_id)
         existing = live_rows(
             AvailabilityShareModel,
             self.model_registry,
