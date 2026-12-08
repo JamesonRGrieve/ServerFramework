@@ -23,6 +23,7 @@ from pydantic import Field, ValidationError, field_validator, model_validator
 from sqlalchemy import func, or_
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 import jwt
+from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env, extract_base_domain
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_AUTH_RATE_LIMIT,
@@ -983,8 +984,14 @@ class UserManager(AbstractBLLManager, RouterMixin):
         expiration_hours: int = JWT_LIFETIME_HOURS,
         session_key: Optional[str] | None = None,
         model_registry=None,
+        authenticated_at: Optional[datetime] = None,
     ) -> str:
         """Generate a JWT token for authentication.
+
+        ``auth_time`` is when the user last proved who they are:
+        ``authenticated_at``, else now (a sign-in or a reauthentication).
+        Step-up and OIDC ``max_age`` judge it, never ``iat``: a token minted
+        without a proof (a paired device) must not look like one.
 
         Always carries ``jti`` (M-1) so token verification can enforce
         session revocation when the ``auth_session`` extension is loaded.
@@ -1028,6 +1035,11 @@ class UserManager(AbstractBLLManager, RouterMixin):
             "timezone": timezone_str,
             "exp": expiration,
             "iat": now,
+            "auth_time": int(
+                min(ensure_utc(authenticated_at), now).timestamp()
+                if authenticated_at is not None
+                else now.timestamp()
+            ),
             "nbf": not_before,
             "aud": env("JWT_AUDIENCE"),
             "iss": env("JWT_ISSUER"),
@@ -1371,7 +1383,7 @@ class UserManager(AbstractBLLManager, RouterMixin):
         try:
             from zephyrex.logic.RequestAuth import (
                 remember_authentication,
-                token_issued_at,
+                token_authenticated_at,
             )
 
             if authorization.startswith("Bearer"):
@@ -1429,7 +1441,7 @@ class UserManager(AbstractBLLManager, RouterMixin):
 
                 try:
                     payload = UserManager._decode_jwt(token)
-                    remember_authentication("session", token_issued_at(payload))
+                    remember_authentication("session", token_authenticated_at(payload))
 
                     # If the token carries a `jti`, the bound session must
                     # still be active. A revoked session invalidates every
@@ -2173,7 +2185,10 @@ class UserManager(AbstractBLLManager, RouterMixin):
     def session_token(session: Any, model_registry: Any) -> str:
         """The JWT a client presents for an issued session: ``jti`` is the
         session's key, so revoking the session revokes the token. Grant
-        flows (magic link, device pairing) hand this to the client."""
+        flows (magic link, device pairing) hand this to the client. Its
+        ``auth_time`` is the session's ``jwt_issued_at``, the session's last
+        proof: its creation for a sign-in, the approver's for a paired
+        device."""
         user = UserModel.DB(model_registry.DB.manager.Base).get(
             requester_id=env("ROOT_ID"),
             model_registry=model_registry,
@@ -2186,6 +2201,7 @@ class UserManager(AbstractBLLManager, RouterMixin):
             email=user.email,
             timezone_str=user.timezone or "UTC",
             session_key=session.session_key,
+            authenticated_at=getattr(session, "jwt_issued_at", None),
         )
 
     @staticmethod

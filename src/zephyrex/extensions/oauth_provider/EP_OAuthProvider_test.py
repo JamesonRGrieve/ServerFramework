@@ -24,6 +24,7 @@ import base64
 import hashlib
 import json
 import secrets
+import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
@@ -43,7 +44,12 @@ from zephyrex.extensions.oauth_provider.EXT_OAuthProvider import EXT_OAuthProvid
 from zephyrex.extensions.oauth_provider.OAuthProtocol import digest, s256
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import _RATE_LIMIT_REGISTRY
-from zephyrex.testing.factories import create_user, current_if_match, if_match_of
+from zephyrex.testing.factories import (
+    TEST_PASSWORD,
+    create_user,
+    current_if_match,
+    if_match_of,
+)
 
 ISSUER = "https://id.example.test"
 CONSENT_URL = "https://ui.example.test/consent"
@@ -598,17 +604,79 @@ class TestAuthorizationRefusals(OAuthFlows):
         )
         assert widened.status_code == 400
 
+    def _decide(self, server, request_id: str, **headers: str) -> Any:
+        return server.post(
+            f"/v1/oauth2/authorize/requests/{request_id}/decision",
+            json={"approve": True},
+            headers=headers,
+        )
+
+    def _step_up(self, refused: Any, max_age: int) -> None:
+        """A stale sign-in is step-up's 401 (the session is good), so a
+        browser keeps its cookies and reauthenticates in place."""
+        assert refused.status_code == 401, refused.text
+        detail = refused.json()["detail"]
+        assert detail["code"] == "step_up_required"
+        assert detail["max_age_seconds"] == max_age
+        assert detail["sign_in_methods"]["password"] is True
+        assert "insufficient_user_authentication" in (
+            refused.headers["www-authenticate"]
+        )
+
     def test_prompt_login_needs_a_fresh_sign_in(self, server, admin_a, user):
         client = self.register(server, admin_a)
         started = client.authorize(pkce()[1], prompt="login")
         request_id = query_of(started.headers["location"])["request_id"]
-        stale = server.post(
-            f"/v1/oauth2/authorize/requests/{request_id}/decision",
-            json={"approve": True},
+        stale = self._decide(server, request_id, **bearer(user.jwt))
+        self._step_up(stale, 0)
+
+    def test_max_age_needs_a_recent_sign_in(self, server, admin_a, user):
+        client = self.register(server, admin_a)
+        time.sleep(1.1)  # auth_time has one-second resolution
+        started = client.authorize(pkce()[1], max_age="0")
+        request_id = query_of(started.headers["location"])["request_id"]
+        stale = self._decide(server, request_id, **bearer(user.jwt))
+        self._step_up(stale, 0)
+
+    def test_a_browser_asked_to_sign_in_again_keeps_its_session(
+        self, server, admin_a, user
+    ):
+        from zephyrex.lib.SessionCookies import CSRF_COOKIE, SESSION_COOKIE
+
+        client = self.register(server, admin_a)
+        started = client.authorize(pkce()[1], prompt="login")
+        request_id = query_of(started.headers["location"])["request_id"]
+        stale = self._decide(
+            server,
+            request_id,
+            Cookie=f"{SESSION_COOKIE}={user.jwt}; {CSRF_COOKIE}=csrf",
+            **{"X-CSRF-Token": "csrf"},
+        )
+        self._step_up(stale, 0)
+        assert stale.headers.get_list("set-cookie") == []
+
+    def test_reauthenticating_in_the_session_satisfies_prompt_login(
+        self, server, admin_a, user
+    ):
+        """The step-up answer is reachable: reauthenticating renews the same
+        session with a fresh sign-in time, and the approval then goes
+        through."""
+        client = self.register(server, admin_a)
+        started = client.authorize(pkce()[1], prompt="login")
+        request_id = query_of(started.headers["location"])["request_id"]
+        self._step_up(self._decide(server, request_id, **bearer(user.jwt)), 0)
+        time.sleep(1.1)  # auth_time has one-second resolution
+        renewed = server.post(
+            "/v1/user/reauthenticate",
+            json={"password": TEST_PASSWORD},
             headers=bearer(user.jwt),
         )
-        assert stale.status_code == 401
-        assert "login_required" in stale.text
+        assert renewed.status_code == 200, renewed.text
+
+        approved = self._decide(server, request_id, **bearer(renewed.json()["token"]))
+
+        assert approved.status_code == 200, approved.text
+        assert "code=" in approved.json()["redirect_to"]
 
     def test_consent_needs_a_session(self, server, admin_a, user):
         client = self.register(server, admin_a)

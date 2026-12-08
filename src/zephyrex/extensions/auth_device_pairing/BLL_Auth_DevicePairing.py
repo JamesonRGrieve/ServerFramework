@@ -323,6 +323,19 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
             binding=binding,
         )
 
+    @staticmethod
+    def _approvers_sign_in() -> datetime:
+        """When the approving requester last authenticated (this request's
+        session token's auth_time); the epoch when it is not known, so the
+        paired device is never fresher than its approver."""
+        from zephyrex.logic.RequestAuth import request_authentication
+
+        authentication = request_authentication()
+        signed_in_at = authentication[1] if authentication is not None else None
+        return datetime.fromtimestamp(
+            signed_in_at if signed_in_at is not None else 0, UTC
+        )
+
     def approve_pairing(
         self, token: str, approver_user_id: str
     ) -> PairingApproveResponse:
@@ -372,11 +385,17 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
             override_dto=SessionDB_cls,
         )
         if session_rows:
+            # The new device signed in by the approver's proof, not its own:
+            # its sign-in time (auth_time, what step-up and OIDC max_age
+            # judge) is the approver's, so pairing never refreshes it.
             SessionDB.update(
                 requester_id=env("ROOT_ID"),
                 model_registry=self.model_registry,
                 id=session_rows[0].id,
-                new_properties={"pending_state": "approved"},
+                new_properties={
+                    "pending_state": "approved",
+                    "jwt_issued_at": self._approvers_sign_in(),
+                },
             )
             DB.update(
                 requester_id=env("ROOT_ID"),

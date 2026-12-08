@@ -16,6 +16,7 @@ from zephyrex.extensions.webhooks import (
     reset_replay_cache_for_test,
     webhook_handler,
 )
+from zephyrex.extensions.webhooks.BLL_Webhooks import _PROVIDER_CLASSES
 
 
 class _FakeProvider:
@@ -33,11 +34,21 @@ class _FakeExtension:
 
 @pytest.fixture(autouse=True)
 def _reset_registry():
+    """Each test starts from an empty registry, and the process's own
+    registrations are put back after it: extensions register their handlers
+    once, at import, so a registry left empty would leave every later test
+    in this process (the email delivery webhooks') a route that verifies a
+    delivery and then answers 200 with no handler to take it."""
+    registered = dict(WEBHOOK_REGISTRY)
+    providers = dict(_PROVIDER_CLASSES)
     WEBHOOK_REGISTRY.clear()
     reset_replay_cache_for_test()
     _FakeProvider.accept_signatures = True
     yield
     WEBHOOK_REGISTRY.clear()
+    WEBHOOK_REGISTRY.update(registered)
+    _PROVIDER_CLASSES.clear()
+    _PROVIDER_CLASSES.update(providers)
     reset_replay_cache_for_test()
 
 

@@ -81,6 +81,8 @@ def step_up_refusal(
         "message": (
             f"To {action}, sign in again: it needs a sign-in within the "
             f"last {max_age // 60 or 1} minutes"
+            if max_age > 0
+            else f"To {action}, sign in again"
         ),
         "max_age_seconds": max_age,
     }
