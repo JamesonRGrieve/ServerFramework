@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import os
 import shutil
 import sys
@@ -306,6 +307,26 @@ from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 prepare_test_registry()
 
 
+@pytest.fixture(autouse=True)
+def _offline_unless_live(request):
+    """No test reaches beyond this machine unless ZEPHYREX_TEST_LIVE=1
+    (zephyrex.testing.network.offline): a provider test stands in for its
+    upstream, and a live one is marked ``@live``. The modules on
+    NetworkProbes_test.STILL_PROBING are left as they are (GGUF: operator,
+    2026-12-05)."""
+    from zephyrex.testing.NetworkProbes_test import STILL_PROBING
+
+    module = Path(str(request.node.path)).resolve()
+    source_root = Path(__file__).resolve().parent
+    try:
+        relative = module.relative_to(source_root).as_posix()
+    except ValueError:
+        relative = ""
+    if relative not in STILL_PROBING:
+        request.getfixturevalue("offline")
+    yield
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item):
     """Each test starts with no requests counted against the rate limits and
@@ -591,6 +612,7 @@ def sandbox_credentials_for():
 
 
 from conftest_http import local_http_server  # noqa: F401
+from zephyrex.testing.network import offline  # noqa: F401,E402
 
 # Test modules import these from ``conftest``; they live in the packaged
 # harness the plugin above loads.

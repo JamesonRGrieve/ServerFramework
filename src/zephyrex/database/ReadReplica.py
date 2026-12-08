@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Read-replica routing primitives (Item 54).
 
 Two opt-in mechanisms route read-only operations to a configured

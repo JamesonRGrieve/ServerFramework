@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Field mapping pipeline for converting between internal data shapes and
 external API payloads.

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for unified Quota model + helpers (Item 19)."""
 
 from __future__ import annotations

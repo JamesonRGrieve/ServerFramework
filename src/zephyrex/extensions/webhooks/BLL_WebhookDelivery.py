@@ -372,8 +372,8 @@ def _wanting(model_registry: Any, event_type: str) -> Any:
 
 
 def _live_subscriptions(model_registry: Any, *where: Any, **criteria: Any) -> List[Any]:
-    """Subscriptions not deleted (and meeting ``where``), as ROOT (whose
-    reads include deleted rows unless told otherwise)."""
+    """Subscriptions not deleted (and meeting ``where``), read as ROOT
+    (ROOT's reads are live; the filter is kept as a guard)."""
     SubscriptionDB = WebhookSubscriptionModel.DB(model_registry.DB.manager.Base)
     return WebhookSubscriptionManager(
         requester_id=env("ROOT_ID"), model_registry=model_registry

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """CLI runner for the Item 79 monthly restore drill.
 
 Invoked from `.github/workflows/restore-drill.yml`. Builds a tiny SQLite

@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Unified database migration management tool for core and extension migrations.
 Handles initialization, creation, applying, and management of migrations.

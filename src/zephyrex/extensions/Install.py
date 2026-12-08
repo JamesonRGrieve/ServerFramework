@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Manifest-driven extension installation (Item 20).
 
 ``install_from_manifest`` accepts a local directory, a local archive

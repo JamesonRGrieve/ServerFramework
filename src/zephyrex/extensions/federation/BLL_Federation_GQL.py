@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """GraphQL federation primitives (Item 16).
 
 Schema-stitching, Apollo Federation v2 composition, selection-set push-down,

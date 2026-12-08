@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Distributed counter primitive (Item 69).
 
 Provides a multi-process atomic counter with `INCR ... WHERE counter < limit RETURNING`

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """FailedLoginAttempt entity, manager, and per-user threshold gate.
 
 Extracted from `logic/BLL_Auth.py` (Scope #2). The IP-keyed in-memory

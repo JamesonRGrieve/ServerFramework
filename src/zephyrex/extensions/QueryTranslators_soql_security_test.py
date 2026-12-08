@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the C-2 SOQL injection fix in ``SOQLTranslator``.
 
 The translator now validates field names against the SOQL identifier

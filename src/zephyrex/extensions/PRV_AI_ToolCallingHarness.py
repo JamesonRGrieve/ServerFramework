@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tool-calling testing harness for `AbstractAIProvider` (Item 43 follow-on).
 
 Item 43's reshape established the canonical tool-use vocabulary

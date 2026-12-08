@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """acl_rbac extension.
 
 Owns the per-record ACL grant table (`PermissionModel`) and the share/grant

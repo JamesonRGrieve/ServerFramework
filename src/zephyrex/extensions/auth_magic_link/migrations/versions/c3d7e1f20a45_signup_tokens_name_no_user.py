@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """a sign-up link's token names no user until its click makes the account
 
 Revision ID: c3d7e1f20a45

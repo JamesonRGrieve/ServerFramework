@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """H-1 — connection-string passwords must not appear in logs.
 
 ``DatabaseManager`` previously logged ``database_uri`` verbatim on a

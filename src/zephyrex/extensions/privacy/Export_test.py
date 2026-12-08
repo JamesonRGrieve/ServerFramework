@@ -96,6 +96,25 @@ class TestPortable:
             "text": "t"
         }
 
+    def test_a_models_plain_field_is_kept_when_another_models_is_secret(
+        self,
+    ) -> None:
+        """``token_hash`` is write-only on Note, not on Receipt: Receipt's is
+        exported, and Note's is not."""
+
+        class Receipt(BaseModel):
+            token_hash: str
+            extra: Dict[str, Any] = {}
+
+        secrets = frozenset({"token_hash"})
+        assert Export.portable(
+            [
+                Receipt(token_hash="shown", extra={"token_hash": "raw"}),
+                Note(text="t", token_hash="h"),
+            ],
+            secrets,
+        ) == [{"token_hash": "shown", "extra": {}}, {"text": "t"}]
+
     def test_the_write_only_names_come_from_the_apps_models(self) -> None:
         registry = SimpleNamespace(bound_models=[Note, SimpleNamespace()])
         assert Export.secret_field_names(registry) == frozenset({"token_hash"})
