@@ -156,6 +156,17 @@ class TestValkeyLockoutLocks:
         client.pttl = AsyncMock(return_value=pttl)
         assert ValkeyLockoutBackend(client).locked_for("lock:login:ip") == expected
 
+    def test_a_key_with_no_expiry_is_logged(self, caplog):
+        client = _make_mock_client()
+        client.pttl = AsyncMock(return_value=-1)
+        with caplog.at_level("WARNING"):
+            assert ValkeyLockoutBackend(client).locked_for("lock:login:ip") is None
+        assert any(
+            "lockout:lock:login:ip" in record.getMessage()
+            and record.levelname == "WARNING"
+            for record in caplog.records
+        ), caplog.records
+
     def test_a_non_integer_answer_is_an_error(self):
         backend = ValkeyLockoutBackend(_make_mock_client())
         with pytest.raises(TypeError):

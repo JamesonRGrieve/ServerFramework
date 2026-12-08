@@ -146,6 +146,12 @@ class ValkeyLockoutBackend:
         left = _cache_sync_run(self._async_pttl(key), timeout=INCR_TIMEOUT_SECONDS)
         if isinstance(left, bool) or not isinstance(left, int):
             raise TypeError(f"PTTL answered {type(left).__name__}, not an integer")
+        if left == -1:
+            # ``lock`` always sets a TTL: something else wrote this key.
+            _logger.warning(
+                "Lockout key %s has no expiry; not treated as a lock",
+                self._full_key(key),
+            )
         return left / 1000 if left > 0 else None
 
     @on_home_loop
