@@ -8,6 +8,7 @@ deliveries are read by their owner and written only by the server."""
 import hashlib
 import hmac
 import json
+import time
 import secrets
 import threading
 import uuid
@@ -28,6 +29,8 @@ from zephyrex.extensions.webhooks.BLL_WebhookDelivery import (
     MAX_ATTEMPTS,
     PENDING,
     SIGNATURE_HEADER,
+    TIMESTAMP_HEADER,
+    TIMESTAMP_SIGNATURE_HEADER,
     WebhookDeliveryManager,
     WebhookSubscriptionModel,
     _claim,
@@ -266,6 +269,14 @@ class TestDelivery(ExtensionServerMixin):
             wanted["plain_secret"].encode(), request["body"], hashlib.sha256
         ).hexdigest()
         assert headers[SIGNATURE_HEADER.lower()] == f"sha256={expected}"
+        sent_at = headers[TIMESTAMP_HEADER.lower()]
+        assert abs(int(sent_at) - time.time()) < 120
+        timestamped = hmac.new(
+            wanted["plain_secret"].encode(),
+            sent_at.encode() + b"." + request["body"],
+            hashlib.sha256,
+        ).hexdigest()
+        assert headers[TIMESTAMP_SIGNATURE_HEADER.lower()] == f"sha256={timestamped}"
         assert headers[EVENT_HEADER.lower()] == event
         assert headers[DELIVERY_ID_HEADER.lower()] == delivery_id
         assert json.loads(request["body"])["team_id"] == str(team_a.id)
@@ -314,16 +325,37 @@ class TestDelivery(ExtensionServerMixin):
         assert as_root(server).get(id=delivery_id).attempts == 1
 
     async def test_the_ssrf_guard_holds_without_an_allowance(
-        self, server, admin_a, team_a, receiver
+        self, server, admin_a, team_a, allowed, monkeypatch
     ):
+        """The guard decides at every delivery, not only when the
+        subscription was written: an allowance withdrawn since (or a name
+        that resolves elsewhere now) is refused at the send."""
         event = f"team.guarded.{uuid.uuid4().hex[:8]}"
-        subscribe(server, admin_a, receiver.url, event_types=event)
+        subscribe(server, admin_a, allowed.url, event_types=event)
+        monkeypatch.delenv("EGRESS_ALLOWED_HOSTS")
+        receiver = allowed
         [delivery_id] = dispatch(server, event, team_a)
         await deliver_due(server.app.state.model_registry)
         refused = as_root(server).get(id=delivery_id)
         assert refused.status == PENDING and refused.attempts == 1
         assert refused.last_error
         assert receiver.requests == []
+
+    def test_a_subscription_to_the_servers_network_is_refused_when_written(
+        self, server, admin_a, receiver
+    ):
+        response = server.post(
+            SUBSCRIPTIONS,
+            json={
+                "webhook_subscription": {
+                    "target_url": receiver.url,
+                    "secret": secrets.token_hex(16),
+                }
+            },
+            headers=bearer(admin_a),
+        )
+        assert response.status_code == 422, response.text
+        assert receiver.url not in response.text
 
     async def test_a_removed_subscription_dead_letters_what_it_had_queued(
         self, server, admin_a, team_a, allowed

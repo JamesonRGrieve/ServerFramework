@@ -256,6 +256,16 @@ def _refuse_blocked_addresses(url: str, host: str, infos: Any) -> None:
             )
 
 
+def validate_outbound_url_unresolved(url: str) -> None:
+    """Every refusal :func:`validate_outbound_url` makes without a DNS
+    lookup: a scheme other than http(s), credentials in the URL, a missing
+    host, a loopback name, a literal address in a blocked range. For a URL
+    stored now and fetched later (a webhook subscription's target), where
+    what a name resolves to is decided at fetch time, and a lookup now
+    would only be a guess (and network traffic in a write path)."""
+    _outbound_host_to_resolve(url)
+
+
 def validate_outbound_url(url: str) -> None:
     """Refuse outbound requests to internal / disallowed destinations.
 
@@ -1276,6 +1286,7 @@ __all__ = [
     "get_async_client",
     "get_sync_client",
     "validate_outbound_url",
+    "validate_outbound_url_unresolved",
     "checked_addresses",
     "checked_addresses_async",
     "checked_async_backend",

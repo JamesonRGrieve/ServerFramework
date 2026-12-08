@@ -64,7 +64,14 @@ from zephyrex.logic.BLL_Auth import UserModel
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
 from zephyrex.pydantic2.registry import BaseModel
 
+# Deprecated (see sign_payload): still sent for receivers written against it.
 SIGNATURE_HEADER = "X-Webhook-Signature"
+# The send time (Unix seconds) and the signature over it and the body: a
+# receiver that checks the timestamp is recent (and remembers the delivery
+# id) refuses a captured delivery replayed later, which the body-only
+# signature cannot tell from the original.
+TIMESTAMP_HEADER = "X-Webhook-Timestamp"
+TIMESTAMP_SIGNATURE_HEADER = "X-Webhook-Timestamp-Signature"
 EVENT_HEADER = "X-Webhook-Event"
 DELIVERY_ID_HEADER = "X-Webhook-Delivery"
 
@@ -91,9 +98,23 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def sign_timestamped_payload(secret: str, timestamp: int, body: bytes) -> str:
+    """``sha256=<hex>`` HMAC-SHA256 of ``<timestamp>.<body>`` keyed by
+    ``secret``: binds the send time into the signature."""
+    signed = str(int(timestamp)).encode("ascii") + b"." + body
+    digest = hmac.new(secret.encode("utf-8"), signed, hashlib.sha256).hexdigest()
+    return f"sha256={digest}"
+
+
 def sign_payload(secret: str, body: bytes) -> str:
     """``sha256=<hex>`` HMAC-SHA256 of ``body`` keyed by ``secret``: the
-    signature receivers verify (mirrors the inbound convention)."""
+    ``X-Webhook-Signature`` value (mirrors the inbound convention).
+
+    Deprecated: it signs the body alone, so a receiver cannot tell a
+    captured delivery replayed later from the original. Receivers verify
+    ``X-Webhook-Timestamp-Signature`` (:func:`sign_timestamped_payload`);
+    this header is still sent, and its retirement is a later contract
+    change."""
     digest = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
     return f"sha256={digest}"
 
@@ -105,8 +126,18 @@ def _text(value: Any, name: str) -> str:
 
 
 def checked_target_url(url: Any) -> str:
-    """An absolute http(s) URL with a host and no credentials, or 422.
-    Where it may point is the SSRF guard's call, at every delivery."""
+    """An absolute http(s) URL with a host and no credentials, that the SSRF
+    guard does not refuse outright, or 422.
+
+    A loopback name or a literal internal address is refused here: it would
+    never be delivered, only retried. A name is not resolved: what it
+    resolves to is the guard's call at every delivery (a lookup now would
+    be a guess a rebinding name defeats)."""
+    from zephyrex.lib.ProviderHTTPClient import (
+        SSRFGuardError,
+        validate_outbound_url_unresolved,
+    )
+
     parts = urlsplit(_text(url, "target_url").strip())
     if parts.scheme not in _TARGET_SCHEMES or not parts.hostname:
         raise HTTPException(
@@ -115,6 +146,13 @@ def checked_target_url(url: Any) -> str:
     if parts.username or parts.password:
         raise HTTPException(
             status_code=422, detail="target_url must not carry credentials"
+        )
+    try:
+        validate_outbound_url_unresolved(parts.geturl())
+    except SSRFGuardError:
+        raise HTTPException(
+            status_code=422,
+            detail="target_url points where deliveries may not be sent",
         )
     return parts.geturl()
 
@@ -464,9 +502,14 @@ def _prepared(
         )
         return None
     body = delivery.payload.encode("utf-8")
+    secret = decrypt_secret(subscription.secret)
+    # Signed at each attempt: a retry carries its own send time.
+    sent_at = int(_now().timestamp())
     headers = {
         "Content-Type": "application/json",
-        SIGNATURE_HEADER: sign_payload(decrypt_secret(subscription.secret), body),
+        SIGNATURE_HEADER: sign_payload(secret, body),
+        TIMESTAMP_HEADER: str(sent_at),
+        TIMESTAMP_SIGNATURE_HEADER: sign_timestamped_payload(secret, sent_at, body),
         EVENT_HEADER: delivery.event_type,
         DELIVERY_ID_HEADER: str(delivery.id),
     }
