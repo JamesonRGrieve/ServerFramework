@@ -1168,22 +1168,27 @@ def _apply_to_user(invitation, user_id, model_registry):
     """Apply ``invitation`` (a lookup's dict) to the user just registered or
     signed in: their invitee row accepted, their membership granted.
 
-    An invitation is applied to the user it is addressed to (an invitee row
-    with their email or id), or, named by its code (``public_code``), to
-    whoever holds the code, within its uses. Its id alone admits no one: the
-    id is no secret (every member of the team reads it), so a registration
-    naming an invitation by id that is not addressed to the registering
-    email applies nothing. Raises 410 for a code whose uses are spent."""
+    An invitation is applied to the user it is addressed to, or, named by
+    its code (``public_code``), to whoever holds the code, within its uses.
+    Addressed means an invitee row naming the account, or a row for an
+    address a sign-in vouched for (the item came from
+    ``_pending_invitations_for_user`` with an email an identity provider
+    asserted) when the account carries that address. A registering email
+    is not verified, so a row for it alone addresses no one; and an id
+    alone admits no one, since every member of the team reads it. Raises
+    410 for a code whose uses are spent."""
     user_manager = UserManager.as_root(model_registry)
     user = user_manager.get(id=user_id)
     user_email = (user.email or "").lower().strip() if hasattr(user, "email") else ""
 
     invitee_manager = InviteeManager.as_root(model_registry)
     InviteeDB = InviteeModel.DB(model_registry.DB.manager.Base)
-    # By user only: the registering email is not verified, so an invitee
-    # row for that address does not make the registrant its invitee.
+    addressed = [InviteeDB.user_id == user_id]
+    vouched = invitation.get(_VOUCHED_EMAIL)
+    if vouched and vouched == user_email:
+        addressed.append(InviteeDB.email == vouched)
     existing_invitees = invitee_manager.list(
-        invitation_id=invitation["id"], filters=[InviteeDB.user_id == user_id]
+        invitation_id=invitation["id"], filters=[or_(*addressed)]
     )
     by_code = invitation.get("acceptance_type") == "public_code"
     if not existing_invitees and not by_code:
@@ -1247,16 +1252,32 @@ def _invitee_manager_factory(requester_id, target_id, model_registry, **kw):
     )
 
 
+# Set by _pending_invitations_for_user on each item it found for an address
+# a sign-in vouched for. A private object, not a string, so no dict built
+# from a request or a stored row can carry it: _apply_to_user trusts the
+# address only from that list.
+_VOUCHED_EMAIL = object()
+
+
 def _pending_invitations_for_user(
     user_id: str, email: Optional[str], model_registry: Any
 ) -> List[Dict[str, Any]]:
-    """Invitations awaiting this user's answer: unrevoked, unexpired, with a
-    pending invitee row addressed to them (every addressed invitation has
-    one, direct invitations included). Only a row naming the user counts,
-    not one for their address: the framework does not verify account
-    emails. Each item carries its ``team``, ``role`` and the user's
-    pending ``invitees`` rows. Reads run as root, which sees revoked rows,
-    so they are excluded explicitly."""
+    """Invitations awaiting an answer: unrevoked, unexpired, with a pending
+    invitee row addressed to the one asking (every addressed invitation has
+    one, direct invitations included).
+
+    Who is asking decides which rows count:
+    - an account (``user_id``): only rows naming that account. Its ``email``
+      is ignored, because the framework does not verify account emails, and
+      a match on it would show the team and the inviter to whoever
+      registered the address;
+    - no account yet (``user_id`` empty), from a sign-in that vouches for
+      ``email`` (an identity provider asserted it, or a magic link proved
+      the inbox): rows for that address.
+
+    Each item carries its ``team``, ``role`` and the matching pending
+    ``invitees`` rows. Reads run as root, which sees revoked rows, so they
+    are excluded explicitly."""
     if not model_registry.is_model_bound(InvitationModel):
         return []
     Base = model_registry.DB.manager.Base
@@ -1273,10 +1294,13 @@ def _pending_invitations_for_user(
         )
         return found
 
-    # Rows naming the user only: the account's email is not verified, and a
-    # match on it would show the team and the inviter to whoever registered
-    # the address.
-    invitee_rows = rows(InviteeDB, InviteeDB.user_id == user_id)
+    if user_id:
+        addressed = InviteeDB.user_id == user_id
+    elif email:
+        addressed = InviteeDB.email == email.lower().strip()
+    else:
+        return []
+    invitee_rows = rows(InviteeDB, addressed)
     answered = {
         row["invitation_id"]
         for row in invitee_rows
@@ -1326,6 +1350,8 @@ def _pending_invitations_for_user(
         }
         if invitation["id"] in pending_by_invitation:
             item["invitees"] = pending_by_invitation[invitation["id"]]
+        if not user_id and email:
+            item[_VOUCHED_EMAIL] = email.lower().strip()  # type: ignore[index]
         pending.append(item)
     return pending
 
