@@ -3,14 +3,20 @@
 in-framework extension loaded: each resource's collection or item path,
 and each hand-written ``_request`` (method and path). An SDK call to a route
 the server does not serve fails at runtime with a 404 or 405, so drift
-between the two fails here instead."""
+between the two fails here instead.
+
+The same holds for what the generators emit (``sdk.SDKModel``, which the
+Python, TypeScript and Rust clients render): every operation is one the
+server serves. Regression (ext audit K1): the IR gave every manager the
+full CRUD set, so recovery-questions' clients had ``search`` and batch
+methods that could only answer 404 or 405, and no client had ``changes``."""
 
 import inspect
 import os
 import re
 from pathlib import Path
 from types import ModuleType
-from typing import Iterator, List, Set, Tuple, Type
+from typing import Any, Iterator, List, Set, Tuple, Type
 
 import pytest
 
@@ -29,8 +35,8 @@ def _placeholders(path: str) -> str:
 
 
 @pytest.fixture(scope="module")
-def served(request) -> Set[Tuple[str, str]]:
-    """(normalised path, METHOD) for every operation the app documents."""
+def app(request) -> Any:
+    """A server with every in-framework extension loaded."""
     from zephyrex.testing.apps import build_for
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
@@ -41,9 +47,14 @@ def served(request) -> Set[Tuple[str, str]]:
         if entry.is_dir() and not entry.name.startswith("__")
     )
     worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
-    app = build_for(
+    return build_for(
         request, db_prefix=f"test.sdkroutes.{worker}", extensions=",".join(extensions)
     )
+
+
+@pytest.fixture(scope="module")
+def served(app) -> Set[Tuple[str, str]]:
+    """(normalised path, METHOD) for every operation the app documents."""
     return {
         (_placeholders(path), method.upper())
         for path, operations in app.openapi()["paths"].items()
@@ -100,3 +111,41 @@ def test_resource_endpoints_are_served(served, where, endpoint):
 @pytest.mark.parametrize("where, verb, path", _raw_requests())
 def test_raw_requests_are_served(served, where, verb, path):
     assert (_placeholders(path), verb) in served, f"{where}: {verb} {path}"
+
+
+def test_every_operation_the_generators_emit_is_served(app, served):
+    from zephyrex.sdk.SDKModel import extract_resources
+
+    resources = extract_resources(app.state.model_registry)
+    by_manager = {resource.manager_qualname: resource for resource in resources}
+    # The walk reached the resources it is about.
+    recovery = by_manager[
+        "zephyrex.extensions.auth_recovery_questions.BLL_Recovery_Questions."
+        "UserRecoveryQuestionManager"
+    ]
+    assert {op.name for op in recovery.operations} >= {"create", "get", "list"}
+    missing = [
+        f"{resource.manager_qualname}.{op.name}: {op.http_method} {path}"
+        for resource in resources
+        for op in resource.operations
+        for path in [_placeholders(resource.endpoint + op.path_suffix)]
+        if (path, op.http_method) not in served
+    ]
+    assert not missing, missing
+
+
+def test_a_resource_with_a_changes_feed_has_its_operation(app, served):
+    from zephyrex.sdk.SDKModel import extract_resources
+
+    fed = {
+        resource.endpoint
+        for resource in extract_resources(app.state.model_registry)
+        if any(op.name == "changes" for op in resource.operations)
+    }
+    assert "/v1/conversation" in fed
+    # Exactly the resources whose feed the server serves.
+    assert fed == {
+        path.removesuffix("/changes")
+        for path, method in served
+        if path.endswith("/changes") and method == "GET" and path.count("{") == 0
+    } & {resource.endpoint for resource in extract_resources(app.state.model_registry)}
