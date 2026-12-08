@@ -395,7 +395,8 @@ class TestTheDeclaredModelIsTheResponse:
 
         monkeypatch.setenv(RESPONSE_DROP_LOG_ENV, str(tmp_path))
         assert probe.get(f"{PROBE}/wider").status_code == 200
-        assert probe.get(f"{PROBE}/public").status_code == 200
+        # A route whose result fits its model records nothing.
+        assert probe.post(f"{PROBE}/public", json={"text": "open"}).status_code == 200
         entries = [
             json.loads(line)
             for log in tmp_path.glob("drops-*.jsonl")
