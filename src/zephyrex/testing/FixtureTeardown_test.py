@@ -160,3 +160,237 @@ def test_a_disposed_app_is_no_longer_the_attached_registry(
     dispose_test_app(newer_app)
     assert ModelRegistry.attached() is None
     assert disposed == ["older", "newer"]
+
+
+def test_a_disposed_app_is_freed(tmp_path: Any) -> None:
+    """sf-tests-23b: every app booted and disposed stayed alive, with all it
+    built (about 20-30 MB each: routes, schemas, mappers), so a worker that
+    boots many apps (Extension_boot_test: 3.85 GB) only grows. Disposing an
+    app lets it be collected."""
+    import gc
+    import weakref
+
+    from zephyrex.testing.apps import boot
+    from zephyrex.testing.fixtures import dispose_test_app
+
+    app = boot("meta_logging", tmp_path, "freed")
+    registry = app.state.model_registry
+    refs = {
+        "app": weakref.ref(app),
+        "registry": weakref.ref(registry),
+        "database_manager": weakref.ref(registry.database_manager),
+    }
+    dispose_test_app(app)
+    del app, registry
+    gc.collect()
+    alive = [name for name, ref in refs.items() if ref() is not None]
+    assert alive == [], f"still alive after dispose: {alive}"
+
+
+def test_a_disposed_apps_graphql_manager_leaves_the_contribution_registry(
+    tmp_path: Any,
+) -> None:
+    """sf-tests-24b: the process-wide GraphQL contribution registry kept each
+    disposed app's GraphQLManager subscribed for rebuilds, and through it the
+    app; sf-tests-24d: so did its generated types module in sys.modules.
+    Disposing the app unsubscribes it and drops the module."""
+    from zephyrex.pydantic2.strawberry.contributions import (
+        gql_contribution_registry,
+    )
+    from zephyrex.testing.apps import boot
+    from zephyrex.testing.fixtures import dispose_test_app
+
+    import sys
+
+    app = boot("meta_logging", tmp_path, "gql")
+    manager = app.state.model_registry.graphql_manager
+    subscribers = gql_contribution_registry()._rebuild_subscribers
+    types_module = manager._types_module.__name__
+    assert manager._on_contributions_changed in subscribers
+    assert types_module in sys.modules
+    dispose_test_app(app)
+    assert manager._on_contributions_changed not in subscribers
+    # sf-tests-24d: its generated types module held every type it built.
+    assert types_module not in sys.modules
+    # unbind_app can run twice on some paths: a second close is a no-op.
+    others = list(subscribers)
+    app.state.model_registry.unbind_app()
+    manager.close()
+    assert subscribers == others
+
+
+def test_fastapis_dependency_caches_are_still_where_release_looks() -> None:
+    """release_app_caches clears FastAPI's private dependency caches by name
+    (0.142.2 and 0.165.2 both have them in fastapi.dependencies.models). If an
+    upgrade renames them, disposed apps leak again: fail here, by name."""
+    from fastapi.dependencies import models
+
+    from zephyrex.app import _FASTAPI_CALLABLE_CACHES
+
+    missing = [
+        name
+        for name in _FASTAPI_CALLABLE_CACHES
+        if not callable(getattr(getattr(models, name, None), "cache_clear", None))
+    ]
+    assert missing == [], f"fastapi.dependencies.models no longer has {missing}"
+
+
+def test_an_apps_lifespan_exit_releases_fastapis_caches(tmp_path: Any) -> None:
+    """Production retires an app at its lifespan's end (a worker shutting
+    down, or a host that embeds the app and goes on): FastAPI's dependency
+    caches, filled when the app's routes were built, hold its callables, and
+    through them the app, until they are cleared there."""
+    from fastapi.dependencies import models
+    from fastapi.testclient import TestClient
+
+    from zephyrex.app import _FASTAPI_CALLABLE_CACHES
+    from zephyrex.testing.apps import boot
+    from zephyrex.testing.fixtures import dispose_test_app
+
+    app = boot("meta_logging", tmp_path, "lifespan")
+    try:
+        with TestClient(app):
+            filled = {
+                name: getattr(models, name).cache_info().currsize
+                for name in _FASTAPI_CALLABLE_CACHES
+            }
+        assert any(filled.values()), f"routes filled no cache: {filled}"
+        left = {
+            name: getattr(models, name).cache_info().currsize
+            for name in _FASTAPI_CALLABLE_CACHES
+        }
+        assert not any(left.values()), f"held after lifespan exit: {left}"
+    finally:
+        dispose_test_app(app)
+
+
+@pytest.fixture
+def restored_signals() -> Iterator[None]:
+    """Put back the SIGTERM and SIGHUP handlers a test replaces."""
+    import signal
+
+    sigterm = signal.getsignal(signal.SIGTERM)
+    sighup = signal.getsignal(signal.SIGHUP)
+    yield
+    signal.signal(signal.SIGTERM, sigterm)
+    signal.signal(signal.SIGHUP, sighup)
+
+
+def test_an_apps_signal_handlers_do_not_keep_it_alive(restored_signals: None) -> None:
+    """sf-tests-24f: the SIGTERM and SIGHUP handlers closed over their app,
+    and the signal table (process-wide, and out of gc's sight) kept every
+    app ever built alive."""
+    import gc
+    import weakref
+
+    from fastapi import FastAPI
+
+    from zephyrex.app import install_sighup_handler
+
+    app = FastAPI()
+    install_sighup_handler(app)
+    ref = weakref.ref(app)
+    del app
+    gc.collect()
+    assert ref() is None, "the signal handlers keep the app alive"
+
+
+def test_sigterm_skips_the_handler_of_an_app_that_is_gone(
+    restored_signals: None,
+) -> None:
+    """Each app's SIGTERM handler hands on to the one it replaced; one of an
+    app already gone is skipped, so the chain does not grow with every app
+    built, and the signal still reaches the handler before them all."""
+    import gc
+    import os
+    import signal
+    from types import FrameType
+    from typing import Optional
+
+    from fastapi import FastAPI
+
+    from zephyrex.app import install_sighup_handler
+
+    received: List[int] = []
+
+    def earlier(signum: int, frame: Optional[FrameType]) -> None:
+        received.append(signum)
+
+    signal.signal(signal.SIGTERM, earlier)
+    gone = FastAPI()
+    install_sighup_handler(gone)
+    del gone
+    gc.collect()
+    app = FastAPI()
+    install_sighup_handler(app)
+    handler = signal.getsignal(signal.SIGTERM)
+    assert getattr(handler, "_zephyrex_previous") is earlier
+    os.kill(os.getpid(), signal.SIGTERM)
+    assert received == [signal.SIGTERM]
+    assert app.state.draining is True
+
+
+def test_a_served_app_still_drains_on_sigterm(restored_signals: None) -> None:
+    """The handlers hold the app weakly, but a serving app is held by its
+    server: after a gc it is still marked draining, and the signal still
+    reaches the handler it replaced."""
+    import gc
+    import os
+    import signal
+    from types import FrameType, SimpleNamespace
+    from typing import Optional
+
+    from fastapi import FastAPI
+
+    from zephyrex.app import install_sighup_handler
+
+    received: List[int] = []
+
+    def earlier(signum: int, frame: Optional[FrameType]) -> None:
+        received.append(signum)
+
+    signal.signal(signal.SIGTERM, earlier)
+    server = SimpleNamespace(app=FastAPI())  # what uvicorn's server holds
+    install_sighup_handler(server.app)
+    gc.collect()
+    os.kill(os.getpid(), signal.SIGTERM)
+    assert server.app.state.draining is True
+    assert received == [signal.SIGTERM]
+
+
+def test_a_closed_graphql_manager_fails_loudly(tmp_path: Any) -> None:
+    """typing's caches can keep a generated type, and through its resolvers
+    the GraphQLManager, after the app is disposed (sf-tests-24k). The closed
+    manager no longer holds the registry, and anything that still calls in
+    fails loudly instead of running on a half-torn-down app."""
+    from zephyrex.testing.apps import boot
+    from zephyrex.testing.fixtures import dispose_test_app
+
+    app = boot("meta_logging", tmp_path, "closed")
+    manager = app.state.model_registry.graphql_manager
+    dispose_test_app(app)
+    with pytest.raises(RuntimeError, match="GraphQLManager is closed"):
+        manager.model_registry.get_all_models()
+    with pytest.raises(RuntimeError, match="GraphQLManager is closed"):
+        manager.create_schema()
+
+
+def test_no_disposed_app_outlives_the_next_boot(tmp_path: Any) -> None:
+    """typing's caches are bounded, so before GraphQLManager.close() let go
+    of its registry they kept the last few disposed apps alive (five of
+    twelve in sf-tests-24l). Now each disposed app is freed."""
+    import gc
+    import weakref
+
+    from zephyrex.testing.apps import boot
+    from zephyrex.testing.fixtures import dispose_test_app
+
+    apps: List[Any] = []
+    for i in range(12):
+        app = boot("meta_logging", tmp_path / f"b{i}", f"many{i}")
+        apps.append(weakref.ref(app))
+        dispose_test_app(app)
+        del app
+        gc.collect()
+        alive = sum(ref() is not None for ref in apps)
+        assert alive <= 1, f"{alive} disposed apps alive after boot {i + 1}"

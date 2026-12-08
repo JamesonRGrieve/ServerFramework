@@ -71,12 +71,7 @@ class PRV_PrusaLink_Printing(AbstractPrinterProvider):
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting("base_url", "The printer's address on the LAN"),
         InstanceSetting("username", "PrusaLink username", default=DEFAULT_USERNAME),
-        InstanceSetting(
-            "api_key",
-            "PrusaLink password (on the printer)",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("PrusaLink password (on the printer)"),
         InstanceSetting(
             "storage", "Where print files live (usb or local)", default=DEFAULT_STORAGE
         ),

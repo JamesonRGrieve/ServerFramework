@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Abstract Pydantic Test Framework
 
@@ -16,7 +17,7 @@ from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Type
 
 import pytest
-import stringcase
+from zephyrex.lib import Naming
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import create_engine
 from sqlalchemy.ext.declarative import declarative_base
@@ -1073,7 +1074,7 @@ def create_standard_matrix_tests(
     generated_classes = {}
 
     for test_name, test_function in test_functions.items():
-        class_name = f"Matrix{stringcase.pascalcase(test_name)}"
+        class_name = f"Matrix{Naming.pascalcase(test_name)}"
 
         # Create setup and teardown methods if the base class has them
         setup_method = None

@@ -12,7 +12,6 @@ from abc import abstractmethod
 from typing import Any, ClassVar, Dict, List, Set
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
@@ -46,10 +45,6 @@ class AbstractSMSProvider(AbstractStaticProvider):
     description: ClassVar[str] = ""
     _abilities: ClassVar[Set[str]] = {"send_sms", "get_sms_status"}
     _env: ClassVar[Dict[str, Any]] = {}
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     @abstractmethod

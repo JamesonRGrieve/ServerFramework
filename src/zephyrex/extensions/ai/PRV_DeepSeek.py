@@ -15,9 +15,7 @@ class PRV_DeepSeek_AI(OpenAICompatibleProvider):
     _abilities: ClassVar[Set[str]] = {CHAT}
     _env: ClassVar[Dict[str, Any]] = {"DEEPSEEK_API_KEY": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key", "API key", env="DEEPSEEK_API_KEY", secret=True, field="api_key"
-        ),
+        InstanceSetting.api_key("API key", env="DEEPSEEK_API_KEY"),
         InstanceSetting("model", "Model", default="deepseek-chat", field="model_name"),
         InstanceSetting("base_url", "API address", default="https://api.deepseek.com"),
         EXTRA_BODY_SETTING,

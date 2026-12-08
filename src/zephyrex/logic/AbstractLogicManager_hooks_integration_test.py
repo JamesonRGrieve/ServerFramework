@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Integration tests for blocking / non-blocking hook execution (Issue #38).
 
 Exercises the full hook lifecycle through real ``AbstractBLLManager``

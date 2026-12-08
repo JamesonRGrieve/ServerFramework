@@ -20,12 +20,8 @@ class PRV_Bifrost_AI(OpenAICompatibleProvider):
         InstanceSetting(
             "base_url", "Gateway address, ending /v1", env="BIFROST_API_URI"
         ),
-        InstanceSetting(
-            "api_key",
-            "Virtual key, if the gateway wants one",
-            env="BIFROST_API_KEY",
-            secret=True,
-            field="api_key",
+        InstanceSetting.api_key(
+            "Virtual key, if the gateway wants one", env="BIFROST_API_KEY"
         ),
         InstanceSetting("model", "Model, as provider/model", field="model_name"),
         InstanceSetting("embedding_model", "Embedding model, as provider/model"),

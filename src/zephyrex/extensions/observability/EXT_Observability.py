@@ -5,7 +5,7 @@ from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import AbstractStaticExtension
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
-from zephyrex.lib.Environment import env
+from zephyrex.lib.Environment import env, env_is_set
 from zephyrex.lib.Logging import logger
 
 
@@ -51,7 +51,7 @@ class EXT_Observability(AbstractStaticExtension):
             PIP_Dependency(
                 name="sentry-sdk",
                 friendly_name="Sentry SDK",
-                semver=">=2.0.0",
+                semver=">=3.0.0",
                 reason="SENTRY_DSN error reporting",
             ),
             PIP_Dependency(
@@ -116,14 +116,16 @@ class EXT_Observability(AbstractStaticExtension):
     def _wire_error_reporter(cls) -> None:
         from zephyrex.lib.Logging import set_error_reporter
 
-        if env("SENTRY_DSN"):
+        # Wired only for a credential the operator set: a blank value or a
+        # declared default does not configure a reporter.
+        if env_is_set("SENTRY_DSN"):
             from zephyrex.extensions.observability.ErrorReporters import (
                 SentryErrorReporter,
             )
 
             set_error_reporter(SentryErrorReporter())
             logger.info("observability: error reporter wired: sentry")
-        elif env("ROLLBAR_TOKEN"):
+        elif env_is_set("ROLLBAR_TOKEN"):
             from zephyrex.extensions.observability.ErrorReporters import (
                 RollbarErrorReporter,
             )

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Dependencies.py - Module to analyze and resolve dependencies between Python modules
 and to manage system and Python package dependencies.
@@ -16,7 +17,7 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Dict, List, Optional, Tuple, Type
 
 import semver
-import stringcase
+from zephyrex.lib import Naming
 from pydantic import BaseModel, Field
 
 from zephyrex.lib.Logging import logger
@@ -1491,6 +1492,9 @@ class _ExtServerContext:
             db_manager = registry.database_manager
             db_manager.cleanup_thread()
             db_manager.dispose_all()
+            from zephyrex.app import release_app_caches
+
+            release_app_caches()
             self.app = None
 
 
@@ -1561,16 +1565,14 @@ def _parse_requirements_file(
             line,
         )
         if match:
-            package_name = stringcase.spinalcase(
-                match.group(1)
-            )  # Normalize package name
+            package_name = Naming.spinalcase(match.group(1))  # Normalize package name
             version_spec = match.group(2).strip() if match.group(2) else None
             requirements[package_name] = version_spec
         else:
             # Try simpler parsing for edge cases
             parts = re.split(r"[<>=!~\s]", line, maxsplit=1)
             if parts:
-                package_name = stringcase.spinalcase(parts[0].strip())
+                package_name = Naming.spinalcase(parts[0].strip())
                 if package_name:
                     requirements[package_name] = (
                         line[len(parts[0]) :].strip() if len(parts) > 1 else None

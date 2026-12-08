@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import uuid
 from datetime import datetime, timedelta
 from enum import Enum
@@ -9,6 +10,7 @@ from zephyrex.AbstractTest import AbstractTest, CategoryOfTest, ClassOfTestsConf
 
 # Database session will be provided by the db fixture from conftest.py
 from zephyrex.database.StaticPermissions import check_permission
+from zephyrex.database.AbstractDatabaseEntity import reading_as
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.pydantic2.registry import obj_to_dict
@@ -76,7 +78,8 @@ class AbstractDBTest(AbstractTest):
         categories=[CategoryOfTest.DATABASE]
     )
 
-    db = None
+    # The fixture's session (set by the db fixture): Any, so each use needs no ignore.
+    db: Any = None
 
     # Test settings
     # Set to True for additional logging
@@ -620,11 +623,11 @@ class AbstractDBTest(AbstractTest):
                 )[0]
             )
         )
-        self.db.add(self.tracked_entities[key])  # type: ignore[attr-defined]
-        self.db.flush()  # type: ignore[attr-defined]
+        self.db.add(self.tracked_entities[key])
+        self.db.flush()
         self.tracked_entities[key].created_by_user_id = self.tracked_entities[key].id
-        self.db.commit()  # type: ignore[attr-defined]
-        self.db.refresh(self.tracked_entities[key])  # type: ignore[attr-defined]
+        self.db.commit()
+        self.db.refresh(self.tracked_entities[key])
 
     def test_ORM_create(self, server, admin_a, team_a):
         self.db = (
@@ -698,7 +701,7 @@ class AbstractDBTest(AbstractTest):
         requested_key="ORM_create",
     ):
         entity_id = self.tracked_entities[requested_key].id
-        self.tracked_entities[key] = self.db.get(self.sqlalchemy_model, entity_id)  # type: ignore[attr-defined]
+        self.tracked_entities[key] = self.db.get(self.sqlalchemy_model, entity_id)
         return self.tracked_entities[key]
 
     def test_ORM_get(self, server, admin_a, team_a):
@@ -817,8 +820,8 @@ class AbstractDBTest(AbstractTest):
         self._list_assert("CRUD_list_" + return_type)
 
     def _ORM_list(self, user_id: str = env("ROOT_ID"), team_id: str | None = None):
-        self.tracked_entities["ORM_list"] = self.db.query(self.sqlalchemy_model).all()  # type: ignore[attr-defined]
-        self.db.commit()  # type: ignore[attr-defined]
+        self.tracked_entities["ORM_list"] = self.db.query(self.sqlalchemy_model).all()
+        self.db.commit()
 
     # @pytest.mark.dependency(depends=["test_ORM_create"])
     def test_ORM_list(self, server, admin_a, team_a):
@@ -885,10 +888,10 @@ class AbstractDBTest(AbstractTest):
         """Count entities with proper permission filtering, to only return values user should see."""
         # For now, use basic count without permission filtering since we need server context
         # In the future, this should be updated to use server parameter for permission filtering
-        self.tracked_entities["ORM_count"] = self.db.query(  # type: ignore[attr-defined]
+        self.tracked_entities["ORM_count"] = self.db.query(
             self.sqlalchemy_model
         ).count()
-        self.db.commit()  # type: ignore[attr-defined]
+        self.db.commit()
 
     def test_ORM_count(self, server, admin_a, team_a):
         self.db = (
@@ -955,12 +958,12 @@ class AbstractDBTest(AbstractTest):
         """Check if entity exists using ORM."""
         entity_id = self.tracked_entities[requested_key].id
         self.tracked_entities[key + "_result"] = (
-            self.db.query(self.sqlalchemy_model.id)  # type: ignore[attr-defined]
+            self.db.query(self.sqlalchemy_model.id)
             .filter(self.sqlalchemy_model.id == entity_id)
             .scalar()
             is not None
         )
-        self.db.commit()  # type: ignore[attr-defined]
+        self.db.commit()
         return self.tracked_entities[key + "_result"]
 
     def test_ORM_exists(self, server, admin_a, team_a):
@@ -987,7 +990,10 @@ class AbstractDBTest(AbstractTest):
             self.tracked_entities[tracked_index] is not None
         ), f"{assertion_index}: Failed to update entity"
 
-        entity_dict = obj_to_dict(self.tracked_entities[tracked_index])
+        # The test reads the row it holds as ROOT: a row redactor blanks
+        # what no known reader may see (an invitation's code).
+        with reading_as(env("ROOT_ID"), self._get_model_registry()):
+            entity_dict = obj_to_dict(self.tracked_entities[tracked_index])
         assert "id" in entity_dict, f"{assertion_index}: Entity missing ID"
 
         for field, expected_value in updated_fields.items():
@@ -1074,10 +1080,10 @@ class AbstractDBTest(AbstractTest):
         entity = self.tracked_entities["ORM_update"]
         entity.name = "Updated ORM Name"
         entity.description = "Updated ORM Description"
-        self.db.add(entity)  # type: ignore[attr-defined]
-        self.db.flush()  # type: ignore[attr-defined]
-        self.db.commit()  # type: ignore[attr-defined]
-        self.db.refresh(entity)  # type: ignore[attr-defined]
+        self.db.add(entity)
+        self.db.flush()
+        self.db.commit()
+        self.db.refresh(entity)
         self.tracked_entities["ORM_update"] = entity
         return {"name": "Updated ORM Name", "description": "Updated ORM Description"}
 
@@ -1193,9 +1199,9 @@ class AbstractDBTest(AbstractTest):
     def _ORM_delete(self, user_id: str = env("ROOT_ID"), team_id: str | None = None):
         entity = self.tracked_entities["ORM_delete"]
         self.tracked_entities["ORM_delete_original"] = {"id": entity.id}
-        self.db.delete(entity)  # type: ignore[attr-defined]
-        self.db.flush()  # type: ignore[attr-defined]
-        self.db.commit()  # type: ignore[attr-defined]
+        self.db.delete(entity)
+        self.db.flush()
+        self.db.commit()
         self.tracked_entities["ORM_delete"] = True
 
     # @pytest.mark.dependency(depends=["test_ORM_create"])

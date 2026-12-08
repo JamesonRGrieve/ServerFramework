@@ -8,7 +8,6 @@ heartrate, sleep and settings scopes (else ``FITBIT_ACCESS_TOKEN``).
 from typing import Any, ClassVar, Dict, List, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
-from zephyrex.extensions.ExternalErrors import TransientExternalError
 from zephyrex.extensions.wearable.EXT_Wearable import AbstractWearableProvider
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
@@ -19,27 +18,17 @@ class PRV_FitBit_Wearable(AbstractWearableProvider):
     name: ClassVar[str] = "fitbit"
     friendly_name: ClassVar[str] = "Fitbit"
     description: ClassVar[str] = "Fitbit, through the Fitbit Web API"
-    _env: ClassVar[Dict[str, Any]] = {"FITBIT_ACCESS_TOKEN": ""}
+    api_url: ClassVar[str] = FITBIT_API
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
+        InstanceSetting.api_key(
             "Fitbit OAuth 2.0 access token (activity, heartrate, sleep, settings)",
             env="FITBIT_ACCESS_TOKEN",
-            secret=True,
-            field="api_key",
         ),
     )
 
     @classmethod
     async def _get(cls, instance: ProviderInstanceModel, path: str) -> Any:
-        token = cls.setting(instance, "api_key")
-        if not token:
-            raise TransientExternalError(
-                "Fitbit access token not configured", provider=cls.name
-            )
-        return await cls.get_json(
-            f"{FITBIT_API}/{path}", headers={"Authorization": f"Bearer {token}"}
-        )
+        return await cls.api(instance, "GET", f"/{path}")
 
     @classmethod
     async def get_health_data(

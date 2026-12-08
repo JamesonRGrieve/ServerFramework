@@ -55,6 +55,52 @@ STRANGER = "198.51.100.7"
 NOW = datetime.now(timezone.utc)
 DAY = timedelta(days=1)
 
+
+def _legacy_username_owner(server: Any, username: str) -> Any:
+    """A user whose username is ``username``, an email-shaped one. No route
+    stores such a username since 9679c441; rows stored before it remain and
+    still sign in, so the row is written straight to the table."""
+    import uuid as _uuid
+
+    owner = create_user(server, email=f"owner-{_uuid.uuid4().hex[:10]}@example.com")
+    registry = server.app.state.model_registry
+    UserDB = UserModel.DB(registry.DB.manager.Base)
+    with registry.DB.manager._get_db_session() as session:
+        session.query(UserDB).filter(UserDB.id == owner.id).update(
+            {UserDB.username: username}, synchronize_session=False
+        )
+    return owner
+
+
+def _password_login_user_id(server: Any, identifier: str) -> str:
+    """Who a password login by ``identifier`` signs in as."""
+    import uuid as _uuid
+
+    from fastapi import Response as _Response
+
+    from zephyrex.logic.BLL_Auth import UserManager as _UserManager
+    from zephyrex.testing.factories import TEST_PASSWORD as _PASSWORD
+
+    signed_in = _UserManager.login(
+        {"email": identifier, "password": _PASSWORD},
+        ip_address=f"login-probe-{_uuid.uuid4().hex}",
+        model_registry=server.app.state.model_registry,
+        response=_Response(),
+    )
+    return str(signed_in["user"]["id"])
+
+
+def _accounts_with_email(server: Any, email: str) -> List[Any]:
+    registry = server.app.state.model_registry
+    UserDB = UserModel.DB(registry.DB.manager.Base)
+    found: List[Any] = UserDB.list(
+        requester_id=env("ROOT_ID"),
+        model_registry=registry,
+        filters=[UserDB.email == email, UserDB.deleted_at.is_(None)],
+    )
+    return found
+
+
 Route = Tuple[int, Dict[str, str], bytes]
 
 
@@ -931,6 +977,22 @@ class TestCertificateSignIn(ExtensionServerMixin):
             team_id=team_a.id,
         )
         assert len(memberships) == 1
+
+    def test_an_email_the_ca_vouches_for_that_is_someones_username_is_refused(
+        self, server, proxied, pki, anchor
+    ):
+        """Login matches email or username, so an account given an email that
+        is another user's username would make a login by it match two
+        users: 409, as registration answers, and the owner still signs in."""
+        clash = generate_test_email("x509_legacy_username")
+        owner = _legacy_username_owner(server, clash)
+        anchor(pki.root, trusted_for_email=True)
+        response = self.login(
+            proxied, pki.client(self.unique("clash"), emails=[clash]), pki.issuing
+        )
+        assert response.status_code == 409, response.text
+        assert _accounts_with_email(server, clash) == []
+        assert _password_login_user_id(server, clash) == str(owner.id)
 
     def test_a_ca_trusted_for_email_signs_in_to_the_account_with_it(
         self, server, proxied, pki, anchor

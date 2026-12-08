@@ -6,7 +6,7 @@ Per AGENTS.md no-mock pillar (Item 72): tests that exercise live SDK
 calls or the rotation/transport layer are tagged
 ``@pytest.mark.external_api(provider="influxdb")``. They run end-to-end
 against a real InfluxDB instance when ``INFLUXDB_URL`` + ``INFLUXDB_TOKEN``
-are set, and auto-xfail otherwise (Item 15).
+are set, and are skipped otherwise (Item 15).
 
 Connection settings resolve from real provider instances of a built database
 app. Tests that toggle whether a client library is installed are tagged
@@ -237,7 +237,7 @@ class TestPRVInfluxDBValidateConfig:
 
 
 class TestPRVInfluxDBLive:
-    """Live-sandbox tests — auto-xfailed when INFLUXDB_URL/TOKEN are unset.
+    """Live-sandbox tests — skipped when INFLUXDB_URL/TOKEN are unset.
 
     These exercise the real SDK transport and can only run against a
     real InfluxDB instance. Per Item 15 they're tagged

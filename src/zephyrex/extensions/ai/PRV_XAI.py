@@ -17,9 +17,7 @@ class PRV_XAI_AI(OpenAICompatibleProvider):
     # xAI refuses a bad key with a 400.
     refused_key_markers: ClassVar[Tuple[str, ...]] = ("Incorrect API key",)
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key", "API key", env="XAI_API_KEY", secret=True, field="api_key"
-        ),
+        InstanceSetting.api_key("API key", env="XAI_API_KEY"),
         InstanceSetting("model", "Model", default="grok-4", field="model_name"),
         InstanceSetting("base_url", "API address", default="https://api.x.ai/v1"),
         EXTRA_BODY_SETTING,

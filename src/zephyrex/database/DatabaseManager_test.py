@@ -1,9 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import os
 import tempfile
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Any, Iterator, List
 from unittest.mock import patch
 
 import pytest
@@ -19,6 +21,27 @@ from zephyrex.database.DatabaseManager import (
     setup_sqlite_for_regex,
 )
 from zephyrex.lib.Logging import logger
+
+
+@pytest.fixture(autouse=True)
+def _managers_disposed(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Dispose every DatabaseManager a test builds. The tests make them
+    directly and let them go, so their SQLite pools held 11 descriptors on
+    test.static.test_db.db past the module's end, and the harness's leak
+    check failed the module's last test (test_close_worker) for all of
+    them."""
+    made: List[DatabaseManager] = []
+    init = DatabaseManager.__init__
+
+    def recording(self: DatabaseManager, *args: Any, **kwargs: Any) -> None:
+        init(self, *args, **kwargs)
+        made.append(self)  # built: one that raised has nothing to dispose
+
+    monkeypatch.setattr(DatabaseManager, "__init__", recording)
+    yield
+    for manager in made:
+        manager.dispose_all()
+
 
 # Database name constants for testing
 TEST_STATIC_DB_NAME = "test.static.db"

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Quota extension — per-user / per-team / system usage caps.
 
 The quota model is opt-in: deployments that don't enforce quotas (per-call

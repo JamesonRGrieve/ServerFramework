@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """billing extension package."""
 
 from zephyrex.extensions.billing.BLL_CostAuditEmitter import *  # noqa: F401,F403

@@ -138,6 +138,25 @@ class CustomRouteProbeManager(AbstractBLLManager):
     def raw(self, wrong: bool = False) -> Any:
         return {"not": "a response"} if wrong else PlainTextResponse("raw body")
 
+    @custom_route(
+        method="GET",
+        path="/refused",
+        output_model=ProbeOutput,
+        authentication_type="none",
+    )
+    def refused(self) -> ProbeOutput:
+        raise HTTPException(status_code=404, detail="no such thing")
+
+    @custom_route(
+        method="GET",
+        path="/refused-plainly",
+        output_model=ProbeOutput,
+        authentication_type="none",
+        plain_error_detail=True,
+    )
+    def refused_plainly(self) -> ProbeOutput:
+        raise HTTPException(status_code=404, detail="no such thing")
+
 
 @pytest.fixture(scope="module")
 def probe(model_registry: Any) -> TestClient:
@@ -145,7 +164,7 @@ def probe(model_registry: Any) -> TestClient:
     app = FastAPI()
     app.state.model_registry = model_registry
     router = APIRouter(prefix=PROBE)
-    assert register_custom_routes(router, CustomRouteProbeManager) == 8
+    assert register_custom_routes(router, CustomRouteProbeManager) == 10
     app.include_router(router)
     return TestClient(app)
 
@@ -252,6 +271,18 @@ class TestCustomRouteDispatch:
 
     def test_a_response_class_route_returning_anything_else_fails(self, probe):
         assert probe.get(f"{PROBE}/raw", params={"wrong": "true"}).status_code == 500
+
+    def test_a_refusal_answers_in_the_error_envelope(self, probe):
+        response = probe.get(f"{PROBE}/refused")
+        assert response.status_code == 404, response.text
+        assert response.json() == {"detail": {"message": "no such thing"}}
+
+    def test_a_plain_error_detail_route_answers_as_raised(self, probe):
+        """A route migrated from a legacy custom_routes entry keeps the bare
+        string its clients read."""
+        response = probe.get(f"{PROBE}/refused-plainly")
+        assert response.status_code == 404, response.text
+        assert response.json() == {"detail": "no such thing"}
 
     def test_jwt_route_without_credentials_is_401(self, probe):
         response = probe.post(f"{PROBE}/echo", json={"text": "anon"})

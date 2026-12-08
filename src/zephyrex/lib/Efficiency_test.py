@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """MHz-normalized efficiency ratchets for framework hot paths.
 
 CPU-bound benchmarks get 15% tolerance (tight — catches subtle regressions).
@@ -106,7 +107,7 @@ class TestSQLAlchemyModelCreation:
 
 class TestRouteGenerationPerformance:
     def test_prefix_derivation(self):
-        import stringcase
+        from zephyrex.lib import Naming
         from zephyrex.pydantic2.sqlalchemy import ApplicationModel
         from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 
@@ -120,7 +121,7 @@ class TestRouteGenerationPerformance:
 
         def derive():
             for mgr in managers:
-                stringcase.snakecase(mgr.__name__.replace("Manager", ""))
+                Naming.snakecase(mgr.__name__.replace("Manager", ""))
 
         ratchet(
             "prefix_derivation_100", derive, tolerance=CPU_TOLERANCE, iterations=100

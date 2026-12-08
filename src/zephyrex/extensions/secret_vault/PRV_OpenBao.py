@@ -20,13 +20,15 @@ from zephyrex.extensions.secret_vault.EXT_Secret_Vault import (
     AbstractSecretVaultProvider,
     Capability,
 )
-import os
-
+from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 
 
 def _env(key: str) -> str:
-    return os.environ.get(key, "")
+    """The setting ``key`` as the framework resolves it: the settings, the
+    process environment, then what EXT_Secret_Vault declares (the mount
+    point's "secret"). It used to read the process environment only."""
+    return env(key)
 
 
 try:
@@ -181,7 +183,9 @@ class OpenBaoProvider(AbstractSecretVaultProvider):
     def health_check(cls) -> HealthReport:
         addr = _get_addr()
         if not addr:
-            return HealthReport(HealthStatus.DOWN, detail="OPENBAO_ADDR not set")
+            return HealthReport(
+                HealthStatus.NOT_CONFIGURED, detail="OPENBAO_ADDR not set"
+            )
         if not _hvac_available:
             return HealthReport(HealthStatus.DOWN, detail="hvac library not installed")
         try:
@@ -201,7 +205,9 @@ class OpenBaoProvider(AbstractSecretVaultProvider):
                 return HealthReport(HealthStatus.OK, detail=f"status {status}")
             return HealthReport(HealthStatus.DEGRADED, detail=f"status {status}")
         except Exception as exc:
-            return HealthReport(HealthStatus.DOWN, detail=f"connection error: {exc}")
+            return HealthReport(
+                HealthStatus.DOWN, detail=f"connection error: {type(exc).__name__}"
+            )
 
     @classmethod
     def bond_instance(cls, instance) -> Optional[AbstractProviderInstance_SDK]:
@@ -314,18 +320,20 @@ class OpenBaoProvider(AbstractSecretVaultProvider):
     @classmethod
     @ability(name="secret_list")
     def list_secrets(cls, provider_instance, path: str = "") -> List[str]:
-        """List secret keys under a path."""
+        """List secret keys under a path: none when nothing is stored there.
+        Any other failure (refused, unreachable, a server error) is raised:
+        it used to answer an empty list, as if the path held nothing."""
 
         def _op(client: Any, mount: str) -> List[str]:
-            response = client.secrets.kv.v2.list_secrets(path=path, mount_point=mount)
+            try:
+                response = client.secrets.kv.v2.list_secrets(
+                    path=path, mount_point=mount
+                )
+            except hvac_exceptions.InvalidPath:  # nothing stored under it
+                return []
             return cast(List[str], response["data"]["keys"])
 
-        try:
-            return cast(List[str], cls._run_with_client(provider_instance, _op))
-        except RuntimeError:
-            raise
-        except Exception:
-            return []
+        return cast(List[str], cls._run_with_client(provider_instance, _op))
 
     @classmethod
     @ability(name="secret_metadata")

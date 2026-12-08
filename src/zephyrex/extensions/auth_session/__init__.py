@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """auth_session extension.
 
 Owns the persisted ``SessionModel`` and ``SessionManager`` that back JWT

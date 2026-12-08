@@ -4,7 +4,7 @@ The instance's API key is a personal access token (else ``GITHUB_TOKEN``);
 without one, public repositories are read anonymously at GitHub's lower
 rate limit."""
 
-from typing import Any, ClassVar, Dict, Tuple
+from typing import ClassVar, Dict, Tuple
 from urllib.parse import urlparse
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
@@ -19,17 +19,11 @@ class PRV_GitHub_Source(GitHubStyleProvider):
     name: ClassVar[str] = "github"
     friendly_name: ClassVar[str] = "GitHub"
     description: ClassVar[str] = "GitHub or GitHub Enterprise Server"
-    _env: ClassVar[Dict[str, Any]] = {
-        "GITHUB_TOKEN": "",
-        "GITHUB_API_URL": DEFAULT_API_URL,
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
+        InstanceSetting.api_key(
             "Personal access token (empty: public repositories only)",
             env="GITHUB_TOKEN",
-            secret=True,
-            field="api_key",
+            optional=True,
         ),
         InstanceSetting(
             "api_url",

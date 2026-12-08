@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Unit tests for the credential vault primitives (Item 32, Item 50)."""
 
 from __future__ import annotations
@@ -236,3 +237,58 @@ def test_openbao_tier_falls_through_without_hvac(no_openbao_env):
     no_openbao_env.setenv("OPENBAO_ADDR", "http://127.0.0.1:8200")
     no_openbao_env.setattr(PRV_OpenBao, "_hvac_available", False)
     assert _resolve_openbao("app/api_key", None) is None
+
+
+class _KV:
+    def __init__(self, reads: list) -> None:
+        self._reads = reads
+
+    def read_secret_version(self, **kwargs):
+        self._reads.append(kwargs)
+        return {"data": {"data": {"value": "from-the-deployments-mount"}}}
+
+
+class _Client:
+    def __init__(self, reads: list) -> None:
+        kv = type("KV", (), {"v2": _KV(reads)})()
+        self.secrets = type("Secrets", (), {"kv": kv})()
+
+    def is_authenticated(self) -> bool:
+        return True
+
+
+@pytest.fixture
+def openbao(no_openbao_env):
+    from zephyrex.extensions.secret_vault import PRV_OpenBao
+
+    reads: list = []
+    built: list = []
+
+    def build(addr, token=None, namespace=None):
+        built.append(addr)
+        return _Client(reads)
+
+    no_openbao_env.setenv("OPENBAO_ADDR", "http://bao.internal:8200")
+    no_openbao_env.setenv("OPENBAO_TOKEN", "t")
+    no_openbao_env.setenv("OPENBAO_MOUNT_POINT", "kv-apps")
+    no_openbao_env.setattr(PRV_OpenBao, "_hvac_available", True)
+    no_openbao_env.setattr(PRV_OpenBao, "_build_client", build)
+    PRV_OpenBao._BONDED_CLIENTS.clear()
+    yield reads, built
+    PRV_OpenBao._BONDED_CLIENTS.clear()
+
+
+@pytest.mark.unit
+def test_openbao_tier_reads_at_the_deployments_mount(openbao):
+    reads, _ = openbao
+    assert _resolve_openbao("app/api_key", None) == "from-the-deployments-mount"
+    assert [read["mount_point"] for read in reads] == ["kv-apps"]
+
+
+@pytest.mark.unit
+def test_openbao_tier_authenticates_once_not_per_lookup(openbao):
+    reads, built = openbao
+    for _ in range(3):
+        _resolve_openbao("app/api_key", None)
+    assert len(reads) == 3
+    assert len(built) == 1

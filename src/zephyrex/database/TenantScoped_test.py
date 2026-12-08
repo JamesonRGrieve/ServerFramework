@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for ``database.TenantScoped`` (Item 55).
 
 Pure-utility tests; no DB runtime required. The connection-execute

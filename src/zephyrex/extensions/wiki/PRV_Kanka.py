@@ -14,8 +14,8 @@ from urllib.parse import quote
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     InvalidInputExternalError,
-    TransientExternalError,
 )
 from zephyrex.extensions.wiki.EXT_Wiki import (
     NO_SUMMARY,
@@ -34,14 +34,10 @@ class PRV_Kanka_Wiki(AbstractWikiProvider):
     name: ClassVar[str] = "kanka"
     friendly_name: ClassVar[str] = "Kanka"
     description: ClassVar[str] = "A Kanka campaign's entities"
-    _env: ClassVar[Dict[str, Any]] = {"KANKA_API_TOKEN": "", "KANKA_CAMPAIGN_ID": ""}
+    api_url: ClassVar[str] = KANKA_API
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Kanka campaign-scoped API token",
-            env="KANKA_API_TOKEN",
-            secret=True,
-            field="api_key",
+        InstanceSetting.api_key(
+            "Kanka campaign-scoped API token", env="KANKA_API_TOKEN"
         ),
         InstanceSetting(
             "campaign_id", "Kanka campaign id (numeric)", env="KANKA_CAMPAIGN_ID"
@@ -52,25 +48,19 @@ class PRV_Kanka_Wiki(AbstractWikiProvider):
     def campaign(cls, instance: Optional[ProviderInstanceModel]) -> str:
         campaign = cls.setting(instance, "campaign_id") or ""
         if not campaign.isdigit():
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "Kanka campaign_id not configured (a numeric id)", provider=cls.name
             )
         return campaign
 
     @classmethod
-    def headers(cls, instance: Optional[ProviderInstanceModel]) -> Dict[str, str]:
-        token = cls.setting(instance, "api_key")
-        if not token:
-            raise TransientExternalError(
-                "Kanka API token not configured", provider=cls.name
-            )
-        return {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    def auth_headers(cls, instance: Optional[ProviderInstanceModel]) -> Dict[str, str]:
+        return {**super().auth_headers(instance), "Accept": "application/json"}
 
     @classmethod
     async def _get(cls, instance: ProviderInstanceModel, path: str) -> Dict[str, Any]:
-        data: Dict[str, Any] = await cls.get_json(
-            f"{KANKA_API}/campaigns/{cls.campaign(instance)}/{path}",
-            headers=cls.headers(instance),
+        data: Dict[str, Any] = await cls.api(
+            instance, "GET", f"/campaigns/{cls.campaign(instance)}/{path}"
         )
         return data
 

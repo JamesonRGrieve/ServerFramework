@@ -16,13 +16,11 @@ from zephyrex.extensions.email.EXT_EMail import (
     subscribe_email_delivery,
     unsubscribe_email_delivery,
 )
-from zephyrex.extensions.email.MailAPITestServers import PMGTestServer
+from zephyrex.testing.mail_api_servers import PMGTestServer
 from zephyrex.extensions.email.PRV_ProxmoxMailGateway_EMail import (
     ProxmoxMailGatewayProvider as PMG,
 )
-from zephyrex.extensions.email.PRV_ProxmoxMailGateway_EMail import (
-    _dispatch_pmg_events,
-)
+from zephyrex.extensions.email.PRV_ProxmoxMailGateway_EMail import PMG_WEBHOOKS
 from zephyrex.extensions.FieldMappings import apply_from_external, apply_to_external
 
 TOKEN = "root@pam!tok=secret"
@@ -164,7 +162,7 @@ class TestWebhookDispatch:
             payload = {
                 "events": [{"event": "quarantine", "receiver": "x@y.z", "id": "M1"}]
             }
-            _run(_dispatch_pmg_events(payload, "quarantine"))
+            _run(PMG_WEBHOOKS.dispatch(payload, "quarantine"))
             assert len(captured) == 1
             e = captured[0]
             assert e.provider == "proxmox_mail_gateway"

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Filesystem path resolution for the framework.
 
 Centralizes resolution of ``src_dir`` (the directory containing ``lib/``,

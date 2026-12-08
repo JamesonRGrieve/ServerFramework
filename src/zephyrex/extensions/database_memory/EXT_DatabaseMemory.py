@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """DatabaseMemory extension — in-memory data store family (Valkey, Redis, Memcached, KeyDB, DragonflyDB, Garnet).
 
 Owns the framework's connection management for **any in-memory data store
@@ -230,6 +231,7 @@ class EXT_DatabaseMemory(AbstractStaticExtension):
         _wire_logger = logging.getLogger(__name__)
 
         from zephyrex.extensions.database_memory.ValkeyRateLimitCounter import (
+            ValkeyLockoutBackend,
             ValkeyRateLimitCounter,
         )
         from zephyrex.extensions.database_memory.ValkeyReplayCache import (
@@ -242,12 +244,18 @@ class EXT_DatabaseMemory(AbstractStaticExtension):
             ValkeyResponseCache,
         )
 
-        from zephyrex.lib.InboundSecurity import set_rate_limit_counter
+        from zephyrex.lib.InboundSecurity import (
+            set_lockout_backend,
+            set_rate_limit_counter,
+        )
         from zephyrex.lib.ReplayCache import set_replay_cache
         from zephyrex.lib.ResponseCache import set_response_cache
 
         set_rate_limit_counter(ValkeyRateLimitCounter(client))
         _wire_logger.info("Valkey: rate-limit counter wired")
+
+        set_lockout_backend(ValkeyLockoutBackend(client))
+        _wire_logger.info("Valkey: lockout backend wired")
 
         set_replay_cache(ValkeyReplayCache(client))
         _wire_logger.info("Valkey: replay cache wired")

@@ -13,7 +13,6 @@ from typing import Any, ClassVar, Dict, List, Optional, Tuple
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
-    TransientExternalError,
 )
 from zephyrex.extensions.media.EXT_Media import AbstractMediaProvider
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
@@ -28,24 +27,15 @@ class PRV_YouTube_Media(AbstractMediaProvider):
     name: ClassVar[str] = "youtube"
     friendly_name: ClassVar[str] = "YouTube"
     description: ClassVar[str] = "YouTube videos (Data API v3)"
-    _env: ClassVar[Dict[str, Any]] = {"YOUTUBE_API_KEY": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Google API key with the YouTube Data API enabled",
-            env="YOUTUBE_API_KEY",
-            secret=True,
-            field="api_key",
+        InstanceSetting.api_key(
+            "Google API key with the YouTube Data API enabled", env="YOUTUBE_API_KEY"
         ),
     )
 
     @classmethod
     def _key(cls, instance: ProviderInstanceModel) -> str:
-        key = cls.setting(instance, "api_key")
-        if not key:
-            raise TransientExternalError(
-                "YouTube API key not configured", provider=cls.name
-            )
+        key = cls.token(instance)
         return key
 
     @classmethod

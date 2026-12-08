@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """PRV_Fake_DatabaseMemory — in-process fake for tests.
 
 Mirrors the contract of every concrete provider in ``database_memory``

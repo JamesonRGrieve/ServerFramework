@@ -15,13 +15,12 @@ Both are server configuration: only the root account reads or writes them.
 """
 
 import ipaddress
-from typing import Any, ClassVar, Iterable, List, Optional, Type, TypeVar
+from typing import Any, ClassVar, Iterable, List, Optional
 
 from fastapi import HTTPException
 from pydantic import Field
 
 from zephyrex.database.StaticPermissions import is_root_id
-from zephyrex.lib.Environment import env
 from zephyrex.lib.SecretEncryption import encrypt_secret
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -154,6 +153,11 @@ class RootManagedManager(AbstractBLLManager):
                 status_code=403, detail="RADIUS configuration is root-managed"
             )
 
+    def _live(self) -> Any:
+        """The filter for rows not deleted: a deleted client or policy must
+        stop applying, even to a read inside ``audit_reads()``."""
+        return self.DB.deleted_at.is_(None)
+
     def _require_team(self, team_id: str) -> None:
         if not TeamModel.DB(self.model_registry.DB.manager.Base).exists(
             requester_id=self.requester.id,
@@ -173,7 +177,7 @@ class RadiusClientManager(RootManagedManager, RouterMixin):
     def _require_unique_address(
         self, address: str, other_than: Optional[str] = None
     ) -> None:
-        for client in self.list(address=address):
+        for client in self.list(address=address, filters=[self._live()]):
             if client.id != other_than:
                 raise HTTPException(
                     status_code=409, detail="A client already has that address"
@@ -198,7 +202,9 @@ class RadiusClientManager(RootManagedManager, RouterMixin):
         return updated
 
     def enabled(self) -> List[RadiusClientModel]:
-        clients: List[RadiusClientModel] = self.list(is_enabled=True)
+        clients: List[RadiusClientModel] = self.list(
+            is_enabled=True, filters=[self._live()]
+        )
         return clients
 
 
@@ -219,15 +225,6 @@ class RadiusTeamPolicyManager(RootManagedManager, RouterMixin):
         if not wanted:
             return None
         policies: List[RadiusTeamPolicyModel] = self.list(
-            filters=[self.DB.team_id.in_(sorted(wanted))]
+            filters=[self.DB.team_id.in_(sorted(wanted)), self._live()]
         )
         return min(policies, key=lambda p: (p.priority, p.id), default=None)
-
-
-RootManaged = TypeVar("RootManaged", bound=RootManagedManager)
-
-
-def root_manager(manager_class: Type[RootManaged], model_registry: Any) -> RootManaged:
-    """``manager_class`` acting as root: how the authenticator reads its own
-    configuration."""
-    return manager_class(model_registry=model_registry, requester_id=env("ROOT_ID"))

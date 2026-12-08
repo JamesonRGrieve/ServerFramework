@@ -10,6 +10,14 @@ See ``BLL_ProxyAuthConsumer`` for the trust and mapping rules.
 - ``PROXY_AUTH_CONSUMER_TRUSTED_PROXIES``: comma-separated addresses or
   CIDRs of the proxies whose headers are believed (as the app sees the
   peer). Empty: no header is ever believed.
+
+"As the app sees the peer" is after uvicorn's proxy headers: for a peer in
+``FORWARDED_ALLOW_IPS`` (uvicorn's default ``127.0.0.1``), uvicorn replaces
+the peer with the nearest untrusted ``X-Forwarded-For`` hop, which that
+peer's client may have written. Each address ``FORWARDED_ALLOW_IPS``
+trusts must therefore be a trusted proxy here too, or a client sending
+through it could name a trusted proxy as itself; ``validate_config``
+reports any that is not.
 - ``PROXY_AUTH_CONSUMER_USER_HEADER``: the header naming the user. Default
   ``X-Forwarded-User``.
 - ``PROXY_AUTH_CONSUMER_NAME_HEADER``: a new account's display name.
@@ -23,16 +31,45 @@ The complementary ``proxy_auth_provider`` extension implements the other
 side (this server setting proxy headers for downstream services).
 """
 
-from typing import Any, ClassVar, Dict, List, Set
+from typing import Any, ClassVar, Dict, List, Optional, Sequence, Set
 
 from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractStaticExtension,
     ability,
 )
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
-from zephyrex.lib.InboundSecurity import parse_trusted_proxies
+from zephyrex.lib.InboundSecurity import (
+    forwarded_allow_ips,
+    forwarded_allow_networks,
+    parse_trusted_proxies,
+)
 from zephyrex.lib.Environment import env
 from zephyrex.lib.OffLoop import off_loop
+
+
+def forwarding_wider_than(trusted: Sequence[Any], allow_ips: str) -> Optional[str]:
+    """Why ``allow_ips`` (uvicorn's FORWARDED_ALLOW_IPS) lets a client pose
+    as one of the ``trusted`` proxies, or None: it believes X-Forwarded-For
+    from every peer, or from a peer that is not itself a trusted proxy."""
+    wildcard, networks = forwarded_allow_networks(allow_ips)
+    wider = [
+        str(network)
+        for network in networks
+        if not any(
+            network.version == proxy.version and network.subnet_of(proxy)
+            for proxy in trusted
+        )
+    ]
+    if not wildcard and not wider:
+        return None
+    named = "every peer" if wildcard else ", ".join(wider)
+    return (
+        f"FORWARDED_ALLOW_IPS={allow_ips!r} believes X-Forwarded-For from "
+        f"{named}, beyond PROXY_AUTH_CONSUMER_TRUSTED_PROXIES: a client sending "
+        "through it can name a trusted proxy as itself and sign in as anyone. "
+        "Set FORWARDED_ALLOW_IPS to trusted proxies only (or run without "
+        "proxy headers)"
+    )
 
 
 class EXT_ProxyAuthConsumer(AbstractStaticExtension):
@@ -79,10 +116,11 @@ class EXT_ProxyAuthConsumer(AbstractStaticExtension):
                 "proxy sign-in is refused from every address"
             ]
         try:
-            parse_trusted_proxies(raw)
+            trusted = parse_trusted_proxies(raw)
         except ValueError as exc:
             return [f"PROXY_AUTH_CONSUMER_TRUSTED_PROXIES: {exc}"]
-        return []
+        problem = forwarding_wider_than(trusted, forwarded_allow_ips())
+        return [problem] if problem else []
 
     @classmethod
     @ability("proxy_auth_linked_identities")

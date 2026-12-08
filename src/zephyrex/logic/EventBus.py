@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Cross-process event bus seam (Item 42).
 
 Hooks are the recommended in-process cross-cutting seam; this bus is the

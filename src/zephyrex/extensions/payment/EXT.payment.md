@@ -88,5 +88,5 @@ payment, before any session is issued.
 ## Tests
 
 Provider wire tests run against local servers answering as each API does;
-live tests are marked `external_api(provider=…)` and xfail without
-credentials.
+live tests are marked `external_api(provider=…)` and are skipped
+(never run) without credentials.

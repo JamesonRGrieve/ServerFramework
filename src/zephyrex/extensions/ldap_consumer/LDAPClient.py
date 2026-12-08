@@ -58,6 +58,7 @@ from zephyrex.extensions.ExternalErrors import (
     PermanentExternalError,
     TransientExternalError,
 )
+from zephyrex.lib.StableSubject import is_stable_attribute
 from zephyrex.lib.Environment import env
 
 PROVIDER = "ldap_consumer"
@@ -171,6 +172,22 @@ def plaintext_permitted(host: str) -> bool:
     return opted_in and resolves_to_loopback(host)
 
 
+def mutable_id_attribute(id_attribute: Any, is_stable: bool) -> Optional[str]:
+    """What to change when people would be linked by an attribute the
+    directory may reassign (a ``uid``, ``mail`` or ``cn`` can be renamed or
+    given to someone else, who would then sign in as the linked account),
+    else None. See lib/StableSubject.py."""
+    if is_stable or not id_attribute or is_stable_attribute(str(id_attribute)):
+        return None
+    return (
+        f"id_attribute {id_attribute!r} can be renamed or reassigned to "
+        "another person, who would then sign in as the account linked to it: "
+        "use the entry's stable id (entryUUID; objectGUID on Active "
+        "Directory; nsUniqueId on 389-DS; ipaUniqueID on FreeIPA), or, if the "
+        "directory never reassigns this value, set id_attribute_is_stable"
+    )
+
+
 def configuration_problems(settings: Mapping[str, Any]) -> List[str]:
     """What is wrong with a directory's settings, as stored or as given:
     empty when it can be used."""
@@ -193,6 +210,11 @@ def configuration_problems(settings: Mapping[str, Any]) -> List[str]:
     for key in ("username_attribute", "id_attribute"):
         if not is_attribute(settings.get(key)):
             problems.append(f"{key} is an attribute name")
+    mutable = mutable_id_attribute(
+        settings.get("id_attribute"), bool(settings.get("id_attribute_is_stable"))
+    )
+    if mutable:
+        problems.append(mutable)
     for key in ("email_attribute", "display_name_attribute"):
         if settings.get(key) and not is_attribute(settings.get(key)):
             problems.append(f"{key} is an attribute name")

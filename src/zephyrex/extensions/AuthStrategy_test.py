@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Unit tests for pluggable AuthStrategy primitives (Item 10)."""
 
 from __future__ import annotations

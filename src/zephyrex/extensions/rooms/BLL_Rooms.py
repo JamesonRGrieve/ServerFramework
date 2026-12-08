@@ -35,12 +35,13 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Any, ClassVar, Optional
+from typing import Any, ClassVar, Dict, Optional
 
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -48,7 +49,6 @@ from pydantic import BaseModel as ResponseModel
 from pydantic import Field
 
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.Environment import env
 from zephyrex.lib.EventStream import event_stream
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Preconditions import entity_etag
@@ -81,6 +81,14 @@ ACCESS_RECHECK_SECONDS = 60.0
 # A stream that falls this many changes behind is closed (it reconnects).
 STREAM_QUEUE_SIZE = 512
 OPS = ("created", "updated", "deleted")
+# A room's expired changes are removed at most this often (per process), not
+# on every write: they are a catch-up log, and a change kept a few minutes
+# past RETENTION only replays to a client that would otherwise reset.
+PRUNE_EVERY = timedelta(minutes=5)
+# The per-room prune clock drops rooms it need not remember past this size.
+PRUNE_CLOCK_SIZE = 4096
+_LAST_PRUNE: Dict[tuple[str, str], Any] = {}
+_PRUNE_LOCK = threading.Lock()
 ROOM_INDEX = "ix_room_events_room"
 
 
@@ -245,7 +253,7 @@ def record_change(manager: Any, room: tuple[str, str], record: Any, op: str) -> 
     publish it to every process's streams. Called by ``lib.Rooms``'s hooks
     after the write has committed."""
     registry = manager.model_registry
-    row = RoomManager(requester_id=env("SYSTEM_ID"), model_registry=registry).create(
+    row = RoomManager.as_system(registry).create(
         room_type=room[0],
         room_id=room[1],
         record_type=record_type_of(type(manager).Model),
@@ -257,11 +265,27 @@ def record_change(manager: Any, room: tuple[str, str], record: Any, op: str) -> 
     _cache_sync_run(get_event_bus().publish(_change(row)))
 
 
+def _forget_stale(clock: Dict[tuple[str, str], Any], now: Any) -> None:
+    """Drop the rooms ``clock`` need not remember (pruned longer than
+    ``PRUNE_EVERY`` ago) once it holds ``PRUNE_CLOCK_SIZE`` rooms."""
+    if len(clock) < PRUNE_CLOCK_SIZE:
+        return
+    for room in [r for r, last in clock.items() if now - last >= PRUNE_EVERY]:
+        del clock[room]
+
+
 def _prune(registry: Any, room: tuple[str, str], now: Any) -> None:
     """Remove the room's changes older than ``RETENTION`` (a log, not
-    records: removed outright, not soft-deleted)."""
+    records: removed outright, not soft-deleted), at most once per
+    ``PRUNE_EVERY`` for a room."""
     if now is None:
         return
+    with _PRUNE_LOCK:
+        last = _LAST_PRUNE.get(room)
+        if last is not None and now - last < PRUNE_EVERY:
+            return
+        _forget_stale(_LAST_PRUNE, now)
+        _LAST_PRUNE[room] = now
     DB = RoomEventModel.DB(registry.DB.manager.Base)
     session = registry.DB.session()
     try:

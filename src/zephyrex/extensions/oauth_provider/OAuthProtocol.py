@@ -8,7 +8,6 @@ error a refusal carries."""
 
 import base64
 import hashlib
-import hmac
 import ipaddress
 import json
 import re
@@ -16,6 +15,8 @@ import secrets
 from typing import Dict, List, Mapping, Optional, Tuple
 from urllib.parse import parse_qsl, unquote_plus, urlencode, urlsplit, urlunsplit
 
+from zephyrex.lib.SecretDigest import digest_matches
+from zephyrex.lib.SecretDigest import secret_digest as digest
 from zephyrex.lib.ConstantTime import secure_equals
 
 # RFC 7636 §4.1: 43-128 characters of [A-Z] / [a-z] / [0-9] / "-" / "." /
@@ -84,18 +85,6 @@ def invalid_request(description: str) -> OAuthError:
 def mint_secret(prefix: str) -> str:
     """A new opaque credential: ``prefix`` and 256 random bits."""
     return prefix + secrets.token_urlsafe(SECRET_BYTES)
-
-
-def digest(raw: str) -> str:
-    """The stored form of a server-minted credential. Every one carries 256
-    random bits, so a plain SHA-256 cannot be reversed or brute-forced and
-    lets the row be found by an indexed equality lookup."""
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
-def digest_matches(raw: str, stored: str) -> bool:
-    """Constant-time comparison of ``raw`` against a stored digest."""
-    return hmac.compare_digest(digest(raw), stored)
 
 
 def b64url(data: bytes) -> str:

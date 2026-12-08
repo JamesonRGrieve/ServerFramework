@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Field- and column-level attribute-based access control primitives.
 
 Provides Pydantic-field-level ``requires=[<permission>]`` metadata plus the

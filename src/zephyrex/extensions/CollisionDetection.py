@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """``@extension_model`` field-collision detection.
 
 Item 23. Two extensions must never silently inject differently-typed

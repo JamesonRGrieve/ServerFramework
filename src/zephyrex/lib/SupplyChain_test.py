@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for ``lib.SupplyChain`` (Item 86).
 
 Pure-utility tests of SBOM/sigstore/pip-audit primitives. Tagged

@@ -78,6 +78,58 @@ class TestSentryReporter:
         assert event["exception"]["values"][0]["value"] == "boom"
         assert event["extra"]["request_id"] == "r-1"
 
+    def test_the_reporter_starts_sentry_without_personal_data(self, monkeypatch):
+        """sentry-sdk 3 replaced ``send_default_pii`` and
+        ``include_local_variables`` with ``data_collection`` and collects user
+        identity unless told not to; the old keywords made ``init`` raise, so
+        Sentry was never started (2026-12-08)."""
+        monkeypatch.setenv("SENTRY_DSN", "https://key@example.invalid/1")
+        sentry_sdk.get_global_scope().set_client(None)
+        assert not sentry_sdk.get_client().is_active()
+
+        SentryErrorReporter()
+
+        client = sentry_sdk.get_client()
+        assert client.is_active(), "the reporter started Sentry"
+        collected = client.options["data_collection"]
+        assert collected["user_info"] is False
+        assert collected["stack_frame_variables"] is False
+        assert collected["cookies"]["mode"] == "off"
+        assert collected["http_bodies"] == []
+        assert collected["gen_ai"]["inputs"] is False
+        assert collected["gen_ai"]["outputs"] is False
+
+    def test_a_refused_init_is_logged_not_swallowed(self, monkeypatch):
+        from zephyrex.extensions.observability import ErrorReporters
+
+        warned: list[str] = []
+        monkeypatch.setattr(ErrorReporters.logger, "warning", warned.append)
+
+        def refuse(**_options):
+            raise TypeError("init() got an unexpected keyword argument 'x'")
+
+        sentry_sdk.get_global_scope().set_client(None)
+        monkeypatch.setattr(sentry_sdk, "init", refuse)
+        SentryErrorReporter()
+
+        assert len(warned) == 1 and "sentry_sdk.init failed" in warned[0]
+        assert "unexpected keyword argument" in warned[0]
+
+    def test_an_already_started_client_is_kept(self, monkeypatch):
+        """Negative control: an app that started Sentry itself keeps its own
+        client and options; the reporter does not re-init over it."""
+        sentry_sdk.init(
+            dsn="https://key@example.invalid/1",
+            transport=_CapturingTransport(),
+            default_integrations=False,
+        )
+        own = sentry_sdk.get_client()
+        monkeypatch.setattr(
+            sentry_sdk, "init", lambda **_: pytest.fail("re-initialised Sentry")
+        )
+        SentryErrorReporter()
+        assert sentry_sdk.get_client() is own
+
 
 class TestMetricsWiring:
     def test_noop_leaves_backend_unchanged(self, monkeypatch):

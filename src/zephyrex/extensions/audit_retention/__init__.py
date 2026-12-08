@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """audit_retention extension package."""
 
 from zephyrex.extensions.audit_retention.BLL_RetentionArchive import *  # noqa: F401,F403

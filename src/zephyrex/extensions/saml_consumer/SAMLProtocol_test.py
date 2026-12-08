@@ -28,6 +28,7 @@ from zephyrex.extensions.saml_consumer.SAMLProtocol import (
     check_key_pair,
     parse_idp_metadata,
 )
+from zephyrex.testing.tools import tool_path
 
 SP_ENTITY_ID = "https://sp.example.test/saml/metadata"
 ACS_URL = "https://sp.example.test/saml/acs"
@@ -37,6 +38,7 @@ SP_KEY, SP_CERT = key_pair("sp")
 
 @pytest.fixture(scope="module")
 def idp() -> Iterator[LocalIdP]:
+    tool_path("xmlsec1", "pysaml2 signs and verifies with it")
     local = LocalIdP()
     yield local
     local.close()

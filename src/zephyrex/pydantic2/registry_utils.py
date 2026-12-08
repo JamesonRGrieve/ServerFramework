@@ -20,7 +20,7 @@ from typing import (
 )
 from zoneinfo import ZoneInfo
 
-import stringcase
+from zephyrex.lib import Naming
 from pydantic import BaseModel, Field
 
 from zephyrex.lib.AbstractPydantic2 import (
@@ -302,7 +302,7 @@ class PydanticUtility:
             ideal_base_name = self.name_processor.sanitize_name(ideal_base_name)
 
             if not ideal_base_name[0].isupper():
-                ideal_base_name = stringcase.pascalcase(ideal_base_name)
+                ideal_base_name = Naming.pascalcase(ideal_base_name)
 
             # Use shared name processor for collision resolution
             existing_names = set(self._generated_gql_names.keys())
@@ -713,7 +713,7 @@ class PydanticUtility:
             if field_name not in self._model_name_to_class and potential_models:
                 # Find the most likely model match based on name similarity
                 for model_class in potential_models:
-                    model_name = stringcase.snakecase(
+                    model_name = Naming.snakecase(
                         model_class.__name__.replace("Model", "")
                     )
                     if field_name in model_name or model_name in field_name:
@@ -807,7 +807,7 @@ class PydanticUtility:
             # Check all models registered from this module
             for registered_model in self._model_name_to_class.values():
                 if inspect.getmodule(registered_model) == module:
-                    registered_name = stringcase.snakecase(
+                    registered_name = Naming.snakecase(
                         registered_model.__name__.replace("Model", "")
                     )
                     # Use inflect engine
@@ -826,7 +826,7 @@ class PydanticUtility:
         # Then try the general approach with all models
 
         for registered_model in self._model_name_to_class.values():
-            registered_name = stringcase.snakecase(
+            registered_name = Naming.snakecase(
                 registered_model.__name__.replace("Model", "")
             )
             # Use inflect engine
@@ -1058,9 +1058,7 @@ def validate_entity_includes(
                 attr = getattr(reference_class, attr_name)
                 if hasattr(attr, "__name__") and attr.__name__.endswith("Model"):
                     # Convert ModelName to snake_case for include validation
-                    include_name = stringcase.snakecase(
-                        attr.__name__.replace("Model", "")
-                    )
+                    include_name = Naming.snakecase(attr.__name__.replace("Model", ""))
                     valid_includes.add(include_name)
                     # Also allow the original name
                     valid_includes.add(attr_name.lower())
@@ -1106,6 +1104,24 @@ class BaseNetworkModel(BaseModel):
         None,
         description="List of specific fields to include in the response, or CSV string of field names",
     )
+
+
+# Per-table field redactors: ``{tablename: redactor}``. ``obj_to_dict`` runs
+# a table's redactor on the dict of every row of it that it converts, a
+# top-level record or one loaded by an include, so a field some readers may
+# not see is blanked on every read path (REST, includes, GraphQL, the SDK).
+# The redactor learns who is reading from the database layer
+# (``current_reader``); it blanks when no reader is known.
+_row_redactors: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {}
+
+
+def register_row_redactor(
+    tablename: str, redactor: Callable[[Dict[str, Any]], Dict[str, Any]]
+) -> None:
+    """Run ``redactor`` on the dict of every ``tablename`` row converted for
+    output. It returns the dict to keep (the input, or a copy with fields
+    blanked)."""
+    _row_redactors[tablename] = redactor
 
 
 def obj_to_dict(obj, _visited=None):
@@ -1191,7 +1207,10 @@ def obj_to_dict(obj, _visited=None):
             for key, value in obj.__dict__.items():
                 if not key.startswith("_"):
                     result[key] = obj_to_dict(value, _visited)
-            return result
+            redactor = _row_redactors.get(
+                getattr(type(obj), "__tablename__", None) or ""
+            )
+            return redactor(result) if redactor is not None else result
 
         # Handle objects without __dict__ by using dir() and getattr()
         else:
