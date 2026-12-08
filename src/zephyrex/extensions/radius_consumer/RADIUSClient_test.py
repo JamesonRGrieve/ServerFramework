@@ -369,8 +369,13 @@ class TestOverTLS:
             broken.check()
 
 
-def test_no_key_file_outlives_loading_the_certificates(certificates):
-    """The client's key is written for the TLS library, then removed."""
+def test_no_key_file_outlives_loading_the_certificates(
+    certificates, tmp_path, monkeypatch
+):
+    """The client's key is written for the TLS library, then removed. Its
+    own temporary directory: other workers' RADSEC tests write theirs to the
+    shared one at the same moment."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     before = set(Path(tempfile.gettempdir()).glob("radsec-*"))
     TLSSettings(
         ca_pem=certificates.ca_pem,

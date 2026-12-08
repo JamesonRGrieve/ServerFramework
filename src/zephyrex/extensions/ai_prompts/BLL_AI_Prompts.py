@@ -287,7 +287,12 @@ try:
     @extension_model(MessageModel)
     class MessagePromptExtension(RouteModel):
         prompt_id: Optional[str] = Field(
-            None, description="ID of the prompt used to generate this message"
+            None,
+            description=(
+                "ID of the prompt used to generate this message, set when it"
+                " is created: it records where the message came from, and no"
+                " route changes it."
+            ),
         )
 
         # A message is posted with its prompt: without this the field is on
@@ -295,7 +300,12 @@ try:
         # dropped and every message read back with none.
         class Create(RouteModel):
             prompt_id: Optional[str] = Field(
-                None, description="ID of the prompt used to generate this message"
+                None,
+                description=(
+                    "ID of the prompt used to generate this message, set when it"
+                    " is created: it records where the message came from, and no"
+                    " route changes it."
+                ),
             )
 
     # A message names only a prompt its poster can see. A prompt that is
