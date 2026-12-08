@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """DELETE /v1/session/{id} answers exactly as it did as a custom_routes
 entry (item 15 moved it to a typed @custom_route): 204 with no body for the
-caller's own session, 403 for another user's, 404 for none."""
+caller's own session, 403 for another user's, 404 for none (the
+lookup's generic not-found answer)."""
 
 import uuid
 from typing import Any, Dict, List
@@ -53,4 +54,9 @@ class TestRevokeSessionShape(ExtensionServerMixin):
         user = self._user(server)
         missing = server.delete(f"/v1/session/{uuid.uuid4()}", headers=_bearer(user))
         assert missing.status_code == 404, missing.text
-        assert missing.json() == {"detail": "Session not found"}
+        # The lookup's own not-found answer (it raises before the route's
+        # "Session not found" check), as the legacy route gave it.
+        assert missing.json() == {
+            "detail": "Request searched SessionModel and could not find the "
+            "required record."
+        }
