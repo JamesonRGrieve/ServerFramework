@@ -1771,11 +1771,20 @@ class TestInvitationManager(AbstractBLLTest):
         # Test unified acceptance via invitee_id
         from zephyrex.extensions.auth_invitations.BLL_Invitations import InvitationModel
 
-        accept_data = InvitationModel.Accept(invitee_id=invitee_id)
+        # The row is for the address, not the account (account emails are
+        # not verified), so its id is not found for the account: the
+        # address's invitation is answered with its code.
+        with pytest.raises(HTTPException) as hidden:
+            manager.accept_invitation_unified(
+                InvitationModel.Accept(invitee_id=invitee_id), existing_user.id
+            )
+        assert hidden.value.status_code == 404
+
+        accept_data = InvitationModel.Accept(invitation_code=invitation.code)
         result = manager.accept_invitation_unified(accept_data, existing_user.id)
 
         assert result["success"] is True
-        assert result["message"] == "Invitation accepted successfully via invitee ID"
+        assert result["message"] == "Invitation accepted successfully via code"
         assert result["team_id"] == test_team.id
         assert result["role_id"] == env("USER_ROLE_ID")
         assert result["user_team_id"] is not None
@@ -1928,16 +1937,18 @@ class TestInvitationManager(AbstractBLLTest):
         logger.debug(f"Full metadata: {metadata}")
         assert metadata.get("invitation_team_id") == test_team_id
 
-        # Verify the invitee record was updated to show acceptance
+        # The address's record is left as it was: the code admitted the
+        # account, but an account email is not verified, so the account is
+        # not taken to be the address's invitee.
         invitee_manager = InviteeManager(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
         )
         post_registration_invitees = invitee_manager.list(email=registration_email)
         assert len(post_registration_invitees) == 1
-        accepted_invitee = post_registration_invitees[0]
-        assert accepted_invitee.accepted_at is not None
-        assert accepted_invitee.user_id == user_id
+        address_invitee = post_registration_invitees[0]
+        assert address_invitee.accepted_at is None
+        assert address_invitee.user_id is None
 
         self.tracked_entities["registration_comprehensive_user"] = user
 
@@ -2332,13 +2343,24 @@ class TestInvitationManager(AbstractBLLTest):
         )
         from zephyrex.extensions.auth_invitations.BLL_Invitations import InvitationModel
 
-        accept_data = InvitationModel.Accept(invitee_id=invitee_id)
+        # The row is for the address, not the account (account emails are
+        # not verified), so its id is not found for the account: the
+        # address's invitation is answered with its code.
+        with pytest.raises(HTTPException) as hidden:
+            fresh_invitation_manager.accept_invitation_unified(
+                InvitationModel.Accept(invitee_id=invitee_id), user_id
+            )
+        assert hidden.value.status_code == 404
+
+        accept_data = InvitationModel.Accept(
+            invitation_code=invitee_result["invitation_code"]
+        )
         result = fresh_invitation_manager.accept_invitation_unified(
             accept_data, user_id
         )
 
         assert result["success"] is True
-        assert result["message"] == "Invitation accepted successfully via invitee ID"
+        assert result["message"] == "Invitation accepted successfully via code"
         assert result["team_id"] == test_team_id
         assert result["role_id"] == env("USER_ROLE_ID")
         assert result["user_team_id"] is not None
@@ -2490,15 +2512,25 @@ class TestInvitationManager(AbstractBLLTest):
                 InvitationModel,
             )
 
-            patch_data = InvitationModel.Patch(invitee_id=invitee_id, action="decline")
+            # The row is for the address, not the account (account emails are
+            # not verified), so its id is not found for the account: the
+            # address's invitation is answered with its code.
+            with pytest.raises(HTTPException) as hidden:
+                fresh_invitation_manager.patch_invitation_unified(
+                    InvitationModel.Patch(invitee_id=invitee_id, action="decline"),
+                    user_id,
+                )
+            assert hidden.value.status_code == 404
+
+            patch_data = InvitationModel.Patch(
+                invitation_code=invitee_result["invitation_code"], action="decline"
+            )
             result = fresh_invitation_manager.patch_invitation_unified(
                 patch_data, user_id
             )
 
             assert result["success"] is True
-            assert (
-                result["message"] == "Invitation declined successfully via invitee ID"
-            )
+            assert result["message"] == "Invitation declined successfully via code"
             assert result["team_id"] == test_team_id
             assert result["role_id"] == env("USER_ROLE_ID")
 
@@ -2963,11 +2995,12 @@ class TestInviteeManager(AbstractBLLTest):
         verify_manager = self.class_under_test(
             requester_id=env("ROOT_ID"), model_registry=self.model_registry
         )
-        # Check for accepted invitations using accepted_at field instead of is_accepted
+        # The code admitted the account; the address's record is left as it
+        # was (an account email is not verified, so it names no account).
         invitees = verify_manager.list(email=invitee_email)
-        accepted_invitees = [inv for inv in invitees if inv.accepted_at is not None]
-        assert len(accepted_invitees) == 1
-        assert accepted_invitees[0].user_id == user_id
+        assert len(invitees) == 1
+        assert invitees[0].accepted_at is None
+        assert invitees[0].user_id is None
 
     def test_decline_invitation_user(self, admin_a, team_a, server, model_registry):
         """Test user declining a direct invitation (no code involved)."""

@@ -255,7 +255,11 @@ class InvitationModel(
             None, description="Invitation code to accept"
         )
         invitee_id: Optional[str] = Field(
-            None, description="ID of existing invitee record"
+            None,
+            description="ID of an invitee record naming your account (a direct "
+            "invitation). An invitation sent to an email address is answered "
+            "with its code instead: an account whose email matches is not "
+            "taken to be the invitee, and the record is not found for it.",
         )
         action: Optional[str] = Field(
             None, description="Action to perform (e.g., 'accept', 'decline')"
@@ -278,7 +282,11 @@ class InvitationModel(
             None, description="Invitation code to accept"
         )
         invitee_id: Optional[str] = Field(
-            None, description="ID of existing invitee record"
+            None,
+            description="ID of an invitee record naming your account (a direct "
+            "invitation). An invitation sent to an email address is answered "
+            "with its code instead: an account whose email matches is not "
+            "taken to be the invitee, and the record is not found for it.",
         )
         action: Optional[str] = Field(
             None, description="Action to perform (e.g., 'accept', 'decline')"
@@ -653,7 +661,9 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
                 # A row naming the caller's account is what entitles them to
                 # answer by its id. A matching email is not: the framework
                 # does not verify account emails, so an address row is
-                # answered with the code that was sent to the address.
+                # answered with the code that was sent to the address. A row
+                # that does not name the caller is hidden from them, so it is
+                # not found, as for any row they cannot see.
                 invitee = _live(
                     InviteeModel,
                     self.model_registry,
@@ -661,11 +671,7 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
                     id=patch_data.invitee_id,
                 )
                 if str(invitee.user_id or "") != str(user_id):
-                    raise HTTPException(
-                        status_code=403,
-                        detail="This invitation is not addressed to your account; "
-                        "accept it with its code",
-                    )
+                    raise HTTPException(status_code=404, detail="Invitation not found")
                 if invitee.accepted_at:
                     raise HTTPException(
                         status_code=409, detail="Invitation already accepted"

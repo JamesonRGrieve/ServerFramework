@@ -3317,6 +3317,15 @@ class TestInvitationEndpoints(AbstractEPTest):
             if invitees:
                 invitee_id = invitees[0].id
 
+        # An address names no account (account emails are not verified);
+        # the row answers by id only when it names the account, as a direct
+        # invitation's does. Name it here as the inviter picking the user.
+        with InviteeManager(
+            requester_id=env("ROOT_ID"),
+            model_registry=server.app.state.model_registry,
+        ) as root_invitees:
+            root_invitees.update(id=invitee_id, user_id=new_user.id)
+
         # Accept via invitee_id (not invitation_code)
         payload = {"invitation": {"invitee_id": invitee_id}}
 
@@ -3432,6 +3441,15 @@ class TestInvitationEndpoints(AbstractEPTest):
             if invitees:
                 invitee_id = invitees[0].id
 
+        # An address names no account (account emails are not verified);
+        # the row answers by id only when it names the account, as a direct
+        # invitation's does. Name it here as the inviter picking the user.
+        with InviteeManager(
+            requester_id=env("ROOT_ID"),
+            model_registry=server.app.state.model_registry,
+        ) as root_invitees:
+            root_invitees.update(id=invitee_id, user_id=new_user.id)
+
         # Decline via invitee_id (not invitation_code)
         payload = {"invitation": {"invitee_id": invitee_id, "action": "decline"}}
 
@@ -3498,7 +3516,9 @@ class TestInvitationEndpoints(AbstractEPTest):
     def test_POST_201_user_with_invitation_id_direct_email_invite(
         self, server: Any, admin_a: Any, team_a: Any
     ) -> None:
-        """Test user registration with invitation_id when they were directly invited by email (scenario 3)."""
+        """Registration with the invitation_id of an invitation sent to the
+        registering email creates the account and admits it to no team: the
+        email is not verified (scenario 3)."""
         # First create an invitation
         invitation = self._create_team_invitation_auto_code(server, admin_a, team_a)
 
@@ -3566,32 +3586,11 @@ class TestInvitationEndpoints(AbstractEPTest):
                     f"No team membership found for user {user['id']} in team {team_a.id}"
                 )
 
-        # Verify user was added to the team by checking team membership via API
-        user_jwt = generate_jwt_for_user(user, server=server)
-
-        team_users_response = server.get(
-            f"/v1/team/{team_a.id}/user",
-            headers=self._get_appropriate_headers(user_jwt),
-        )
-        self._assert_response_status(
-            team_users_response, 200, "GET team users", f"/v1/team/{team_a.id}/user"
-        )
-
-        team_users = team_users_response.json()["user_teams"]
-        user_in_team = [
-            ut
-            for ut in team_users
-            if ut.get("user_id") == user["id"] or (ut.get("email") == user["email"])
-        ]
-        logger.debug(
-            f"Found {len(user_in_team)} team users matching email {user['email']}"
-        )
-        logger.debug(f"Total team users: {len(team_users)}")
-
-        # Check the direct database result first
-        assert (
-            len(team_memberships) == 1
-        ), f"User should be added to team automatically via BLL. Found {len(team_memberships)} memberships."
+        # The account is created (open registration) but not admitted: an
+        # invitation id is no secret, and the registering email is not
+        # verified, so the address's invitation does not apply to it. The
+        # address joins with the invitation's code.
+        assert team_memberships == []
 
     def test_DELETE_204_team_invitations(self, server: Any, db: Any) -> None:
         """Test deleting all invitations for a team with isolated fixtures."""
