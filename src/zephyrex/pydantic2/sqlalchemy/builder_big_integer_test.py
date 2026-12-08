@@ -7,6 +7,7 @@ from typing import Any, Optional
 
 import pytest
 from pydantic import BaseModel, Field
+from pydantic.json_schema import JsonDict
 from sqlalchemy import Column, MetaData, Table
 from sqlalchemy.dialects import mysql, postgresql, sqlite
 from sqlalchemy.schema import CreateTable
@@ -16,7 +17,7 @@ from zephyrex.pydantic2.sqlalchemy.builder import (
     is_big_integer,
 )
 
-BIG = {"big_integer": True}
+BIG: JsonDict = {"big_integer": True}
 
 
 class Sample(BaseModel):
@@ -33,6 +34,9 @@ def _column(name: str) -> Column:
     field = Sample.model_fields[name]
     column = _create_column_from_field(name, Sample.__annotations__[name], field)
     assert column is not None
+    # The builder leaves naming to the declarative class it builds; a bare
+    # Table needs the name set.
+    column.name = name
     return column
 
 
