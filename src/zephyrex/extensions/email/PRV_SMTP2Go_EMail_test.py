@@ -3,7 +3,7 @@
 
 No mocks. Metadata, settings, config validation, bonding and input
 validation run on real code; sending runs against an SMTP2go account served
-in process (MailAPITestServers), from real provider instances. Send tests
+in process (zephyrex.testing.mail_api_servers), from real provider instances. Send tests
 that hit the real API are gated on SMTP2GO_API_KEY.
 """
 
@@ -13,6 +13,7 @@ import os
 from decimal import Decimal
 from typing import Any, Iterator
 
+import httpx
 import pytest
 
 from zephyrex.extensions.AbstractExtensionProvider import HealthStatus
@@ -24,7 +25,8 @@ from zephyrex.extensions.email.EXT_EMail import (
     EXT_EMail,
 )
 from zephyrex.extensions.email.EmailTestSupport import email_instance
-from zephyrex.extensions.email.MailAPITestServers import SMTP2goTestServer
+from zephyrex.testing.mail_api_servers import SMTP2goTestServer
+from zephyrex.testing.network import stand_in  # noqa: F401
 from zephyrex.extensions.email.PRV_SMTP2Go_EMail import Smtp2goProvider
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
@@ -141,9 +143,16 @@ class TestSmtp2goOperatorEnvironment:
         assert report.status == HealthStatus.DOWN
         assert "not configured" in report.detail
 
-    def test_api_key_not_in_health_report(self, set_env):
+    def test_api_key_not_in_health_report(self, set_env, stand_in):
+        """Against a stand-in that refuses the key and echoes it back (it
+        called the real api.smtp2go.com before)."""
         set_env("SMTP2GO_API_KEY", "secret-key-12345")
+        stand_in.on(
+            "api.smtp2go.com",
+            httpx.Response(401, json={"error": "bad key secret-key-12345"}),
+        )
         report = Smtp2goProvider.health_check()
+        assert stand_in.to("api.smtp2go.com"), "the health check asked nobody"
         assert "secret-key-12345" not in report.detail
 
     def test_bond_with_key_returns_sdk(self, set_env):
@@ -154,25 +163,23 @@ class TestSmtp2goOperatorEnvironment:
         assert bonded.sdk["api_key"] == "bond-test-key"
         assert bonded.sdk["from_email"] == "test@example.com"
         assert "api.smtp2go.com" in bonded.sdk["api_url"]
-        assert "client" in bonded.sdk
+        # Sends go through the provider's persistent guarded client; a bond
+        # opens no client of its own that nothing would close.
+        assert "client" not in bonded.sdk
 
     def test_bond_no_key_returns_none(self):
         assert Smtp2goProvider.bond_instance(None) is None
 
     @pytest.mark.asyncio
     async def test_send_no_bond_returns_failure(self):
-        result = await Smtp2goProvider.send_email(
-            None, "to@example.com", "Subject", "Body"
-        )
-        assert result == "Failed to send email: could not bond SMTP2go instance"
+        with pytest.raises(TransientExternalError, match="could not bond"):
+            await Smtp2goProvider.send_email(None, "to@example.com", "Subject", "Body")
 
     @pytest.mark.asyncio
     async def test_send_no_from_email(self, set_env):
         set_env("SMTP2GO_API_KEY", "key")
-        result = await Smtp2goProvider.send_email(
-            None, "to@example.com", "Subject", "Body"
-        )
-        assert result == "Failed to send email: SMTP2go from_email not configured"
+        with pytest.raises(TransientExternalError, match="from_email not configured"):
+            await Smtp2goProvider.send_email(None, "to@example.com", "Subject", "Body")
 
 
 # ---------------------------------------------------------------------------
@@ -273,10 +280,10 @@ class TestSmtp2goAccount(ExtensionServerMixin):
         instance = self._instance(
             model_registry, account, requester_id=admin_a.id, scope="user"
         )
-        result = await Smtp2goProvider.send_email(
-            instance, "to@example.com", "Hello", "The body."
-        )
-        assert result == "Failed to send email: could not bond SMTP2go instance"
+        with pytest.raises(TransientExternalError, match="could not bond"):
+            await Smtp2goProvider.send_email(
+                instance, "to@example.com", "Hello", "The body."
+            )
         assert account.requests == []
 
     async def test_send_via_provider_answers_what_was_sent(
@@ -339,8 +346,7 @@ class TestSmtp2goLiveSend:
             "Zephyrex SMTP2Go Test",
             "This is a test email from the zephyrex test suite.",
         )
-        # send_email returns "Failed to send email: ..." on failure -- also a
-        # str -- so pin the success outcome.
+        # A failure raises; pin the success outcome too.
         assert "sent successfully" in result.lower(), result
 
     def test_health_check_live(self):

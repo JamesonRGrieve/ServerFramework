@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Abstract SDK Handler module providing base functionality for all SDK modules.
 
@@ -159,18 +160,60 @@ class ResourceManager:
             resource_name=self.config.name_plural,
         )
 
-    def update(self, resource_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
-        """Update a resource."""
+    def update(
+        self,
+        resource_id: str,
+        updates: Dict[str, Any],
+        if_match: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Update a resource. ``if_match`` names the version the change is
+        based on (the ETag its GET answered with): the server requires one
+        (428 without it, unless ``IF_MATCH_REQUIRED`` is off) and refuses a
+        stale one with 412."""
         endpoint = f"{self.config.endpoint}/{resource_id}"
         payload = {self.config.name: updates}
         return self.handler._request(
-            "PUT", endpoint, data=payload, resource_name=self.config.name
+            "PUT",
+            endpoint,
+            data=payload,
+            headers=_if_match_header(if_match),
+            resource_name=self.config.name,
         )
 
-    def delete(self, resource_id: str) -> None:
-        """Delete a resource."""
+    def delete(self, resource_id: str, if_match: Optional[str] = None) -> None:
+        """Delete a resource, at the version ``if_match`` names (see
+        :meth:`update`)."""
         endpoint = f"{self.config.endpoint}/{resource_id}"
-        self.handler._request("DELETE", endpoint, resource_name=self.config.name)
+        self.handler._request(
+            "DELETE",
+            endpoint,
+            headers=_if_match_header(if_match),
+            resource_name=self.config.name,
+        )
+
+    def changes(
+        self,
+        since: Optional[str] = None,
+        after: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """``GET <endpoint>/changes``: the records changed at or after
+        ``since`` (ISO 8601), oldest first, a page at a time; pass the
+        previous page's ``next`` as ``after``. A deleted record comes as
+        ``{id, deleted_at}`` only."""
+        params: Dict[str, Any] = {}
+        if since is not None:
+            params["since"] = since
+        if after is not None:
+            params["after"] = after
+        if limit is not None:
+            params["limit"] = limit
+        return self.handler._request(
+            "GET",
+            f"{self.config.endpoint}/changes",
+            query_params=params,
+            resource_name="changes",
+        )
 
     def search(
         self,
@@ -221,7 +264,10 @@ class ResourceManager:
         )
 
     def batch_update(
-        self, updates: Dict[str, Any], resource_ids: List[str]
+        self,
+        updates: Dict[str, Any],
+        resource_ids: List[str],
+        if_match: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Update multiple resources in a batch."""
         if not self.config.supports_batch:
@@ -235,10 +281,13 @@ class ResourceManager:
             "PUT",
             self.config.endpoint,
             data=payload,
+            headers=_if_match_header(if_match),
             resource_name=self.config.name_plural,
         )
 
-    def batch_delete(self, resource_ids: List[str]) -> Dict[str, Any]:
+    def batch_delete(
+        self, resource_ids: List[str], if_match: Optional[str] = None
+    ) -> Dict[str, Any]:
         """Delete multiple resources in a batch."""
         if not self.config.supports_batch:
             raise SDKException(f"Batch operations not supported for {self.config.name}")
@@ -248,8 +297,15 @@ class ResourceManager:
             "DELETE",
             self.config.endpoint,
             data=payload,
+            headers=_if_match_header(if_match),
             resource_name=self.config.name_plural,
         )
+
+
+def _if_match_header(if_match: Optional[str]) -> Optional[Dict[str, str]]:
+    """The ``If-Match`` header naming ``if_match``, or none. A batch names
+    every row's version, comma-separated."""
+    return {"If-Match": if_match} if if_match else None
 
 
 class AbstractSDKHandler(ABC):

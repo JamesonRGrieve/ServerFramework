@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Webhook router factory.
 
 Mounts:
@@ -17,6 +18,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from zephyrex.extensions.webhooks.BLL_Webhooks import (
+    REPLAY_DUPLICATE,
     WebhookContext,
     check_replay,
     get_provider_class,
@@ -24,11 +26,12 @@ from zephyrex.extensions.webhooks.BLL_Webhooks import (
     lookup_handler,
     maybe_await,
     parse_payload,
+    release_replay,
 )
 from zephyrex.lib.InboundSecurity import (
-    _get_counter,
     parse_rate_spec,
     rate_limit,
+    within_limit,
 )
 from zephyrex.lib.Logging import logger
 
@@ -42,14 +45,15 @@ _WEBHOOK_COUNT, _WEBHOOK_WINDOW = parse_rate_spec(_WEBHOOK_RATE)
 
 
 def _enforce_webhook_rate(extension: str, provider: str, peer: Optional[str]) -> bool:
-    """Returns True when the request is within budget."""
-    counter = _get_counter()
-    key = f"webhook:{extension}:{provider}:{peer or '?'}"
-    try:
-        return counter.incr(key, _WEBHOOK_WINDOW) <= _WEBHOOK_COUNT  # type: ignore[no-any-return]
-    except Exception:
-        # Fail open on counter outage; identical contract as RateLimitMiddleware.
-        return True
+    """Returns True when the request is within budget. A counter outage lets
+    the delivery through (a traffic gate, like RateLimitMiddleware): each
+    delivery is still signature-checked and replay-checked."""
+    return within_limit(
+        f"webhook:{extension}:{provider}:{peer or '?'}",
+        _WEBHOOK_COUNT,
+        _WEBHOOK_WINDOW,
+        fail_closed=False,
+    )
 
 
 def create_webhook_router() -> APIRouter:
@@ -76,8 +80,9 @@ def create_webhook_router() -> APIRouter:
                 headers={"Retry-After": str(_WEBHOOK_WINDOW)},
             )
 
+        # The body is read raw and only parsed once its signature passes:
+        # nothing an unauthenticated sender writes is decoded before then.
         body_bytes = await request.body()
-        payload = parse_payload(body_bytes)
         headers = {k.lower(): v for k, v in request.headers.items()}
 
         handler = lookup_handler(extension, provider, event)
@@ -119,7 +124,8 @@ def create_webhook_router() -> APIRouter:
             ok = await maybe_await(verify_signature(headers, body_bytes))
         except Exception as e:
             logger.warning(
-                f"Signature verification raised for {extension}/{provider}: {e}"
+                f"Signature verification raised {type(e).__name__} for "
+                f"{extension}/{provider}"
             )
             raise HTTPException(status_code=401, detail="Signature verification failed")
         if not ok:
@@ -127,14 +133,23 @@ def create_webhook_router() -> APIRouter:
         replay_reason = check_replay(
             extension, provider, provider_class, headers, body_bytes
         )
+        if replay_reason == REPLAY_DUPLICATE:
+            # A signed delivery already accepted: the provider is retrying
+            # after losing the acknowledgement. Acknowledge it again,
+            # without processing it twice; a 401 would have it retry
+            # until it gave up.
+            logger.info(
+                f"Webhook duplicate delivery for {extension}/{provider}: "
+                f"acknowledged, not processed again"
+            )
+            return Response(status_code=200)
         if replay_reason is not None:
             logger.warning(
                 f"Webhook replay rejected for {extension}/{provider}: "
                 f"{replay_reason}"
             )
-            raise HTTPException(
-                status_code=401, detail=f"Replay rejected: {replay_reason}"
-            )
+            raise HTTPException(status_code=401, detail="Replay rejected")
+        payload = parse_payload(body_bytes)
         if handler is None:
             # Signature passed; the handler list just doesn't include this
             # event name. Acknowledge so the upstream stops retrying, but
@@ -157,9 +172,15 @@ def create_webhook_router() -> APIRouter:
             result = handler(ctx)
             await maybe_await(result)
         except HTTPException:
+            # Not processed: the provider's retry must be, not acknowledged
+            # as a duplicate.
+            release_replay(extension, provider, provider_class, headers, body_bytes)
             raise
         except Exception as e:
-            logger.error(f"Webhook handler {handler.__name__} raised: {e}")
+            release_replay(extension, provider, provider_class, headers, body_bytes)
+            logger.error(
+                f"Webhook handler {handler.__name__} raised {type(e).__name__}"
+            )
             raise HTTPException(status_code=500, detail="Webhook handler error")
 
         return Response(status_code=200)

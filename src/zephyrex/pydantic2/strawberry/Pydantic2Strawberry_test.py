@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Add missing test model definitions and fixtures before the test classes
 import asyncio
 from datetime import datetime

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Mirror-on-create / -update / -delete lifecycle decorators.
 

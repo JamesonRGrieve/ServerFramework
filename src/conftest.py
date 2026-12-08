@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import os
 import shutil
 import sys
@@ -312,17 +313,44 @@ prepare_test_registry()
 
 
 @pytest.fixture(autouse=True)
-def _reset_rate_limit_counts_between_tests():
-    """Each test starts with no requests counted against the rate limits.
+def _offline_unless_live(request):
+    """No test reaches beyond this machine unless ZEPHYREX_TEST_LIVE=1
+    (zephyrex.testing.network.offline): a provider test stands in for its
+    upstream, and a live one is marked ``@live``. The modules on
+    NetworkProbes_test.STILL_PROBING are left as they are (GGUF: operator,
+    2026-12-05)."""
+    from zephyrex.testing.NetworkProbes_test import STILL_PROBING
+
+    module = Path(str(request.node.path)).resolve()
+    source_root = Path(__file__).resolve().parent
+    try:
+        relative = module.relative_to(source_root).as_posix()
+    except ValueError:
+        relative = ""
+    if relative not in STILL_PROBING:
+        request.getfixturevalue("offline")
+    yield
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    """Each test starts with no requests counted against the rate limits and
+    no login failures or lockouts recorded.
 
     Every test drives the apps from the same test-client address, so counts
-    left by earlier tests (e.g. registrations) would throttle later ones.
-    Policies stay registered: the session-scoped apps registered them at
-    build time.
+    and failures left by earlier tests (registrations, wrong-password tests)
+    would throttle or lock out later ones. This runs before any of the
+    test's fixtures, so a class- or module-scoped fixture that logs in sees
+    a clean slate too; an autouse function fixture runs after them. Policies
+    stay registered: the session-scoped apps registered them at build time.
     """
-    from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
+    from zephyrex.lib.InboundSecurity import (
+        reset_lockout_state,
+        reset_rate_limit_counts,
+    )
 
     reset_rate_limit_counts()
+    reset_lockout_state()
 
 
 @pytest.fixture(autouse=True)
@@ -589,6 +617,7 @@ def sandbox_credentials_for():
 
 
 from conftest_http import local_http_server  # noqa: F401
+from zephyrex.testing.network import offline  # noqa: F401,E402
 
 # Test modules import these from ``conftest``; they live in the packaged
 # harness the plugin above loads.

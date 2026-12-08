@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Shared outbound HTTP client for providers (Item 31).
 
@@ -265,6 +266,16 @@ def _refuse_blocked_addresses(url: str, host: str, infos: Any) -> None:
                 f"blocked address {addr}; if the operator trusts it, name it "
                 f"in EGRESS_ALLOWED_HOSTS"
             )
+
+
+def validate_outbound_url_unresolved(url: str) -> None:
+    """Every refusal :func:`validate_outbound_url` makes without a DNS
+    lookup: a scheme other than http(s), credentials in the URL, a missing
+    host, a loopback name, a literal address in a blocked range. For a URL
+    stored now and fetched later (a webhook subscription's target), where
+    what a name resolves to is decided at fetch time, and a lookup now
+    would only be a guess (and network traffic in a write path)."""
+    _outbound_host_to_resolve(url)
 
 
 def validate_outbound_url(url: str) -> None:
@@ -537,6 +548,21 @@ def pinned_async_transport(verify: bool = True) -> httpx.AsyncHTTPTransport:
     transport._pool = httpcore.AsyncConnectionPool(
         ssl_context=httpx.create_ssl_context(verify=verify),
         network_backend=_CheckedAsyncBackend(),
+        **_pool_limits(),
+    )
+    return transport
+
+
+def pinned_async_transport2(client: Any, core: Any) -> Any:
+    """:func:`pinned_async_transport` on an httpx fork and its httpcore
+    (``httpx2`` and ``httpcore2``), for a library that takes an httpx2
+    client (the MCP SDK, solana-py). The caller passes the two modules, as
+    :func:`checked_async_backend` takes its ``core``: only the extensions
+    that use the forks install them, so core never imports them."""
+    transport = client.AsyncHTTPTransport()
+    transport._pool = core.AsyncConnectionPool(
+        ssl_context=client.create_ssl_context(),
+        network_backend=checked_async_backend(core),
         **_pool_limits(),
     )
     return transport
@@ -1287,6 +1313,7 @@ __all__ = [
     "get_async_client",
     "get_sync_client",
     "validate_outbound_url",
+    "validate_outbound_url_unresolved",
     "checked_addresses",
     "checked_addresses_async",
     "checked_async_backend",

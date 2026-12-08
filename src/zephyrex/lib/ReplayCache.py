@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Replay-protection set primitive.
 
 Use case: "has this nonce-shaped value been seen in the last N seconds?"

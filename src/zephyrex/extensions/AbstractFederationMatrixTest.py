@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Federation matrix test base class (Item 16 — homologation).
 
 Proves that regardless of whether an external upstream speaks GraphQL or

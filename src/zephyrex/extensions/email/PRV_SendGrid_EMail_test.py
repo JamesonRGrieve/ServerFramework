@@ -13,9 +13,13 @@ from zephyrex.extensions.email.EXT_EMail import (
     EmailAddress,
     EmailMessage,
 )
-from zephyrex.extensions.email.MailAPITestServers import SendGridTestServer
+from zephyrex.testing.mail_api_servers import SendGridTestServer
 from zephyrex.extensions.email.PRV_SendGrid_EMail import SendgridProvider
-from zephyrex.extensions.ExternalErrors import AuthExternalError
+from zephyrex.extensions.ExternalErrors import (
+    AuthExternalError,
+    InvalidInputExternalError,
+    TransientExternalError,
+)
 from zephyrex.extensions.email.PRV_SMTP2Go_EMail import Smtp2goProvider
 from zephyrex.extensions.email.PRV_Stalwart_EMail import StalwartProvider
 from zephyrex.lib.Dependencies import check_pip_dependencies, install_pip_dependencies
@@ -235,11 +239,11 @@ class TestSendgridProvider(AbstractPRVTest, AbstractEmailProviderSecurityTests):
 
     @pytest.mark.asyncio
     async def test_send_email_without_bonded_instance(self, keyless_instance):
-        """Without a key the send fails, as a string, before any call."""
-        result = await SendgridProvider.send_email(
-            keyless_instance, "test@example.com", "Test Subject", "Test Body"
-        )
-        assert result == "Failed to bond SendGrid instance"
+        """Without a key the send fails, transient, before any call."""
+        with pytest.raises(TransientExternalError, match="Failed to bond SendGrid"):
+            await SendgridProvider.send_email(
+                keyless_instance, "test@example.com", "Test Subject", "Test Body"
+            )
 
     @pytest.mark.asyncio
     async def test_send_email_with_bonded_instance(self, live_instance):
@@ -327,13 +331,14 @@ class TestSendgridProvider(AbstractPRVTest, AbstractEmailProviderSecurityTests):
         self, provider_instance, account, monkeypatch
     ):
         monkeypatch.delenv("EGRESS_ALLOWED_HOSTS")
-        result = await SendgridProvider.send_email(
-            self._routed(provider_instance, account),
-            "to@example.com",
-            "Subject",
-            "Body text",
-        )
-        assert result.startswith("Failed to send email: Outbound URL refused")
+        # The guard's typed refusal reaches the caller as it is, not as text.
+        with pytest.raises(InvalidInputExternalError):
+            await SendgridProvider.send_email(
+                self._routed(provider_instance, account),
+                "to@example.com",
+                "Subject",
+                "Body text",
+            )
         assert account.requests == []
 
     def test_send_http_client_is_persistent_and_throttled(self):

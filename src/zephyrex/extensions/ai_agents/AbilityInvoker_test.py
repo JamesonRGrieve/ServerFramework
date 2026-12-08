@@ -14,7 +14,6 @@ import pytest
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.ai_agents.AbilityInvoker import (
-    NEVER_AGENT_INVOCABLE,
     AbilityAccessDenied,
     AbilityInvoker,
     ToolInvocationError,
@@ -98,9 +97,18 @@ class TestGate:
             "list_agents", {"list_agents": grant("list_agents")}
         )
 
-    @pytest.mark.parametrize("name", sorted(NEVER_AGENT_INVOCABLE))
-    def test_never_invocable_even_granted(self, name):
-        assert not self.invoker.is_allowed(name, {name: grant(name)})
+    @pytest.mark.parametrize("name", ["take_turn", "grant_ability"])
+    def test_never_invocable_even_granted(self, name, monkeypatch):
+        """Marked agent_invocable=False by ai_agents itself."""
+        invoker = AbilityInvoker(model_registry=None, requester_id="someone")
+        monkeypatch.setattr(
+            invoker, "resolve", lambda g: getattr(EXT_AI_Agents, g.name)
+        )
+        assert not invoker.is_allowed(name, {name: grant(name)})
+
+    def test_the_turns_own_row_is_not_a_tool(self):
+        granted = {"thinking_turn": grant("thinking_turn")}
+        assert not self.invoker.is_allowed("thinking_turn", granted)
 
     async def test_refused_before_anything_resolves(self):
         with pytest.raises(AbilityAccessDenied):

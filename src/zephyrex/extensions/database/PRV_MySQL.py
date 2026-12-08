@@ -34,7 +34,7 @@ class PRV_MySQL(AbstractDatabaseProvider):
             PIP_Dependency(
                 name="mysql-connector-python",
                 friendly_name="MySQL Connector/Python",
-                semver=">=9.0.0",
+                semver=">=9.1.0",
                 reason="MySQL database provider driver",
             )
         ]

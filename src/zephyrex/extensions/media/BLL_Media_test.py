@@ -4,6 +4,7 @@ everyone on it adds titles and says what they want to see, strangers see
 nothing, and tonight's pick is something everyone wants, the same all day.
 The catalogue is a stand-in for TMDb here (its own tests call TMDb)."""
 
+import uuid
 from datetime import date
 from typing import Any, Dict, List
 
@@ -13,7 +14,17 @@ from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.extensions.media.BLL_Media import TitleEntry, tonight
 from zephyrex.extensions.media.EXT_Media import EXT_Media
-from zephyrex.testing.factories import create_user
+from zephyrex.lib.Environment import env
+from zephyrex.testing.factories import add_user_to_team, create_team, create_user
+
+
+def acquainted(server: Any, keeper: Any, *others: Any) -> None:
+    """Put ``others`` in a team of ``keeper``'s, so the keeper can see them
+    and share a list with them."""
+    team = create_team(server, keeper.id, name=f"friends {uuid.uuid4().hex[:8]}")
+    for other in others:
+        add_user_to_team(server, other.id, team.id, env("USER_ROLE_ID"))
+
 
 CATALOGUE: Dict[str, Dict[str, Any]] = {
     "tmdb:movie:603": {
@@ -116,6 +127,7 @@ class TestWatchLists(ExtensionServerMixin):
     @pytest.fixture(scope="class")
     def people(self, server) -> Dict[str, Any]:
         keeper, alex, stranger = (create_user(server) for _ in range(3))
+        acquainted(server, keeper, alex)
         made = server.post(
             "/v1/watch-lists",
             json={"name": "Movie night"},
@@ -238,6 +250,24 @@ class TestWatchLists(ExtensionServerMixin):
         )
         assert refused.status_code == 403
 
+    def test_a_list_is_never_shared_with_someone_the_keeper_cannot_see(
+        self, server, people
+    ):
+        """A stranger's id answers as a missing one does (404), and the
+        stranger is not put on the list."""
+        keeper = self._headers(people["keeper"])
+        for user_id in (people["stranger"].id, str(uuid.uuid4())):
+            refused = server.post(
+                f"/v1/watch-lists/{people['list_id']}/members",
+                json={"user_id": user_id},
+                headers=keeper,
+            )
+            assert refused.status_code == 404, refused.text
+        mine = server.get(
+            "/v1/watch-lists/mine", headers=self._headers(people["stranger"])
+        ).json()["lists"]
+        assert mine == []
+
     def test_a_member_leaves(self, server, people):
         keeper, alex = people["keeper"], people["alex"]
         other = server.post(
@@ -287,6 +317,7 @@ class TestRemoving(ExtensionServerMixin):
 
     def test_whoever_added_a_title_or_the_keeper_takes_it_off(self, server):
         keeper, alex, sam = (create_user(server) for _ in range(3))
+        acquainted(server, keeper, alex, sam)
         made = server.post(
             "/v1/watch-lists",
             json={"name": "Films"},
@@ -334,6 +365,7 @@ class TestLiveOnlyWrites(ExtensionServerMixin):
 
     @staticmethod
     def _list_with_title(server, keeper, member) -> Dict[str, Any]:
+        acquainted(server, keeper, member)
         made = server.post(
             "/v1/watch-lists",
             json={"name": "Films"},

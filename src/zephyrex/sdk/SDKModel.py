@@ -5,9 +5,12 @@ The ``meta_sdk_<lang>`` extensions (``meta_sdk_py``, ``meta_sdk_ts``,
 ``meta_sdk_rs``) all emit a typed client SDK for the same committed registry.
 What differs between them is *syntax*, not *shape*: every generated client
 exposes the identical REST surface that :class:`sdk.AbstractSDKHandler` serves
-(``create``/``get``/``list``/``update``/``delete``/``search`` plus the three
-batch variants), against the identical endpoint convention and — critically —
-the identical request bodies.
+(``create``/``get``/``list``/``update``/``delete``/``search``, the three batch
+variants and the ``changes`` feed), against the identical endpoint convention
+and — critically — the identical request bodies. Each resource carries only
+the operations its server really serves (:func:`operations_for`, from the
+router's own ``registered_route_types``), and every write takes the version
+it is based on, sent as ``If-Match``.
 
 This module is that shared shape. It walks the registry once into a list of
 :class:`ResourceDescriptor` records and pins the canonical
@@ -29,6 +32,7 @@ uses it too, so every language agrees by construction.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, List, Optional, Tuple, Type, cast
 
@@ -123,6 +127,11 @@ TYPE_STRING = "string"  # an identifier
 TYPE_OBJECT_LIST = "object_list"  # a list of resource payloads
 TYPE_STRING_LIST = "string_list"  # a list of identifiers
 TYPE_QUERY = "query_map"  # an optional map of query parameters
+# An optional record version, sent as the ``If-Match`` header: the ETag a GET
+# answered with, or the versions of every row in a batch. The server refuses
+# a write that names none with 428 (``IF_MATCH_REQUIRED``, default true).
+TYPE_VERSION = "version"
+IF_MATCH_ARG = "if_match"
 
 
 @dataclass(frozen=True)
@@ -167,6 +176,15 @@ class Operation:
     body: Tuple[BodyField, ...]
     has_query: bool
     returns_list: bool
+    # A custom route's named path parameters, in path order, each also an
+    # ``Arg`` of type string; a standard operation has only ``{id}``.
+    path_params: Tuple[str, ...] = ()
+    # Whether this is a manager's own ``@custom_route``, not a CRUD route.
+    custom: bool = False
+
+    def placeholders(self) -> Tuple[str, ...]:
+        """The names interpolated into ``path_suffix``, in order."""
+        return self.path_params or (("id",) if self.needs_id else ())
 
 
 # The canonical operation set, byte-for-byte aligned with the URL/method/body
@@ -188,9 +206,9 @@ STANDARD_OPERATIONS: Tuple[Operation, ...] = (
         "GET",
         "/{id}",
         True,
-        (Arg("id", TYPE_STRING),),
+        (Arg("id", TYPE_STRING), Arg("query", TYPE_QUERY)),
         (),
-        False,
+        True,
         False,
     ),
     Operation(
@@ -208,7 +226,11 @@ STANDARD_OPERATIONS: Tuple[Operation, ...] = (
         "PUT",
         "/{id}",
         True,
-        (Arg("id", TYPE_STRING), Arg("data", TYPE_OBJECT)),
+        (
+            Arg("id", TYPE_STRING),
+            Arg("data", TYPE_OBJECT),
+            Arg(IF_MATCH_ARG, TYPE_VERSION),
+        ),
         (BodyField("name", "data"),),
         False,
         False,
@@ -218,7 +240,7 @@ STANDARD_OPERATIONS: Tuple[Operation, ...] = (
         "DELETE",
         "/{id}",
         True,
-        (Arg("id", TYPE_STRING),),
+        (Arg("id", TYPE_STRING), Arg(IF_MATCH_ARG, TYPE_VERSION)),
         (),
         False,
         False,
@@ -248,7 +270,11 @@ STANDARD_OPERATIONS: Tuple[Operation, ...] = (
         "PUT",
         "",
         False,
-        (Arg("updates", TYPE_OBJECT), Arg("ids", TYPE_STRING_LIST)),
+        (
+            Arg("updates", TYPE_OBJECT),
+            Arg("ids", TYPE_STRING_LIST),
+            Arg(IF_MATCH_ARG, TYPE_VERSION),
+        ),
         (BodyField("name", "updates"), BodyField("literal:target_ids", "ids")),
         False,
         True,
@@ -258,12 +284,135 @@ STANDARD_OPERATIONS: Tuple[Operation, ...] = (
         "DELETE",
         "",
         False,
-        (Arg("ids", TYPE_STRING_LIST),),
+        (Arg("ids", TYPE_STRING_LIST), Arg(IF_MATCH_ARG, TYPE_VERSION)),
         (BodyField("literal:target_ids", "ids"),),
         False,
         True,
     ),
 )
+
+
+# ``GET <endpoint>/changes``: the sync feed (``pydantic2.fastapi.changes``),
+# served beside LIST on a top-level resource whose list is the generic one.
+# The query takes ``since``, ``after`` (the previous page's ``next``) and
+# ``limit``.
+CHANGES_OPERATION = Operation(
+    "changes",
+    "GET",
+    "/changes",
+    False,
+    (Arg("query", TYPE_QUERY),),
+    (),
+    True,
+    True,
+)
+
+# Which operations each generated route serves (``RouteType`` values): a
+# CREATE route takes one record or a batch, so it serves both.
+_OPERATIONS_OF_ROUTE = {
+    "get": ("get",),
+    "list": ("list",),
+    "search": ("search",),
+    "create": ("create", "batch_create"),
+    "update": ("update",),
+    "delete": ("delete",),
+    "batch_update": ("batch_update",),
+    "batch_delete": ("batch_delete",),
+}
+
+
+def operations_for(
+    manager_cls: Type, model_registry: Any = None
+) -> Tuple[Operation, ...]:
+    """The operations ``manager_cls`` really serves: the router's own route
+    types for it (``registered_route_types``), in the standard order, and the
+    changes feed where the router builds one. A manager with
+    ``routes_to_register = []`` serves none of them, and its client has no
+    method that could only answer 404 or 405."""
+    from zephyrex.pydantic2.fastapi.changes import serves_changes
+    from zephyrex.pydantic2.fastapi.router import registered_route_types
+
+    served = {
+        name
+        for route in registered_route_types(manager_cls, model_registry)
+        for name in _OPERATIONS_OF_ROUTE[route.value]
+    }
+    operations = tuple(op for op in STANDARD_OPERATIONS if op.name in served)
+    if operations == STANDARD_OPERATIONS:
+        operations = STANDARD_OPERATIONS
+    if "list" in served and serves_changes(manager_cls):
+        operations = operations + (CHANGES_OPERATION,)
+    return operations
+
+
+# Names a custom operation may not take: the standard operations' (a custom
+# ``get_route`` would shadow GET by id) and the generated clients' own
+# members (a Rust ``new`` is the constructor).
+_RESERVED_NAMES = frozenset(op.name for op in STANDARD_OPERATIONS) | {
+    "changes",
+    "new",
+    "http",
+    "request",
+}
+
+_PATH_PARAM = re.compile(r"{(\w+)}")
+
+
+def _in_the_sdk(spec: Any) -> bool:
+    """Whether a custom route is served over REST and offered to the SDK:
+    ``ExposeIn.SDK`` (or ``ALL``) is the route's own opt-in, beside
+    ``REST``. A REST-only route stays a server route clients call by hand."""
+    from zephyrex.lib.CustomRoute import ExposeIn
+
+    surfaces = spec.expose_in
+    if ExposeIn.ALL in surfaces:
+        return True
+    return ExposeIn.REST in surfaces and ExposeIn.SDK in surfaces
+
+
+def custom_operations_for(manager_cls: Type) -> Tuple[Operation, ...]:
+    """``manager_cls``'s own ``@custom_route`` methods served over REST and
+    offered to the SDK (``ExposeIn.SDK``), as operations: path parameters as string arguments in path order, the input
+    model's fields as the whole JSON body, a query map, and (on a write) the
+    version it is based on, sent as ``If-Match``. A route answering with its
+    own Response (a stream, a file) or reading a non-JSON body has no JSON
+    contract to type, and is left to hand-written clients."""
+    from zephyrex.lib.CustomRoute import iter_custom_routes
+
+    operations: List[Operation] = []
+    taken = set(_RESERVED_NAMES)
+    for method_name, spec in iter_custom_routes(manager_cls):
+        if not _in_the_sdk(spec) or spec.response_class or spec.raw_body:
+            continue
+        name = method_name.removesuffix("_route") or method_name
+        if name in taken:
+            name = method_name
+        taken.add(name)
+        http_method = spec.method.upper()
+        params = tuple(_PATH_PARAM.findall(spec.path))
+        args = [Arg(param, TYPE_STRING) for param in params]
+        body: Tuple[BodyField, ...] = ()
+        if spec.input_model is not None:
+            args.append(Arg("body", TYPE_OBJECT))
+            body = (BodyField("", "body"),)
+        args.append(Arg("query", TYPE_QUERY))
+        if http_method != "GET":
+            args.append(Arg(IF_MATCH_ARG, TYPE_VERSION))
+        operations.append(
+            Operation(
+                name,
+                http_method,
+                spec.path,
+                False,
+                tuple(args),
+                body,
+                True,
+                False,
+                path_params=params,
+                custom=True,
+            )
+        )
+    return tuple(operations)
 
 
 def resolve_body_key(field: BodyField, resource: "ResourceDescriptor") -> Optional[str]:
@@ -294,17 +443,24 @@ class ResourceDescriptor:
     deprecated_in: Optional[str]
     sunset_in: Optional[str]
     manager_qualname: str  # module.Qualname of the source manager
+    # The REST operations this resource really serves (``operations_for``).
+    operations: Tuple[Operation, ...] = STANDARD_OPERATIONS
 
-    @property
-    def operations(self) -> Tuple[Operation, ...]:
-        """The REST operations this resource exposes (the standard set)."""
-        return STANDARD_OPERATIONS
+    def serves(self, name: str) -> bool:
+        return any(op.name == name for op in self.operations)
 
 
-def describe_manager(manager_cls: Type) -> "ResourceDescriptor":
-    """The resource ``manager_cls`` serves: its name, plural, endpoint and
-    version metadata, derived once here for every SDK emitter."""
+def describe_manager(
+    manager_cls: Type, model_registry: Any = None
+) -> "ResourceDescriptor":
+    """The resource ``manager_cls`` serves: its name, plural, endpoint,
+    version metadata and operations, derived once here for every SDK
+    emitter."""
     resource_name = _resource_name_for(manager_cls)
+    operations = operations_for(manager_cls, model_registry)
+    custom = custom_operations_for(manager_cls)
+    if custom:
+        operations = operations + custom
     return ResourceDescriptor(
         name=resource_name,
         name_plural=_resource_name_plural_for(resource_name),
@@ -313,6 +469,7 @@ def describe_manager(manager_cls: Type) -> "ResourceDescriptor":
         deprecated_in=getattr(manager_cls, "deprecated_in", None),
         sunset_in=getattr(manager_cls, "sunset_in", None),
         manager_qualname=f"{manager_cls.__module__}.{manager_cls.__qualname__}",
+        operations=operations,
     )
 
 
@@ -323,4 +480,9 @@ def extract_resources(registry: Any) -> List[ResourceDescriptor]:
     deterministic (by manager module then qualname), so repeated generation
     over the same registry is byte-stable.
     """
-    return [describe_manager(c) for c in _iter_manager_classes(registry)]
+    # A model registry (not a bare list of classes) lets the update rule see
+    # each manager's bound model, as the router does.
+    model_registry = registry if hasattr(registry, "apply") else None
+    return [
+        describe_manager(c, model_registry) for c in _iter_manager_classes(registry)
+    ]

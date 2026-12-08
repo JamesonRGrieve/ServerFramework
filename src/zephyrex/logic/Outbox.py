@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Transactional outbox + dead-letter queue primitives (Item 35).
 
 This module owns the canonical idempotency-key store (per Item 4's refinement):

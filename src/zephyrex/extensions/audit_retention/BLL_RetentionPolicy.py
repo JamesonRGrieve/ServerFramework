@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """RetentionPolicy contract for audit-log retention and archival (Item 56).
 
 Each audit-event class declares a ``retention: ClassVar[RetentionPolicy]``
