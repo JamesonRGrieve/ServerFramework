@@ -2666,27 +2666,34 @@ class AbstractStaticExtension(
             return []
         from zephyrex.logic.BLL_Providers import ProviderManager
 
+        names = [provider.name for provider in cls.providers]
+        if not names:
+            return []
         # Live providers only: a deleted provider's instances are not listed.
+        # Two queries whatever the number of providers: their records, then
+        # every instance of any of them.
         providers = ProviderManager.trusted(root.model_registry)
+        records = providers.list(filters=[providers.DB.name.in_(names)]) or []
+        name_of = {str(record.id): record.name for record in records}
+        if not name_of:
+            return []
         instances = cls._instances_for(root, requester_id)
-        live = [instances.DB.deleted_at.is_(None)]
-        found = []
-        for provider in cls.providers:
-            try:
-                record = providers.get(name=provider.name)
-            except HTTPException as error:
-                if error.status_code != status.HTTP_404_NOT_FOUND:
-                    raise
-                continue
-            for instance in instances.list(filters=live, provider_id=record.id) or []:
-                found.append(
-                    {
-                        "id": str(instance.id),
-                        "name": instance.name,
-                        "provider": provider.name,
-                    }
-                )
-        return found
+        listed = (
+            instances.list(
+                filters=[
+                    instances.DB.deleted_at.is_(None),
+                    instances.DB.provider_id.in_(list(name_of)),
+                ]
+            )
+            or []
+        )
+        by_provider: Dict[str, List[Dict[str, Any]]] = {name: [] for name in names}
+        for instance in listed:
+            name = name_of[str(instance.provider_id)]
+            by_provider[name].append(
+                {"id": str(instance.id), "name": instance.name, "provider": name}
+            )
+        return [entry for name in names for entry in by_provider[name]]
 
     @classmethod
     def get_rotation_provider_instances_seed_data(cls) -> List[Dict[str, Any]]:
