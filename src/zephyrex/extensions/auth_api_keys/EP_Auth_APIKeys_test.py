@@ -285,7 +285,7 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
 
         owner = create_user(server)
         team = create_team(server, admin_a.id, name=f"key {uuid.uuid4().hex[:8]}")
-        add_user_to_team(server, owner.id, team.id, env("USER_ROLE_ID"))
+        add_user_to_team(server, owner.id, team.id, env("ADMIN_ROLE_ID"))
         issued = self._issue(
             model_registry, owner.id, user_id=owner.id, team_id=team.id
         )
@@ -339,7 +339,7 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
 
         owner = create_user(server)
         team = create_team(server, admin_a.id, name=f"live {uuid.uuid4().hex[:8]}")
-        add_user_to_team(server, owner.id, team.id, env("USER_ROLE_ID"))
+        add_user_to_team(server, owner.id, team.id, env("ADMIN_ROLE_ID"))
         issued = self._issue(
             model_registry, owner.id, user_id=owner.id, team_id=team.id
         )
@@ -492,7 +492,8 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
     ):
         """#279: the membership gate passed an expired membership, and a
         membership of a deleted team, so a former member could mint a key
-        scoped to a tenant they no longer belong to."""
+        scoped to a tenant they no longer belong to. A departed admin is
+        refused like any former member."""
         import uuid
 
         from zephyrex.logic.BLL_Auth import TeamModel, UserTeamModel
@@ -504,7 +505,7 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
 
         member = create_user(server)
         team = create_team(server, admin_a.id, name=f"lapse {uuid.uuid4().hex[:8]}")
-        add_user_to_team(server, member.id, team.id, env("USER_ROLE_ID"))
+        add_user_to_team(server, member.id, team.id, env("ADMIN_ROLE_ID"))
         issued = self._issue(model_registry, member.id, name="ok", team_id=team.id)
         assert issued.key
         past = datetime.now(timezone.utc) - timedelta(minutes=1)
@@ -523,6 +524,88 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
         with pytest.raises(HTTPException) as excinfo:
             self._issue(model_registry, member.id, name="lapsed", team_id=team.id)
         assert excinfo.value.status_code == 403
+
+    # -- team keys are a team admin's to manage -----------------------------
+
+    def _team_with_member(self, server: Any, admin: Any) -> Any:
+        """A new team ``admin`` administers, and a plain member of it."""
+        from zephyrex.testing.factories import (
+            add_user_to_team,
+            create_team,
+            create_user,
+        )
+
+        team = create_team(server, admin.id, name=f"keys {uuid.uuid4().hex[:8]}")
+        member = create_user(server)
+        add_user_to_team(server, member.id, team.id, env("USER_ROLE_ID"))
+        return team, member
+
+    def test_a_plain_member_cannot_manage_the_teams_keys(
+        self, server, model_registry, admin_a
+    ):
+        """A team key speaks for the team to ``/validate``'s consumers:
+        membership alone neither mints one (for the team, or for oneself on
+        the team) nor rotates nor revokes the team's."""
+        team, member = self._team_with_member(server, admin_a)
+        for scope in ({"team_id": team.id}, {"user_id": member.id, "team_id": team.id}):
+            with pytest.raises(HTTPException) as excinfo:
+                self._issue(model_registry, member.id, **scope)
+            assert excinfo.value.status_code == 403, scope
+        issued = self._issue(model_registry, admin_a.id, team_id=team.id)
+        as_member = self._manager(model_registry, member.id)
+
+        with pytest.raises(HTTPException) as rotating:
+            as_member.rotate_key(issued.id)
+        with pytest.raises(HTTPException) as revoking:
+            as_member.revoke_key(issued.id)
+        over_http = server.delete(
+            f"{API_KEYS}/{issued.id}", headers=_bearer(member.jwt)
+        )
+
+        assert rotating.value.status_code == 403
+        assert revoking.value.status_code == 403
+        assert over_http.status_code == 403, over_http.text
+        assert self._is_valid(model_registry, issued.key)
+
+    def test_a_team_admin_issues_rotates_and_revokes_the_teams_keys(
+        self, server, model_registry, admin_a
+    ):
+        team, _ = self._team_with_member(server, admin_a)
+        as_admin = self._manager(model_registry, admin_a.id)
+        issued = self._issue(model_registry, admin_a.id, team_id=team.id)
+
+        rotated = as_admin.rotate_key(issued.id)
+        assert not self._is_valid(model_registry, issued.key)
+        assert self._is_valid(model_registry, rotated.key)
+        as_admin.revoke_key(rotated.id)
+        assert not self._is_valid(model_registry, rotated.key)
+
+    def test_a_demoted_admin_may_only_give_up_their_own_team_key(
+        self, server, model_registry, admin_a
+    ):
+        """An admin's own key on the team outlives their demotion; they may
+        no longer rotate it (that mints), but may still revoke it."""
+        from zephyrex.logic.BLL_Auth import UserTeamModel
+        from zephyrex.testing.factories import add_user_to_team, create_user
+
+        team, _ = self._team_with_member(server, admin_a)
+        owner = create_user(server)
+        add_user_to_team(server, owner.id, team.id, env("ADMIN_ROLE_ID"))
+        issued = self._issue(
+            model_registry, owner.id, user_id=owner.id, team_id=team.id
+        )
+        db = UserTeamModel.DB(model_registry.DB.manager.Base)
+        with model_registry.DB.manager._get_db_session() as session:
+            session.query(db).filter(
+                db.user_id == owner.id, db.team_id == team.id
+            ).update({db.role_id: env("USER_ROLE_ID")}, synchronize_session=False)
+        as_owner = self._manager(model_registry, owner.id)
+
+        with pytest.raises(HTTPException) as rotating:
+            as_owner.rotate_key(issued.id)
+        assert rotating.value.status_code == 403
+        as_owner.revoke_key(issued.id)
+        assert not self._is_valid(model_registry, issued.key)
 
     # -- direct CRUD creation ----------------------------------------------
 
