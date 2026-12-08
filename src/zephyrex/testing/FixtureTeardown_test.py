@@ -185,3 +185,19 @@ def test_a_disposed_app_is_freed(tmp_path: Any) -> None:
     gc.collect()
     alive = [name for name, ref in refs.items() if ref() is not None]
     assert alive == [], f"still alive after dispose: {alive}"
+
+
+def test_fastapis_dependency_caches_are_still_where_release_looks() -> None:
+    """release_app_caches clears FastAPI's private dependency caches by name
+    (0.142.2 and 0.165.2 both have them in fastapi.dependencies.models). If an
+    upgrade renames them, disposed apps leak again: fail here, by name."""
+    from fastapi.dependencies import models
+
+    from zephyrex.app import _FASTAPI_CALLABLE_CACHES
+
+    missing = [
+        name
+        for name in _FASTAPI_CALLABLE_CACHES
+        if not callable(getattr(getattr(models, name, None), "cache_clear", None))
+    ]
+    assert missing == [], f"fastapi.dependencies.models no longer has {missing}"
