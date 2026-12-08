@@ -49,6 +49,10 @@ def clear_send_listeners() -> None:
     _send_listeners.clear()
 
 
+class EmailVerificationSend(BaseModel):
+    """No body: the link goes to the signed-in user's current address."""
+
+
 class EmailVerificationSendResponse(BaseModel):
     status: str = Field(
         ..., description="'sent', or 'already_verified' when there is nothing to prove"
@@ -242,6 +246,7 @@ class EmailVerificationManager(AbstractBLLManager, RouterMixin):
     @custom_route(
         method="POST",
         path="/send",
+        input_model=EmailVerificationSend,
         output_model=EmailVerificationSendResponse,
         authentication_type="jwt",
         openapi_tags=TAGS,

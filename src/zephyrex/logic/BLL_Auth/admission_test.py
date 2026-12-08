@@ -3,7 +3,7 @@
 ``REGISTRATION_MODE`` decides, an invitation counts only for a vouched email,
 and every refusal is one 403 shape naming the method."""
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
 import pytest
 from fastapi import HTTPException
@@ -42,7 +42,8 @@ def _refusal(email: Optional[str]) -> Dict[str, Any]:
     with pytest.raises(HTTPException) as refused:
         admit_new_account("saml", email, None)
     assert refused.value.status_code == 403
-    detail: Dict[str, Any] = refused.value.detail
+    # HTTPException.detail is typed str; admission raises a mapping.
+    detail = cast(Dict[str, Any], refused.value.detail)
     return detail
 
 

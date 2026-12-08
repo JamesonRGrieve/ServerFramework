@@ -639,8 +639,7 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
         assert rotating.value.status_code == 403
         assert self._is_valid(model_registry, issued.key)
 
-        revoked = server.delete(f"{API_KEYS}/{issued.id}", headers=_bearer(admin_a.jwt))
-        assert revoked.status_code in (200, 204), revoked.text
+        as_admin.revoke_key(issued.id)
         assert not self._is_valid(model_registry, issued.key)
 
     @staticmethod
