@@ -20,7 +20,12 @@ class EXT_LiveSync(AbstractStaticExtension):
         "Real-time messages between a user's own devices on named channels, with one main device"
     )
 
-    _env: ClassVar[dict[str, Any]] = {}
+    _env: ClassVar[dict[str, Any]] = {
+        # Streams one user may hold open at once (per process), and devices
+        # one channel may hold; a join past either is refused with 429.
+        "LIVE_SYNC_MAX_STREAMS_PER_USER": "64",
+        "LIVE_SYNC_MAX_STREAMS_PER_CHANNEL": "16",
+    }
     dependencies: ClassVar[Dependencies] = Dependencies([])
     _abilities: ClassVar[set[str]] = set()
     _providers: ClassVar[list[Any]] = []
