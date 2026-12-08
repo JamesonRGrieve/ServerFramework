@@ -10,7 +10,12 @@ from typing import Any, Callable, Dict, Iterator, Optional, Tuple
 
 import pytest
 from fastapi.testclient import TestClient
-from saml2.saml import NAMEID_FORMAT_PERSISTENT, NAMEID_FORMAT_TRANSIENT
+from saml2.saml import (
+    NAMEID_FORMAT_EMAILADDRESS,
+    NAMEID_FORMAT_PERSISTENT,
+    NAMEID_FORMAT_TRANSIENT,
+    NAMEID_FORMAT_UNSPECIFIED,
+)
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.saml_consumer.BLL_SAMLConsumer import (
@@ -104,9 +109,7 @@ class TestSAMLSignIn(ExtensionServerMixin):
 
     # -- helpers --------------------------------------------------------------
 
-    def add_idp(
-        self, server: TestClient, idp: LocalIdP, **options: Any
-    ) -> Dict[str, Any]:
+    def import_idp(self, server: TestClient, idp: LocalIdP, **options: Any) -> Any:
         body = {
             "name": f"Corporate SSO {uuid.uuid4().hex[:6]}",
             "metadata_xml": idp.metadata_xml,
@@ -115,9 +118,15 @@ class TestSAMLSignIn(ExtensionServerMixin):
             "emails_verified": True,
             **options,
         }
-        response = server.post(
-            f"{ROUTE_PREFIX}/import", json=body, headers=root_headers()
-        )
+        return server.post(f"{ROUTE_PREFIX}/import", json=body, headers=root_headers())
+
+    def add_idp(
+        self, server: TestClient, idp: LocalIdP, **options: Any
+    ) -> Dict[str, Any]:
+        # The local IdP answers with an emailAddress NameID by default and
+        # never reassigns one: it is declared stable unless a test says not.
+        options.setdefault("subject_is_stable", True)
+        response = self.import_idp(server, idp, **options)
         assert response.status_code == 200, response.text
         summary: Dict[str, Any] = response.json()
         return summary
@@ -646,6 +655,101 @@ class TestSAMLSignIn(ExtensionServerMixin):
             return self.signed_in_user(server, finished)
 
         assert sign_in(uuid.uuid4().hex).id == sign_in(uuid.uuid4().hex).id
+
+    # -- link keys that can be reassigned ---------------------------------------
+    # An email or username can be given to someone else, who would then sign
+    # in as the account linked to it: a link is keyed on a persistent NameID
+    # or a stable-id attribute unless the IdP is declared stable.
+
+    @pytest.mark.parametrize(
+        "options",
+        [
+            {"identity_attribute": "mail"},
+            {"identity_attribute": "uid"},
+            {"name_id_format": NAMEID_FORMAT_EMAILADDRESS},
+            {"name_id_format": NAMEID_FORMAT_UNSPECIFIED},
+        ],
+    )
+    def test_an_idp_keyed_on_a_reassignable_identifier_is_refused(
+        self, server: TestClient, idp: LocalIdP, options: Dict[str, Any]
+    ) -> None:
+        refused = self.import_idp(server, idp, **options)
+        assert refused.status_code == 400, refused.text
+        assert "subject_is_stable" in refused.text
+        # The administrator's promise admits it.
+        self.add_idp(server, idp, subject_is_stable=True, **options)
+
+    @pytest.mark.parametrize(
+        "options",
+        [
+            {"identity_attribute": "objectGUID"},
+            {"identity_attribute": "urn:oasis:names:tc:SAML:attribute:subject-id"},
+            {"name_id_format": NAMEID_FORMAT_PERSISTENT},
+            {},
+        ],
+    )
+    def test_an_idp_keyed_on_a_stable_identifier_is_accepted(
+        self, server: TestClient, idp: LocalIdP, options: Dict[str, Any]
+    ) -> None:
+        self.add_idp(server, idp, subject_is_stable=False, **options)
+
+    def test_a_reassignable_name_id_signs_no_one_in(
+        self, server: TestClient, idp: LocalIdP
+    ) -> None:
+        summary = self.add_idp(server, idp, subject_is_stable=False)
+        email = new_email()
+        finished = self.round_trip(server, idp, summary, name_id=email)[2]
+        assert self.refusal(finished) == "mutable_subject"
+        assert "persistent" in finished.json()["detail"]["fix"]
+        # A persistent NameID from the same IdP signs in.
+        self.signed_in_user(
+            server,
+            self.round_trip(
+                server,
+                idp,
+                summary,
+                name_id=uuid.uuid4().hex,
+                name_id_format=NAMEID_FORMAT_PERSISTENT,
+                attributes={"mail": [email]},
+            )[2],
+        )
+
+    def test_an_idp_configured_before_keys_were_checked_is_told_what_to_change(
+        self, server: TestClient, idp: LocalIdP
+    ) -> None:
+        summary = self.add_idp(server, idp, identity_attribute="mail")
+        registry = registry_of(server)
+        # As migration 002 leaves an IdP made before the check: not stable.
+        SamlIdentityProviderModel.DB(registry.DB.manager.Base).update(
+            requester_id=env("ROOT_ID"),
+            model_registry=registry,
+            id=summary["id"],
+            new_properties={"subject_is_stable": False},
+        )
+        email = new_email()
+        finished = self.round_trip(
+            server,
+            idp,
+            summary,
+            name_id=uuid.uuid4().hex,
+            name_id_format=NAMEID_FORMAT_PERSISTENT,
+            attributes={"mail": [email]},
+        )[2]
+        assert self.refusal(finished) == "mutable_subject"
+        fix = finished.json()["detail"]["fix"]
+        assert "'mail'" in fix and "subject_is_stable" in fix
+        # Nor may an administrator keep the key while dropping the promise.
+        changed = server.put(
+            f"{ROUTE_PREFIX}/{summary['id']}",
+            json={"saml_identity_provider": {"identity_attribute": "uid"}},
+            headers={
+                **root_headers(),
+                **current_if_match(
+                    server, f"{ROUTE_PREFIX}/{summary['id']}", root_headers()
+                ),
+            },
+        )
+        assert changed.status_code == 400, changed.text
 
     def test_a_disabled_account_cannot_sign_in(
         self, server: TestClient, idp: LocalIdP
