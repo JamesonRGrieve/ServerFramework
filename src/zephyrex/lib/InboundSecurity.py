@@ -1431,8 +1431,9 @@ def reset_rate_limit_counts() -> None:
 
 
 def reset_lockout_state() -> None:
-    """Test isolation: forget every tracker's failures and locks, and unwire
-    any shared lockout backend.
+    """For tests (and a hot reload) only: forget every tracker's failures and
+    locks, and unwire any shared lockout backend. Never call it from
+    serving code: it lifts every lockout in the process.
 
     The trackers are process-wide (``UserManager``'s password login, MFA
     verify, LDAP) and every test logs in from the same client address, so

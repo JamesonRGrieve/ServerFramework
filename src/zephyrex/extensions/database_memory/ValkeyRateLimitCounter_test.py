@@ -9,9 +9,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 from zephyrex.extensions.database_memory.ValkeyRateLimitCounter import (
+    ValkeyLockoutBackend,
     ValkeyRateLimitCounter,
     _LUA_INCR,
 )
+from zephyrex.lib.InboundSecurity import LockoutTracker
 
 
 def _make_mock_client():
@@ -139,3 +141,30 @@ class TestValkeyRateLimitCounter:
 
         with pytest.raises(TimeoutError):
             await counter.aincr("user:1", 60)
+
+
+class TestValkeyLockoutLocks:
+    """Only a positive PTTL is a lock: Valkey's -2 (no key) and -1 (no
+    expiry) are not, and an answer that is not an integer (a mock client's)
+    sends the tracker to its own state rather than locking everyone out."""
+
+    @pytest.mark.parametrize(
+        ("pttl", "expected"), [(-2, None), (-1, None), (0, None), (1500, 1.5)]
+    )
+    def test_only_a_positive_ttl_is_a_lock(self, pttl, expected):
+        client = _make_mock_client()
+        client.pttl = AsyncMock(return_value=pttl)
+        assert ValkeyLockoutBackend(client).locked_for("lock:login:ip") == expected
+
+    def test_a_non_integer_answer_is_an_error(self):
+        backend = ValkeyLockoutBackend(_make_mock_client())
+        with pytest.raises(TypeError):
+            backend.locked_for("lock:login:ip")
+
+    def test_a_tracker_over_a_mock_client_is_not_locked(self, monkeypatch):
+        import zephyrex.lib.InboundSecurity as inbound
+
+        monkeypatch.setattr(
+            inbound, "_lockout_backend", ValkeyLockoutBackend(_make_mock_client())
+        )
+        assert not LockoutTracker().is_locked("testclient", "password_login")

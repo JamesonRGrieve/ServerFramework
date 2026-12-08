@@ -134,15 +134,18 @@ class ValkeyLockoutBackend:
         )
 
     @on_home_loop
-    async def _async_pttl(self, key: str) -> int:
-        return int(await self._client.pttl(self._full_key(key)))
+    async def _async_pttl(self, key: str) -> Any:
+        return await self._client.pttl(self._full_key(key))
 
     def locked_for(self, key: str) -> Optional[float]:
-        left = int(_cache_sync_run(self._async_pttl(key), timeout=INCR_TIMEOUT_SECONDS))
-        # PTTL: -2 for no key, -1 for a key with no expiry (never set here,
-        # but a lock with no end is still a lock).
-        if left == -1:
-            return float("inf")
+        """Seconds left on ``key``'s lock: only a positive PTTL is a lock.
+        -2 (no key) and -1 (a key with no expiry, which ``lock`` never
+        writes) are not. An answer that is not an integer is an error, so
+        the tracker falls back to its own state instead of reading it as
+        a lock."""
+        left = _cache_sync_run(self._async_pttl(key), timeout=INCR_TIMEOUT_SECONDS)
+        if isinstance(left, bool) or not isinstance(left, int):
+            raise TypeError(f"PTTL answered {type(left).__name__}, not an integer")
         return left / 1000 if left > 0 else None
 
     @on_home_loop
