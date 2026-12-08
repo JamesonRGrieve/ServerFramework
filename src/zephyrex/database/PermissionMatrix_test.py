@@ -171,21 +171,12 @@ EXPECTED: Dict[str, Rule] = {
 }
 
 # The findings (Zephyrex Server's numbering, 2026-12-08), each owned by
-# the model's owner; StaticPermissions' are SF Logic's. "Fixed at" names a
-# commit not yet on main whose run turns the cells green.
+# the model's owner; StaticPermissions' are SF Logic's. Findings 1, 2, 3
+# and 5 are fixed on main (SF Logic, 332afc3c), so their cells are plain.
 FINDING_TEXT: Dict[int, str] = {
-    1: "HIGH: a pending invitation grants EDIT, DELETE and SHARE on the team "
-    "and its invitations (the view-set CTE counts invitations at every "
-    "level); fixed at SF Logic 3c3315fa",
-    2: "HIGH: plain and sub-team members EDIT, DELETE and SHARE the team and "
-    "its invitations; fixed at SF Logic 3c3315fa",
-    3: "MEDIUM: the invitee EDITs, DELETEs and SHAREs their own invitees row "
-    "(user_id ownership); fixed at SF Logic 3c3315fa",
     4: "MEDIUM: check_permission refuses every server-written membership "
     "the filter grants (its ROOT-created branch has no memberships "
     "exemption); to fix together with 7",
-    5: "MEDIUM: T's admins reach no invitees row (the filter's branch named "
-    "'Invitees'); fixed at SF Logic 3c3315fa",
     6: "MEDIUM: a pending invitee VIEWs the team's records and memberships "
     "(the view-set CTE counts invitations for record VIEW); the team row "
     "alone is theirs to view",
@@ -199,55 +190,6 @@ FINDING_TEXT: Dict[int, str] = {
 
 # Cells that disagree on main today, by finding: table-path-level-actor.
 FINDING_CELLS = {
-    1: (
-        "invitations-check-DELETE-invitee",
-        "invitations-check-EDIT-invitee",
-        "invitations-check-SHARE-invitee",
-        "invitations-filter-DELETE-invitee",
-        "invitations-filter-EDIT-invitee",
-        "invitations-filter-SHARE-invitee",
-        "teams-check-DELETE-invitee",
-        "teams-check-EDIT-invitee",
-        "teams-check-SHARE-invitee",
-        "teams-filter-DELETE-invitee",
-        "teams-filter-EDIT-invitee",
-        "teams-filter-SHARE-invitee",
-    ),
-    2: (
-        "invitations-check-DELETE-member",
-        "invitations-check-DELETE-sub_member",
-        "invitations-check-EDIT-member",
-        "invitations-check-EDIT-sub_member",
-        "invitations-check-SHARE-member",
-        "invitations-check-SHARE-sub_member",
-        "invitations-filter-DELETE-member",
-        "invitations-filter-DELETE-sub_member",
-        "invitations-filter-EDIT-member",
-        "invitations-filter-EDIT-sub_member",
-        "invitations-filter-SHARE-member",
-        "invitations-filter-SHARE-sub_member",
-        "teams-check-DELETE-member",
-        "teams-check-DELETE-sub_member",
-        "teams-check-EDIT-member",
-        "teams-check-EDIT-sub_member",
-        "teams-check-SHARE-member",
-        "teams-check-SHARE-sub_member",
-        "teams-filter-DELETE-member",
-        "teams-filter-DELETE-sub_member",
-        "teams-filter-EDIT-member",
-        "teams-filter-EDIT-sub_member",
-        "teams-filter-SHARE-member",
-        "teams-filter-SHARE-sub_member",
-        "teams-manager-EDIT-member",
-    ),
-    3: (
-        "invitees-check-DELETE-invitee",
-        "invitees-check-EDIT-invitee",
-        "invitees-check-SHARE-invitee",
-        "invitees-filter-DELETE-invitee",
-        "invitees-filter-EDIT-invitee",
-        "invitees-filter-SHARE-invitee",
-    ),
     4: (
         "user_teams-check-DELETE-admin",
         "user_teams-check-DELETE-creator",
@@ -258,17 +200,6 @@ FINDING_CELLS = {
         "user_teams-check-VIEW-creator",
         "user_teams-check-VIEW-member",
         "user_teams-check-VIEW-sub_member",
-    ),
-    5: (
-        "invitees-check-DELETE-admin",
-        "invitees-check-EDIT-admin",
-        "invitees-check-SHARE-admin",
-        "invitees-check-VIEW-admin",
-        "invitees-filter-DELETE-admin",
-        "invitees-filter-EDIT-admin",
-        "invitees-filter-SHARE-admin",
-        "invitees-filter-VIEW-admin",
-        "invitees-manager-VIEW-admin",
     ),
     6: (
         "metadata-check-VIEW-invitee",
