@@ -139,6 +139,17 @@ class TestEntitlements(ExtensionServerMixin):
             0,
         )
 
+    def test_the_default_plan_setting_is_declared(self, server):
+        """ENTITLEMENT_DEFAULT_PLAN is one of the extension's declared
+        settings, with no plan by default."""
+        from zephyrex.extensions.entitlements.EXT_Entitlements import (
+            EXT_Entitlements,
+        )
+        from zephyrex.lib.Environment import extension_env_defaults
+
+        assert EXT_Entitlements._env.get("ENTITLEMENT_DEFAULT_PLAN") == ""
+        assert extension_env_defaults().get("ENTITLEMENT_DEFAULT_PLAN") == ""
+
     def test_a_default_plan_is_everyones_without_paying(
         self, server, user_b, monkeypatch
     ):
