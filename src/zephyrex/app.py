@@ -728,6 +728,12 @@ def build_app(model_registry: ModelRegistry):
             await db_mgr.close_worker()
             if watchdog is not None:
                 watchdog.stop()
+            # A process that goes on after this app's lifespan (an embedding
+            # host, a test client) must not keep it through FastAPI's caches.
+            try:
+                release_app_caches()
+            except Exception as exc:  # never fail a shutdown over a cache
+                logger.warning("Releasing the app's cached callables failed: %s", exc)
 
     # H-4 — gate the OpenAPI surface in production and staging (a staging
     # deployment is reachable and holds production's secrets). Unauthenticated

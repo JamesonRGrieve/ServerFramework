@@ -201,3 +201,32 @@ def test_fastapis_dependency_caches_are_still_where_release_looks() -> None:
         if not callable(getattr(getattr(models, name, None), "cache_clear", None))
     ]
     assert missing == [], f"fastapi.dependencies.models no longer has {missing}"
+
+
+def test_an_apps_lifespan_exit_releases_fastapis_caches(tmp_path: Any) -> None:
+    """Production retires an app at its lifespan's end (a worker shutting
+    down, or a host that embeds the app and goes on): FastAPI's dependency
+    caches, filled when the app's routes were built, hold its callables, and
+    through them the app, until they are cleared there."""
+    from fastapi.dependencies import models
+    from fastapi.testclient import TestClient
+
+    from zephyrex.app import _FASTAPI_CALLABLE_CACHES
+    from zephyrex.testing.apps import boot
+    from zephyrex.testing.fixtures import dispose_test_app
+
+    app = boot("meta_logging", tmp_path, "lifespan")
+    try:
+        with TestClient(app):
+            filled = {
+                name: getattr(models, name).cache_info().currsize
+                for name in _FASTAPI_CALLABLE_CACHES
+            }
+        assert any(filled.values()), f"routes filled no cache: {filled}"
+        left = {
+            name: getattr(models, name).cache_info().currsize
+            for name in _FASTAPI_CALLABLE_CACHES
+        }
+        assert not any(left.values()), f"held after lifespan exit: {left}"
+    finally:
+        dispose_test_app(app)
