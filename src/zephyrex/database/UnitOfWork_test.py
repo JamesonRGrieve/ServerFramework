@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import contextvars
 import threading
 import uuid
@@ -277,13 +278,17 @@ def test_a_unit_left_open_at_request_end_is_rolled_back(model_registry, monkeypa
     name = _name()
     db_manager = model_registry.database_manager
     left: List[Any] = []
+    held: List[Any] = []
 
     async def app(scope, receive, send):
         from starlette.concurrency import run_in_threadpool
 
         def endpoint() -> None:
             unit_cm = db_manager.unit_of_work()
-            left.append(unit_cm.__enter__())  # never exited
+            # Never exited, and held (as a dependency that never resumed
+            # holds it): a dropped one is collected and rolled back at once.
+            held.append(unit_cm)
+            left.append(unit_cm.__enter__())
             _teams(model_registry).create(name=name)
 
         await run_in_threadpool(endpoint)
@@ -299,6 +304,25 @@ def test_a_unit_left_open_at_request_end_is_rolled_back(model_registry, monkeypa
     assert left[0].state == "rolled_back"
     assert _named(model_registry, name) == []
     assert any("still open when its request ended" in line for line in errors)
+
+
+def test_a_unit_entered_and_dropped_is_rolled_back_and_logged(
+    model_registry, monkeypatch
+):
+    errors = _recorded(monkeypatch, "error")
+    name = _name()
+
+    def abandon() -> Any:
+        unit_cm = model_registry.database_manager.unit_of_work()
+        unit = unit_cm.__enter__()  # never exited; dropped on return
+        _teams(model_registry).create(name=name)
+        return unit
+
+    unit = abandon()
+    gc.collect()
+    assert unit.state == "rolled_back"
+    assert _named(model_registry, name) == []
+    assert any("abandoned without being exited" in line for line in errors)
 
 
 def test_a_long_unit_warns(model_registry, monkeypatch):

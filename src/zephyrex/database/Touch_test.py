@@ -59,7 +59,10 @@ class TestTouch(ExtensionServerMixin):
         stamp = datetime.now(timezone.utc) + timedelta(minutes=1)
         assert self._touch(model_registry, key_id, values={"last_used_at": stamp})
         after = self._row(model_registry, key_id)
-        assert after["last_used_at"].replace(tzinfo=None) == stamp.replace(tzinfo=None)
+        written = after["last_used_at"]
+        if isinstance(written, str):  # a dict row carries it as ISO text
+            written = datetime.fromisoformat(written)
+        assert written.replace(tzinfo=None) == stamp.replace(tzinfo=None)
         assert after["updated_at"] == before["updated_at"]
         assert after["updated_by_user_id"] == before["updated_by_user_id"]
 

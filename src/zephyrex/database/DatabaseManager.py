@@ -988,8 +988,15 @@ class DatabaseManager:
         committed = False
         try:
             yield unit
-        except BaseException:
+        except BaseException as exc:
             if unit.state == "open":
+                if isinstance(exc, GeneratorExit):
+                    # Entered and never exited, then collected: as wrong as
+                    # a unit left open at its request's end.
+                    logger.error(
+                        "A unit of work was abandoned without being exited; "
+                        "rolled back, not committed"
+                    )
                 unit._end(commit=False)
             raise
         else:
