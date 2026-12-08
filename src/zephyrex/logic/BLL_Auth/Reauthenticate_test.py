@@ -190,6 +190,28 @@ class TestRenewSessionIsConditional:
         assert not self._renew(server, session_key, user.id)
         assert not _signed_in(server, user.jwt)
 
+    def test_a_renewal_keeps_the_sessions_version(self, server: Any) -> None:
+        """Reauthenticating is not an edit of the session: the If-Match the
+        browser read before it still revokes the session (no false 412)."""
+        from zephyrex.testing.factories import if_match_of
+
+        user = _user(server)
+        listed = server.get("/v1/session", headers=_bearer(user.jwt))
+        assert listed.status_code == 200, listed.text
+        held = listed.json()["sessions"][0]
+        time.sleep(1.1)
+        renewed = server.post(
+            REAUTHENTICATE, json={"password": TEST_PASSWORD}, headers=_bearer(user.jwt)
+        )
+        assert renewed.status_code == 200, renewed.text
+
+        revoked = server.delete(
+            f"/v1/session/{held['id']}",
+            headers={**_bearer(renewed.json()["token"]), **if_match_of(held)},
+        )
+
+        assert revoked.status_code == 204, revoked.text
+
     def test_another_users_session_is_not_renewed(self, server: Any) -> None:
         owner, other = _user(server), _user(server)
         assert not self._renew(server, _claims(owner.jwt)["jti"], other.id)
