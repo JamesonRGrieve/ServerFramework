@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import sys
+from datetime import datetime
 from typing import Any, ClassVar, Dict, List, Optional, Type
 
 import pytest
@@ -1061,13 +1062,34 @@ class TestExampleGenerator:
         ExampleGenerator.clear_cache()
 
     def test_generate_uuid(self):
-        """Test UUID generation."""
-        uuid1 = ExampleGenerator.generate_uuid()
-        uuid2 = ExampleGenerator.generate_uuid()
+        """An example UUID is the same for one key and differs between keys,
+        so the OpenAPI document is the same on every boot."""
+        uuid1 = ExampleGenerator.generate_uuid("thing.delete.1")
+        uuid2 = ExampleGenerator.generate_uuid("thing.delete.2")
 
         assert len(uuid1) == 36
         assert len(uuid2) == 36
         assert uuid1 != uuid2
+        assert ExampleGenerator.generate_uuid("thing.delete.1") == uuid1
+
+    def test_a_field_draws_the_same_example_whatever_came_before(self):
+        """Each field's example is seeded by its name: drawing others first
+        changes nothing, and dates come from a fixed range, not one ending
+        today."""
+        fields = [
+            (str, "user_id"),
+            (str, "display_name"),
+            (str, "created_at"),
+            (datetime, "updated_at"),
+            (bool, "flag"),
+            (int, "count"),
+        ]
+        first = [ExampleGenerator.get_example_value(t, n) for t, n in fields]
+        ExampleGenerator.get_example_value(str, "email")
+        ExampleGenerator.get_example_value(str, "description")
+        again = [ExampleGenerator.get_example_value(t, n) for t, n in reversed(fields)]
+        assert first == list(reversed(again))
+        assert "2020-01-01" <= first[2][:10] <= "2025-12-31"
 
     def test_get_example_value_string_patterns(self):
         """Test string example generation for different field patterns."""
