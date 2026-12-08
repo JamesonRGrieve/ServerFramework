@@ -17,7 +17,6 @@ from abc import abstractmethod
 from typing import Any, ClassVar, Dict, List, Set
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
@@ -51,10 +50,6 @@ class AbstractMessagingProvider(AbstractStaticProvider):
         "delete_message",
     }
     _env: ClassVar[Dict[str, Any]] = {}
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     def unsupported(cls, operation: str, why: str) -> PermanentExternalError:

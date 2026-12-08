@@ -13,7 +13,7 @@ cannot be deleted through the API.
 from typing import Any, ClassVar, Dict, List, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
-from zephyrex.extensions.ExternalErrors import TransientExternalError
+from zephyrex.extensions.ExternalErrors import NotConfiguredExternalError
 from zephyrex.extensions.messaging.EXT_Messaging import AbstractMessagingProvider
 from zephyrex.lib.MetaGraph import meta_graph
 from zephyrex.lib.ProviderHTTPClient import path_segment
@@ -29,12 +29,8 @@ class PRV_WhatsApp_Messaging(AbstractMessagingProvider):
         "WHATSAPP_PHONE_NUMBER_ID": "",
     }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "WhatsApp Cloud API access token",
-            env="WHATSAPP_ACCESS_TOKEN",
-            secret=True,
-            field="api_key",
+        InstanceSetting.api_key(
+            "WhatsApp Cloud API access token", env="WHATSAPP_ACCESS_TOKEN"
         ),
         InstanceSetting(
             "phone_number_id",
@@ -50,7 +46,7 @@ class PRV_WhatsApp_Messaging(AbstractMessagingProvider):
         token = cls.setting(instance, "api_key")
         number = cls.setting(instance, "phone_number_id")
         if not (token and number):
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "WhatsApp access token and phone_number_id not configured",
                 provider=cls.name,
             )

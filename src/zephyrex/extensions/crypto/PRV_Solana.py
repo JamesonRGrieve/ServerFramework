@@ -79,7 +79,7 @@ class PRV_Solana_Crypto(AbstractCryptoProvider):
         ]
     )
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting("api_key", "Secret key (base58)", secret=True, field="api_key"),
+        InstanceSetting.api_key("Secret key (base58)"),
         InstanceSetting("address", "Address, for a watch-only wallet"),
         InstanceSetting(
             "rpc_url",

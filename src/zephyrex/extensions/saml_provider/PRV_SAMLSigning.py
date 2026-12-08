@@ -12,7 +12,6 @@ injects them). The newest enabled instance is the one used.
 from typing import Any, ClassVar, Dict, Optional, Set, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticProvider,
     InstanceSetting,
 )
@@ -51,10 +50,6 @@ class PRV_SAMLSigningKey(AbstractStaticProvider):
             multiline=True,
         ),
     )
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     def identity(cls, instance: Optional[ProviderInstanceModel]) -> SigningIdentity:

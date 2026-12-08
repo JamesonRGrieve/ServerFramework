@@ -14,6 +14,7 @@ from typing import Any, ClassVar, Dict, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     AuthExternalError,
     InvalidInputExternalError,
     PermanentExternalError,
@@ -47,13 +48,7 @@ class PRV_Amazon_SMS(AbstractSMSProvider):
         "SNS_SMS_SENDER_ID": "",
     }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "AWS access key id",
-            env="AWS_ACCESS_KEY_ID",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("AWS access key id", env="AWS_ACCESS_KEY_ID"),
         InstanceSetting(
             "aws_region", "AWS region", env="AWS_REGION", default=DEFAULT_REGION
         ),
@@ -95,7 +90,7 @@ class PRV_Amazon_SMS(AbstractSMSProvider):
         key_id = cls.setting(instance, "api_key")
         secret = cls.setting(instance, "aws_secret_key")
         if not (key_id and secret):
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "AWS credentials not configured", provider=cls.name
             )
         import boto3

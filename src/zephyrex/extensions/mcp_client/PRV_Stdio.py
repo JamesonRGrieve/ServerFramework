@@ -27,6 +27,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     PermanentExternalError,
     TransientExternalError,
 )
@@ -107,7 +108,7 @@ class PRV_Stdio_MCPClient(AbstractMCPServerProvider):
         name = str(cls.setting(instance, "server") or "").strip()
         path = env(SERVERS_FILE_ENV).strip()
         if not name or not path:
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 f"MCP stdio server not configured (the instance's server and "
                 f"{SERVERS_FILE_ENV})",
                 provider=cls.name,

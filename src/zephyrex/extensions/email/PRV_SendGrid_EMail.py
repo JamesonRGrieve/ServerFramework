@@ -284,13 +284,7 @@ class SendgridProvider(AbstractEmailProvider):
 
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         *AbstractEmailProvider.instance_settings,
-        InstanceSetting(
-            "api_key",
-            "SendGrid API key",
-            env="SENDGRID_API_KEY",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("SendGrid API key", env="SENDGRID_API_KEY"),
         from_email_setting("SENDGRID_FROM_EMAIL"),
         InstanceSetting(
             "api_url",

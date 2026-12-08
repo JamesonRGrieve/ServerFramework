@@ -41,12 +41,8 @@ class PRV_GitLab_Source(AbstractSourceProvider):
         "GITLAB_URL": DEFAULT_BASE_URL,
     }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Access token (empty: public projects only)",
-            env="GITLAB_TOKEN",
-            secret=True,
-            field="api_key",
+        InstanceSetting.api_key(
+            "Access token (empty: public projects only)", env="GITLAB_TOKEN"
         ),
         InstanceSetting(
             "base_url",

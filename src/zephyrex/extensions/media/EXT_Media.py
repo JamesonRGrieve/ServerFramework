@@ -12,7 +12,6 @@ from abc import abstractmethod
 from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
@@ -49,10 +48,6 @@ class AbstractMediaProvider(AbstractStaticProvider):
         "get_media_recommendations",
     }
     _env: ClassVar[Dict[str, Any]] = {}
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     def media_id(cls, native_id: str) -> str:

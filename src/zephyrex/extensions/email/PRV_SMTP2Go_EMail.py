@@ -132,13 +132,7 @@ class Smtp2goProvider(AbstractEmailProvider):
 
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         *AbstractEmailProvider.instance_settings,
-        InstanceSetting(
-            "api_key",
-            "SMTP2go API key",
-            env="SMTP2GO_API_KEY",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("SMTP2go API key", env="SMTP2GO_API_KEY"),
         from_email_setting("SMTP2GO_FROM_EMAIL"),
         InstanceSetting(
             "api_url",

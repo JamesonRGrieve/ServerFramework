@@ -113,12 +113,8 @@ class PRV_Stripe_Payment(AbstractPaymentProvider):
         "webhook_process",
     }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Secret API key (sk_live_… or sk_test_…)",
-            env="STRIPE_API_KEY",
-            secret=True,
-            field="api_key",
+        InstanceSetting.api_key(
+            "Secret API key (sk_live_… or sk_test_…)", env="STRIPE_API_KEY"
         ),
         InstanceSetting(
             "webhook_secret",

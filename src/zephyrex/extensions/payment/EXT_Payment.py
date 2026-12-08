@@ -50,7 +50,6 @@ from typing import (
 from fastapi import HTTPException
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
@@ -284,21 +283,6 @@ class AbstractPaymentProvider(AbstractStaticProvider):
         quantum = Decimal(1).scaleb(-exp)  # 10**-exp, e.g. Decimal("0.01")
         quantized = Decimal(str(amount)).quantize(quantum, rounding=ROUND_HALF_UP)
         return f"{quantized:.{exp}f}"
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
-
-    @classmethod
-    def required(cls, instance: ProviderInstanceModel, key: str) -> str:
-        """A setting the call cannot go without: an account missing it is
-        unconfigured, so the rotation moves on to the next one."""
-        value = cls.setting(instance, key)
-        if not value:
-            raise TransientExternalError(
-                f"{cls.friendly_name} {key} not configured", provider=cls.name
-            )
-        return str(value)
 
     @classmethod
     def endpoint(cls, instance: ProviderInstanceModel, path: str) -> str:

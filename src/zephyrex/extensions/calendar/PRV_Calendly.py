@@ -9,7 +9,7 @@ notifies the invitee.
 """
 
 from datetime import UTC, datetime, timedelta
-from typing import Any, ClassVar, Dict, List, Mapping, NoReturn, Optional, Tuple
+from typing import Any, ClassVar, Dict, List, Mapping, NoReturn, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import PermanentExternalError
@@ -34,37 +34,14 @@ class PRV_Calendly_Calendar(AbstractCalendarProvider):
     friendly_name: ClassVar[str] = "Calendly"
     description: ClassVar[str] = "Calendly scheduled events (list and cancel)"
     _env: ClassVar[Dict[str, Any]] = {"CALENDLY_TOKEN": ""}
+    api_url: ClassVar[str] = API_URL
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Personal access token",
-            env="CALENDLY_TOKEN",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("Personal access token", env="CALENDLY_TOKEN"),
     )
 
     @classmethod
-    async def _call(
-        cls,
-        instance: ProviderInstanceModel,
-        method: str,
-        path: str,
-        *,
-        params: Optional[Dict[str, Any]] = None,
-        json_body: Optional[Dict[str, Any]] = None,
-    ) -> Any:
-        return await cls.http().request(
-            method,
-            f"{API_URL}{path}",
-            params=params,
-            json=json_body,
-            headers={"Authorization": f"Bearer {cls.token(instance)}"},
-        )
-
-    @classmethod
     async def _user(cls, instance: ProviderInstanceModel) -> str:
-        found = await cls._call(instance, "GET", "/users/me")
+        found = await cls.api(instance, "GET", "/users/me")
         return str(found["resource"]["uri"])
 
     @classmethod
@@ -94,7 +71,7 @@ class PRV_Calendly_Calendar(AbstractCalendarProvider):
     async def list_events(
         cls, instance: ProviderInstanceModel, start: datetime, end: datetime, limit: int
     ) -> List[Dict[str, Any]]:
-        found = await cls._call(
+        found = await cls.api(
             instance,
             "GET",
             "/scheduled_events",
@@ -125,11 +102,11 @@ class PRV_Calendly_Calendar(AbstractCalendarProvider):
     async def delete_event(
         cls, instance: ProviderInstanceModel, event_id: str
     ) -> Dict[str, Any]:
-        await cls._call(
+        await cls.api(
             instance,
             "POST",
             f"/scheduled_events/{path_segment(event_id, 'Calendly event id')}/cancellation",
-            json_body={"reason": CANCEL_REASON},
+            json={"reason": CANCEL_REASON},
         )
         return {"id": event_id, "deleted": True, "provider": cls.name}
 
@@ -144,7 +121,7 @@ class PRV_Calendly_Calendar(AbstractCalendarProvider):
         intervals: List[Interval] = []
         while cursor < end:
             window_end = min(cursor + BUSY_WINDOW, end)
-            found = await cls._call(
+            found = await cls.api(
                 instance,
                 "GET",
                 "/user_busy_times",

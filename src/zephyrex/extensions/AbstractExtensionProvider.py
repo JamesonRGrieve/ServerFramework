@@ -1451,6 +1451,12 @@ class InstanceSetting:
     field: Optional[str] = None
     multiline: bool = False
 
+    @classmethod
+    def api_key(cls, description: str, env: Optional[str] = None) -> "InstanceSetting":
+        """The instance's API key or access token: its ``api_key`` column,
+        else (operator instances) ``env``. Always secret."""
+        return cls("api_key", description, env=env, secret=True, field="api_key")
+
 
 # Settings every provider instance reads, whatever its provider: how many
 # calls this process sends it at once (zephyrex.logic.ProviderInFlight).
@@ -1628,12 +1634,14 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
     _cached_health_at: ClassVar[float] = 0.0
 
     @classmethod
-    @abstractmethod
     def bond_instance(
         cls, instance: ProviderInstanceModel
     ) -> Optional[AbstractProviderInstance]:
         """Bond a provider instance with the service SDK; ``None`` when it
-        cannot be bonded (SDK not installed, credentials missing)."""
+        cannot be bonded (SDK not installed, credentials missing). By
+        default a provider that talks to its upstream per call (through
+        ``api()`` or ``http()``) needs nothing bonded: the instance itself."""
+        return AbstractProviderInstance(instance)
 
     @classproperty
     @abstractmethod
@@ -1669,6 +1677,60 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
             declared.env,
             field=declared.field,
             default=declared.default,
+        )
+
+    @classmethod
+    def required(cls, instance: Optional[ProviderInstanceModel], key: str) -> str:
+        """The declared setting ``key``, which no call can go without. An
+        instance missing it is not configured: rotation moves on to the next
+        account at once, without retrying this one."""
+        from zephyrex.extensions.ExternalErrors import NotConfiguredExternalError
+
+        value = (cls.setting(instance, key) or "").strip()
+        if not value:
+            raise NotConfiguredExternalError(
+                f"{getattr(cls, 'friendly_name', None) or cls.name} {key} not configured",
+                provider=cls.name,
+            )
+        return value
+
+    @classmethod
+    def token(cls, instance: Optional[ProviderInstanceModel]) -> str:
+        """The instance's API key or access token (its ``api_key``
+        setting), which no call can go without."""
+        return cls.required(instance, "api_key")
+
+    # The upstream's API root: ``api()`` joins a relative path to it.
+    api_url: ClassVar[str] = ""
+    # The Authorization scheme ``auth_headers`` sends the API key under.
+    auth_scheme: ClassVar[str] = "Bearer"
+
+    @classmethod
+    def auth_headers(cls, instance: Optional[ProviderInstanceModel]) -> Dict[str, str]:
+        """The headers that authenticate a call for ``instance``: by default
+        ``Authorization: <auth_scheme> <api_key>``. Override for another
+        header, or none."""
+        return {"Authorization": f"{cls.auth_scheme} {cls.token(instance)}"}
+
+    @classmethod
+    async def api(
+        cls,
+        instance: Optional[ProviderInstanceModel],
+        method: str,
+        path: str,
+        *,
+        headers: Optional[Dict[str, str]] = None,
+        **kwargs: Any,
+    ) -> Any:
+        """One authenticated call through ``http()``: ``path`` is joined to
+        ``api_url`` unless it is already a URL, and the caller's
+        ``headers`` add to (and may override) ``auth_headers``."""
+        url = path if "://" in path else f"{cls.api_url}{path}"
+        return await cls.http().request(
+            method,
+            url,
+            headers={**cls.auth_headers(instance), **(headers or {})},
+            **kwargs,
         )
 
     @classmethod

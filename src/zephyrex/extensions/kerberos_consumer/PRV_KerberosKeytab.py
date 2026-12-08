@@ -32,7 +32,6 @@ from cryptography.hazmat.primitives.serialization import Encoding
 from gssapi.raw import ChannelBindings
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticProvider,
     InstanceSetting,
 )
@@ -162,10 +161,6 @@ class PRV_KerberosKeytab(AbstractStaticProvider):
             multiline=True,
         ),
     )
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     def is_configured_instance(cls, instance: ProviderInstanceModel) -> bool:

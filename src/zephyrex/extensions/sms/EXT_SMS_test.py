@@ -11,7 +11,6 @@ from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
     PermanentExternalError,
-    TransientExternalError,
 )
 from zephyrex.extensions.sms.EXT_SMS import EXT_SMS, e164
 from zephyrex.extensions.sms.PRV_Amazon import PRV_Amazon_SMS
@@ -65,14 +64,14 @@ class TestConfiguration:
         set_env("TWILIO_ACCOUNT_SID", "")
         set_env("TWILIO_AUTH_TOKEN", "")
         set_env("TWILIO_FROM_NUMBER", TWILIO_TEST_FROM)
-        with pytest.raises(TransientExternalError, match="account_sid"):
+        with pytest.raises(NotConfiguredExternalError, match="account_sid"):
             await PRV_Twilio_SMS.send_sms(
                 provider_instance(PRV_Twilio_SMS), TWILIO_TEST_TO, "hi"
             )
 
     async def test_twilio_without_a_sender_fails_over(self, provider_instance, set_env):
         set_env("TWILIO_FROM_NUMBER", "")
-        with pytest.raises(TransientExternalError, match="from_number"):
+        with pytest.raises(NotConfiguredExternalError, match="from_number"):
             await PRV_Twilio_SMS.send_sms(
                 provider_instance(PRV_Twilio_SMS, api_key="token"), TWILIO_TEST_TO, "hi"
             )
@@ -80,7 +79,7 @@ class TestConfiguration:
     async def test_sns_without_credentials_fails_over(self, provider_instance, set_env):
         set_env("AWS_ACCESS_KEY_ID", "")
         set_env("AWS_SECRET_ACCESS_KEY", "")
-        with pytest.raises(TransientExternalError, match="AWS credentials"):
+        with pytest.raises(NotConfiguredExternalError, match="AWS credentials"):
             await PRV_Amazon_SMS.send_sms(
                 provider_instance(PRV_Amazon_SMS), TWILIO_TEST_TO, "hi"
             )

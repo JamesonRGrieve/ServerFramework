@@ -24,12 +24,9 @@ class PRV_GitHub_Source(GitHubStyleProvider):
         "GITHUB_API_URL": DEFAULT_API_URL,
     }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
+        InstanceSetting.api_key(
             "Personal access token (empty: public repositories only)",
             env="GITHUB_TOKEN",
-            secret=True,
-            field="api_key",
         ),
         InstanceSetting(
             "api_url",

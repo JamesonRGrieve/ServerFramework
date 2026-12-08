@@ -56,9 +56,7 @@ class PRV_Helcim_Payment(AbstractPaymentProvider):
         "webhook_process",
     }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key", "API token", env="HELCIM_API_TOKEN", secret=True, field="api_key"
-        ),
+        InstanceSetting.api_key("API token", env="HELCIM_API_TOKEN"),
         InstanceSetting(
             "verifier_token",
             "The webhook verifier token",

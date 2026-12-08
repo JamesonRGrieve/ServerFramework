@@ -23,7 +23,6 @@ from typing import ClassVar, Dict, FrozenSet, List, Mapping, Optional, Set, Tupl
 from urllib.parse import urlsplit
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticProvider,
     InstanceSetting,
 )
@@ -319,10 +318,6 @@ class PRV_ForwardAuthVerifier(AbstractStaticProvider):
             env="FORWARD_AUTH_CONSUMER_ORIGINAL_URL",
         ),
     )
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     def is_configured_instance(cls, instance: ProviderInstanceModel) -> bool:

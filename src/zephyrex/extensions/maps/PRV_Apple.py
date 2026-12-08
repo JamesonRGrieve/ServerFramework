@@ -16,9 +16,9 @@ import jwt
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     AuthExternalError,
     InvalidInputExternalError,
-    TransientExternalError,
 )
 from zephyrex.extensions.maps.EXT_Maps import AbstractMapsProvider, place, step
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
@@ -84,7 +84,7 @@ class PRV_Apple_Maps(AbstractMapsProvider):
         key_id = cls.setting(instance, "key_id")
         private_key = cls.setting(instance, "private_key")
         if not (team_id and key_id and private_key):
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "Apple Maps team id, key id and private key not configured",
                 provider=cls.name,
             )
