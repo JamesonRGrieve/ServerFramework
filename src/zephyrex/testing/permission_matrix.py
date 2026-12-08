@@ -31,7 +31,7 @@ import datetime as dt
 import decimal
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 import sqlalchemy as sa
 from fastapi import HTTPException
@@ -355,26 +355,44 @@ class World:
         return self.model_registry.DB.manager.get_session()
 
 
+def _loaded(model: Any, extensions: Sequence[str]) -> bool:
+    """Whether ``model`` is the core's or one of ``extensions``'."""
+    parts = model.__module__.split(".")
+    if parts[:2] != ["zephyrex", "extensions"] or len(parts) < 4:
+        return True
+    return parts[2] in extensions
+
+
 def build_world(
     server: Any,
     model_registry: Any,
     hints: Optional[Dict[Tuple[str, str], Any]] = None,
+    extensions: Optional[Sequence[str]] = None,
 ) -> World:
+    """The world on ``server``. ``extensions``, when given, are the ones the
+    server loaded: the model registry also holds models other tests in the
+    process imported (sf-tests-38 and 39 saw different extension tables in
+    the core server), so only the core's and these extensions' models count."""
     from zephyrex.testing.factories import create_user
 
     manager = model_registry.DB.manager
+    db_models = {
+        model: db_cls
+        for model, db_cls in model_registry.db_models.items()
+        if extensions is None or _loaded(model, extensions)
+    }
     root = env("ROOT_ID")
     factory = RowFactory(
         base=manager.Base,
         session_factory=manager.get_session,
         defaults={"roles": env("USER_ROLE_ID")},
-        models=frozenset(model_registry.db_models.values()),
+        models=frozenset(db_models.values()),
         hints=dict(hints or {}),
         annotations={
             db_cls.__tablename__: {
                 name: info.annotation for name, info in model.model_fields.items()
             }
-            for model, db_cls in model_registry.db_models.items()
+            for model, db_cls in db_models.items()
             if hasattr(db_cls, "__tablename__")
         },
     )

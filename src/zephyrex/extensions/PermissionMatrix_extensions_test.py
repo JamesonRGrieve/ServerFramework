@@ -550,8 +550,8 @@ MANAGER_STRICTER: Dict[Tuple[str, str, str], Tuple[frozenset, str]] = {
     **{
         ("radius_provider", "radius_team_policies", level): (
             frozenset({"root"}),
-            "RADIUS configuration is root-managed (its manager), stricter than "
-            "the admin-only ruling; reported to Zephyrex Server",
+            "RADIUS configuration is server infrastructure, root-managed "
+            "(Zephyrex Server's ruling)",
         )
         for level in ("VIEW", "EDIT", "DELETE", "CREATE")
     },
@@ -806,6 +806,7 @@ MANAGER_NOT_ASKED: Dict[Tuple[str, str, str], str] = {
 
 # CREATE cells that cannot be asked here, and why.
 CREATE_NOT_ASKED: Dict[Tuple[str, str], str] = {
+    ("saml_provider", "saml_service_providers"): "422: acs_urls lists 1-20 " "URLs",
     ("radius_provider", "radius_clients"): "400: address is an IP address, or "
     "a network in CIDR form with no host bits set",
     (

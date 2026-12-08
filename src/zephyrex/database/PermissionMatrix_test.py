@@ -24,6 +24,7 @@ import pytest
 from fastapi import HTTPException
 
 from zephyrex.lib.Environment import env
+from zephyrex.testing.fixtures import CORE_COMPANION_EXTENSIONS
 from zephyrex.testing.permission_matrix import (
     ACTORS,
     GRANTED,
@@ -158,7 +159,6 @@ EXPECTED: Dict[str, Rule] = {
     "user_credentials": OWN_RECORD,
     "user_recovery_questions": OWN_RECORD,
     # Records in a team.
-    "a_p_i_keys": TEAM_RECORD,  # in the core server at 332afc3c
     "metadata": TEAM_RECORD,
     "permissions": TEAM_RECORD,
     "provider_instances": TEAM_RECORD,
@@ -203,9 +203,6 @@ FINDING_CELLS = {
         "user_teams-check-VIEW-sub_member",
     ),
     6: (
-        "a_p_i_keys-check-VIEW-invitee",
-        "a_p_i_keys-filter-VIEW-invitee",
-        "a_p_i_keys-manager-VIEW-invitee",
         "metadata-check-VIEW-invitee",
         "metadata-filter-VIEW-invitee",
         "metadata-manager-VIEW-invitee",
@@ -238,7 +235,6 @@ FINDING_CELLS = {
     ),
     7: ("user_teams-filter-SHARE-creator",),
     8: (
-        "a_p_i_keys-manager-DELETE-admin",
         "metadata-manager-DELETE-admin",
         "permissions-manager-DELETE-admin",
         "provider_instance_extension_abilities-manager-DELETE-admin",
@@ -302,7 +298,7 @@ def _cells() -> List[Any]:
 
 @pytest.fixture(scope="module")
 def world(server, model_registry):
-    return build_world(server, model_registry)
+    return build_world(server, model_registry, extensions=CORE_COMPANION_EXTENSIONS)
 
 
 @pytest.fixture(scope="module")
