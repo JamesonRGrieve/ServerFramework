@@ -150,6 +150,42 @@ def quotas_for(
     ]
 
 
+def has_allowance(
+    model_registry: Any,
+    user_id: str,
+    extension: str,
+    now: Optional[datetime] = None,
+) -> bool:
+    """Whether ``user_id`` holds any live, current-period quota on
+    ``extension``: one whose ability is the extension's name, or starts with
+    ``"<extension>:"`` (one of its abilities), owned by the user, by a team
+    the user holds a live membership in, or by the user within such a team.
+    Item 19: a system-scoped instance serves only a user with an allowance."""
+    from zephyrex.database.StaticPermissions import _live_membership_in
+
+    base = model_registry.DB.manager.Base
+
+    def where(db: Any) -> List[Any]:
+        member = _live_membership_in(db.team_id, user_id, base)
+        return [
+            or_(
+                db.ability == extension,
+                db.ability.startswith(f"{extension}:", autoescape=True),
+            ),
+            or_(
+                and_(db.user_id == user_id, db.team_id.is_(None)),
+                and_(db.user_id.is_(None), db.team_id.isnot(None), member),
+                and_(db.user_id == user_id, member),
+            ),
+        ]
+
+    return any(
+        row.period == "billing_cycle"
+        or row.period_key == derive_period_key(row.period, now=now)
+        for row in live_rows(QuotaModel, model_registry, where=where)
+    )
+
+
 def consume(
     model_registry: Any,
     quotas: Sequence[Any],
