@@ -2,7 +2,7 @@
 from typing import Any, ClassVar, Dict, Set
 
 import pytest
-from ordered_set import OrderedSet
+from zephyrex.lib.OrderedSet import OrderedSet
 
 from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractProviderInstance,

@@ -28,7 +28,7 @@ from typing import (
     Union,
 )
 
-import stringcase
+from zephyrex.lib import Naming
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, field_serializer, model_validator
 
@@ -276,7 +276,7 @@ def root_rotation_name(extension_name: str) -> str:
     part PascalCased (``auth_mfa`` -> ``Root_Auth_Mfa``). The single source for
     the rotation seeder, the rotation/provider-instance link seeder and
     ``AbstractStaticExtension.root``."""
-    parts = (stringcase.pascalcase(part) for part in extension_name.split("_"))
+    parts = (Naming.pascalcase(part) for part in extension_name.split("_"))
     return f"Root_{'_'.join(parts)}"
 
 
@@ -288,7 +288,7 @@ def root_instance_name(provider_name: str) -> str:
     """Name of the operator's instance the framework seeds for a provider
     (``stripe`` -> ``Root_Stripe``). The single source for the instance
     seeder and the rotation/provider-instance link seeder."""
-    return f"Root_{stringcase.pascalcase(provider_name)}"
+    return f"Root_{Naming.pascalcase(provider_name)}"
 
 
 def reads_environment_settings(provider_class: Any) -> bool:

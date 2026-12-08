@@ -24,7 +24,7 @@ from zephyrex.pydantic2.fastapi import (
     generate_routers_from_model_registry,
 )
 
-from ordered_set import OrderedSet
+from zephyrex.lib.OrderedSet import OrderedSet
 from pydantic import BaseModel, ConfigDict
 from pydantic import create_model as create_pydantic_model
 from sqlalchemy.orm import configure_mappers

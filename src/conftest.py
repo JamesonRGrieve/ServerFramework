@@ -455,14 +455,14 @@ def pytest_generate_tests(metafunc):
             elif hasattr(test_class, "entity_name") and test_class.entity_name:
                 try:
                     # Convert entity_name to model class name
-                    import stringcase
+                    from zephyrex.lib import Naming
 
-                    model_name = f"{stringcase.pascalcase(test_class.entity_name)}Model"
+                    model_name = f"{Naming.pascalcase(test_class.entity_name)}Model"
 
                     # Try to import from common BLL modules
                     for module_name in [
                         "zephyrex.logic.BLL_Auth",
-                        f"zephyrex.logic.BLL_{stringcase.pascalcase(test_class.entity_name)}",
+                        f"zephyrex.logic.BLL_{Naming.pascalcase(test_class.entity_name)}",
                     ]:
                         try:
                             module = __import__(module_name, fromlist=[model_name])
