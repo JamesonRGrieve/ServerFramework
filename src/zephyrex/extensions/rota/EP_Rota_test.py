@@ -527,3 +527,14 @@ def test_a_swap_read_with_its_night_as_a_datetime_still_applies():
     swap = Swap(datetime(night.year, night.month, night.day), "a", "b", "accepted")
     (found,) = scheduled(MONDAY, 1, [Night(0, "a")], [swap], night, 1)
     assert (found.user_id, found.swapped) == ("b", True)
+
+
+@pytest.mark.parametrize("stored", ["2026-06-02", "2026-06-02 00:00:00.000000"])
+def test_a_swap_read_with_its_night_as_text_still_applies(stored):
+    """The builder keeps a date as its ISO text: read straight from the
+    table, the night is a string, and it is the same night."""
+    night = MONDAY + timedelta(days=1)
+    swap = Swap(night, "a", "b", "accepted")
+    setattr(swap, "night", stored)
+    (found,) = scheduled(MONDAY, 1, [Night(0, "a")], [swap], night, 1)
+    assert (found.user_id, found.swapped) == ("b", True)
