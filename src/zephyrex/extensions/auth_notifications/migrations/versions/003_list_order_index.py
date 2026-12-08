@@ -10,8 +10,8 @@ from typing import Sequence, Union
 
 from zephyrex.database.migrations.IndexOps import create_index, drop_index
 
-revision: str = "002_auth_notifications_list_order_index"
-down_revision: Union[str, None] = "001_auth_notifications_initial"
+revision: str = "003_auth_notifications_list_order_index"
+down_revision: Union[str, None] = "002_auth_notifications_notification_reference"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

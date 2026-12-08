@@ -66,7 +66,7 @@ CASES: Dict[str, Tuple[str, List[Tuple[str, str, Tuple[str, ...], Optional[str]]
         ],
     ),
     "auth_notifications": (
-        "002_list_order_index.py",
+        "003_list_order_index.py",
         [
             (
                 "ix_user_notifications_user_created_live",

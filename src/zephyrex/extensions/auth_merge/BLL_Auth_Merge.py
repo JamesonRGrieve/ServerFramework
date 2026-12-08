@@ -37,6 +37,7 @@ from zephyrex.lib.SingleUseToken import (
     read_single_use_token,
     redeem_single_use_token,
 )
+from zephyrex.logic.BLL_Auth.recent_auth import require_recent_authentication
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -523,6 +524,10 @@ class UserMergeManager(AbstractBLLManager, RouterMixin):
                 status_code=400,
                 detail="Cannot consent to a merge into yourself",
             )
+        # Consenting gives this account away: not on a stale session.
+        require_recent_authentication(
+            self.requester.id, "consent to merging this account"
+        )
         token = _mint_merge_consent_token(
             target_user_id=self.requester.id,
             initiating_user_id=body.initiating_user_id,

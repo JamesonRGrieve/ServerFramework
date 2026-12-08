@@ -549,7 +549,7 @@ def is_configured(cls) -> bool:
 
 ### Root provider status
 
-`GET /v1/provider/root/status` (root only) reports every loaded provider as `{provider, extension, configured, settings, health}`. Each setting is `{key, secret, set, value}`: a plain setting shows its value, a secret only whether it is set. `?extension=<name>` narrows the list to one extension's providers. `?health=true` adds `health: {status: "ok"|"degraded"|"down", detail}` from each provider's `cached_health_check()` (a live upstream call, cached per provider class); without it `health` is null, so the plain list never calls an upstream. A health check that raises reports `down` with only the exception's type, never its message. Admin pages for provider-backed extensions (the secret vault among them) read this rather than a bespoke status route.
+`GET /v1/provider/root/status` (root only) reports every loaded provider as `{provider, extension, configured, settings, health}`. Each setting is `{key, secret, set, value}`: a plain setting shows its value, a secret only whether it is set. `?extension=<name>` narrows the list to one extension's providers. `?health=true` adds `health: {status: "ok"|"degraded"|"down"|"not_configured", detail}` from each provider's `cached_health_check()` (a live upstream call, cached per provider class); without it `health` is null, so the plain list never calls an upstream. A provider without credentials reports `not_configured` and calls nobody (a declared default host, such as Yahoo's IMAP server, is no account). A health check that raises reports `down` with only the exception's type, never its message, and no check's detail carries an exception's text. Admin pages for provider-backed extensions (the secret vault among them) read this rather than a bespoke status route.
 
 ## Environment Variables
 
@@ -995,7 +995,7 @@ Each abstract provider declares `Settings` as an inner Pydantic model with typed
 Providers declare `rate_limit: ClassVar[Optional[RateLimit]]` with steady-state `rps` and `burst`. The framework's per-provider token bucket (Postgres-or-Redis backed by `DistributedCounter`) acquires a token before issuing; `Retry-After`-style signals pause that provider rather than rotating. Quota tracking is a different dimension and applies independently.
 
 ### `is_configured` vs `health_check`
-`is_configured() -> bool` reflects "all required env vars present" — startup readiness. `health_check() -> HealthStatus` performs a live, lightweight call (`OK` / `DEGRADED` / `DOWN`) cached with a configurable TTL (default 60s). Rotation skips `DOWN` providers without consuming a retry slot.
+`is_configured() -> bool` reflects "all required env vars present" — startup readiness. `health_check() -> HealthStatus` performs a live, lightweight call (`OK` / `DEGRADED` / `DOWN`, or `NOT_CONFIGURED` without calling out when the provider has no credentials) cached with a configurable TTL (default 60s). Rotation skips `DOWN` providers without consuming a retry slot.
 
 ### Sticky-session routing
 `RotationManager.rotate` accepts an optional `RoutingHint(stickiness_key: Optional[str])`. With a key, the rotation system pins repeated calls within that key to the first provider that succeeded for it (LLM conversation memory, partial outputs) until the provider becomes unhealthy or the sticky-session TTL expires. Canary routing is HAProxy's job — not duplicated inside rotation.

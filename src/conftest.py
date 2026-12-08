@@ -46,6 +46,11 @@ os.environ.setdefault("DATABASE_SSL", "disable")
 # The default itself is tested on AppSettings, and the sign-in tests prove the
 # checks are made (the dummy hash for an unknown user), not how long they take.
 os.environ.setdefault("BCRYPT_ROUNDS", "4")
+# The step-up window (logic/BLL_Auth/recent_auth.py), a day: a module-scoped
+# fixture's token is minted once and used for the module's whole run, which
+# on a loaded runner takes longer than the production 15 minutes. The window
+# itself is tested with a short one set per test.
+os.environ.setdefault("STEP_UP_MAX_AGE_SECONDS", "86400")
 
 # Every run keeps its SQLite files in a directory of its own. Database names
 # are fixed per extension and worker, so in a shared temp dir a run reopened

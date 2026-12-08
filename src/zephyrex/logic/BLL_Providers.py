@@ -544,7 +544,7 @@ class RootProviderSetting(BaseModel):
 class RootProviderHealth(BaseModel):
     """A live upstream check, from ``health_check`` (cached briefly)."""
 
-    status: Literal["ok", "degraded", "down"]
+    status: Literal["ok", "degraded", "down", "not_configured"]
     detail: str
 
 

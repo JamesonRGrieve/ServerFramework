@@ -212,8 +212,14 @@ class IMAPProvider(AbstractEmailProvider):
     @classmethod
     def health_check(cls) -> HealthReport:
         cfg = cls._config(None)
-        if not cfg["imap_host"]:
-            return HealthReport(HealthStatus.DOWN, detail="IMAP host not configured")
+        # A declared default host (Yahoo's, say) is no account: without a
+        # user and password there is nothing to check, and no reason to
+        # call a server out.
+        if not (cfg["imap_host"] and cfg["username"] and cfg["password"]):
+            return HealthReport(
+                HealthStatus.NOT_CONFIGURED,
+                detail="IMAP host/username/password not configured",
+            )
         try:
             conn: imaplib.IMAP4
             if cfg["use_ssl"]:
@@ -226,7 +232,9 @@ class IMAPProvider(AbstractEmailProvider):
                 pass
             return HealthReport(HealthStatus.OK, detail="IMAP reachable")
         except Exception as exc:  # noqa: BLE001 — defensive
-            return HealthReport(HealthStatus.DOWN, detail=f"IMAP error: {exc}")
+            return HealthReport(
+                HealthStatus.DOWN, detail=f"IMAP error: {type(exc).__name__}"
+            )
 
     @classmethod
     def bond_instance(

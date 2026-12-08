@@ -1265,7 +1265,8 @@ class TestInvitationManager(AbstractBLLTest):
 
     class_under_test = InvitationManager
     create_fields = {
-        "code": lambda: f"TEST_{uuid.uuid4().hex[:8].upper()}",
+        # A chosen code is 16+ characters (a generated one is 8).
+        "code": lambda: f"TEST_{uuid.uuid4().hex[:16].upper()}",
         "max_uses": 5,
         "user_id": None,  # Will be set by parent entity
         "team_id": None,  # Will be set by parent entity
@@ -3436,7 +3437,7 @@ class TestPermissionManager(AbstractBLLTest):
             target_team_id=team_id,
             model_registry=self.model_registry,
         ).create(
-            code=f"GRANT_{uuid.uuid4().hex[:8].upper()}",
+            code=f"GRANT_{uuid.uuid4().hex.upper()}",
             team_id=team_id,
             role_id=env("USER_ROLE_ID"),
             max_uses=1,

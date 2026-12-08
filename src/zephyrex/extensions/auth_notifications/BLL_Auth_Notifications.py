@@ -27,6 +27,7 @@ from zephyrex.logic.AbstractLogicManager import (
     StringSearchModel,
     UpdateMixinModel,
 )
+from zephyrex.logic.BLL_Auth.team_authority import TeamAuthority
 from zephyrex.logic.BLL_Auth import (
     TeamModel,
     UserModel,
@@ -84,12 +85,12 @@ class UserNotificationModel(
     ApplicationModel,
     UpdateMixinModel,
     UserModel.Reference,
+    NotificationModel.Reference,
     metaclass=ModelMeta,
 ):
     """Per-user delivery state for a notification."""
 
     Manager: ClassVar[Type["UserNotificationManager"]] = None  # type: ignore[assignment]
-    notification_id: str = Field(..., description="Reference to NotificationModel")
     read: bool = Field(False, description="Whether the user has read it")
     read_at: Optional[datetime] = Field(None, description="When read")
     acknowledged: bool = Field(False, description="Whether the user dismissed it")
@@ -106,8 +107,7 @@ class UserNotificationModel(
         ),
     )
 
-    class Create(BaseModel, UserModel.Reference.ID):
-        notification_id: str
+    class Create(BaseModel, UserModel.Reference.ID, NotificationModel.Reference.ID):
         read: bool = False
         read_at: Optional[datetime] = None
         acknowledged: bool = False
@@ -123,8 +123,8 @@ class UserNotificationModel(
         ApplicationModel.Search,
         UpdateMixinModel.Search,
         UserModel.Reference.ID.Search,
+        NotificationModel.Reference.ID.Search,
     ):
-        notification_id: Optional[StringSearchModel] = None
         read: Optional[bool] = None
         acknowledged: Optional[bool] = None
         read_at: Optional[DateSearchModel] = None
@@ -160,14 +160,23 @@ class NotificationManager(AbstractBLLManager, RouterMixin):
     _CALLER_OWNED_FIELDS: ClassVar[tuple] = ("user_id",)
 
     def create_validation(self, entity: NotificationModel.Create) -> None:
-        """A team-scoped notification is broadcast to that team's members, so
-        only a member may address one; ROOT/SYSTEM bypass for system-issued
-        broadcasts, matching ``_CALLER_OWNED_FIELDS``."""
+        """A team-scoped notification is broadcast to every member of that
+        team, in the app's own voice: only a team admin may address one (a
+        member could otherwise message the whole team as the app, a ready
+        phishing channel). ROOT/SYSTEM bypass for system-issued broadcasts,
+        matching ``_CALLER_OWNED_FIELDS``."""
         from zephyrex.database.StaticPermissions import is_system_id
 
         if entity.team_id is None or is_system_id(self.requester.id):
             return
         require_team_membership(self.requester.id, entity.team_id, self.model_registry)
+        if not TeamAuthority(
+            self.requester.id, entity.team_id, self.model_registry
+        ).administers():
+            raise HTTPException(
+                status_code=403,
+                detail="Only a team admin can send a notification to the team",
+            )
 
 
 class UserNotificationManager(AbstractBLLManager, RouterMixin):

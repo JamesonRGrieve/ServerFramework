@@ -3,11 +3,12 @@
 provider, root only, with secret values never returned."""
 
 import os
-from typing import Any, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Tuple
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.AbstractExtensionProvider import HealthReport, HealthStatus
 from zephyrex.extensions.email.EXT_EMail import EXT_EMail
+from zephyrex.extensions.email.PRV_IMAP_EMail import IMAPProvider
 from zephyrex.extensions.secret_vault.EXT_Secret_Vault import EXT_Secret_Vault
 
 STATUS = "/v1/provider/root/status"
@@ -43,10 +44,27 @@ def _reported(server: Any, provider: str, key: str) -> Dict[str, Any]:
     )
 
 
-def _email_provider(server: Any) -> Any:
-    """One provider class the email extension loaded into this app."""
+def _email_providers(server: Any) -> List[Any]:
+    """The provider classes the email extension loaded into this app."""
     registry = server.app.state.model_registry.extension_registry
-    return registry.extension_providers["email"][0]
+    return list(registry.extension_providers["email"])
+
+
+def _stub_health(
+    monkeypatch: Any, providers: List[Any], check: Callable[[Any], HealthReport]
+) -> List[str]:
+    """Every one of ``providers`` answers its health from ``check``, never
+    its real (upstream-calling) check; the providers asked, in order."""
+    asked: List[str] = []
+
+    def stubbed(cls: Any) -> HealthReport:
+        asked.append(cls.name)
+        return check(cls)
+
+    for provider_cls in providers:
+        monkeypatch.setattr(provider_cls, "health_check", classmethod(stubbed))
+        monkeypatch.setattr(provider_cls, "_cached_health", None)
+    return asked
 
 
 class TestRootProviderStatus(ExtensionServerMixin):
@@ -98,50 +116,79 @@ class TestRootProviderStatus(ExtensionServerMixin):
         assert none.json() == {"providers": []}
 
     def test_health_is_checked_only_when_asked(self, server, monkeypatch):
-        provider_cls = _email_provider(server)
-        calls: List[str] = []
+        providers = _email_providers(server)
+        target = providers[0]
 
-        def counted(cls: Any) -> HealthReport:
-            calls.append(cls.name)
-            return HealthReport(HealthStatus.DEGRADED, detail="probe")
+        def check(cls: Any) -> HealthReport:
+            if cls is target:
+                return HealthReport(HealthStatus.DEGRADED, detail="probe")
+            return HealthReport(HealthStatus.OK, detail="stub")
 
-        monkeypatch.setattr(provider_cls, "health_check", classmethod(counted))
-        monkeypatch.setattr(provider_cls, "_cached_health", None)
+        asked = _stub_health(monkeypatch, providers, check)
 
         server.get(STATUS, params={"extension": "email"}, headers=_root())
-        assert calls == []
+        assert asked == []
 
         checked = server.get(
             STATUS, params={"extension": "email", "health": "true"}, headers=_root()
         )
         reported = next(
-            p for p in checked.json()["providers"] if p["provider"] == provider_cls.name
+            p for p in checked.json()["providers"] if p["provider"] == target.name
         )
         assert reported["health"] == {"status": "degraded", "detail": "probe"}
-        assert calls == [provider_cls.name]
+        # Every provider's check was the stub: none reached its upstream.
+        assert sorted(asked) == sorted(p.name for p in providers)
 
     def test_a_health_check_that_raises_reports_down(self, server, monkeypatch):
-        provider_cls = _email_provider(server)
+        providers = _email_providers(server)
+        target = providers[0]
 
-        def failing(cls: Any) -> HealthReport:
-            raise RuntimeError("upstream exploded with a secret-ish message")
+        def check(cls: Any) -> HealthReport:
+            if cls is target:
+                raise RuntimeError("upstream exploded with a secret-ish message")
+            return HealthReport(HealthStatus.OK, detail="stub")
 
-        monkeypatch.setattr(provider_cls, "health_check", classmethod(failing))
-        monkeypatch.setattr(provider_cls, "_cached_health", None)
+        asked = _stub_health(monkeypatch, providers, check)
 
         response = server.get(
             STATUS, params={"extension": "email", "health": "true"}, headers=_root()
         )
         assert "secret-ish" not in response.text
         reported = next(
-            p
-            for p in response.json()["providers"]
-            if p["provider"] == provider_cls.name
+            p for p in response.json()["providers"] if p["provider"] == target.name
         )
         assert reported["health"] == {
             "status": "down",
             "detail": "health check failed: RuntimeError",
         }
+        assert sorted(asked) == sorted(p.name for p in providers)
+
+    def test_a_provider_without_credentials_is_not_configured_and_calls_nobody(
+        self, server, monkeypatch
+    ):
+        """No instance and no credentials: nothing to check, so no provider
+        calls its upstream (an IMAP provider's declared default host, such
+        as Yahoo's, is no account), and each says so."""
+        providers = _email_providers(server)
+        for provider_cls in providers:
+            for declared in provider_cls.instance_settings:
+                if declared.env:
+                    monkeypatch.delenv(declared.env, raising=False)
+            for key in getattr(provider_cls, "_env", None) or {}:
+                monkeypatch.delenv(key, raising=False)
+            monkeypatch.setattr(provider_cls, "_cached_health", None)
+
+        response = server.get(
+            STATUS, params={"extension": "email", "health": "true"}, headers=_root()
+        )
+        assert response.status_code == 200, response.text
+        health = {p["provider"]: p["health"] for p in response.json()["providers"]}
+        mailboxes = [p.name for p in providers if issubclass(p, IMAPProvider)]
+        assert mailboxes, "the app loaded no IMAP-family provider"
+        for name in mailboxes:
+            assert health[name]["status"] == "not_configured", (name, health[name])
+        for name, reported in health.items():
+            assert reported["status"] in ("not_configured", "ok"), (name, reported)
 
     def test_plain_values_are_returned(self, server, monkeypatch):
         provider, setting = _setting(server, secret=False)

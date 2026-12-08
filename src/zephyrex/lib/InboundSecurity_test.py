@@ -945,7 +945,9 @@ class TestTrustedProxyParseMemoization:
             {"X-Forwarded-For": "1.2.3.4, 5.6.7.8"},
             peer_host="9.9.9.9",
         )
-        assert ip == "1.2.3.4"
+        # The trusted proxy vouches for the hop nearest it; the leftmost entry
+        # is whatever its client wrote (lib/ClientAddress_forwarding_test.py).
+        assert ip == "5.6.7.8"
 
 
 class TestSecurityHeadersMiddleware:

@@ -333,8 +333,11 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
     @classmethod
     def health_check(cls) -> HealthReport:
         """Probe PMG liveness via ``GET /version`` on the REST API."""
-        if not cls._api_base(None):
-            return HealthReport(HealthStatus.DOWN, detail="PMG api_url not configured")
+        if not (cls._api_base(None) and cls.setting(None, "api_token")):
+            return HealthReport(
+                HealthStatus.NOT_CONFIGURED,
+                detail="PMG api_url/api_token not configured",
+            )
         try:
             import asyncio
 
@@ -356,7 +359,9 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
                 pass
             return HealthReport(HealthStatus.OK, detail=asyncio.run(_probe()))
         except Exception as exc:  # noqa: BLE001 — defensive, never raise
-            return HealthReport(HealthStatus.DOWN, detail=f"PMG API error: {exc}")
+            return HealthReport(
+                HealthStatus.DOWN, detail=f"PMG API error: {type(exc).__name__}"
+            )
 
     # -------------------------------------------------------------------- send
     @classmethod

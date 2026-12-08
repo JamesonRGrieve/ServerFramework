@@ -20,3 +20,9 @@ def ensure_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt
+
+
+def utc_now() -> datetime:
+    """The current time, timezone-aware in UTC: what every stored
+    timestamp is compared against."""
+    return datetime.now(timezone.utc)

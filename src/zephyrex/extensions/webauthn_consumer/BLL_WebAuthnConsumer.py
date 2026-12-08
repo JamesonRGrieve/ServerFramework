@@ -26,9 +26,8 @@ registration. An assertion whose counter fails to advance disables the
 credential and stamps ``clone_detected_at``.
 """
 
-import hashlib
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any, ClassVar, Dict, List, Literal, Optional
 
 from fastapi import HTTPException, Request, Response, status
@@ -41,6 +40,9 @@ from webauthn.helpers.structs import (
 )
 
 import jwt
+from zephyrex.lib.PendingRows import claim_once, register_lapsed_rows, sweep_if_due
+from zephyrex.lib.DateTimeUtils import utc_now
+from zephyrex.lib.SecretDigest import secret_digest
 from zephyrex.extensions.IdentityLink import register_authenticator
 from zephyrex.extensions.webauthn_consumer.RelyingParty import (
     CHALLENGE_BYTES,
@@ -96,14 +98,6 @@ class Ceremony:
 def user_handle(user_id: str) -> bytes:
     """The WebAuthn user handle of a user: their opaque id."""
     return user_id.encode("utf-8")
-
-
-def _binding(secret: Optional[str]) -> Optional[str]:
-    return hashlib.sha256(secret.encode("utf-8")).hexdigest() if secret else None
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 # ---------------------------------------------------------------------------
@@ -252,6 +246,9 @@ register_mfa_source(
 # ---------------------------------------------------------------------------
 
 
+register_lapsed_rows(WebAuthnCeremonyModel)
+
+
 class RegistrationStart(RouteModel):
     authenticator_attachment: Optional[Literal["platform", "cross-platform"]] = Field(
         None, description="Ask for a platform or a roaming authenticator"
@@ -364,11 +361,8 @@ class WebAuthnCeremonyManager(AbstractBLLManager, RouterMixin):
     ) -> WebAuthnCeremonyModel:
         """Store a fresh challenge for ``ceremony``, and drop expired ones."""
         CeremonyDB = self.DB
-        now = _now()
-        with self.model_registry.DB.manager._get_db_session() as session:
-            session.query(CeremonyDB).filter(
-                CeremonyDB.expires_at < now.replace(tzinfo=None)
-            ).delete(synchronize_session=False)
+        now = utc_now()
+        sweep_if_due(self.model_registry, now)
         opened: WebAuthnCeremonyModel = CeremonyDB.create(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
@@ -412,19 +406,17 @@ class WebAuthnCeremonyManager(AbstractBLLManager, RouterMixin):
         if (
             not bound
             or opened.used_at is not None
-            or ensure_utc(opened.expires_at) <= _now()
+            or ensure_utc(opened.expires_at) <= utc_now()
         ):
             raise unusable
-        with self.model_registry.DB.manager._get_db_session() as session:
-            spent = (
-                session.query(CeremonyDB)
-                .filter(CeremonyDB.id == opened.id, CeremonyDB.used_at.is_(None))
-                .update(
-                    {CeremonyDB.used_at: _now().replace(tzinfo=None)},
-                    synchronize_session=False,
-                )
-            )
-        if spent != 1:
+        # Stored naive, as the ceremony's other times are.
+        if not claim_once(
+            self.model_registry,
+            CeremonyDB,
+            opened.id,
+            "used_at",
+            utc_now().replace(tzinfo=None),
+        ):
             raise unusable
         return opened
 
@@ -542,7 +534,7 @@ class WebAuthnCeremonyManager(AbstractBLLManager, RouterMixin):
             new_properties={
                 "sign_count": verified.new_sign_count,
                 "backed_up": verified.backed_up,
-                "last_used_at": _now(),
+                "last_used_at": utc_now(),
             },
         )
         return stored
@@ -560,7 +552,7 @@ class WebAuthnCeremonyManager(AbstractBLLManager, RouterMixin):
             requester_id=stored.user_id,
             model_registry=self.model_registry,
             id=stored.id,
-            new_properties={"is_enabled": False, "clone_detected_at": _now()},
+            new_properties={"is_enabled": False, "clone_detected_at": utc_now()},
         )
 
     # -- Registration -------------------------------------------------------
@@ -571,7 +563,7 @@ class WebAuthnCeremonyManager(AbstractBLLManager, RouterMixin):
         to; None for an API-key requester, which has no session."""
         token = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
         try:
-            return _binding(str(UserManager._decode_jwt(token)["jti"]))
+            return secret_digest(str(UserManager._decode_jwt(token)["jti"]))
         except jwt.PyJWTError:
             return None
 
@@ -772,7 +764,7 @@ class WebAuthnCeremonyManager(AbstractBLLManager, RouterMixin):
                 detail="No WebAuthn credential is registered for this account",
             )
         opened = self._open(
-            policy, Ceremony.SECOND_FACTOR, user_id, _binding(str(claims["jti"]))
+            policy, Ceremony.SECOND_FACTOR, user_id, secret_digest(str(claims["jti"]))
         )
         return self._options(
             opened,
@@ -803,7 +795,7 @@ class WebAuthnCeremonyManager(AbstractBLLManager, RouterMixin):
         policy = RelyingPartyPolicy.from_env()
         claims = self._mfa_claims(body.challenge_token)
         opened = self._spend(
-            body.ceremony_id, Ceremony.SECOND_FACTOR, _binding(str(claims["jti"]))
+            body.ceremony_id, Ceremony.SECOND_FACTOR, secret_digest(str(claims["jti"]))
         )
         self._assert(
             policy,
