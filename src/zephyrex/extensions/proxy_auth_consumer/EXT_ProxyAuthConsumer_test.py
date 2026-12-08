@@ -51,7 +51,36 @@ class TestValidateConfig:
         self, set_env: Callable[[str, str], None]
     ) -> None:
         set_env("PROXY_AUTH_CONSUMER_TRUSTED_PROXIES", "10.0.0.0/8, ::1")
+        set_env("FORWARDED_ALLOW_IPS", "10.0.0.5")
         assert EXT_ProxyAuthConsumer.validate_config() == []
+
+    @pytest.mark.parametrize(
+        "allow_ips, named",
+        [
+            ("*", "every peer"),
+            ("0.0.0.0/0", "every peer"),
+            ("127.0.0.1", "127.0.0.1/32"),
+            ("10.0.0.5, 192.0.2.0/24", "192.0.2.0/24"),
+        ],
+    )
+    def test_forwarding_wider_than_the_trusted_proxies_is_reported(
+        self, set_env: Callable[[str, str], None], allow_ips: str, named: str
+    ) -> None:
+        """uvicorn replaces the peer with an X-Forwarded-For hop for every
+        address FORWARDED_ALLOW_IPS names: one that is not a trusted proxy
+        here lets its client name a trusted proxy as itself."""
+        set_env("PROXY_AUTH_CONSUMER_TRUSTED_PROXIES", "10.0.0.0/8")
+        set_env("FORWARDED_ALLOW_IPS", allow_ips)
+        [issue] = EXT_ProxyAuthConsumer.validate_config()
+        assert "FORWARDED_ALLOW_IPS" in issue and named in issue
+
+    def test_uvicorns_default_counts_when_unset(
+        self, set_env: Callable[[str, str], None], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        set_env("PROXY_AUTH_CONSUMER_TRUSTED_PROXIES", "10.0.0.0/8")
+        monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
+        [issue] = EXT_ProxyAuthConsumer.validate_config()
+        assert "127.0.0.1" in issue
 
 
 class TestLinkedIdentitiesAbility(ExtensionServerMixin):

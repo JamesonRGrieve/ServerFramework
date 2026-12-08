@@ -170,6 +170,32 @@ def worker_healthcheck_seconds() -> int:
     )
 
 
+def warn_if_forwarding_trusts_everyone(
+    proxy_headers: bool, configured_allow_ips: Optional[Any] = None
+) -> Optional[str]:
+    """A WARNING (also returned) when uvicorn is to believe X-Forwarded-For
+    from every peer (``FORWARDED_ALLOW_IPS`` ``*`` or a network of every
+    address): any client could then choose the address the app sees. Not a
+    refusal: a proxy in front may rewrite the header for every request."""
+    if not proxy_headers:
+        return None
+    from zephyrex.lib.InboundSecurity import (
+        forwarded_allow_ips,
+        forwarded_allow_ips_hazard,
+    )
+    from zephyrex.lib.Logging import logger
+
+    configured = configured_allow_ips
+    if isinstance(configured, (list, tuple)):
+        configured = ",".join(str(entry) for entry in configured)
+    hazard = forwarded_allow_ips_hazard(
+        forwarded_allow_ips(None if configured is None else str(configured))
+    )
+    if hazard:
+        logger.warning(hazard)
+    return hazard
+
+
 def run(
     extensions: Optional[str] = None,
     extensions_path: Optional[
@@ -256,6 +282,10 @@ def run(
     uvicorn_kwargs.setdefault("timeout_keep_alive", keep_alive_seconds())
     uvicorn_kwargs.setdefault(
         "timeout_worker_healthcheck", worker_healthcheck_seconds()
+    )
+
+    warn_if_forwarding_trusts_everyone(
+        proxy_headers, uvicorn_kwargs.get("forwarded_allow_ips")
     )
 
     uvicorn.run(

@@ -178,6 +178,11 @@ class AppSettings(BaseModel):
     # web app is served from a sibling subdomain.
     SESSION_COOKIE_DOMAIN: str = ""
     BCRYPT_ROUNDS: int = 12
+    # How recently a requester must have signed in (proven a credential) to
+    # take an irreversible account action: consent to a merge, issue an API
+    # key, disable or delete a second factor. Older sessions get a 401
+    # step_up_required (logic/BLL_Auth/recent_auth.py).
+    STEP_UP_MAX_AGE_SECONDS: int = 900
     # Whether registration endpoints accept arbitrary metadata fields.
     # When false (default), unknown fields in the registration body are
     # rejected with a 422 instead of being silently stored as metadata.

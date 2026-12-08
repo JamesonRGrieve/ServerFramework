@@ -64,6 +64,8 @@ from pydantic import Field
 from saml2 import BINDING_HTTP_POST, BINDING_HTTP_REDIRECT, saml, samlp
 from saml2.server import Server
 
+from zephyrex.lib.PendingRows import claim_once, register_lapsed_rows, sweep_if_due
+from zephyrex.lib.DateTimeUtils import utc_now
 from zephyrex.database.StaticPermissions import is_any_internal_id
 from zephyrex.extensions.saml_provider import IdP
 from zephyrex.extensions.saml_provider.IdP import (
@@ -83,6 +85,11 @@ from zephyrex.lib.AuthProvider import get_auth_provider
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
+from zephyrex.lib.InboundSecurity import (
+    DEFAULT_MUTATING_RATE_LIMIT,
+    DEFAULT_READ_RATE_LIMIT,
+    rate_limit,
+)
 from zephyrex.lib.ContentNegotiation import accept_form_bodies
 from zephyrex.lib.SessionCookies import accept_cross_site_writes
 from zephyrex.logic.AbstractLogicManager import (
@@ -127,8 +134,10 @@ NameIDFormat = Literal["persistent", "email"]
 T = TypeVar("T")
 
 
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
+# The IdP's flow routes answer anonymous browsers, each request parsing and
+# verifying XML and parking a row: limited per IP, as generously as a
+# mutating route is (an office signs in through one NAT address).
+FLOW_RATE_LIMIT = DEFAULT_MUTATING_RATE_LIMIT
 
 
 def _root() -> str:
@@ -137,7 +146,7 @@ def _root() -> str:
 
 # Root, whom the IdP's lookups run as, sees deleted rows too, so each of
 # its lookups asks for deleted_at=None: a deleted registration signs no
-# one in, and a purged request is not purged twice.
+# one in. Lapsed requests are swept by lib/PendingRows.
 
 
 # ---------------------------------------------------------------------------
@@ -372,6 +381,9 @@ def protocol_view(registration: SamlServiceProviderModel) -> ServiceProvider:
 # ---------------------------------------------------------------------------
 
 
+register_lapsed_rows(SamlPendingRequestModel)
+
+
 class SamlServiceProviderManager(AbstractBLLManager, RouterMixin):
     """SP registrations: root or system only, on every surface."""
 
@@ -481,12 +493,6 @@ class SamlSubjectManager(AbstractBLLManager):
 
 class SamlPendingRequestManager(AbstractBLLManager):
     _model = SamlPendingRequestModel
-
-    def purge_expired(self, now: datetime) -> None:
-        """Forget requests past their lapse; by then their AuthnRequest ids
-        are also too old to be accepted again."""
-        for lapsed in self.search(expires_at={"before": now}, deleted_at=None):
-            self.delete(id=lapsed.id)
 
     def seen(self, sp_id: str, request_id: str) -> bool:
         return bool(self.list(saml_service_provider_id=sp_id, request_id=request_id))
@@ -718,9 +724,9 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         force_authn: bool = False,
         is_passive: bool = False,
     ) -> RedirectResponse:
-        now = _now()
+        now = utc_now()
         pending = self._pending()
-        pending.purge_expired(now)
+        sweep_if_due(self.model_registry, now)
         ticket = secrets.token_urlsafe(TICKET_BYTES)
         pending.create(
             saml_service_provider_id=registration.id,
@@ -804,7 +810,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
                 lambda server: IdP.parse_authn_request(server, encoded, binding),
                 want_signed_post_requests=registration.require_signed_requests,
             )
-            IdP.check_issue_instant(request, _now())
+            IdP.check_issue_instant(request, utc_now())
         except SignatureRefused as exc:
             raise _forbidden(str(exc)) from None
         except RefusedMessage as exc:
@@ -879,6 +885,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("SAML Identity Provider",),
         summary="The IdP's SAML metadata",
     )
+    @rate_limit(DEFAULT_READ_RATE_LIMIT, scope="ip")
     def metadata_route(self) -> Response:
         identity = signing_identity(self.model_registry)
         site = idp_site()
@@ -894,6 +901,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("SAML Identity Provider",),
         summary="Single sign-on, HTTP-Redirect binding (SAMLRequest, RelayState, SigAlg, Signature)",
     )
+    @rate_limit(FLOW_RATE_LIMIT, scope="ip")
     def sso_redirect_route(self, request: Request) -> Response:
         encoded = request.query_params.get("SAMLRequest")
         if not encoded:
@@ -915,6 +923,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("SAML Identity Provider",),
         summary="Single sign-on, HTTP-POST binding",
     )
+    @rate_limit(FLOW_RATE_LIMIT, scope="ip")
     def sso_post_route(self, body: PostBindingForm) -> Response:
         return self._receive(body.SAMLRequest, BINDING_HTTP_POST, body.RelayState, None)
 
@@ -927,6 +936,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("SAML Identity Provider",),
         summary="IdP-initiated sign-in to an SP that allows it",
     )
+    @rate_limit(FLOW_RATE_LIMIT, scope="ip")
     def initiate_route(self, sp: str, relay_state: Optional[str] = None) -> Response:
         registration = self._registrations().enabled_by_entity_id(sp)
         if registration is None:
@@ -951,10 +961,11 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("SAML Identity Provider",),
         summary="Answer a parked request for the signed-in user",
     )
+    @rate_limit(FLOW_RATE_LIMIT, scope="ip")
     def continue_route(self, request: Request, ticket: str) -> Response:
         pending_requests = self._pending()
         found = pending_requests.by_ticket(ticket)
-        now = _now()
+        now = utc_now()
         if (
             found is None
             or found.consumed_at is not None
@@ -978,8 +989,18 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
         sp = protocol_view(registration)
         identity = signing_identity(self.model_registry)
 
+        def spend() -> None:
+            # Answered once: of two continues racing for one ticket, the
+            # loser is refused as a lapsed one.
+            if not claim_once(
+                self.model_registry, pending_requests.DB, pending.id, "consumed_at", now
+            ):
+                raise _bad_request(
+                    "this sign-in request has lapsed; start again from the application"
+                )
+
         def refusal(status: str, message: str) -> HTMLResponse:
-            pending_requests.update(pending.id, consumed_at=now)
+            spend()
             return self._error_page(
                 identity,
                 sp,
@@ -1006,7 +1027,7 @@ class SamlIdPEndpointsManager(AbstractBLLManager, RouterMixin):
                     samlp.STATUS_AUTHN_FAILED, "a fresh sign-in was required"
                 )
             return self._to_sign_in(pending)
-        pending_requests.update(pending.id, consumed_at=now)
+        spend()
         account = UserManager(
             model_registry=self.model_registry, requester_id=user.id
         ).get(id=user.id)

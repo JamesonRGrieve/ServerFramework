@@ -18,12 +18,12 @@ write-only on output. Issued keys authenticate requests as their owning
 user through core's ``_api_key_hooks["resolve_principal"]``.
 """
 
-import hashlib
 import hmac
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, ClassVar, List, Optional, Type
 
+from zephyrex.lib.SecretDigest import secret_digest
 from zephyrex.lib.DateTimeUtils import ensure_utc
 
 from fastapi import HTTPException
@@ -34,6 +34,7 @@ from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
 from zephyrex.lib.Preconditions import check_route_record
 from zephyrex.pydantic2.fastapi import AuthType, RouteType, RouterMixin
+from zephyrex.logic.BLL_Auth.recent_auth import require_recent_authentication
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -50,13 +51,6 @@ from zephyrex.logic.BLL_Auth import (
     register_api_key_hooks,
     require_team_membership,
 )
-
-
-def _hash_key(raw: str) -> str:
-    """SHA-256 hex digest of the raw API key. The raw key is high-entropy
-    random so a per-key salt buys nothing material; using a uniform hash
-    keeps the lookup index simple."""
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 class APIKeyModel(
@@ -236,6 +230,9 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
             user_id = self.requester.id
         self._assert_can_act_on(user_id, team_id)
         self._assert_can_assign_role(role_id)
+        # A key outlives the session that minted it: only a recent sign-in
+        # (not another key, not a weeks-old session) may mint one.
+        require_recent_authentication(self.requester.id, "issue an API key")
         return self._mint_key(
             name=name,
             user_id=user_id,
@@ -254,7 +251,7 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
     ) -> APIKeyIssueResponse:
         """Generate and persist a key. Callers authorize before minting."""
         raw = secrets.token_urlsafe(32)
-        key_hash = _hash_key(raw)
+        key_hash = secret_digest(raw)
         record = self.DB.create(
             requester_id=self.requester.id,
             model_registry=self.model_registry,
@@ -428,6 +425,17 @@ def _owners_are_live(record: APIKeyModel, model_registry: Any) -> bool:
     return True
 
 
+# How fine ``last_used_at`` is: a use within this long of the last stamp
+# writes nothing.
+LAST_USED_RESOLUTION = timedelta(minutes=5)
+
+
+def _stamp_due(last_used_at: Optional[datetime], now: datetime) -> bool:
+    return (
+        last_used_at is None or now - ensure_utc(last_used_at) >= LAST_USED_RESOLUTION
+    )
+
+
 def validate_api_key(raw: str, model_registry: Any) -> Optional[APIKeyModel]:
     """Resolve ``raw`` to a live key record, or None: unrevoked, undeleted,
     unexpired, and speaking for a user and team that still stand (see
@@ -435,13 +443,16 @@ def validate_api_key(raw: str, model_registry: Any) -> Optional[APIKeyModel]:
     this, so a deleted or disabled account's key must not pass here even
     though core's request auth re-checks the user itself.
 
-    Stamps ``last_used_at`` on a match. Constant-time comparison after a
+    Stamps ``last_used_at`` on a match, at most once per
+    ``LAST_USED_RESOLUTION``: the stamp says when a key was last used, to
+    the minutes, and a write on every authenticated request was the price
+    of a finer one. Constant-time comparison after a
     hash-indexed lookup defeats timing attacks even though the hash is the
     canonical lookup key.
     """
     if not raw:
         return None
-    candidate_hash = _hash_key(raw)
+    candidate_hash = secret_digest(raw)
     KeyDB = APIKeyModel.DB(model_registry.DB.manager.Base)
     rows: List[APIKeyModel] = (
         KeyDB.list(
@@ -466,12 +477,13 @@ def validate_api_key(raw: str, model_registry: Any) -> Optional[APIKeyModel]:
         if record.key_hash is not None and hmac.compare_digest(
             record.key_hash, candidate_hash
         ):
-            KeyDB.update(
-                requester_id=env("ROOT_ID"),
-                model_registry=model_registry,
-                id=record.id,
-                new_properties={"last_used_at": now},
-            )
+            if _stamp_due(record.last_used_at, now):
+                KeyDB.update(
+                    requester_id=env("ROOT_ID"),
+                    model_registry=model_registry,
+                    id=record.id,
+                    new_properties={"last_used_at": now},
+                )
             return record
     return None
 
