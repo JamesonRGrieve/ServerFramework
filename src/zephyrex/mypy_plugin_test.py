@@ -4,13 +4,15 @@ the plugin enabled and assert on its diagnostics and revealed types."""
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
 import textwrap
 from pathlib import Path
-from typing import Dict, List
+from typing import Any, Dict, List
 
 import pytest
-from mypy import api as mypy_api
 
 from zephyrex.logic.AbstractLogicManager.models import ModelMeta
 from zephyrex.mypy_plugin import _reference_field_name
@@ -66,12 +68,27 @@ MYPY_CONFIG = textwrap.dedent("""
     plugins = zephyrex.mypy_plugin, pydantic.mypy
     """)
 
+# Run in a child process: in the worker, mypy's build state (the plugin's
+# whole import graph, typeshed included) stayed in memory for the rest of
+# the session, about 1.1 GB of RSS per worker that ran this module
+# (sf-tests-22).
+MYPY_TIMEOUT = 600
+
 REVEAL = re.compile(r":(\d+): note: Revealed type is \"(.+)\"")
 ERROR = re.compile(r":(\d+): error: (.+)")
 
 
+def _rss_kb() -> int:
+    """This process's resident set (Linux), 0 where /proc is missing."""
+    try:
+        with open("/proc/self/statm") as statm:
+            return int(statm.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") // 1024
+    except OSError:
+        return 0
+
+
 @pytest.fixture(scope="module")
-def mypy_run(tmp_path_factory: pytest.TempPathFactory) -> Dict[str, List[str]]:
+def mypy_run(tmp_path_factory: pytest.TempPathFactory) -> Dict[str, List[Any]]:
     work = tmp_path_factory.mktemp("mypy_plugin")
     probe = work / "probe.py"
     probe.write_text(PROBE)
@@ -79,18 +96,32 @@ def mypy_run(tmp_path_factory: pytest.TempPathFactory) -> Dict[str, List[str]]:
     # The editable install resolves zephyrex through an import hook mypy
     # cannot follow; point mypy at the source tree directly.
     config.write_text(MYPY_CONFIG + f"mypy_path = {SRC_ROOT}\n")
-    stdout, stderr, _ = mypy_api.run(
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(SRC_ROOT)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])
+    )
+    rss_before = _rss_kb()
+    result = subprocess.run(
         [
+            sys.executable,
+            "-m",
+            "mypy",
             "--config-file",
             str(config),
             "--cache-dir",
             str(work / ".mypy_cache"),
             str(probe),
-        ]
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=MYPY_TIMEOUT,
     )
+    stdout, stderr = result.stdout, result.stderr
     assert "Traceback" not in stdout + stderr, stdout + stderr
     lines = stdout.splitlines()
     return {
+        "rss_growth_kb": [_rss_kb() - rss_before],
         "reveals": [m.group(2) for line in lines if (m := REVEAL.search(line))],
         "errors": [m.group(2) for line in lines if (m := ERROR.search(line))],
     }
@@ -149,3 +180,9 @@ class TestPydanticComposition:
 
     def test_probe_type_checks_clean(self, mypy_run):
         assert mypy_run["errors"] == []
+
+
+def test_mypy_runs_outside_the_test_process(mypy_run):
+    """Checking the probe must not grow the worker: run in-process it kept
+    about 1.1 GB for the rest of the session (sf-tests-22)."""
+    assert mypy_run["rss_growth_kb"][0] < 150 * 1024, mypy_run["rss_growth_kb"]

@@ -58,6 +58,7 @@ from zephyrex.lib.Preconditions import (
     table_of,
 )
 from zephyrex.lib.TypeUnions import is_union, non_none_args
+from zephyrex.lib.WriteOnly import refuse_write_only
 from zephyrex.pydantic2.registry import obj_to_dict
 from zephyrex.pydantic2.fastapi import AuthType, CustomRouteSpec, RouteType
 
@@ -165,6 +166,9 @@ STRING_OPS = frozenset({"eq", "neq", "inc", "sw", "ew", "in"})
 NUMERIC_OPS = frozenset({"eq", "neq", "lt", "gt", "lteq", "gteq", "in"})
 DATE_OPS = frozenset({"eq", "on", "before", "after", "in"})
 BOOLEAN_OPS = frozenset({"eq", "in"})
+# A Literal or enum of text holds one of a few words: matched whole, never
+# in part (a text operator on it is refused rather than matching all).
+CHOICE_TEXT_OPS = frozenset({"eq", "neq", "in"})
 
 
 # Wide enough for money, explicit because MySQL's bare DECIMAL is (10, 0) and
@@ -872,7 +876,14 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         self,
         search_params: Dict[str, Any],
     ) -> List:
-        """Build SQLAlchemy filters from search parameters."""
+        """Build SQLAlchemy filters from search parameters. A criterion on
+        a write-only field is refused (422): its matches would read the
+        value out (lib/WriteOnly)."""
+        refuse_write_only(
+            self.Model,
+            [name for name, value in search_params.items() if value is not None],
+            "filter",
+        )
         filters = []
         string_fields, numeric_fields, date_fields, boolean_fields = (
             self.get_field_types()
@@ -914,6 +925,8 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                 supported: FrozenSet[str]
                 if field_name in decimal_fields:
                     supported = NUMERIC_OPS
+                elif field_name in string_fields and field_name in choice_fields:
+                    supported = CHOICE_TEXT_OPS
                 elif field_name in string_fields:
                     supported = STRING_OPS
                 elif field_name in numeric_fields:
@@ -2050,6 +2063,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         if sort_by:
             from sqlalchemy import asc, desc
 
+            refuse_write_only(self.Model, [sort_by], "sort_by")
             if not hasattr(self.DB, sort_by):
                 raise HTTPException(
                     status_code=422,

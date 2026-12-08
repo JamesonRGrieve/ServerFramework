@@ -60,6 +60,7 @@ class TestCostSummaryRoutes(ExtensionServerMixin):
         period_key: str,
         period: str = "month",
         provider: str = "openai",
+        cost: str = "1.25",
     ) -> str:
         db = CostSummaryModel.DB(model_registry.DB.manager.Base)
         row = db.create(
@@ -72,7 +73,7 @@ class TestCostSummaryRoutes(ExtensionServerMixin):
             ability="complete",
             period=period,
             period_key=period_key,
-            total_cost_usd=Decimal("1.25"),
+            total_cost_usd=Decimal(cost),
             call_count=3,
         )
         return str(row.id)
@@ -262,8 +263,21 @@ class TestCostSummaryRoutes(ExtensionServerMixin):
         assert self._listed(server, admin_a, key, period__neq="month") == {day, week}
         assert self._listed(server, admin_a, key, period__in="day,week") == {day, week}
         assert self._listed(server, admin_a, key, period__in="year") == frozenset()
-        # A word outside the four periods matches nothing rather than all.
-        assert self._listed(server, admin_a, key, period__eq="fortnight") == frozenset()
+        # A word outside the four periods is refused, naming them, rather
+        # than matching all (the generic Literal rule, which replaced the
+        # interim period transformer).
+        refused = server.get(
+            ROUTE,
+            headers=_auth(admin_a),
+            params={"period_key": key, "period__eq": "fortnight"},
+        )
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"]["allowed_values"] == [
+            "day",
+            "week",
+            "month",
+            "year",
+        ]
 
         found = server.post(
             f"{ROUTE}/search",
@@ -294,6 +308,27 @@ class TestCostSummaryRoutes(ExtensionServerMixin):
             headers=_auth(admin_a),
         )
         assert searched.status_code == 422, searched.text
+
+    def test_cost_filters_as_a_number_however_written(
+        self, server: Any, model_registry: Any, admin_a: Any, team_a: Any, key: str
+    ) -> None:
+        """``total_cost_usd`` is a Decimal held as text: ``?total_cost_usd=1.50``
+        finds a stored 1.5 (as text they differ) and 1.51 does not match it."""
+        half = self._seed(model_registry, team_a.id, key, cost="1.5")
+        near = self._seed(model_registry, team_a.id, key, cost="1.51")
+
+        for given in ("1.50", "1.5", "1.500"):
+            assert self._listed(server, admin_a, key, total_cost_usd=given) == {half}
+        assert self._listed(server, admin_a, key, total_cost_usd__eq="1.50") == {half}
+        assert self._listed(server, admin_a, key, total_cost_usd="1.51") == {near}
+        assert self._listed(server, admin_a, key, total_cost_usd__gt="1.5") == {near}
+
+        refused = server.get(
+            ROUTE,
+            headers=_auth(admin_a),
+            params={"period_key": key, "total_cost_usd": "lots"},
+        )
+        assert refused.status_code == 422, refused.text
 
     def test_the_manager_filters_period_as_a_value_or_a_dict(
         self, model_registry: Any, team_a: Any, key: str

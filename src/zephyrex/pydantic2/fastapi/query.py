@@ -470,6 +470,10 @@ def create_query_model_dependency(
 
         raw_values: Dict[str, List[str]] = {}
         for raw_key, raw_value in request.query_params.multi_items():
+            if raw_key == "include_deleted":
+                # The route's own parameter (include_deleted.py), not a
+                # field of the query model.
+                continue
             normalized_key = _normalize_query_key(raw_key)
             field_name = alias_map.get(normalized_key, normalized_key)
             if field_name is None:

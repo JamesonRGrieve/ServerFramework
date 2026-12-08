@@ -15,6 +15,7 @@ from typing import Any, Dict, FrozenSet, Iterator, List, cast
 
 import pytest
 from fastapi import HTTPException
+from pydantic import BaseModel
 from sqlalchemy import Column, DateTime, Integer, create_engine, select
 from sqlalchemy.orm import declarative_base
 
@@ -40,8 +41,14 @@ STORED = {
 }
 
 
+class StampedModel(BaseModel):
+    updated_at: datetime
+
+
 class _Manager:
     """What build_search_filters reads from a manager: one date field."""
+
+    Model = StampedModel
 
     DB = Stamped
     search_transformers: Dict[str, Any] = {}
