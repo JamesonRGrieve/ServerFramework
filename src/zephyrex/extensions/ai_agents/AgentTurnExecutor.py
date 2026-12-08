@@ -958,9 +958,17 @@ class AgentTurnExecutor:
         return PLACEHOLDER.sub(replace, template)
 
 
+_CUT_NOTE = re.compile(r"\n\[\d+ more characters cut\]\Z")
+
+
 def bounded(text: str, limit: int = MAX_TOOL_RESULT_CHARACTERS) -> str:
-    """``text``, cut to ``limit`` characters with a note of how many went."""
+    """``text``, cut to ``limit`` characters with a note of how many went.
+    Text it already cut is returned as is, so bounding twice (the dispatch,
+    then the turn's loop) keeps the first, true count."""
     if len(text) <= limit:
+        return text
+    note = _CUT_NOTE.search(text)
+    if note is not None and note.start() <= limit:
         return text
     return f"{text[:limit]}\n[{len(text) - limit} more characters cut]"
 
