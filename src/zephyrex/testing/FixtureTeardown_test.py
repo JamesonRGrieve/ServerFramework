@@ -328,3 +328,31 @@ def test_sigterm_skips_the_handler_of_an_app_that_is_gone(
     os.kill(os.getpid(), signal.SIGTERM)
     assert received == [signal.SIGTERM]
     assert app.state.draining is True
+
+
+def test_a_served_app_still_drains_on_sigterm(restored_signals: None) -> None:
+    """The handlers hold the app weakly, but a serving app is held by its
+    server: after a gc it is still marked draining, and the signal still
+    reaches the handler it replaced."""
+    import gc
+    import os
+    import signal
+    from types import FrameType, SimpleNamespace
+    from typing import Optional
+
+    from fastapi import FastAPI
+
+    from zephyrex.app import install_sighup_handler
+
+    received: List[int] = []
+
+    def earlier(signum: int, frame: Optional[FrameType]) -> None:
+        received.append(signum)
+
+    signal.signal(signal.SIGTERM, earlier)
+    server = SimpleNamespace(app=FastAPI())  # what uvicorn's server holds
+    install_sighup_handler(server.app)
+    gc.collect()
+    os.kill(os.getpid(), signal.SIGTERM)
+    assert server.app.state.draining is True
+    assert received == [signal.SIGTERM]
