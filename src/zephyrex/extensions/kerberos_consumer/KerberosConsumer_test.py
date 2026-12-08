@@ -530,14 +530,33 @@ class TestKerberosNegotiate(ExtensionServerMixin):
 
     # -- registration mode and linking -----------------------------------
 
-    @pytest.mark.parametrize("mode", ["closed", "invite"])
-    def test_an_unknown_principal_is_refused_unless_registration_is_open(
-        self, server, realm, service, set_env, mode
+    @pytest.mark.parametrize(
+        "mode, code",
+        [("closed", "registration_closed"), ("invite", "invitation_required")],
+    )
+    def test_an_unknown_principal_is_refused_unless_registration_admits_it(
+        self, server, realm, service, set_env, mode, code
     ):
+        """A principal vouches for no email, so no invitation admits it."""
         set_env("REGISTRATION_MODE", mode)
         token = client_token(realm.kinit("carol"))
-        assert server.get(NEGOTIATE_PATH, headers=token.header).status_code == 403
+        refused = server.get(NEGOTIATE_PATH, headers=token.header)
+        assert refused.status_code == 403
+        assert refused.json()["detail"]["code"] == code
+        assert refused.json()["detail"]["method"] == "kerberos"
         assert self.links(server, principal("carol")) == []
+
+    def test_sso_registration_creates_the_user(self, server, realm, service, set_env):
+        """#90: Kerberos is single sign-on, so ``sso`` creates the account
+        as ``open`` does; before, only ``open`` did."""
+        set_env("REGISTRATION_MODE", "sso")
+        user = f"sso{uuid.uuid4().hex[:6]}"
+        realm.kadmin(f"addprinc -randkey {principal_name(user)}")
+        realm.keytab(f"{user}.keytab", principal_name(user))
+        token = client_token(realm.kinit(user))
+        created = server.get(NEGOTIATE_PATH, headers=token.header)
+        assert created.status_code == 200, created.text
+        assert len(self.links(server, principal(user))) == 1
 
     def test_a_principal_root_linked_signs_in_while_registration_is_closed(
         self, server, realm, service, set_env

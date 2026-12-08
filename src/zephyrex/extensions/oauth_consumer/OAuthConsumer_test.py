@@ -817,6 +817,48 @@ class TestAccounts(OAuthCase):
         assert admitted.status_code == 200, admitted.text
         assert admitted.json()["new_user"] is True
 
+    def test_an_invited_sign_up_joins_the_invited_team(
+        self, flow, idp, admin_a, team_a, set_env
+    ):
+        """#90: the invitation a sign-up was admitted on is applied, as
+        every other method does; before, the invitee got an account and no
+        team."""
+        from zephyrex.extensions.auth_invitations.BLL_Invitations import (
+            InvitationManager,
+        )
+        from zephyrex.logic.BLL_Auth import UserTeamModel
+
+        set_env("REGISTRATION_MODE", "invite")
+        name = flow.oidc(idp)
+        with InvitationManager(
+            requester_id=admin_a.id, model_registry=flow.registry
+        ) as invitations:
+            invitations.create(
+                team_id=team_a.id,
+                role_id=env("USER_ROLE_ID"),
+                email=[str(idp.account.email)],
+            )
+        admitted = flow.sign_in(idp, name)
+        assert admitted.status_code == 200, admitted.text
+
+        memberships = UserTeamModel.DB(flow.registry.DB.manager.Base).list(
+            requester_id=env("ROOT_ID"),
+            model_registry=flow.registry,
+            user_id=admitted.json()["user_id"],
+            team_id=team_a.id,
+        )
+        assert len(memberships) == 1
+
+    def test_a_refused_sign_up_names_the_method(self, flow, idp, set_env):
+        set_env("REGISTRATION_MODE", "closed")
+        refused = flow.sign_in(idp, flow.oidc(idp))
+        assert refused.status_code == 403
+        assert refused.json()["detail"] == {
+            "code": "registration_closed",
+            "message": "User registration is currently closed",
+            "method": "oauth",
+        }
+
 
 class TestLinking(OAuthCase):
     def test_a_signed_in_user_links_a_provider_then_signs_in_with_it(

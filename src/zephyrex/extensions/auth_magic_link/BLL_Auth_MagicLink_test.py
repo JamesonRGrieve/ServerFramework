@@ -324,6 +324,38 @@ class TestMagicLink(ExtensionServerMixin):
         assert result.grant_type == "magic_link"
         assert result.token
 
+    def test_an_invited_signup_joins_the_invited_team(
+        self, model_registry, captured_emails, admin_a, team_a, set_env
+    ):
+        """#90: under ``invite`` the link is sent for an invited address,
+        and the account made when it is clicked gets the invitation it was
+        admitted on; before, it got an account and no team."""
+        from zephyrex.extensions.auth_invitations.BLL_Invitations import (
+            InvitationManager,
+        )
+        from zephyrex.logic.BLL_Auth import UserTeamModel
+
+        set_env("REGISTRATION_MODE", "invite")
+        email = f"invited-{datetime.now(timezone.utc).timestamp()}@example.com"
+        InvitationManager(
+            requester_id=admin_a.id,
+            target_team_id=team_a.id,
+            model_registry=model_registry,
+        ).create(team_id=team_a.id, role_id=env("USER_ROLE_ID"), email=email)
+        manager = self._manager(model_registry)
+
+        manager.request_magic_link(email=email, create=True)
+        assert [c["email"] for c in captured_emails] == [email]
+        result = manager.verify_magic_link(token=captured_emails[0]["raw_token"])
+
+        memberships = UserTeamModel.DB(model_registry.DB.manager.Base).list(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            user_id=result.user_id,
+            team_id=team_a.id,
+        )
+        assert len(memberships) == 1
+
     @pytest.mark.parametrize("mode", ["sso", "closed"])
     def test_signup_link_is_not_sent_where_registration_is_shut(
         self, model_registry, captured_emails, set_env, mode

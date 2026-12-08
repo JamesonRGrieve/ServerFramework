@@ -710,6 +710,53 @@ class TestAccounts:
         assert response.status_code == 403, response.text
         assert SESSION_COOKIE not in server.cookies
 
+    def test_an_invitee_is_admitted_only_where_the_directory_vouches_for_email(
+        self,
+        server: TestClient,
+        registry: Any,
+        directory: Directory,
+        ldaps: Dict[str, Any],
+        set_env: Callable[[str, str], None],
+    ) -> None:
+        """#90: under ``invite`` a directory account's email claims its
+        invitation only when the directory record declares its emails
+        verified (default off: directories are not all trustworthy for
+        email); then the account is made and the invitation applied."""
+        from zephyrex.extensions.auth_invitations.BLL_Invitations import (
+            InvitationManager,
+        )
+        from zephyrex.logic.BLL_Auth import UserTeamModel
+        from zephyrex.testing.factories import create_team
+
+        alicia = directory.people["alicia"]
+        inviter = create_user(server, email=f"inv_{uuid.uuid4().hex[:6]}@example.com")
+        team = create_team(server, inviter.id, name=f"ldap {uuid.uuid4().hex[:6]}")
+        InvitationManager(
+            requester_id=inviter.id, target_team_id=team.id, model_registry=registry
+        ).create(team_id=team.id, role_id=env("USER_ROLE_ID"), email=alicia.mail)
+        set_env("REGISTRATION_MODE", "invite")
+
+        refused = login(server, ldaps["id"], "alicia", alicia.password)
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["detail"]["code"] == "invitation_required"
+        assert refused.json()["detail"]["method"] == "ldap"
+
+        vouching = create_directory(
+            server,
+            directory,
+            name=f"Vouching {uuid.uuid4().hex[:6]}",
+            emails_verified=True,
+        )
+        admitted = login(server, vouching["id"], "alicia", alicia.password)
+        assert admitted.status_code == 200, admitted.text
+        memberships = UserTeamModel.DB(registry.DB.manager.Base).list(
+            requester_id=env("ROOT_ID"),
+            model_registry=registry,
+            user_id=admitted.json()["user"]["id"],
+            team_id=team.id,
+        )
+        assert len(memberships) == 1
+
     def test_an_account_without_email_is_not_created(
         self, server: TestClient, directory: Directory, ldaps: Dict[str, Any]
     ) -> None:
