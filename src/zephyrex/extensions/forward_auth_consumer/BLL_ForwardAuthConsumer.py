@@ -383,7 +383,12 @@ class ForwardAuthIdentityManager(AbstractBLLManager, RouterMixin):
         apply_invitation = _invitation_hooks["apply_to_user"]
         for invitation in invitations:
             if apply_invitation is not None:
-                apply_invitation(invitation, str(created.id), self.model_registry)
+                apply_invitation(
+                    invitation,
+                    str(created.id),
+                    self.model_registry,
+                    vouched_email=email,
+                )
         logger.info(
             "forward_auth_consumer: created user %s for %s",
             created.id,

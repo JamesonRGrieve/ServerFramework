@@ -1164,19 +1164,20 @@ def _lookup_by_code(
     return _hook_lookup(model_registry, "public_code", code=invitation_code)
 
 
-def _apply_to_user(invitation, user_id, model_registry):
+def _apply_to_user(invitation, user_id, model_registry, vouched_email=None):
     """Apply ``invitation`` (a lookup's dict) to the user just registered or
     signed in: their invitee row accepted, their membership granted.
 
     An invitation is applied to the user it is addressed to, or, named by
     its code (``public_code``), to whoever holds the code, within its uses.
-    Addressed means an invitee row naming the account, or a row for an
-    address a sign-in vouched for (the item came from
-    ``_pending_invitations_for_user`` with an email an identity provider
-    asserted) when the account carries that address. A registering email
-    is not verified, so a row for it alone addresses no one; and an id
-    alone admits no one, since every member of the team reads it. Raises
-    410 for a code whose uses are spent."""
+    Addressed means an invitee row naming the account, or a row for
+    ``vouched_email`` when the account carries that address.
+    ``vouched_email`` is for a sign-in whose identity provider vouched for
+    the address (a verified assertion, an operator-trusted certificate or
+    proxy); every other caller leaves it out. A registering email is not
+    verified, so a row for it alone addresses no one; and an id alone
+    admits no one, since every member of the team reads it. Raises 410 for
+    a code whose uses are spent."""
     user_manager = UserManager.as_root(model_registry)
     user = user_manager.get(id=user_id)
     user_email = (user.email or "").lower().strip() if hasattr(user, "email") else ""
@@ -1184,7 +1185,7 @@ def _apply_to_user(invitation, user_id, model_registry):
     invitee_manager = InviteeManager.as_root(model_registry)
     InviteeDB = InviteeModel.DB(model_registry.DB.manager.Base)
     addressed = [InviteeDB.user_id == user_id]
-    vouched = invitation.get(_VOUCHED_EMAIL)
+    vouched = (vouched_email or "").lower().strip()
     if vouched and vouched == user_email:
         addressed.append(InviteeDB.email == vouched)
     existing_invitees = invitee_manager.list(
@@ -1250,13 +1251,6 @@ def _invitee_manager_factory(requester_id, target_id, model_registry, **kw):
         model_registry=model_registry,
         **kw,
     )
-
-
-# Set by _pending_invitations_for_user on each item it found for an address
-# a sign-in vouched for. A private object, not a string, so no dict built
-# from a request or a stored row can carry it: _apply_to_user trusts the
-# address only from that list.
-_VOUCHED_EMAIL = object()
 
 
 def _pending_invitations_for_user(
@@ -1350,8 +1344,6 @@ def _pending_invitations_for_user(
         }
         if invitation["id"] in pending_by_invitation:
             item["invitees"] = pending_by_invitation[invitation["id"]]
-        if not user_id and email:
-            item[_VOUCHED_EMAIL] = email.lower().strip()  # type: ignore[index]
         pending.append(item)
     return pending
 

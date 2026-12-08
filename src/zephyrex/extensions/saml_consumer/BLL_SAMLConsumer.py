@@ -1180,7 +1180,12 @@ class SamlAccounts:
         apply_invitation = _invitation_hooks["apply_to_user"]
         for invitation in invitations:
             if apply_invitation is not None:
-                apply_invitation(invitation, str(user.id), self.model_registry)
+                apply_invitation(
+                    invitation,
+                    str(user.id),
+                    self.model_registry,
+                    vouched_email=verified_email,
+                )
         logger.info(
             "saml_consumer: made user %s for a sign-in through %s", user.id, self.idp.id
         )
