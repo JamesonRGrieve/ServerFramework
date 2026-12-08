@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Extension manifest format and loader (Item 20).
 
 A ``manifest.toml`` declares extension metadata, dependencies, entry point,

@@ -106,7 +106,10 @@ class ExtensionType(Enum):
 # Whose authority an ability acts with: a user's (the caller's, named by its
 # ``requester_id``), or the server's own (a turn, a grant, maintenance).
 USER_AUTHORITY, SERVER_AUTHORITY = "user", "server"
-AUTHORITIES = (USER_AUTHORITY, SERVER_AUTHORITY)
+# Acts with the server's authority, yet only reads public data or computes:
+# anyone may grant it to an agent (see ai_agents' AbilityInvoker.may_grant).
+OPEN_AUTHORITY = "open"
+AUTHORITIES = (USER_AUTHORITY, SERVER_AUTHORITY, OPEN_AUTHORITY)
 REQUESTER_PARAMETER = "requester_id"
 
 
@@ -114,6 +117,8 @@ def ability(
     name: Optional[str] = None,
     enabled: bool = True,
     authority: str = USER_AUTHORITY,
+    server_only: Tuple[str, ...] = (),
+    agent_invocable: bool = True,
 ) -> Callable:
     """
     Decorator to mark a static method as an extension ability.
@@ -127,18 +132,38 @@ def ability(
     a grant) even though it takes a ``requester_id``. An ability that takes
     none acts as the server anyway (:func:`ability_authority`): the marker
     only tightens, never loosens, what the signature says.
+
+    What an agent may do with it, said here by the extension that owns it:
+
+    - ``authority="open"``: it acts with the server's authority (it takes no
+      ``requester_id``) but only reads public data or computes, so anyone
+      may grant it to an agent;
+    - ``server_only``: parameters only server code sets (whose instances
+      serve a call, who approved it), never shown to or taken from a model;
+    - ``agent_invocable=False``: no agent may call it, whoever granted it.
     """
     if authority not in AUTHORITIES:
         raise ValueError(f"authority is one of {AUTHORITIES}, not {authority!r}")
 
     def decorator(method: Callable) -> Callable:
         ability_name = name or method.__name__
+        try:
+            taken = set(inspect.signature(method).parameters)
+        except (TypeError, ValueError):
+            taken = set()
+        unknown = [p for p in server_only if p not in taken]
+        if unknown:
+            raise ValueError(
+                f"{ability_name}: server_only names {unknown}, which it does not take"
+            )
 
         # The ability type will be determined at runtime based on which class it's defined in
         method._ability_info = {  # type: ignore[attr-defined]
             "name": ability_name,
             "enabled": enabled,
             "authority": authority,
+            "server_only": frozenset(server_only),
+            "agent_invocable": agent_invocable,
         }
         logger.debug(
             f"Decorated static method {method.__name__} as ability '{ability_name}'"
@@ -154,6 +179,24 @@ def takes_requester(method: Callable[..., Any]) -> bool:
         return REQUESTER_PARAMETER in inspect.signature(method).parameters
     except (TypeError, ValueError):
         return False
+
+
+def is_open_ability(method: Callable[..., Any]) -> bool:
+    """Whether ``method`` is marked ``authority="open"``."""
+    info = getattr(method, "_ability_info", None) or {}
+    return info.get("authority") == OPEN_AUTHORITY
+
+
+def server_only_parameters(method: Callable[..., Any]) -> frozenset:
+    """The parameters ``method`` marks as set by server code only."""
+    info = getattr(method, "_ability_info", None) or {}
+    return frozenset(info.get("server_only", ()))
+
+
+def agent_invocable(method: Callable[..., Any]) -> bool:
+    """Whether an agent may call ``method`` (unmarked: it may)."""
+    info = getattr(method, "_ability_info", None) or {}
+    return info.get("agent_invocable", True) is not False
 
 
 def ability_authority(method: Callable[..., Any]) -> str:
@@ -2638,27 +2681,34 @@ class AbstractStaticExtension(
             return []
         from zephyrex.logic.BLL_Providers import ProviderManager
 
+        names = [provider.name for provider in cls.providers]
+        if not names:
+            return []
         # Live providers only: a deleted provider's instances are not listed.
+        # Two queries whatever the number of providers: their records, then
+        # every instance of any of them.
         providers = ProviderManager.trusted(root.model_registry)
+        records = providers.list(filters=[providers.DB.name.in_(names)]) or []
+        name_of = {str(record.id): record.name for record in records}
+        if not name_of:
+            return []
         instances = cls._instances_for(root, requester_id)
-        live = [instances.DB.deleted_at.is_(None)]
-        found = []
-        for provider in cls.providers:
-            try:
-                record = providers.get(name=provider.name)
-            except HTTPException as error:
-                if error.status_code != status.HTTP_404_NOT_FOUND:
-                    raise
-                continue
-            for instance in instances.list(filters=live, provider_id=record.id) or []:
-                found.append(
-                    {
-                        "id": str(instance.id),
-                        "name": instance.name,
-                        "provider": provider.name,
-                    }
-                )
-        return found
+        listed = (
+            instances.list(
+                filters=[
+                    instances.DB.deleted_at.is_(None),
+                    instances.DB.provider_id.in_(list(name_of)),
+                ]
+            )
+            or []
+        )
+        by_provider: Dict[str, List[Dict[str, Any]]] = {name: [] for name in names}
+        for instance in listed:
+            name = name_of[str(instance.provider_id)]
+            by_provider[name].append(
+                {"id": str(instance.id), "name": instance.name, "provider": name}
+            )
+        return [entry for name in names for entry in by_provider[name]]
 
     @classmethod
     def get_rotation_provider_instances_seed_data(cls) -> List[Dict[str, Any]]:

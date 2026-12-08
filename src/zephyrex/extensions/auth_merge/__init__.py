@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """auth_merge extension.
 
 Records ``UserMergeModel`` audit rows for account-consolidation events

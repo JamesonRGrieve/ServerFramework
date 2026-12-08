@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Token-budget quota guard for AI inference.
 
 Implements the pre-estimate -> reserve -> call -> true-up flow that the

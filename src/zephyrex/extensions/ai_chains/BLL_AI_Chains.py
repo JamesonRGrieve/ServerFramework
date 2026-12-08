@@ -44,7 +44,7 @@ from pydantic import Field, ValidationError
 
 from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
 from zephyrex.extensions.ai_agents.AbilityInvoker import (
-    NEVER_AGENT_INVOCABLE,
+    NOT_A_TOOL,
     may_grant,
 )
 from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptManager, PromptModel
@@ -104,8 +104,9 @@ FAILED: RunStatus = "failed"
 CANCELLED: RunStatus = "cancelled"
 
 # Abilities no chain step may call: running chains (a chain running itself
-# never ends), and everything no agent may use.
-NEVER_CHAIN_INVOCABLE: frozenset[str] = NEVER_AGENT_INVOCABLE | {"run_chain"}
+# never ends), and what is not a tool. An ability its extension marks
+# agent_invocable=False is refused as well (AbilityInvoker.is_allowed).
+NEVER_CHAIN_INVOCABLE: frozenset[str] = NOT_A_TOOL | {"run_chain"}
 
 
 class CancelSignals:

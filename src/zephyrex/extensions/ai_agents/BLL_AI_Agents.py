@@ -41,6 +41,7 @@ from pydantic import BaseModel as RouteModel
 from pydantic import ConfigDict, Field
 
 from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
+from zephyrex.extensions.ai_memories.BLL_AI_Memories import MAX_MEMORY_CHARACTERS
 from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptManager, PromptModel
 from zephyrex.extensions.conversations.BLL_Conversations import (
     ArtifactManager,
@@ -104,6 +105,12 @@ from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
 
 EXTENSION_NAME = "ai_agents"
+
+# Short-term memory: every entry goes into every turn's prompt, so a key, its
+# content and how many an agent keeps are bounded. Content is bounded as a
+# long-term memory is (ai_memories' MAX_MEMORY_CHARACTERS).
+MAX_MEMORY_KEY_CHARACTERS = 256
+MAX_SHORT_TERM_MEMORIES = 64
 
 # Task priority: 1 is the most urgent. Due triggers fire most urgent first.
 HIGHEST_PRIORITY = 1
@@ -1566,8 +1573,14 @@ class AgentMemoryModel(
     lives in the ai_memories extension.
     """
 
-    key: str = Field(..., description="Memory key (unique per agent)")
-    content: str = Field(..., description="Memory content")
+    key: str = Field(
+        ...,
+        description="Memory key (unique per agent)",
+        max_length=MAX_MEMORY_KEY_CHARACTERS,
+    )
+    content: str = Field(
+        ..., description="Memory content", max_length=MAX_MEMORY_CHARACTERS
+    )
 
     table_comment: ClassVar[str] = (
         "An AgentMemory is a keyed short-term (working) memory for an Agent, "
@@ -1576,11 +1589,19 @@ class AgentMemoryModel(
     permission_references: ClassVar[List[str]] = ["agent"]
 
     class Create(BaseModel, AgentModel.Reference.ID):
-        key: str = Field(..., description="Memory key (unique per agent)")
-        content: str = Field(..., description="Memory content")
+        key: str = Field(
+            ...,
+            description="Memory key (unique per agent)",
+            max_length=MAX_MEMORY_KEY_CHARACTERS,
+        )
+        content: str = Field(
+            ..., description="Memory content", max_length=MAX_MEMORY_CHARACTERS
+        )
 
     class Update(BaseModel):
-        content: Optional[str] = Field(None, description="Memory content")
+        content: Optional[str] = Field(
+            None, description="Memory content", max_length=MAX_MEMORY_CHARACTERS
+        )
 
     class Search(
         ApplicationModel.Search,
@@ -1604,9 +1625,27 @@ class AgentMemoryManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=409, detail="The agent already has a memory with that key"
             )
+        if self.count(agent_id=entity.agent_id) >= MAX_SHORT_TERM_MEMORIES:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"short-term memory holds at most {MAX_SHORT_TERM_MEMORIES} "
+                    "entries: trim one first"
+                ),
+            )
 
     def remember(self, agent_id: str, key: str, content: str) -> Any:
         """Write ``content`` under ``key``, replacing what was there."""
+        if not key or len(key) > MAX_MEMORY_KEY_CHARACTERS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"a memory key is 1-{MAX_MEMORY_KEY_CHARACTERS} characters",
+            )
+        if len(content) > MAX_MEMORY_CHARACTERS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"a memory is at most {MAX_MEMORY_CHARACTERS} characters",
+            )
         existing = self.list(agent_id=agent_id, key=key)
         if existing:
             return self.update(id=existing[0].id, content=content)
@@ -1622,8 +1661,15 @@ class AgentMemoryManager(AbstractBLLManager, RouterMixin):
         return removed
 
     def as_dict(self, agent_id: str) -> Dict[str, str]:
-        """The agent's short-term memory as ``{key: content}``."""
-        return {entry.key: entry.content for entry in self.list(agent_id=agent_id)}
+        """The agent's short-term memory as ``{key: content}``: at most
+        MAX_SHORT_TERM_MEMORIES entries, the latest written."""
+        entries = self.list(
+            agent_id=agent_id,
+            sort_by="updated_at",
+            sort_order="desc",
+            limit=MAX_SHORT_TERM_MEMORIES,
+        )
+        return {entry.key: entry.content for entry in entries}
 
 
 def _user_exists(model_registry: Any, user_id: str) -> None:
@@ -1705,21 +1751,26 @@ def _woken_seats(registry: Any, message: Any) -> List[Tuple[Any, List[Any]]]:
     """Each active seat in the message's conversation that answers it (it
     auto-responds, or has an enabled conversation-message trigger), with
     those triggers."""
-    # Root sees deleted rows too: a deleted seat or trigger must not wake.
+    # A ROOT read skips deleted rows, so a deleted seat or trigger never wakes.
     root = env("ROOT_ID")
     seats = ConversationAgentManager(requester_id=root, model_registry=registry).list(
-        conversation_id=message.conversation_id, active=True, deleted_at=None
+        conversation_id=message.conversation_id, active=True
     )
+    if not seats:
+        return []
     triggers = InvocationTriggerManager(requester_id=root, model_registry=registry)
+    # Every seat's triggers in one query: this runs on every message.
+    by_agent: Dict[str, List[Any]] = {}
+    for trigger in triggers.list(
+        filters=[triggers.DB.agent_id.in_({seat.agent_id for seat in seats})],
+        invocation_type="event",
+        event_source="conversation_message",
+        enabled=True,
+    ):
+        by_agent.setdefault(trigger.agent_id, []).append(trigger)
     woken: List[Tuple[Any, List[Any]]] = []
     for seat in seats:
-        listening = triggers.list(
-            agent_id=seat.agent_id,
-            invocation_type="event",
-            event_source="conversation_message",
-            enabled=True,
-            deleted_at=None,
-        )
+        listening = by_agent.get(seat.agent_id, [])
         if seat.auto_respond or listening:
             woken.append((seat, listening))
     return woken

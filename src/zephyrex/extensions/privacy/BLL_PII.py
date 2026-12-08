@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """PII classification and right-to-erasure orchestration (Item 82).
 
 This module provides:

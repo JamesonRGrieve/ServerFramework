@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the AI tool-calling testing harness (Item 43 follow-on).
 
 The harness is itself a contract — it must:

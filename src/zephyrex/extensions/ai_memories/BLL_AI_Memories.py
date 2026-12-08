@@ -17,6 +17,7 @@ import threading
 from collections import OrderedDict
 from typing import Any, ClassVar, Dict, Hashable, List, Optional, Sequence, Tuple
 
+from fastapi import HTTPException
 import numpy as np
 from sqlalchemy import or_
 
@@ -328,7 +329,13 @@ class MemoryManager(AbstractBLLManager, RouterMixin):
         conversation_id: Optional[str] = None,
         source: str = "agent",
     ) -> Any:
-        """Embed ``content`` (when a model is configured) and keep it."""
+        """Embed ``content`` (when a model is configured) and keep it. Its
+        length is checked first: an oversize memory costs no embedding."""
+        if len(content) > MAX_MEMORY_CHARACTERS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"a memory is at most {MAX_MEMORY_CHARACTERS} characters",
+            )
         vector, model = await embedding_of(content, self.requester.id)
         return await call_off_loop(
             self.create,

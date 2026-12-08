@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Extension manifest for auth_privacy.
 
 Owns the data-residency tables (``DataRegionModel``,

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Pluggable metrics + distributed-tracing surface (Item 34).
 
 This module is the framework's single seam for metrics emission and

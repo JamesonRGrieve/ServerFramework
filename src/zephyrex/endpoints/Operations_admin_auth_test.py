@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """C-1 — ``/admin/*`` routes must enforce explicit authentication.
 
 The previous implementation relied on ``@rate_limit(scope="user")`` to

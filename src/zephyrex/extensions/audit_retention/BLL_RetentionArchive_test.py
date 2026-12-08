@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for :mod:`extensions.audit_retention.BLL_RetentionArchive` (Item 56 — task 1)."""
 
 from __future__ import annotations

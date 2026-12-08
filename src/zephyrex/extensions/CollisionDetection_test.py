@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for extension field collision detection (Item 23)."""
 
 from __future__ import annotations

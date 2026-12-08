@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Abstract provider template for cache (Item 43).
 
 Reference targets: Redis, Memcached, KeyDB, Dragonfly, in-process LRU.

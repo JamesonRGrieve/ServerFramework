@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Unit tests for the auth_session extension's hook wiring.
 
 These tests exercise the registration contract — they do not spin up the

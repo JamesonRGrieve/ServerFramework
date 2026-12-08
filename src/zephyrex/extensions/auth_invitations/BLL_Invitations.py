@@ -27,6 +27,7 @@ from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.pydantic2.registry import BaseModel
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
+from zephyrex.logic.UserVisibility import require_visible_user
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -349,7 +350,7 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
         if entity.user_id:
             # ``create`` resolves a single direct invitee before writing; a
             # batch (``entities=[…]``) reaches each one only here.
-            self._visible_user(entity.user_id)
+            require_visible_user(self.model_registry, self.requester.id, entity.user_id)
 
     def update(self, id: str, **kwargs: Any) -> Any:
         if kwargs.get("role_id"):
@@ -439,11 +440,13 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
         return invitation
 
     def _visible_user(self, user_id: str) -> Any:
-        """The user a direct invitation names, read as the inviter: a user
-        they cannot see (no shared live team hierarchy, no explicit grant;
-        ROOT and SYSTEM see everyone) is a 404, as a missing one is, so a
-        known id never reveals a stranger's email through the invitee row.
-        An invitation by email names no account and is not held to this."""
+        """The user a direct invitation names, if the inviter can see them:
+        a user they cannot see (no shared live team hierarchy, no explicit
+        grant; ROOT and SYSTEM see everyone) is a 404, as a missing one is
+        (``require_visible_user``), so a known id never reveals a
+        stranger's email through the invitee row. An invitation by email
+        names no account and is not held to this."""
+        require_visible_user(self.model_registry, self.requester.id, user_id)
         return UserManager(
             requester_id=self.requester.id, model_registry=self.model_registry
         ).get(id=user_id)

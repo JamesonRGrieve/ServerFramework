@@ -43,6 +43,7 @@ from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Providers import (
     ProviderInstanceManager,
     ProviderInstanceModel,
+    operator_scopes_only,
     reads_environment_settings,
     root_instance_name,
 )
@@ -246,6 +247,9 @@ class TestWhoseEnvironment(ExtensionServerMixin):
         assert {p.name for p in REPRESENTATIVES} <= {p.name for p in providers}
         borrowed: List[Tuple[str, str]] = []
         for provider in providers:
+            if operator_scopes_only(provider):
+                # No user or team holds one at all (OperatorOnly tests).
+                continue
             instance = instance_in(provider, scope)
             for declared in env_backed(provider):
                 if provider.setting(instance, declared.key) != declared.default:

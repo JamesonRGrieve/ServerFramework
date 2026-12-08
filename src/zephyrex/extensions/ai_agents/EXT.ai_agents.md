@@ -83,8 +83,15 @@ visible to both whoever links it and the agent's owner.
 
 ## Tools
 
-An agent may use only its enabled `AgentAbility` grants, never
-`NEVER_AGENT_INVOCABLE` (`thinking_turn`, `take_turn`, `grant_ability`).
+An agent may use only its enabled `AgentAbility` grants. It never uses
+`thinking_turn` (`NOT_A_TOOL`, the row typing a turn), nor an ability its
+extension marks `@ability(..., agent_invocable=False)` (`take_turn`,
+`grant_ability`, ai's streams). An extension says the rest on its own
+`@ability` too:
+- `server_only=(...)` names parameters only server code sets, never shown
+  to or taken from the model;
+- `authority="open"` marks an ability with no `requester_id` that only
+  reads public data or computes, which anyone may grant.
 A grant names an extension's static ability (`@classmethod` +
 `@ability("name")`); `AbilityInvoker` resolves it on that extension and
 fills `requester_id` with the agent's owner, so a turn acts with its owner's

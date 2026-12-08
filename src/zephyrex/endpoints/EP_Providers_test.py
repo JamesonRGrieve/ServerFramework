@@ -1,5 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import pytest
 from zephyrex.testing.fake import lazy_faker
@@ -11,6 +12,7 @@ from zephyrex.AbstractTest import (
     SkipThisTest,
 )
 from zephyrex.endpoints.AbstractEPTest import AbstractEPTest
+from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Providers import (
     ProviderExtensionAbilityModel,
     ProviderExtensionModel,
@@ -145,6 +147,62 @@ class TestProviderExtensionEndpoints(AbstractEPTest):
     # Tests to skip (if any)
     _skip_tests: list[SkipThisTest] = []
 
+    # A provider holds an extension once while live (the unique index
+    # uq_provider_extensions_live, bfc12202), but the inherited batch tests
+    # build every item from one set of parents, so the second item repeated
+    # the first's pair and failed. During a batch, an item that would repeat
+    # a pair gets parents of its own: (server, jwt, user, team) of the batch,
+    # and the pairs it has used.
+    _batch: Optional[Tuple[Any, str, str, Optional[str]]] = None
+    _batch_pairs: Set[Tuple[Optional[str], Optional[str]]] = set()
+
+    def _batch_create(
+        self,
+        server: Any,
+        jwt_token: str,
+        user_id: str = env("ROOT_ID"),
+        team_id: Optional[str] = None,
+        api_key: Optional[str] = None,
+        count: int = 3,
+        save_key: str = "batch_create_result",
+        minimal: bool = False,
+        use_nullable_parents: bool = False,
+        invalid_data: bool = False,
+    ) -> Any:
+        self._batch = (server, jwt_token, user_id, team_id)
+        self._batch_pairs = set()
+        try:
+            return super()._batch_create(
+                server,
+                jwt_token,
+                user_id=user_id,
+                team_id=team_id,
+                api_key=api_key,
+                count=count,
+                save_key=save_key,
+                minimal=minimal,
+                use_nullable_parents=use_nullable_parents,
+                invalid_data=invalid_data,
+            )
+        finally:
+            self._batch = None
+
+    def _distinct_parents(
+        self, parent_ids: Optional[Dict[str, str]]
+    ) -> Optional[Dict[str, str]]:
+        """``parent_ids``, or fresh parents when a batch already used them."""
+        if self._batch is None or not parent_ids:
+            return parent_ids
+        pair = (parent_ids.get("provider_id"), parent_ids.get("extension_id"))
+        if pair in self._batch_pairs:
+            server, jwt_token, user_id, team_id = self._batch
+            _, parent_ids, _ = self._create_parent_entities(
+                server, jwt_token, user_id, team_id, None
+            )
+            pair = (parent_ids.get("provider_id"), parent_ids.get("extension_id"))
+        self._batch_pairs.add(pair)
+        return parent_ids
+
     def create_parent_entities(
         self, server: Any, admin_a, team_a: Dict[str, Any]
     ) -> Dict[str, Any]:
@@ -209,6 +267,8 @@ class TestProviderExtensionEndpoints(AbstractEPTest):
         """
 
         name = name or f"Test Provider Extension {uuid.uuid4()}"
+        if not invalid_data:
+            parent_ids = self._distinct_parents(parent_ids)
         payload = {
             "provider_id": parent_ids.get("provider_id") if parent_ids else None,
             "extension_id": (parent_ids.get("extension_id") if parent_ids else None),

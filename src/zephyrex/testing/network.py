@@ -324,3 +324,79 @@ def stand_in(monkeypatch: pytest.MonkeyPatch) -> Iterator[StandIn]:
     close_pools()
     if server.unanswered:
         pytest.fail(f"requests no stand-in answered: {server.unanswered}")
+
+
+# ---------------------------------------------------------------------------
+# Offline by default: a connection that escapes to the network fails the test
+# ---------------------------------------------------------------------------
+
+
+class LiveCallEscaped(ConnectionRefusedError):
+    """A test connected beyond this machine without ``ZEPHYREX_TEST_LIVE=1``.
+
+    A ``ConnectionRefusedError``, so the code under test meets it as it
+    would meet an unreachable host; the test then fails at teardown whatever
+    that code did with it (a provider that turns every error into a result
+    would otherwise hide it)."""
+
+
+def _is_local(family: int, address: Any) -> bool:
+    """Whether ``address`` (as ``socket.connect`` takes it) is this machine:
+    a Unix socket, a loopback address or ``localhost``."""
+    import ipaddress
+    import socket
+
+    if family == getattr(socket, "AF_UNIX", None):
+        return True
+    if not isinstance(address, tuple) or not address:
+        return True  # not an internet address
+    host = str(address[0])
+    if host in ("localhost", ""):
+        return True
+    try:
+        return ipaddress.ip_address(host.split("%", 1)[0]).is_loopback
+    except ValueError:  # a name: connect() would look it up
+        return False
+
+
+@pytest.fixture
+def offline() -> Iterator[List[Any]]:
+    """Unless ``ZEPHYREX_TEST_LIVE=1``, a connection beyond this machine
+    raises :class:`LiveCallEscaped` and fails the test at teardown. Yields
+    the escaped addresses. The root conftest applies it to every test;
+    ``@live`` tests run only with the flag set, when it stands aside.
+
+    It patches with its own ``MonkeyPatch``, never the test's: requesting
+    the shared ``monkeypatch`` fixture from an autouse fixture would set it
+    up before the module's own autouse fixtures, so it would be undone
+    after them, and their teardown would still see the test's patches."""
+    import socket
+
+    escaped: List[Any] = []
+    if os.environ.get(LIVE) == "1":
+        yield escaped
+        return
+    connect = socket.socket.connect
+    connect_ex = socket.socket.connect_ex
+
+    def refuse(sock: socket.socket, address: Any) -> None:
+        if not _is_local(sock.family, address):
+            escaped.append(address)
+            raise LiveCallEscaped(
+                f"test connected to {address!r}; set {LIVE}=1 for a live test"
+            )
+
+    def guarded_connect(sock: socket.socket, address: Any) -> None:
+        refuse(sock, address)
+        connect(sock, address)
+
+    def guarded_connect_ex(sock: socket.socket, address: Any) -> int:
+        refuse(sock, address)
+        return connect_ex(sock, address)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(socket.socket, "connect", guarded_connect)
+        patch.setattr(socket.socket, "connect_ex", guarded_connect_ex)
+        yield escaped
+    if escaped:
+        pytest.fail(f"connections beyond this machine without {LIVE}=1: {escaped}")

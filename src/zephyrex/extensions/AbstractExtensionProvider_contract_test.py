@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Unit tests for the provider-instance / provider-class contract surface.
 
 Items 26 (AbstractProviderInstance), 27 (HealthReport / cached_health_check),

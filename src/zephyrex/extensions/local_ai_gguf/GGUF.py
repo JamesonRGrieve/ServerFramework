@@ -1,21 +1,27 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """GGUF models run by llama.cpp (llama-cpp-python): what loading one
-takes, and the deadline every generation stops at."""
+takes, and the deadline every generation stops at.
+
+llama.cpp's bindings are imported on first use (a model load, a chat), never
+at import: a process without them, or whose CPU they can't run on, still
+imports the extension, its providers and everything that lists them."""
 
 import time
 from pathlib import Path
-from typing import Any, ClassVar, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 import numpy as np
 import numpy.typing as npt
-from llama_cpp import Llama, LogitsProcessorList
-from llama_cpp.llama_types import (
-    ChatCompletionRequestAssistantMessage,
-    ChatCompletionRequestMessage,
-    ChatCompletionRequestSystemMessage,
-    ChatCompletionRequestUserMessage,
-)
-
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.extensions.local_ai.LocalAI import (
@@ -27,6 +33,27 @@ from zephyrex.extensions.local_ai.LocalAI import (
 from zephyrex.extensions.local_ai.LocalModels import misconfigured
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
+
+if TYPE_CHECKING:
+    from llama_cpp import Llama, LogitsProcessorList
+    from llama_cpp.llama_types import ChatCompletionRequestMessage
+
+
+def llama_cpp() -> Any:
+    """The llama.cpp bindings, imported when first needed."""
+    import llama_cpp as bindings
+
+    return bindings
+
+
+def is_llama(value: Any) -> bool:
+    """Whether ``value`` is a loaded llama.cpp model. Never imports the
+    bindings: with them not loaded, nothing can be one."""
+    import sys
+
+    bindings = sys.modules.get("llama_cpp")
+    return bindings is not None and isinstance(value, bindings.Llama)
+
 
 DEFAULT_CONTEXT_LENGTH = 2048
 MAX_CONTEXT_LENGTH = 1024 * 1024
@@ -66,9 +93,17 @@ class DeadlineStop:
         return ended
 
 
-def llama_messages(turns: List[Dict[str, str]]) -> List[ChatCompletionRequestMessage]:
+def llama_messages(
+    turns: List[Dict[str, str]],
+) -> List["ChatCompletionRequestMessage"]:
     """Plain ``{role, content}`` turns as llama.cpp's chat messages."""
-    found: List[ChatCompletionRequestMessage] = []
+    from llama_cpp.llama_types import (
+        ChatCompletionRequestAssistantMessage,
+        ChatCompletionRequestSystemMessage,
+        ChatCompletionRequestUserMessage,
+    )
+
+    found: List["ChatCompletionRequestMessage"] = []
     for turn in turns:
         role, content = turn["role"], turn["content"]
         if role == "system":
@@ -129,7 +164,7 @@ class AbstractGGUFProvider(AbstractLocalAIProvider):
     @classmethod
     def load_model(cls, instance: ProviderInstanceModel, directory: Path) -> Any:
         threads = cls.whole_number(instance, "threads", 0, MAX_THREADS)
-        return Llama(
+        return llama_cpp().Llama(
             model_path=str(cls.model_file(instance, directory)),
             n_ctx=int(
                 bounded_number(
@@ -148,13 +183,13 @@ class AbstractGGUFProvider(AbstractLocalAIProvider):
 
     @classmethod
     def close_model(cls, value: Any) -> None:
-        if isinstance(value, Llama):
+        if is_llama(value):
             value.close()
         super().close_model(value)
 
     @classmethod
-    def llama(cls, value: Any) -> Llama:
-        if not isinstance(value, Llama):
+    def llama(cls, value: Any) -> "Llama":
+        if not is_llama(value):
             raise TypeError(f"{cls.name} holds a {type(value).__name__}, not a model")
         return value
 
@@ -174,10 +209,10 @@ class AbstractGGUFProvider(AbstractLocalAIProvider):
 
     @classmethod
     def stopper(
-        cls, llama: Llama, seconds: float
-    ) -> Tuple[DeadlineStop, LogitsProcessorList]:
+        cls, llama: "Llama", seconds: float
+    ) -> Tuple[DeadlineStop, "LogitsProcessorList"]:
         stop = DeadlineStop(time.monotonic() + seconds, llama.token_eos())
-        return stop, LogitsProcessorList([stop])
+        return stop, llama_cpp().LogitsProcessorList([stop])
 
     @classmethod
     def finish(cls, reason: Optional[str], stop: DeadlineStop) -> Optional[str]:

@@ -408,7 +408,7 @@ class TestProxySignIn(ExtensionServerMixin):
         assert detail(response) == "The account is disabled"
 
     def test_a_deleted_account_cannot_sign_in(self, server, proxied):
-        """ROOT reads include soft-deleted users; the link must not."""
+        """A soft-deleted user is not signed in through their link."""
         user = create_user(server, email=generate_test_email("proxy_deleted"))
         name = unique("gone")
         self.root_links(server).create(user_id=user.id, identity=name)

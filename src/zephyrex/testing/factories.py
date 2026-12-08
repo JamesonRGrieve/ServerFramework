@@ -139,7 +139,10 @@ def authorize_user(server, email: str, password=TEST_PASSWORD):
     response = server.post(
         "/v1/user/authorize", headers={"Authorization": f"Basic {encoded_credentials}"}
     )
-    assert "token" in response.json(), "JWT token missing from authorization response."
+    assert "token" in response.json(), (
+        "JWT token missing from authorization response: "
+        f"{response.status_code} {response.text}"
+    )
     return response.json()["token"]
 
 
