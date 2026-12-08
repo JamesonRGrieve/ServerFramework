@@ -29,7 +29,7 @@ An order's status is ``pending``, ``processing``, ``shipped``,
 from abc import abstractmethod
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple
+from typing import Any, ClassVar, Dict, List, Optional, Set
 
 from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractStaticExtension,
@@ -37,15 +37,11 @@ from zephyrex.extensions.AbstractExtensionProvider import (
     ability,
 )
 from zephyrex.extensions.ExternalErrors import (
-    AuthExternalError,
     InvalidInputExternalError,
     PermanentExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies
-from zephyrex.lib.TokenCache import Fetch, TokenCache, fingerprint
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
-
-_TOKENS = TokenCache()
 
 ECOMMERCE_REQUEST_TIMEOUT_SECONDS = 30.0
 DEFAULT_DAYS = 30
@@ -218,33 +214,6 @@ class AbstractEcommerceProvider(AbstractStaticProvider):
     }
     _env: ClassVar[Dict[str, Any]] = {}
     http_timeout_seconds: ClassVar[float] = ECOMMERCE_REQUEST_TIMEOUT_SECONDS
-
-    @classmethod
-    async def access_token(
-        cls, instance: ProviderInstanceModel, fetch: Fetch, *credentials: str
-    ) -> str:
-        """A short-lived token traded for ``credentials`` by ``fetch``,
-        reused until shortly before it expires. A refused exchange is
-        refused credentials, whatever status the platform answers with
-        (Walmart: 400, Etsy: 403, eBay and Amazon: 401)."""
-
-        async def exchange() -> Tuple[str, float]:
-            try:
-                return await fetch()
-            except (InvalidInputExternalError, AuthExternalError) as exc:
-                raise AuthExternalError(
-                    f"{cls.friendly_name} refused the credentials",
-                    provider=cls.name,
-                    upstream_status=exc.upstream_status,
-                ) from exc
-
-        return await _TOKENS.obtain(
-            f"{cls.name}:{instance.id}", fingerprint(*credentials), exchange
-        )
-
-    @classmethod
-    def drop_token(cls, instance: ProviderInstanceModel) -> None:
-        _TOKENS.drop(f"{cls.name}:{instance.id}")
 
     @classmethod
     def cannot(cls, what: str, why: str = "") -> PermanentExternalError:

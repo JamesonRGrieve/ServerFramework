@@ -24,7 +24,6 @@ from zephyrex.extensions.ecommerce.EXT_ECommerce import (
     product,
 )
 from zephyrex.extensions.ExternalErrors import (
-    AuthExternalError,
     InvalidInputExternalError,
 )
 from zephyrex.lib.ProviderHTTPClient import path_segment
@@ -148,18 +147,22 @@ class PRV_Ebay_ECommerce(AbstractEcommerceProvider):
         scheme: str = "Bearer",
         **kwargs: Any,
     ) -> Any:
-        headers = {
-            "Authorization": f"{scheme} {await cls._token(instance)}",
+        headers = kwargs.pop("headers", {})
+        if scheme != "Bearer":
+            headers = {
+                "Authorization": f"{scheme} {await cls._token(instance)}",
+                **headers,
+            }
+        return await cls.api(
+            instance, method, f"{cls._host(instance)}{path}", headers=headers, **kwargs
+        )
+
+    @classmethod
+    async def request_headers(cls, instance: ProviderInstanceModel) -> Dict[str, str]:
+        return {
+            "Authorization": f"Bearer {await cls._token(instance)}",
             "X-EBAY-C-MARKETPLACE-ID": cls._marketplace(instance),
-            **kwargs.pop("headers", {}),
         }
-        try:
-            return await cls.http().request(
-                method, f"{cls._host(instance)}{path}", headers=headers, **kwargs
-            )
-        except AuthExternalError:
-            cls.drop_token(instance)
-            raise
 
     @classmethod
     async def orders(

@@ -19,7 +19,6 @@ from zephyrex.extensions.ecommerce.EXT_ECommerce import (
     product,
 )
 from zephyrex.extensions.ExternalErrors import (
-    AuthExternalError,
     InvalidInputExternalError,
 )
 from zephyrex.lib.ProviderHTTPClient import path_segment
@@ -146,17 +145,14 @@ class PRV_Etsy_ECommerce(AbstractEcommerceProvider):
     async def _call(
         cls, instance: ProviderInstanceModel, method: str, path: str, **kwargs: Any
     ) -> Any:
-        headers = {
+        return await cls.api(instance, method, f"{API_URL}{path}", **kwargs)
+
+    @classmethod
+    async def request_headers(cls, instance: ProviderInstanceModel) -> Dict[str, str]:
+        return {
             "x-api-key": cls._api_key(instance),
             "Authorization": f"Bearer {await cls._token(instance)}",
         }
-        try:
-            return await cls.http().request(
-                method, f"{API_URL}{path}", headers=headers, **kwargs
-            )
-        except AuthExternalError:
-            cls.drop_token(instance)
-            raise
 
     @classmethod
     async def orders(
