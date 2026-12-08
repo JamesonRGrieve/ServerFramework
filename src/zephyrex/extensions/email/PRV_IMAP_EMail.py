@@ -35,7 +35,11 @@ from zephyrex.extensions.email.EXT_EMail import (
 )
 from zephyrex.extensions.email.InboundIMAP import IMAP_INBOUND_SETTINGS
 from zephyrex.extensions.email.PinnedMail import GUARDED, imap_class, smtp_class
-from zephyrex.extensions.ExternalErrors import DegradationPolicy, fail_fast
+from zephyrex.extensions.ExternalErrors import (
+    BaseExternalError,
+    DegradationPolicy,
+    fail_fast,
+)
 from zephyrex.extensions.RateLimit import RateLimit
 from zephyrex.lib.Dependencies import Dependencies
 from zephyrex.lib.Logging import logger
@@ -302,9 +306,13 @@ class IMAPProvider(AbstractEmailProvider):
 
             await asyncio.to_thread(deliver)
             return f"Email sent successfully to {recipient}"
+        except BaseExternalError:
+            raise
         except Exception as e:  # noqa: BLE001
             logger.error(f"Error sending {cls.get_platform_name()} email: {e}")
-            return f"Failed to send email: {e}"
+            # The reason is logged; the answer names only the kind of
+            # failure, never a server's or library's text.
+            return f"Failed to send email: {type(e).__name__}"
 
     @classmethod
     def _read_messages(

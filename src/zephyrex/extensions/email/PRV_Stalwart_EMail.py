@@ -41,7 +41,11 @@ from zephyrex.extensions.email.DeliveryWebhooks import (
     webhook_secret_setting,
 )
 from zephyrex.extensions.email.PinnedMail import GUARDED, smtp_target
-from zephyrex.extensions.ExternalErrors import DegradationPolicy, fail_fast
+from zephyrex.extensions.ExternalErrors import (
+    BaseExternalError,
+    DegradationPolicy,
+    fail_fast,
+)
 from zephyrex.extensions.FieldMappings import (
     Compose,
     EnumRemap,
@@ -383,9 +387,13 @@ class StalwartProvider(AbstractEmailProvider):
                 start_tls=config["start_tls"],
             )
             return f"Email sent successfully to {recipient}"
-        except Exception as e:
+        except BaseExternalError:
+            raise
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Error sending Stalwart email: {e}")
-            return f"Failed to send email: {e}"
+            # The reason is logged; the answer names only the kind of
+            # failure, never a server's or library's text.
+            return f"Failed to send email: {type(e).__name__}"
 
     @staticmethod
     @ability(name="email_get")
