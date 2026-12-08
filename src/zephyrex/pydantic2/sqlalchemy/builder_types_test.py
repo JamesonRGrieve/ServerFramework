@@ -3,7 +3,7 @@
 
 A ``date`` was a String column while its migrations made a DATE, and
 PostgreSQL refused every write of one (DatatypeMismatch): it is a Date
-now. A type with no mapping is recorded in ``FELL_THROUGH``.
+now. A type with no mapping is refused, naming the model, field and type.
 """
 
 from datetime import date, datetime
@@ -60,11 +60,11 @@ def test_text_by_design_is_string_and_not_a_fall_through(
     assert builder.FELL_THROUGH == []
 
 
-def test_an_unmapped_type_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_unmapped_type_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     class Opaque:
         pass
 
     monkeypatch.setattr(builder, "FELL_THROUGH", [])
-    column = _create_column_from_field("blob", Opaque, owner="Probe")
-    assert column is not None and isinstance(column.type, String)
+    with pytest.raises(TypeError, match=r"Probe\.blob: no column type for .*Opaque"):
+        _create_column_from_field("blob", Opaque, owner="Probe")
     assert [(o, n) for o, n, _ in builder.FELL_THROUGH] == [("Probe", "blob")]

@@ -272,9 +272,9 @@ def _get_existing_columns(
     return existing_columns
 
 
-# Fields whose type has no column mapping and fell through to String:
-# (model, field, type). Empty for every current model; the builder refuses
-# such a field once that is confirmed (Zephyrex Server).
+# Fields whose type has no column mapping: (model, field, type), recorded
+# before the build refuses them. Every extension's models build without one
+# (ModelColumnTypes_test, on SQLite and PostgreSQL, sf-data-17).
 FELL_THROUGH: List[Tuple[str, str, str]] = []
 
 
@@ -282,8 +282,9 @@ def scalar_column_type(owner: str, name: str, field_type: Any) -> Any:
     """The column type of a scalar field: TYPE_MAPPING's; Integer for an int
     subclass (an IntEnum); else String for a value that is text by design (str and its subclasses, an Enum's value,
     a Literal's choices, a Decimal kept exactly as written). Anything else
-    has no mapping: it is recorded in ``FELL_THROUGH`` and logged, and
-    stored as String as before."""
+    has no mapping and is refused (TypeError naming the model, field and
+    type): it was stored as String, which is how a ``date`` came to bind
+    VARCHAR against its migration's DATE."""
     mapped = TYPE_MAPPING.get(field_type)
     if mapped is not None:
         return mapped
@@ -296,10 +297,10 @@ def scalar_column_type(owner: str, name: str, field_type: Any) -> Any:
     if inspect.isclass(field_type) and issubclass(field_type, (str, Enum, Decimal)):
         return String
     FELL_THROUGH.append((owner, name, repr(field_type)))
-    logger.warning(
-        f"{owner}.{name}: no column type for {field_type!r}; stored as String"
+    raise TypeError(
+        f"{owner or '<model>'}.{name}: no column type for {field_type!r}; "
+        "map it in pydantic2.sqlalchemy._const.TYPE_MAPPING"
     )
-    return String
 
 
 def _create_column_from_field(
