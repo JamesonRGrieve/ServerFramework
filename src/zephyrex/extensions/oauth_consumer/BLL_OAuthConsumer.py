@@ -163,7 +163,9 @@ class OAuthIdentityModel(
     )
     scopes: Optional[str] = Field(None, description="Scopes the provider granted")
     last_login_at: Optional[datetime] = Field(
-        None, description="When it last signed in"
+        None,
+        description="When it last signed in",
+        json_schema_extra={"bookkeeping": True},
     )
 
     table_comment: ClassVar[str] = (
@@ -750,7 +752,6 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
             "access_token": encrypt_secret(tokens.access_token),
             "token_expires_at": tokens.expires_at,
             "scopes": tokens.scope,
-            "last_login_at": utc_now(),
         }
         if tokens.refresh_token is not None:
             fields["refresh_token"] = encrypt_secret(tokens.refresh_token)
@@ -772,6 +773,7 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
             provider=configured.provider.public_name,
             issuer=identity.issuer,
             subject=identity.subject,
+            last_login_at=utc_now(),
             **self._stored_tokens(identity, tokens),
         )
         return created
@@ -849,6 +851,7 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
         linked = self._identities.find(str(configured.instance.id), identity.subject)
         if linked is not None:
             assert_may_sign_in(self._user(linked.user_id))
+            self._signed_in(str(linked.id))
             self._identities.update(
                 id=str(linked.id), **self._stored_tokens(identity, tokens)
             )
@@ -906,10 +909,21 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=409, detail="This identity is linked to another account"
             )
+        self._signed_in(str(linked.id))
         updated: OAuthIdentityModel = self._identities.update(
             id=str(linked.id), **self._stored_tokens(identity, tokens)
         )
         return updated
+
+    def _signed_in(self, identity_id: str) -> None:
+        """Stamp ``last_login_at``: bookkeeping, which makes no new version.
+        The refreshed tokens written after it are an edit."""
+        self._identities.DB.touch(
+            requester_id=env("ROOT_ID"),
+            model_registry=self.model_registry,
+            id=identity_id,
+            values={"last_login_at": utc_now()},
+        )
 
     def providers_list(self) -> OAuthProviderList:
         configured = configured_providers(self.model_registry)

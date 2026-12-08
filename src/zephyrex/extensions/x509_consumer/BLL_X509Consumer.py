@@ -52,6 +52,7 @@ from fastapi import HTTPException, Request, Response, status
 from pydantic import BaseModel as RouteModel
 from pydantic import Field
 
+from zephyrex.database.AbstractDatabaseEntity import changed_fields
 from zephyrex.extensions.IdentityLink import (
     issued_certificate_owner,
     register_identity_link,
@@ -236,7 +237,9 @@ class UserX509LinkModel(
     )
     not_after: Optional[datetime] = Field(None, description="Last certificate's expiry")
     last_login_at: Optional[datetime] = Field(
-        None, description="Last successful certificate sign-in"
+        None,
+        description="Last successful certificate sign-in",
+        json_schema_extra={"bookkeeping": True},
     )
 
     table_comment: ClassVar[str] = "Links a local user to an X.509 certificate identity"
@@ -698,18 +701,31 @@ class UserX509LinkManager(AbstractBLLManager, RouterMixin):
             "The account is disabled",
         )
         user = self._user(str(link.user_id))
-        self.DB.update(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            id=link.id,
-            new_properties={
+        # The presented certificate's details are an edit only where they
+        # changed (a renewal); the sign-in itself is bookkeeping, which
+        # leaves the link's version alone.
+        changed = changed_fields(
+            link,
+            {
                 "subject_dn": leaf.subject.rfc4514_string(),
                 "issuer_dn": leaf.issuer.rfc4514_string(),
                 "serial_number": format(leaf.serial_number, "x"),
                 "fingerprint_sha256": fingerprint_sha256(leaf),
                 "not_after": leaf.not_valid_after_utc,
-                "last_login_at": _now(),
             },
+        )
+        if changed:
+            self.DB.update(
+                requester_id=env("ROOT_ID"),
+                model_registry=self.model_registry,
+                id=link.id,
+                new_properties=changed,
+            )
+        self.DB.touch(
+            requester_id=env("ROOT_ID"),
+            model_registry=self.model_registry,
+            id=link.id,
+            values={"last_login_at": _now()},
         )
         return identity, user
 

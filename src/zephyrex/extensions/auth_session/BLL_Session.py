@@ -138,7 +138,9 @@ class SessionModel(
         True, description="Whether this session is currently active"
     )
     last_activity: datetime = Field(
-        ..., description="Timestamp of last activity in this session"
+        ...,
+        description="Timestamp of last activity in this session",
+        json_schema_extra={"bookkeeping": True},
     )
     expires_at: datetime = Field(..., description="When this session expires")
     revoked: bool = Field(
@@ -410,11 +412,13 @@ class SessionManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(status_code=404, detail="Session not found")
         session = sessions[0]
         session_id = session["id"] if isinstance(session, dict) else session.id
-        self.Model.DB(self.model_registry.DB.manager.Base).update(
-            requester_id=self.requester.id,
+        # The requester found it above, so it may record its use; activity is
+        # bookkeeping, written without making the session a new version.
+        self.Model.DB(self.model_registry.DB.manager.Base).touch(
+            requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
             id=session_id,
-            new_properties={"last_activity": datetime.now(timezone.utc)},
+            values={"last_activity": datetime.now(timezone.utc)},
         )
         return {"message": "Session activity updated successfully"}
 

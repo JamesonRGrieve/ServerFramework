@@ -338,7 +338,9 @@ class SamlIdentityModel(
         None, description="The email the IdP last asserted"
     )
     last_login_at: Optional[datetime] = Field(
-        None, description="Last sign-in through it"
+        None,
+        description="Last sign-in through it",
+        json_schema_extra={"bookkeeping": True},
     )
 
     table_comment: ClassVar[str] = (
@@ -1206,11 +1208,22 @@ class SamlAccounts:
         )
 
     def _touch(self, linked: SamlIdentityModel, email: Optional[str]) -> None:
-        self._db(SamlIdentityModel).update(
+        """Record a sign-in through ``linked``. A changed asserted email is an
+        edit, a new version; the sign-in itself is bookkeeping, which leaves
+        the version alone."""
+        IdentityDB = self._db(SamlIdentityModel)
+        if linked.asserted_email != email:
+            IdentityDB.update(
+                requester_id=self.root_id,
+                model_registry=self.model_registry,
+                id=linked.id,
+                new_properties={"asserted_email": email},
+            )
+        IdentityDB.touch(
             requester_id=self.root_id,
             model_registry=self.model_registry,
             id=linked.id,
-            new_properties={"last_login_at": utc_now(), "asserted_email": email},
+            values={"last_login_at": utc_now()},
         )
 
 

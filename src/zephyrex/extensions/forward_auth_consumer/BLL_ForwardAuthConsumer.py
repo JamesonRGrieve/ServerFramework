@@ -102,7 +102,9 @@ class ForwardAuthIdentityModel(
         ..., description="The user the verifier names, as its user header gives it"
     )
     last_login_at: Optional[datetime] = Field(
-        None, description="When the identity last signed in"
+        None,
+        description="When the identity last signed in",
+        json_schema_extra={"bookkeeping": True},
     )
 
     table_comment: ClassVar[str] = "Forward-auth identities linked to local users"
@@ -417,11 +419,12 @@ class ForwardAuthIdentityManager(AbstractBLLManager, RouterMixin):
             "The account is disabled",
         )
         user = self._user(str(link.user_id))
-        self.DB.update(
+        # A sign-in is bookkeeping, not an edit: the link keeps its version.
+        self.DB.touch(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
             id=link.id,
-            new_properties={"last_login_at": _now()},
+            values={"last_login_at": _now()},
         )
         return user
 

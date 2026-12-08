@@ -105,7 +105,9 @@ class KerberosPrincipalModel(
     )
     realm: str = Field(..., description="The principal's realm")
     last_login_at: Optional[datetime] = Field(
-        None, description="When the principal last signed in"
+        None,
+        description="When the principal last signed in",
+        json_schema_extra={"bookkeeping": True},
     )
 
     table_comment: ClassVar[str] = "Kerberos principals linked to local users"
@@ -344,11 +346,12 @@ class KerberosPrincipalManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN, detail="The account is disabled"
             )
-        self.DB.update(
+        # A sign-in is bookkeeping, not an edit: the link keeps its version.
+        self.DB.touch(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
             id=link.id,
-            new_properties={"last_login_at": datetime.now(timezone.utc)},
+            values={"last_login_at": datetime.now(timezone.utc)},
         )
         return found
 
