@@ -424,14 +424,41 @@ def ask_check(world: World, table: str, record: str, actor: str, level: str) -> 
 
 
 def managers_by_table(world: World) -> Dict[str, Any]:
-    found: Dict[str, Any] = {}
-    for manager in world.model_registry.router_managers():
-        try:
-            table = manager.Model.DB(world.base).__tablename__
-        except Exception:  # a model-less or unbuildable manager answers nothing
+    """Each table's manager: the ``AbstractBLLManager`` subclass whose
+    ``Model`` maps to it (the router scan misses package BLLs such as
+    BLL_Auth). Where several do, the one that declares a router wins, then
+    the first by name."""
+    from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
+
+    def subclasses(cls: Any) -> List[Any]:
+        found = []
+        for sub in cls.__subclasses__():
+            found.append(sub)
+            found.extend(subclasses(sub))
+        return found
+
+    candidates: Dict[str, List[Any]] = {}
+    for manager in subclasses(AbstractBLLManager):
+        model = manager.__dict__.get("Model") or getattr(manager, "_model", None)
+        if model is None:
+            try:
+                model = manager.Model
+            except Exception:  # a model-less manager answers nothing
+                continue
+        if model is None or not hasattr(model, "DB"):
             continue
-        found.setdefault(table, manager)
-    return found
+        try:
+            table = model.DB(world.base).__tablename__
+        except Exception:  # a model of another app's extension
+            continue
+        candidates.setdefault(table, []).append(manager)
+    return {
+        table: sorted(
+            found,
+            key=lambda m: (not hasattr(m, "Router"), m.__module__, m.__qualname__),
+        )[0]
+        for table, found in candidates.items()
+    }
 
 
 # Fields the manager column never edits: placement, identity and authority.

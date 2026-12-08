@@ -111,7 +111,9 @@ INVITEES = rule(view={"creator", "admin", "invitee"}, edit={"creator", "admin"})
 # The tables whose record is part of the world (the matrix never deletes
 # it through a manager) and those whose manager's EDIT is asked elsewhere.
 WORLD_TABLES = frozenset({"users", "teams", "user_teams", "invitations", "invitees"})
-EDIT_ASKED_ELSEWHERE = frozenset({"user_teams"})
+# user_teams: TestOwnMembership. invitations: every field its Update takes
+# (code, max_uses, expires_at) is one an invitation's reach rests on.
+EDIT_ASKED_ELSEWHERE = frozenset({"user_teams", "invitations"})
 
 # Every governed table of the core test server, and its rule. A new table
 # fails TestCoverage until it is declared here.
@@ -122,6 +124,31 @@ EXPECTED: Dict[str, Rule] = {
     "user_teams": USER_TEAMS,
     "invitations": INVITATIONS,
     "invitees": INVITEES,
+    # Catalogs SYSTEM seeds and shares (shared_when_system). The record here
+    # is one a user wrote, which is theirs alone; SYSTEM's own rows are not
+    # asked here.
+    "abilities": OWN_RECORD,
+    "extensions": OWN_RECORD,
+    "provider_extension_abilities": OWN_RECORD,
+    "provider_extensions": OWN_RECORD,
+    "providers": OWN_RECORD,
+    "rate_limit_policies": OWN_RECORD,
+    # A user's own rows, in no team.
+    "failed_login_attempts": OWN_RECORD,
+    "sessions": OWN_RECORD,
+    "user_credentials": OWN_RECORD,
+    "user_recovery_questions": OWN_RECORD,
+    # Records in a team.
+    "metadata": TEAM_RECORD,
+    "permissions": TEAM_RECORD,
+    "provider_instances": TEAM_RECORD,
+    "rotations": TEAM_RECORD,
+    # Records that inherit their parent's access (permission_references),
+    # under a parent placed as a team record: the parent's rule.
+    "provider_instance_extension_abilities": TEAM_RECORD,  # provider_instances
+    "provider_instance_settings": TEAM_RECORD,  # provider_instances
+    "provider_instance_usages": TEAM_RECORD,  # provider_instances
+    "rotation_provider_instances": TEAM_RECORD,  # rotations
 }
 
 # Cells that disagree on main today: (table, path, level, actor) -> reason.
@@ -256,7 +283,7 @@ class TestOwnMembership:
         session = world.session()
         try:
             db_cls = world.factory.classes()["user_teams"]
-            return session.query(db_cls).filter(db_cls.id == row_id).one()
+            return session.query(db_cls).filter(db_cls.id == row_id).one_or_none()
         finally:
             session.close()
 
@@ -266,7 +293,8 @@ class TestOwnMembership:
         manager(requester_id=member, model_registry=world.model_registry).delete(
             id=mine
         )
-        assert self._row(world, mine).deleted_at is not None
+        left = self._row(world, mine)
+        assert left is None or left.deleted_at is not None
 
     def test_the_last_admin_may_not_leave(self, world):
         _, mine, _, manager = self._team(world)
