@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for :mod:`extensions.audit_retention.BLL_RetentionService`.
 
 Covers the four behaviors that matter for an Item 56 driver:

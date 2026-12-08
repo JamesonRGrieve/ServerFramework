@@ -15,15 +15,15 @@ plus DELETE (revocation). Issue and rotate are surfaced through
 must run server-side and return the secret exactly once. ``key_hash`` is
 not in any client-facing input model (see ``APIKeyModel.Create``) and is
 write-only on output. Issued keys authenticate requests as their owning
-user through core's ``_api_key_hooks["resolve_principal"]``.
+user through core's ``resolve_api_key_principal_slot``.
 """
 
-import hashlib
 import hmac
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, ClassVar, List, Optional, Type
 
+from zephyrex.lib.SecretDigest import secret_digest
 from zephyrex.lib.DateTimeUtils import ensure_utc
 
 from fastapi import HTTPException
@@ -32,7 +32,9 @@ from pydantic import BaseModel, Field
 from zephyrex.lib.CustomRoute import custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
+from zephyrex.lib.Preconditions import check_route_record
 from zephyrex.pydantic2.fastapi import AuthType, RouteType, RouterMixin
+from zephyrex.logic.BLL_Auth.recent_auth import require_recent_authentication
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -47,15 +49,7 @@ from zephyrex.logic.BLL_Auth import (
     UserModel,
     on_account_deleted,
     register_api_key_hooks,
-    require_team_membership,
 )
-
-
-def _hash_key(raw: str) -> str:
-    """SHA-256 hex digest of the raw API key. The raw key is high-entropy
-    random so a per-key salt buys nothing material; using a uniform hash
-    keeps the lookup index simple."""
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 class APIKeyModel(
@@ -197,10 +191,17 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
         self,
         user_id: Optional[str],
         team_id: Optional[str],
+        revoking: bool = False,
     ) -> None:
         """Caller must be acting on themselves (user_id == requester) or be
-        ROOT_ID. Team-scoped keys additionally require team membership."""
+        ROOT_ID. A key scoped to a team speaks for that team (``/validate``
+        answers its ``team_id``), so issuing, rotating or revoking one takes
+        a live admin of the team, as managing the team does; membership
+        alone is not enough. The one exception: a user may always revoke a
+        team-scoped key of their own, since revoking only gives up
+        authority."""
         from zephyrex.database.StaticPermissions import is_root_id
+        from zephyrex.logic.BLL_Auth.team_authority import TeamAuthority
 
         if is_root_id(self.requester.id):
             return
@@ -209,8 +210,15 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
                 status_code=403,
                 detail="Cannot act on another user's API key",
             )
-        if team_id is not None:
-            require_team_membership(self.requester.id, team_id, self.model_registry)
+        if team_id is None or (revoking and user_id == self.requester.id):
+            return
+        if not TeamAuthority(
+            self.requester.id, team_id, self.model_registry
+        ).administers():
+            raise HTTPException(
+                status_code=403,
+                detail="Only a team admin can manage the team's API keys",
+            )
 
     def _assert_can_assign_role(self, role_id: Optional[str]) -> None:
         """Only ROOT_ID may bind a role to a key. A caller-chosen role would
@@ -235,6 +243,11 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
             user_id = self.requester.id
         self._assert_can_act_on(user_id, team_id)
         self._assert_can_assign_role(role_id)
+        # A key outlives the session that minted it: only a recent sign-in
+        # (not another key, not a weeks-old session) may mint one.
+        require_recent_authentication(
+            self.requester.id, "issue an API key", self.model_registry
+        )
         return self._mint_key(
             name=name,
             user_id=user_id,
@@ -253,7 +266,7 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
     ) -> APIKeyIssueResponse:
         """Generate and persist a key. Callers authorize before minting."""
         raw = secrets.token_urlsafe(32)
-        key_hash = _hash_key(raw)
+        key_hash = secret_digest(raw)
         record = self.DB.create(
             requester_id=self.requester.id,
             model_registry=self.model_registry,
@@ -322,6 +335,9 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
     )
     @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
     def rotate_route(self, body: APIKeyRotateRequest) -> APIKeyIssueResponse:
+        # The key is named in the body, not the path: an If-Match names the
+        # key as the client read it, checked before it is replaced.
+        check_route_record(self, body.key_id)
         return self.rotate_key(body.key_id)
 
     def validate_key(self, raw: str) -> Optional[APIKeyModel]:
@@ -337,7 +353,7 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
 
     def revoke_key(self, key_id: str) -> APIKeyModel:
         """Soft-revoke a key. Authorization: the requester must own the
-        key (user_id) or be ROOT_ID. Team-scoped keys check membership."""
+        key (user_id) or be ROOT_ID; a team-only key takes a team admin."""
         KeyDB = APIKeyModel.DB(self.model_registry.DB.manager.Base)
         existing = KeyDB.get(
             requester_id=env("ROOT_ID"),
@@ -348,7 +364,7 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
         )
         if existing is None:
             raise HTTPException(status_code=404, detail="API key not found")
-        self._assert_can_act_on(existing.user_id, existing.team_id)
+        self._assert_can_act_on(existing.user_id, existing.team_id, revoking=True)
         # Authorization is the ownership check above. The write runs as
         # ROOT_ID because a key root issued on a user's behalf is a
         # ROOT-created row, and its owner must still be able to revoke (and
@@ -424,6 +440,17 @@ def _owners_are_live(record: APIKeyModel, model_registry: Any) -> bool:
     return True
 
 
+# How fine ``last_used_at`` is: a use within this long of the last stamp
+# writes nothing.
+LAST_USED_RESOLUTION = timedelta(minutes=5)
+
+
+def _stamp_due(last_used_at: Optional[datetime], now: datetime) -> bool:
+    return (
+        last_used_at is None or now - ensure_utc(last_used_at) >= LAST_USED_RESOLUTION
+    )
+
+
 def validate_api_key(raw: str, model_registry: Any) -> Optional[APIKeyModel]:
     """Resolve ``raw`` to a live key record, or None: unrevoked, undeleted,
     unexpired, and speaking for a user and team that still stand (see
@@ -431,13 +458,16 @@ def validate_api_key(raw: str, model_registry: Any) -> Optional[APIKeyModel]:
     this, so a deleted or disabled account's key must not pass here even
     though core's request auth re-checks the user itself.
 
-    Stamps ``last_used_at`` on a match. Constant-time comparison after a
+    Stamps ``last_used_at`` on a match, at most once per
+    ``LAST_USED_RESOLUTION``: the stamp says when a key was last used, to
+    the minutes, and a write on every authenticated request was the price
+    of a finer one. Constant-time comparison after a
     hash-indexed lookup defeats timing attacks even though the hash is the
     canonical lookup key.
     """
     if not raw:
         return None
-    candidate_hash = _hash_key(raw)
+    candidate_hash = secret_digest(raw)
     KeyDB = APIKeyModel.DB(model_registry.DB.manager.Base)
     rows: List[APIKeyModel] = (
         KeyDB.list(
@@ -462,18 +492,19 @@ def validate_api_key(raw: str, model_registry: Any) -> Optional[APIKeyModel]:
         if record.key_hash is not None and hmac.compare_digest(
             record.key_hash, candidate_hash
         ):
-            KeyDB.update(
-                requester_id=env("ROOT_ID"),
-                model_registry=model_registry,
-                id=record.id,
-                new_properties={"last_used_at": now},
-            )
+            if _stamp_due(record.last_used_at, now):
+                KeyDB.update(
+                    requester_id=env("ROOT_ID"),
+                    model_registry=model_registry,
+                    id=record.id,
+                    new_properties={"last_used_at": now},
+                )
             return record
     return None
 
 
 def resolve_api_key_principal(raw: str, model_registry: Any) -> Optional[str]:
-    """``_api_key_hooks["resolve_principal"]`` implementation.
+    """``resolve_api_key_principal_slot`` implementation.
 
     Returns the ``user_id`` a live issued key authenticates as. Team-only
     keys (no ``user_id``) authenticate no user and resolve to None.

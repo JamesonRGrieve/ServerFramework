@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 from typing import Any, ClassVar, Dict, List, Set
 
 from zephyrex.extensions.AbstractExtensionProvider import (
@@ -9,7 +10,7 @@ from zephyrex.lib.Logging import logger
 
 class EXT_Auth_MFA(AbstractStaticExtension):
     """
-    Multi-Factor Authentication extension for AGInfrastructure.
+    Multi-Factor Authentication extension.
 
     Provides comprehensive MFA capabilities including TOTP, Email, and SMS-based
     multi-factor authentication. This extension integrates with the authentication
@@ -37,7 +38,8 @@ class EXT_Auth_MFA(AbstractStaticExtension):
     # Environment variables that this extension needs
     _env: ClassVar[Dict[str, Any]] = {
         "MFA_ENABLED": "true",
-        "MFA_ISSUER_NAME": "AGInfrastructure",
+        # The issuer authenticator apps show; unset, the app's APP_NAME.
+        "MFA_ISSUER_NAME": "",
         "MFA_RECOVERY_CODES_COUNT": "10",
         "MFA_TOTP_WINDOW": "1",  # Number of time windows to check for TOTP
     }
@@ -129,12 +131,5 @@ class EXT_Auth_MFA(AbstractStaticExtension):
             assert_encryption_available()
         except MissingFernetKeyError as e:
             issues.append(str(e))
-
-        import os
-
-        if not os.getenv("MFA_ISSUER_NAME"):
-            issues.append(
-                "MFA_ISSUER_NAME environment variable not set - using default 'AGInfrastructure'"
-            )
 
         return issues

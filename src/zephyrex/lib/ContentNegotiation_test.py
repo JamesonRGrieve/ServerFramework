@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for multi-format content negotiation middleware."""
 
 from __future__ import annotations
@@ -181,7 +182,7 @@ class TestSkipNegotiation:
         route's own path, so a raw upload was refused 415 only when deployed."""
         from zephyrex.lib import ContentNegotiation
 
-        app = FastAPI(root_path="/api")
+        app = FastAPI()
         app.add_middleware(ContentNegotiationMiddleware)
 
         @app.put("/upload")
@@ -190,7 +191,9 @@ class TestSkipNegotiation:
 
         skip_negotiation("/upload")
         try:
-            answer = TestClient(app).put(
+            # The proxy's prefix, as the server is given it (FastAPI 0.16x
+            # deprecates FastAPI(root_path=...)).
+            answer = TestClient(app, root_path="/api").put(
                 "/api/upload",
                 content=b"\x1aE\xdf\xa3",
                 headers={"Content-Type": "video/webm"},

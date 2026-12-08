@@ -19,7 +19,6 @@ from abc import abstractmethod
 from typing import Any, ClassVar, Dict, FrozenSet, List, Optional, Set
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
@@ -138,10 +137,6 @@ class AbstractVTTProvider(AbstractStaticProvider):
         *WRITE_ABILITIES,
     }
     _env: ClassVar[Dict[str, Any]] = {}
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     def services(cls) -> List[str]:
@@ -279,13 +274,13 @@ class EXT_External_VTT(FoundryBackend, AbstractStaticExtension):
         )
 
     @classmethod
-    @ability("vtt_status")
+    @ability("vtt_status", server_only=("as_user",))
     async def vtt_status(cls, world_id: str, as_user: Optional[str] = None) -> Doc:
         status: Doc = await cls._on_world(world_id, "status", as_user=as_user)
         return status
 
     @classmethod
-    @ability("vtt_list_documents")
+    @ability("vtt_list_documents", server_only=("as_user",))
     async def vtt_list_documents(
         cls,
         world_id: str,
@@ -306,7 +301,7 @@ class EXT_External_VTT(FoundryBackend, AbstractStaticExtension):
         return docs
 
     @classmethod
-    @ability("vtt_get_document")
+    @ability("vtt_get_document", server_only=("as_user",))
     async def vtt_get_document(
         cls,
         world_id: str,
@@ -322,7 +317,7 @@ class EXT_External_VTT(FoundryBackend, AbstractStaticExtension):
         return doc
 
     @classmethod
-    @ability("vtt_list_embedded")
+    @ability("vtt_list_embedded", server_only=("as_user",))
     async def vtt_list_embedded(
         cls,
         world_id: str,
@@ -343,7 +338,7 @@ class EXT_External_VTT(FoundryBackend, AbstractStaticExtension):
         return docs
 
     @classmethod
-    @ability("vtt_create_documents")
+    @ability("vtt_create_documents", server_only=("as_user", "approved_by"))
     async def vtt_create_documents(
         cls,
         world_id: str,
@@ -367,7 +362,7 @@ class EXT_External_VTT(FoundryBackend, AbstractStaticExtension):
         return ids
 
     @classmethod
-    @ability("vtt_update_documents")
+    @ability("vtt_update_documents", server_only=("as_user", "approved_by"))
     async def vtt_update_documents(
         cls,
         world_id: str,
@@ -391,7 +386,7 @@ class EXT_External_VTT(FoundryBackend, AbstractStaticExtension):
         return ids
 
     @classmethod
-    @ability("vtt_delete_documents")
+    @ability("vtt_delete_documents", server_only=("as_user", "approved_by"))
     async def vtt_delete_documents(
         cls,
         world_id: str,
@@ -418,7 +413,7 @@ class EXT_External_VTT(FoundryBackend, AbstractStaticExtension):
         return result
 
     @classmethod
-    @ability("vtt_get_setting")
+    @ability("vtt_get_setting", server_only=("as_user",))
     async def vtt_get_setting(
         cls, world_id: str, key: str, as_user: Optional[str] = None
     ) -> Any:
@@ -427,7 +422,7 @@ class EXT_External_VTT(FoundryBackend, AbstractStaticExtension):
         )
 
     @classmethod
-    @ability("vtt_set_setting")
+    @ability("vtt_set_setting", server_only=("as_user", "approved_by"))
     async def vtt_set_setting(
         cls,
         world_id: str,

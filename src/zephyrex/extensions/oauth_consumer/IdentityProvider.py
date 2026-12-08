@@ -42,7 +42,6 @@ from urllib.parse import quote, urlencode, urlparse
 import jwt
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticProvider,
     InstanceSetting,
 )
@@ -189,6 +188,7 @@ def client_settings(
             "Comma-separated redirect URIs registered at the provider, matched "
             "exactly (default: <APP_URI>/user/close/<provider>)",
             "OAUTH_CONSUMER_REDIRECT_URIS",
+            optional=True,
         ),
     )
 
@@ -292,10 +292,6 @@ class AbstractIdentityProvider(AbstractStaticProvider):
     _abilities: ClassVar[Set[str]] = set()
     _env: ClassVar[Dict[str, Any]] = {}
     http_timeout_seconds: ClassVar[float] = HTTP_TIMEOUT_SECONDS
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     def services(cls) -> List[str]:

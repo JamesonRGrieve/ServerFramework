@@ -12,13 +12,19 @@ over LDAPS or StartTLS with its certificate verified (see ``LDAPClient``).
 person's username is looked up as the service account, then their password
 is proven by binding as their entry. They are known by the pair
 (directory, the entry's ``entryUUID``/``objectGUID``) recorded as an
-**identity** (``/v1/ldap/identity``, ROOT only), never by DN. Their first
-sign-in links them:
+**identity** (``/v1/ldap/identity``, ROOT only), never by DN. ``id_attribute``
+must be such a stable id (``lib/StableSubject``): a ``uid`` or ``mail`` can be
+renamed or given to someone else, who would then sign in as the linked
+account, so a directory keyed on one is refused when saved and refuses
+each sign-in (403, with the change to make as ``fix``) unless its
+administrator declares it ``id_attribute_is_stable``. Their first sign-in
+links them:
 
 - to the local account an administrator linked them to (an identity
   created through the API, for accounts that already exist);
 - else to the local account with their directory email, when the
-  directory is trusted to vouch for email (``link_existing_by_email``);
+  directory is trusted to vouch for email (``link_existing_by_email``: set
+  it only where the directory alone assigns those addresses);
   otherwise such a sign-in is refused, since the directory's email claim
   would otherwise take over any local account;
 - else to a new account, when ``REGISTRATION_MODE`` is ``open`` (as for
@@ -49,6 +55,7 @@ from zephyrex.extensions.ldap_consumer.LDAPClient import (
     LDAPDirectoryClient,
     Security,
     configuration_problems,
+    mutable_id_attribute,
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
@@ -74,7 +81,7 @@ from zephyrex.logic.BLL_Auth import (
     UserCredentialManager,
     UserManager,
     UserModel,
-    _lockout_hooks,
+    lockout_slots,
     refuse_internal_account,
 )
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
@@ -167,6 +174,15 @@ class LdapDirectoryModel(
     id_attribute: str = Field(
         "entryUUID", description="Attribute holding the stable id (objectGUID on AD)"
     )
+    id_attribute_is_stable: bool = Field(
+        False,
+        description=(
+            "The directory never reassigns id_attribute's value. Needed only "
+            "for an attribute that is not a known stable id "
+            "(lib/StableSubject.py): a renamed or reassigned uid or mail "
+            "signs its new holder into the old account"
+        ),
+    )
     email_attribute: Optional[str] = Field("mail", description="Email attribute")
     display_name_attribute: Optional[str] = Field(
         "displayName", description="Display name attribute"
@@ -209,6 +225,7 @@ class LdapDirectoryModel(
         user_object_filter: Optional[str] = DEFAULT_USER_OBJECT_FILTER
         username_attribute: str = "uid"
         id_attribute: str = "entryUUID"
+        id_attribute_is_stable: bool = False
         email_attribute: Optional[str] = "mail"
         display_name_attribute: Optional[str] = "displayName"
         group_source: GroupSource = "none"
@@ -230,6 +247,7 @@ class LdapDirectoryModel(
         user_object_filter: Optional[str] = None
         username_attribute: Optional[str] = None
         id_attribute: Optional[str] = None
+        id_attribute_is_stable: Optional[bool] = None
         email_attribute: Optional[str] = None
         display_name_attribute: Optional[str] = None
         group_source: Optional[GroupSource] = None
@@ -578,6 +596,29 @@ class LdapLoginResponse(RouteModel):
     methods: Optional[List[Dict[str, str]]] = None
 
 
+def _refuse_mutable_id(directory: LdapDirectoryModel) -> None:
+    """403 when ``directory`` links people by an attribute it may reassign.
+    A directory configured before ids were checked (``uid``, ``mail``)
+    signs no one in, before any password is sent to it, until its
+    administrator changes it as the ``fix`` says."""
+    problem = mutable_id_attribute(
+        directory.id_attribute, bool(directory.id_attribute_is_stable)
+    )
+    if problem is None:
+        return
+    logger.warning(
+        "ldap_consumer: refused a sign-in through %s: %s", directory.id, problem
+    )
+    raise HTTPException(
+        status_code=403,
+        detail={
+            "message": "This directory cannot be signed in with until an "
+            "administrator changes its id_attribute",
+            "fix": problem,
+        },
+    )
+
+
 def _refused() -> HTTPException:
     return HTTPException(status_code=401, detail=INVALID_CREDENTIALS)
 
@@ -637,6 +678,7 @@ class LdapLoginManager(AbstractBLLManager, RouterMixin):
         directory = load_directory(self.model_registry, directory_id)
         if not directory.enabled:
             raise HTTPException(status_code=404, detail="No such directory")
+        _refuse_mutable_id(directory)
 
         user_ids: List[str] = []
 
@@ -645,7 +687,7 @@ class LdapLoginManager(AbstractBLLManager, RouterMixin):
             if user_id is None:
                 return
             user_ids.append(user_id)
-            assert_within = _lockout_hooks["assert_within_threshold"]
+            assert_within = lockout_slots.assert_within_threshold.provider
             if assert_within is not None:
                 assert_within(user_id, self.model_registry)
 
@@ -655,7 +697,7 @@ class LdapLoginManager(AbstractBLLManager, RouterMixin):
         except CredentialsRefused as refused:
             logger.info("ldap_consumer: sign-in refused: %s", refused.reason)
             tracker.record_failure(actor, LOCKOUT_FLOW)
-            record = _lockout_hooks["record_failure"]
+            record = lockout_slots.record_failure.provider
             if record is not None:
                 for user_id in user_ids:
                     record(user_id, ip_address, self.model_registry)
@@ -736,14 +778,7 @@ class LdapLoginManager(AbstractBLLManager, RouterMixin):
                 status_code=403,
                 detail="The directory account's email address is not valid",
             )
-        root_id = env("ROOT_ID")
-        created = UserModel.DB(self.model_registry.DB.manager.Base).create(
-            requester_id=root_id,
-            model_registry=self.model_registry,
-            override_dto=self.model_registry.apply(UserModel),
-            return_type="dto",
-            **fields,
-        )
+        created = UserManager.store_external(self.model_registry, **fields)
         # A password nobody knows: the account signs in through the
         # directory, and a password login for it fails like any wrong one.
         UserCredentialManager(

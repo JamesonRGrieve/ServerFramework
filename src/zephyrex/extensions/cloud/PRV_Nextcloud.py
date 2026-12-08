@@ -16,7 +16,7 @@ from defusedxml.ElementTree import fromstring as xml_fromstring
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.cloud.EXT_Cloud import AbstractCloudProvider
-from zephyrex.extensions.ExternalErrors import TransientExternalError
+from zephyrex.extensions.ExternalErrors import NotConfiguredExternalError
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 _DAV = "{DAV:}"
@@ -32,11 +32,6 @@ class PRV_Nextcloud_Cloud(AbstractCloudProvider):
     name: ClassVar[str] = "nextcloud"
     friendly_name: ClassVar[str] = "Nextcloud"
     description: ClassVar[str] = "A Nextcloud account's files, over WebDAV"
-    _env: ClassVar[Dict[str, Any]] = {
-        "NEXTCLOUD_URL": "",
-        "NEXTCLOUD_USERNAME": "",
-        "NEXTCLOUD_APP_PASSWORD": "",
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "base_url",
@@ -44,13 +39,7 @@ class PRV_Nextcloud_Cloud(AbstractCloudProvider):
             env="NEXTCLOUD_URL",
         ),
         InstanceSetting("username", "Account username", env="NEXTCLOUD_USERNAME"),
-        InstanceSetting(
-            "api_key",
-            "App password",
-            env="NEXTCLOUD_APP_PASSWORD",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("App password", env="NEXTCLOUD_APP_PASSWORD"),
     )
 
     @classmethod
@@ -61,7 +50,7 @@ class PRV_Nextcloud_Cloud(AbstractCloudProvider):
         )
         password = cls.setting(instance, "api_key")
         if not (base and user and password):
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "Nextcloud base_url, username and app password not configured",
                 provider=cls.name,
             )

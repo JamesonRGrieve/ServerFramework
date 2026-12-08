@@ -23,9 +23,8 @@ def test_it_requires_py_webauthn_and_sessions() -> None:
 
 
 def test_its_settings_are_the_relying_party_settings() -> None:
-    # Booting an app registers a database extension's generic keys
-    # (``*_DB_CONNECTION``, ``*_MIGRATION_ENABLED``) on the same dict, so
-    # under xdist its contents depend on what else ran in the worker.
+    # Only its own relying-party settings are checked: another extension's
+    # registration must not decide this test.
     own = {k: v for k, v in EXT_WebAuthnConsumer._env.items() if k in SETTINGS}
     assert own == dict(SETTINGS)
 

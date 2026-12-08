@@ -22,6 +22,11 @@ from zephyrex.extensions.live_sync.BLL_LiveSync import (
 )
 from zephyrex.extensions.live_sync.EXT_LiveSync import EXT_LiveSync
 
+# Named here, not imported, so the limit tests run against the code before
+# the settings were declared.
+STREAMS_PER_USER_SETTING = "LIVE_SYNC_MAX_STREAMS_PER_USER"
+STREAMS_PER_CHANNEL_SETTING = "LIVE_SYNC_MAX_STREAMS_PER_CHANNEL"
+
 # How long a test waits for a frame it expects before failing.
 FRAME_TIMEOUT_SECONDS = 5.0
 
@@ -220,6 +225,58 @@ class TestLiveSync(ExtensionServerMixin):
         await asyncio.sleep(0)
         assert "slow" not in HUB.connected(str(admin_a.id), "prompter-d")
         await slow.close()
+
+    async def test_one_channel_holds_a_bounded_number_of_devices(
+        self, model_registry, admin_a, monkeypatch
+    ):
+        """It used to take any number of client ids, each holding a queue and
+        a connection open for as long as the client liked."""
+        from fastapi import HTTPException
+
+        monkeypatch.setenv(STREAMS_PER_CHANNEL_SETTING, "2")
+        held = [
+            await self._join(model_registry, admin_a, "capped-a", f"d{n}")
+            for n in range(2)
+        ]
+        try:
+            with pytest.raises(HTTPException) as refused:
+                await self._join(model_registry, admin_a, "capped-a", "d2")
+            assert refused.value.status_code == 429
+            assert "d2" not in HUB.connected(str(admin_a.id), "capped-a")
+            # A device rejoining replaces its own stream: not refused.
+            again = await self._join(model_registry, admin_a, "capped-a", "d0")
+            held.append(again)
+        finally:
+            for device in held:
+                await device.close()
+
+    async def test_one_user_holds_a_bounded_number_of_streams(
+        self, model_registry, admin_a, monkeypatch
+    ):
+        from fastapi import HTTPException
+
+        # Three more than any this user already holds (from other tests).
+        already = sum(
+            len(streams)
+            for (owner, _), streams in HUB._streams.items()
+            if owner == str(admin_a.id)
+        )
+        monkeypatch.setenv(STREAMS_PER_USER_SETTING, str(already + 3))
+        held = [
+            await self._join(model_registry, admin_a, f"capped-u{n}", "phone")
+            for n in range(3)
+        ]
+        try:
+            with pytest.raises(HTTPException) as refused:
+                await self._join(model_registry, admin_a, "capped-u3", "phone")
+            assert refused.value.status_code == 429
+        finally:
+            for device in held:
+                await device.close()
+
+    def test_the_stream_limits_are_declared(self):
+        assert EXT_LiveSync._env.get(STREAMS_PER_USER_SETTING) == "64"
+        assert EXT_LiveSync._env.get(STREAMS_PER_CHANNEL_SETTING) == "16"
 
     def test_http_refusals(self, server, admin_a):
         headers = {"Authorization": f"Bearer {admin_a.jwt}"}

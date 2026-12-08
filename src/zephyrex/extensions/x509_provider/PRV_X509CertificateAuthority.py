@@ -16,7 +16,6 @@ from typing import Any, ClassVar, Dict, Optional, Set, Tuple
 from cryptography import x509
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticProvider,
     InstanceSetting,
 )
@@ -59,10 +58,6 @@ class PRV_X509CertificateAuthority(AbstractStaticProvider):
             multiline=True,
         ),
     )
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     def certificate(

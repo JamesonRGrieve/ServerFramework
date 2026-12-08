@@ -193,3 +193,108 @@ def test_a_birthday_without_a_year_is_reminded_without_an_age(server):
     (note,) = [n for n in inbox if "Robin" in n["title"]]
     assert note["title"] == "Robin’s birthday is in a week"
     assert "turn" not in json.dumps(note)
+
+
+def _people_read(monkeypatch):
+    """The people each reminder run reads (every live_rows of PersonModel)."""
+    from zephyrex.extensions.genealogy import Reminders
+    from zephyrex.extensions.genealogy.BLL_Genealogy import PersonModel
+
+    read = []
+    real = Reminders.live_rows
+
+    def recording(model, registry, *args, **kwargs):
+        rows = real(model, registry, *args, **kwargs)
+        if model is PersonModel:
+            read.extend(str(row.id) for row in rows)
+        return rows
+
+    monkeypatch.setattr(Reminders, "live_rows", recording)
+    return read
+
+
+def test_only_people_whose_day_may_be_due_are_read(server, monkeypatch):
+    """A run reads the people whose birthday falls on a reminder day, not
+    every person there is."""
+    registry = server.app.state.model_registry
+    send_reminders(registry, TODAY)  # whatever earlier tests left due
+    owner = create_user(server)
+
+    def person(name, birth_date):
+        made = server.post(
+            "/v1/person",
+            json={"person": {"name": name, "birth_date": birth_date}},
+            headers=_headers(owner),
+        )
+        assert made.status_code == 201, made.text
+        return made.json()["person"]["id"]
+
+    week = person("Week", "1990-06-14")
+    today = person("Today", "--06-07")
+    later = person("Later", "1990-03-03")
+    near = person("Near", "1990-06-13")
+    read = _people_read(monkeypatch)
+    assert send_reminders(registry, TODAY) == 2
+    assert {week, today} <= set(read)
+    assert not {later, near} & set(read)
+
+
+@pytest.mark.parametrize(
+    "today, birth_date, expected",
+    [
+        # 29 February, in a year without one, falls on the 28th.
+        (date(2027, 2, 21), "2000-02-29", "in a week"),
+        (date(2027, 2, 28), "2000-02-29", "today"),
+        # In a leap year it keeps its own day, and the 28th keeps its own.
+        (date(2028, 2, 22), "2000-02-29", "in a week"),
+        (date(2028, 2, 21), "2000-02-28", "in a week"),
+    ],
+)
+def test_a_leap_day_birthday_is_still_found(server, today, birth_date, expected):
+    registry = server.app.state.model_registry
+    send_reminders(registry, today)  # whatever earlier tests left due
+    owner = create_user(server)
+    made = server.post(
+        "/v1/person",
+        json={"person": {"name": "Leap", "birth_date": birth_date}},
+        headers=_headers(owner),
+    )
+    assert made.status_code == 201, made.text
+    assert send_reminders(registry, today) == 1
+    inbox = server.get("/v1/notifications", headers=_headers(owner)).json()[
+        "notifications"
+    ]
+    assert [n["title"] for n in inbox] == [f"Leap’s birthday is {expected}"]
+
+
+def test_an_anniversary_names_a_partner_with_no_birthday(server):
+    """The partner's name is found though their birthday is never read."""
+    registry = server.app.state.model_registry
+    send_reminders(registry, TODAY)
+    owner = create_user(server)
+    me = server.post(
+        "/v1/person",
+        json={"person": {"name": "Me", "linked_user_id": owner.id}},
+        headers=_headers(owner),
+    ).json()["person"]["id"]
+    sam = server.post(
+        "/v1/person", json={"person": {"name": "Sam"}}, headers=_headers(owner)
+    ).json()["person"]["id"]
+    tie = server.post(
+        "/v1/relationship",
+        json={
+            "relationship": {
+                "person_id": me,
+                "target_person_id": sam,
+                "kind": "partnership",
+                "valid_from": "2025-06-07T00:00:00",
+            }
+        },
+        headers=_headers(owner),
+    )
+    assert tie.status_code == 201, tie.text
+    assert send_reminders(registry, TODAY) == 1
+    inbox = server.get("/v1/notifications", headers=_headers(owner)).json()[
+        "notifications"
+    ]
+    assert [n["title"] for n in inbox] == ["Your anniversary with Sam is today"]

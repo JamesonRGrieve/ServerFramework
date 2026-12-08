@@ -14,6 +14,7 @@ from typing import Any, ClassVar, Dict, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     AuthExternalError,
     InvalidInputExternalError,
     PermanentExternalError,
@@ -40,20 +41,8 @@ class PRV_Amazon_SMS(AbstractSMSProvider):
     name: ClassVar[str] = "amazon_sns"
     friendly_name: ClassVar[str] = "Amazon SNS"
     description: ClassVar[str] = "Amazon Simple Notification Service SMS"
-    _env: ClassVar[Dict[str, Any]] = {
-        "AWS_ACCESS_KEY_ID": "",
-        "AWS_SECRET_ACCESS_KEY": "",
-        "AWS_REGION": DEFAULT_REGION,
-        "SNS_SMS_SENDER_ID": "",
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "AWS access key id",
-            env="AWS_ACCESS_KEY_ID",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("AWS access key id", env="AWS_ACCESS_KEY_ID"),
         InstanceSetting(
             "aws_region", "AWS region", env="AWS_REGION", default=DEFAULT_REGION
         ),
@@ -67,6 +56,7 @@ class PRV_Amazon_SMS(AbstractSMSProvider):
             "sender_id",
             "SMS sender id (1-11 letters or digits)",
             env="SNS_SMS_SENDER_ID",
+            optional=True,
         ),
     )
     dependencies: ClassVar[Dependencies] = Dependencies(
@@ -95,7 +85,7 @@ class PRV_Amazon_SMS(AbstractSMSProvider):
         key_id = cls.setting(instance, "api_key")
         secret = cls.setting(instance, "aws_secret_key")
         if not (key_id and secret):
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "AWS credentials not configured", provider=cls.name
             )
         import boto3

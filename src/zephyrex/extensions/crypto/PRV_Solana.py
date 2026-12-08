@@ -23,9 +23,25 @@ from zephyrex.extensions.ExternalErrors import (
     TransientExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
+from zephyrex.lib.ProviderHTTPClient import SSRFGuardError, pinned_async_transport2
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 DEFAULT_RPC_URL = "https://api.mainnet-beta.solana.com"
+
+
+def pinned_session() -> Any:
+    """An httpx2 client for solana-py's provider that connects only to
+    addresses the SSRF guard checked: solana-py's own would resolve the
+    node's name again, past endpoint()'s check, so the name could answer
+    that check one address and the connection another."""
+    import httpcore2
+    import httpx2
+
+    return httpx2.AsyncClient(
+        transport=pinned_async_transport2(httpx2, httpcore2),
+        timeout=httpx2.Timeout(CRYPTO_REQUEST_TIMEOUT_SECONDS),
+        trust_env=False,
+    )
 
 
 class PRV_Solana_Crypto(AbstractCryptoProvider):
@@ -48,10 +64,22 @@ class PRV_Solana_Crypto(AbstractCryptoProvider):
                 semver=">=0.29",
                 reason="Solana keys, messages and signing",
             ),
+            PIP_Dependency(
+                name="httpcore2",
+                friendly_name="HTTPCore2",
+                semver=">=2.13",
+                reason="The connection pool, connecting only to guard-checked addresses (pinned_async_transport2)",
+            ),
+            PIP_Dependency(
+                name="httpx2",
+                friendly_name="HTTPX2",
+                semver=">=2.13",
+                reason="The HTTP client solana-py's provider takes (solana requires it)",
+            ),
         ]
     )
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting("api_key", "Secret key (base58)", secret=True, field="api_key"),
+        InstanceSetting.api_key("Secret key (base58)"),
         InstanceSetting("address", "Address, for a watch-only wallet"),
         InstanceSetting(
             "rpc_url",
@@ -73,7 +101,9 @@ class PRV_Solana_Crypto(AbstractCryptoProvider):
             if cls.setting(instance, "rpc_url")
             else DEFAULT_RPC_URL
         )
-        return AsyncClient(url, timeout=CRYPTO_REQUEST_TIMEOUT_SECONDS)
+        client = AsyncClient(url, timeout=CRYPTO_REQUEST_TIMEOUT_SECONDS)
+        client._provider.session = pinned_session()
+        return client
 
     @classmethod
     def _keypair(cls, instance: ProviderInstanceModel) -> Any:
@@ -131,6 +161,10 @@ class PRV_Solana_Crypto(AbstractCryptoProvider):
             return await getattr(client, method)(*args, **kwargs)
         except BaseExternalError:
             raise
+        except SSRFGuardError as exc:
+            raise InvalidInputExternalError(
+                f"Outbound URL refused by SSRF guard: {exc}", provider=cls.name
+            ) from exc
         except RPCException as exc:
             raise InvalidInputExternalError(
                 f"the node refused: {exc}", provider=cls.name

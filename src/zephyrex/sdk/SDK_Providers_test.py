@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 SDK Providers Tests - Real server integration tests for provider SDK modules.
 

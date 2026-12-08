@@ -91,6 +91,7 @@ LOCAL_MODEL_SETTINGS: Tuple[InstanceSetting, ...] = (
         env="HF_TOKEN",
         secret=True,
         field="api_key",
+        optional=True,
     ),
     InstanceSetting(
         "max_tokens", "The most tokens one call may generate", default="512"

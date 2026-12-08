@@ -58,7 +58,7 @@ from zephyrex.logic.BLL_Auth import (
     UserManager,
     UserModel,
     UserTeamModel,
-    _lockout_hooks,
+    lockout_slots,
     mfa_login_methods,
 )
 
@@ -549,8 +549,8 @@ class LDAPDirectory:
             secret_matches(password, None)
             return None
         user_id = str(user.id)
-        record_failure = _lockout_hooks["record_failure"]
-        within_threshold = _lockout_hooks["assert_within_threshold"]
+        record_failure = lockout_slots.record_failure.provider
+        within_threshold = lockout_slots.assert_within_threshold.provider
         if within_threshold is not None:
             try:
                 within_threshold(user_id, self.registry)

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import inspect
 import json
 import sys
@@ -22,12 +23,13 @@ from typing import (
     Tuple,
     Type,
     TypeGuard,
+    cast,
     get_args,
     get_origin,
 )
 
 import strawberry
-import stringcase
+from zephyrex.lib import Naming
 from graphql import GraphQLError
 from pydantic import BaseModel
 from strawberry.types import Info
@@ -283,6 +285,16 @@ def _event_entity_id(message: Any) -> Optional[str]:
     except (TypeError, ValueError, KeyError):
         return None
     return str(entity_id) if entity_id is not None else None
+
+
+class _ClosedModelRegistry:
+    """Stands in for the model registry of a closed GraphQLManager: any use
+    is a bug (the app is disposed), so it raises instead of half-working."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise RuntimeError(
+            f"GraphQLManager is closed (its app was disposed): no {name!r}"
+        )
 
 
 class GraphQLManager(ErrorHandlerMixin):
@@ -558,6 +570,38 @@ class GraphQLManager(ErrorHandlerMixin):
         )
         return typed_resolver
 
+    def close(self) -> None:
+        """Stop listening to the contribution registry. It is process-wide and
+        outlives the app: while subscribed, it holds this manager and through
+        it the model registry, the app and its database manager (sf-tests-24b:
+        every disposed app stayed alive through it). Its generated types
+        module leaves ``sys.modules`` too: it holds every type this manager
+        built, and their resolvers hold the manager (sf-tests-24d)."""
+        self._contributions.unsubscribe_rebuild(self._on_contributions_changed)
+        types_module = getattr(self, "_types_module", None)
+        if types_module is not None:
+            module_name = types_module.__name__
+            if sys.modules.get(module_name) is types_module:
+                del sys.modules[module_name]
+            for attribute in [k for k in vars(types_module) if not k.startswith("__")]:
+                delattr(types_module, attribute)
+        # typing's caches can keep a generated type, and through its
+        # resolvers this manager, past the app (sf-tests-24k): let go of the
+        # registry, and so the app, and fail loudly if anything still calls
+        # in.
+        self.model_registry = cast(SchemaModelSource, _ClosedModelRegistry())
+        self._query_fields.clear()
+        self._mutation_fields.clear()
+        self._subscription_fields.clear()
+        self._type_registry.clear()
+        self._input_type_registry.clear()
+        self._forward_relationships.clear()
+        self._reverse_relationships.clear()
+        self._pending_type_names.clear()
+        self._analyzed_models.clear()
+        self._types_being_created.clear()
+        self._input_types_being_created.clear()
+
     def _on_contributions_changed(self) -> None:
         """Subscriber callback for registry mutations.
 
@@ -729,9 +773,10 @@ class GraphQLManager(ErrorHandlerMixin):
             hasattr(model_class, "_is_extension_model")
             and model_class._is_extension_model
         ):
+            target = getattr(model_class, "_extension_target", None)
             logger.debug(
-                f"Skipping GraphQL generation for extension model {model_class.__name__} "  # type: ignore[union-attr]
-                f"(extends {getattr(model_class, '_extension_target', 'Unknown').__name__})"
+                f"Skipping GraphQL generation for extension model {model_class.__name__} "
+                f"(extends {getattr(target, '__name__', 'Unknown')})"
             )
             return
 
@@ -1550,7 +1595,7 @@ class GraphQLManager(ErrorHandlerMixin):
                         # Convert camelCase teamId to snake_case team_id
                         filter_params = {"team_id": teamId}
                         for key, value in kwargs.items():
-                            snake_key = stringcase.snakecase(key)
+                            snake_key = Naming.snakecase(key)
                             filter_params[snake_key] = value  # type: ignore[assignment]
 
                         page_limit, page_offset = _page(limit, offset)
@@ -2086,7 +2131,7 @@ class GraphQLManager(ErrorHandlerMixin):
         result: Dict[str, Any] = {}
         for key, value in data.items():
             # Convert camelCase to snake_case
-            snake_key = stringcase.snakecase(key)
+            snake_key = Naming.snakecase(key)
             result[snake_key] = value
 
         return result
@@ -2256,7 +2301,7 @@ class GraphQLManager(ErrorHandlerMixin):
                         # Generate plural field name for reverse relationship
                         model_name = model_class.__name__.removesuffix("Model")
                         reverse_field_name = inflection.plural(
-                            stringcase.snakecase(model_name)
+                            Naming.snakecase(model_name)
                         )
 
                         self._reverse_relationships[object_field_type][

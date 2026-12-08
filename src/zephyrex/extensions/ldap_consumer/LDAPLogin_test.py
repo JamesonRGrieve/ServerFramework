@@ -490,6 +490,39 @@ class TestRefusals:
         )
         assert response.status_code == 404, response.text
 
+    def test_a_directory_keyed_on_a_reassignable_attribute_signs_no_one_in(
+        self, server: TestClient, registry: Any, directory: Directory
+    ) -> None:
+        refused = server.post(
+            DIRECTORY_ROUTE,
+            json={
+                "ldap_directory": directory.settings(name="ByUid", id_attribute="uid")
+            },
+            headers=root(),
+        )
+        assert refused.status_code == 422, refused.text
+        assert "id_attribute_is_stable" in refused.text
+        legacy = create_directory(
+            server,
+            directory,
+            name="ByUid",
+            id_attribute="uid",
+            id_attribute_is_stable=True,
+        )
+        # As migration 002 leaves a directory made before the check.
+        LdapDirectoryModel.DB(registry.DB.manager.Base).update(
+            requester_id=env("ROOT_ID"),
+            model_registry=registry,
+            id=legacy["id"],
+            new_properties={"id_attribute_is_stable": False},
+        )
+        response = login(
+            server, legacy["id"], "alice", directory.people["alice"].password
+        )
+        assert response.status_code == 403, response.text
+        fix = response.json()["detail"]["fix"]
+        assert "'uid'" in fix and "entryUUID" in fix
+
     def test_a_linked_users_failures_lock_them_out(
         self, server: TestClient, directory: Directory, ldaps: Dict[str, Any]
     ) -> None:

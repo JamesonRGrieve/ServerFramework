@@ -32,18 +32,9 @@ class PRV_Instagram_Social(AbstractSocialProvider):
     name: ClassVar[str] = "instagram"
     friendly_name: ClassVar[str] = "Instagram"
     description: ClassVar[str] = "An Instagram professional account"
-    _env: ClassVar[Dict[str, Any]] = {
-        "INSTAGRAM_ACCESS_TOKEN": "",
-        "INSTAGRAM_USER_ID": "",
-        "INSTAGRAM_GRAPH_URL": FACEBOOK_GRAPH,
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Access token (instagram_content_publish)",
-            env="INSTAGRAM_ACCESS_TOKEN",
-            secret=True,
-            field="api_key",
+        InstanceSetting.api_key(
+            "Access token (instagram_content_publish)", env="INSTAGRAM_ACCESS_TOKEN"
         ),
         InstanceSetting("ig_user_id", "Instagram user id", env="INSTAGRAM_USER_ID"),
         InstanceSetting(

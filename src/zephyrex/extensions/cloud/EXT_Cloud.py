@@ -13,19 +13,24 @@ the other kind: a signed-in user's own files, reached with their own access
 token, and served to that user on ``/v1/cloud`` (``BLL_Cloud``).
 """
 
+import asyncio
 import builtins
 from abc import abstractmethod
-from typing import Any, ClassVar
+from typing import Any, Callable, ClassVar, Optional
 
 from pydantic import BaseModel, Field
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
 )
-from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
+from zephyrex.extensions.ExternalErrors import (
+    BaseExternalError,
+    InvalidInputExternalError,
+    TransientExternalError,
+    map_upstream_status,
+)
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
@@ -47,6 +52,45 @@ def object_path(path: str, *, folder: bool = False) -> str:
     return "/".join(parts)
 
 
+def sdk_failure(
+    provider: str,
+    exc: BaseException,
+    status: Optional[int],
+    retry_after_seconds: Optional[float] = None,
+) -> BaseExternalError:
+    """The typed error for a store SDK's failure: by its HTTP status (see
+    ``map_upstream_status``), or transient when the store never answered.
+    The message names only the kind of failure and the status: an SDK's own
+    text can carry the bucket, the key or a credential."""
+    kind = type(exc).__name__
+    if status is None:
+        return TransientExternalError(f"{provider}: {kind}", provider=provider)
+    return map_upstream_status(
+        status,
+        f"{provider}: {kind} {status}",
+        provider=provider,
+        retry_after_seconds=retry_after_seconds,
+    )
+
+
+async def run_sdk_call(
+    call: Callable[[], Any],
+    *,
+    provider: str,
+    errors: tuple[type[BaseException], ...],
+    status_of: Callable[[BaseException], Optional[int]],
+    retry_after_of: Callable[[BaseException], Optional[float]] = lambda _exc: None,
+) -> Any:
+    """A blocking store SDK call, off the event loop, its ``errors`` typed
+    by ``sdk_failure`` from the status ``status_of`` reads off each (None:
+    the store never answered) and, for a 429, the wait ``retry_after_of``
+    reads."""
+    try:
+        return await asyncio.to_thread(call)
+    except errors as exc:
+        raise sdk_failure(provider, exc, status_of(exc), retry_after_of(exc)) from exc
+
+
 class AbstractCloudProvider(AbstractStaticProvider):
     """An object store. Every ability takes the rotated instance and a
     normalised path (see ``object_path``)."""
@@ -61,10 +105,6 @@ class AbstractCloudProvider(AbstractStaticProvider):
         "list_files",
     }
     _env: ClassVar[dict[str, Any]] = {}
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     @abstractmethod

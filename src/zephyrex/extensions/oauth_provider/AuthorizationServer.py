@@ -38,7 +38,7 @@ the URL to send the browser to.
 
 import hashlib
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import jwt
@@ -93,6 +93,7 @@ from zephyrex.extensions.oauth_provider.OAuthProtocol import (
     string_parameters,
     with_query,
 )
+from zephyrex.lib.PendingRows import claim_once
 from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
 from zephyrex.lib.SecretEncryption import (
@@ -197,14 +198,7 @@ class _Rows:
     def claim(self, id: str, column: str) -> bool:
         """Set ``column`` to now on row ``id`` while it is still unset, in one
         statement: of two concurrent claims exactly one wins."""
-        stamp = getattr(self.db, column)
-        with self.model_registry.DB.manager._get_db_session() as session:
-            count: int = (
-                session.query(self.db)
-                .filter(self.db.id == id, stamp.is_(None), self.db.deleted_at.is_(None))
-                .update({stamp: now_utc()}, synchronize_session=False)
-            )
-        return count == 1
+        return claim_once(self.model_registry, self.db, id, column, now_utc())
 
 
 def _unsigned_bytes(value: int, length: Optional[int] = None) -> bytes:
@@ -353,7 +347,7 @@ class SigningKeys:
 
 
 class SignedInUser:
-    """A user signed in to the framework, and when that session began."""
+    """A user signed in to the framework, and when they last proved it."""
 
     def __init__(self, user_id: str, auth_time: datetime) -> None:
         self.user_id = user_id
@@ -436,8 +430,10 @@ class AuthorizationServer:
         return found if found is not None and found.active is not False else None
 
     def signed_in(self, authorization: Optional[str]) -> Optional[SignedInUser]:
-        """The framework user a bearer session token names, and when that
-        session signed in; None without a live session."""
+        """The framework user a bearer session token names, and when they
+        last signed in: the token's ``auth_time`` as step-up reads it (the
+        epoch for a token minted before it: fail closed). None without a
+        live session."""
         from zephyrex.extensions.auth_session.BLL_Session import SessionModel
         from zephyrex.logic.BLL_Auth import UserManager
 
@@ -457,7 +453,12 @@ class AuthorizationServer:
         )
         if session is None or session.created_at is None or self.user(user_id) is None:
             return None
-        return SignedInUser(user_id, ensure_utc(session.created_at))
+        from zephyrex.logic.RequestAuth import token_authenticated_at
+
+        auth_time = datetime.fromtimestamp(
+            int(token_authenticated_at(payload)), timezone.utc
+        )
+        return SignedInUser(user_id, auth_time)
 
     def _grant(self, user_id: str, client_id: str) -> Optional[OauthGrantModel]:
         found: Optional[OauthGrantModel] = self.grants.first(
@@ -619,6 +620,19 @@ class AuthorizationServer:
             auth_time=signed_in.auth_time,
         )
 
+    def _sign_in_again(self, signed_in: SignedInUser, max_age: int) -> HTTPException:
+        """Approving needs a sign-in within ``max_age`` seconds (0: one
+        after the request, for prompt=login): step_up_required, naming the
+        user's own ways to reauthenticate."""
+        from zephyrex.logic.BLL_Auth import sign_in_methods
+        from zephyrex.logic.BLL_Auth.recent_auth import step_up_refusal
+
+        return step_up_refusal(
+            "approve this sign-in request",
+            max_age,
+            sign_in_methods(signed_in.user_id, self.model_registry),
+        )
+
     @staticmethod
     def _too_old(signed_in: SignedInUser, max_age: Optional[int]) -> bool:
         if max_age is None:
@@ -752,9 +766,11 @@ class AuthorizationServer:
                 request.created_at
             )
             if not fresh or self._too_old(signed_in, request.max_age):
-                raise HTTPException(
-                    status_code=401,
-                    detail="login_required: sign in again to approve this request",
+                # The session is good; only this approval wants a fresher
+                # sign-in (OIDC login_required), so it is step-up's 401: a
+                # browser keeps its cookies and reauthenticates in place.
+                raise self._sign_in_again(
+                    signed_in, 0 if not fresh else int(request.max_age or 0)
                 )
             if not granted or not set(granted) <= set(requested):
                 raise HTTPException(

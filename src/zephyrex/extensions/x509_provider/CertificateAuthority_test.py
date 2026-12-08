@@ -28,7 +28,7 @@ from zephyrex.extensions.x509_provider.CertificateAuthority import (
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
 LIFETIME = timedelta(days=30)
 USER_ID = str(uuid.uuid4())
-ALICE = Identity(user_id=USER_ID, username="alice", email="alice@example.test")
+ALICE = Identity(user_id=USER_ID, email="alice@example.test")
 
 
 def csr_for(
@@ -337,7 +337,9 @@ def test_the_certificate_names_the_server_identity_not_the_csrs_claims(authority
     key = ec.generate_private_key(ec.SECP256R1())
     csr = checked_csr(csr_for(key, common_name="root", email="root@evil.test"))
     leaf = authority.issue(csr.public_key(), ALICE, LIFETIME, NOW, Publication())
-    assert leaf.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value == "alice"
+    # The CN is the user id, never a name the user can change and another
+    # user can then take.
+    assert leaf.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value == USER_ID
     assert leaf.subject.get_attributes_for_oid(NameOID.USER_ID)[0].value == USER_ID
     san = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     assert san.get_values_for_type(x509.RFC822Name) == ["alice@example.test"]
@@ -437,9 +439,9 @@ def test_publication_urls_are_embedded(authority):
     assert aki.key_identifier == ski.digest
 
 
-def test_a_long_or_missing_username_falls_back(authority):
-    long_name = Identity(user_id=USER_ID, username="u" * 80, email="bob@example.test")
-    assert long_name.common_name == "bob@example.test"
+def test_the_common_name_is_the_user_id_whatever_the_email(authority):
+    with_mail = Identity(user_id=USER_ID, email="bob@example.test")
+    assert with_mail.common_name == USER_ID
     bare = Identity(user_id="not-a-uuid")
     assert bare.common_name == "not-a-uuid"
     assert bare.alternative_names() == []

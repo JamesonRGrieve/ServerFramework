@@ -137,13 +137,6 @@ class PRV_OpenStreetMap_Maps(AbstractMapsProvider):
     # The public OSM servers need no account: a fresh deployment searches and
     # routes with them before anything is configured.
     usable_with_defaults: ClassVar[bool] = True
-    _env: ClassVar[Dict[str, Any]] = {
-        "OSM_NOMINATIM_URL": DEFAULT_NOMINATIM_URL,
-        "OSM_OVERPASS_URL": DEFAULT_OVERPASS_URL,
-        "OSM_OSRM_DRIVING_URL": DEFAULT_OSRM_URLS["driving"],
-        "OSM_OSRM_WALKING_URL": DEFAULT_OSRM_URLS["walking"],
-        "OSM_OSRM_BICYCLING_URL": DEFAULT_OSRM_URLS["bicycling"],
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "nominatim_url",

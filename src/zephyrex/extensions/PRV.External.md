@@ -62,7 +62,9 @@ Manager class for external models. **Inherits from AbstractBLLManager** to lever
 
 ```python
 from zephyrex.extensions.AbstractExternalModel import AbstractExternalModel
-from typing import Dict, Any, Optional
+from zephyrex.extensions.ExternalErrors import TransientExternalError, map_upstream_status
+from zephyrex.lib.ProviderHTTPClient import path_segment
+from typing import Any, Callable, Dict, Optional
 from pydantic import BaseModel, Field
 from decimal import Decimal
 
@@ -151,95 +153,66 @@ class StripeProductModel(AbstractExternalModel):
             
         return external_params
     
+    # A `*_via_provider` method returns the external payload and raises a
+    # typed `BaseExternalError` on failure (see ExternalErrors). A returned
+    # dict is always a payload: there is no `{success, data, error}` envelope.
+    # No message repeats the SDK's own text, which can carry the request or a
+    # credential: only the kind and the status.
+
     @staticmethod
-    def create_via_provider(provider_instance, **kwargs) -> Dict[str, Any]:
+    def _call(request: Callable[[], Any]) -> Any:
+        import stripe
+
+        try:
+            return request()
+        except stripe.error.StripeError as e:
+            if e.http_status is None:  # Stripe never answered
+                raise TransientExternalError(
+                    f"Stripe: {type(e).__name__}", provider="stripe"
+                ) from e
+            raise map_upstream_status(
+                e.http_status,
+                f"Stripe: {type(e).__name__} {e.http_status}",
+                provider="stripe",
+            ) from e
+
+    @staticmethod
+    def create_via_provider(provider_instance, **kwargs) -> Any:
         """Create product via Stripe provider."""
-        try:
-            # Get Stripe client from provider
-            stripe = provider_instance.get_stripe_client()
-            
-            # Create product
-            product = stripe.Product.create(**kwargs)
-            
-            return {
-                "success": True,
-                "data": dict(product)
-            }
-            
-        except Exception as e:
-            return {
-                "success": False,
-                "error": str(e)
-            }
-    
+        stripe = provider_instance.get_stripe_client()
+        product = StripeProductModel._call(lambda: stripe.Product.create(**kwargs))
+        return dict(product)
+
     @staticmethod
-    def get_via_provider(provider_instance, external_id: str) -> Dict[str, Any]:
-        """Get product via Stripe provider."""
-        try:
-            stripe = provider_instance.get_stripe_client()
-            product = stripe.Product.retrieve(external_id)
-            
-            return {
-                "success": True,
-                "data": dict(product)
-            }
-            
-        except stripe.error.InvalidRequestError as e:
-            if "No such product" in str(e):
-                return {"success": False, "error": "Not found"}
-            return {"success": False, "error": str(e)}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
-    
+    def get_via_provider(provider_instance, external_id: str) -> Any:
+        """Get product via Stripe provider (a missing one is a 404
+        InvalidInputExternalError, which the API client answers as 404)."""
+        stripe = provider_instance.get_stripe_client()
+        product_id = path_segment(external_id, "Stripe product id")
+        return dict(StripeProductModel._call(lambda: stripe.Product.retrieve(product_id)))
+
     @staticmethod
-    def list_via_provider(provider_instance, **kwargs) -> Dict[str, Any]:
+    def list_via_provider(provider_instance, **kwargs) -> Any:
         """List products via Stripe provider."""
-        try:
-            stripe = provider_instance.get_stripe_client()
-            products = stripe.Product.list(**kwargs)
-            
-            return {
-                "success": True,
-                "data": [dict(product) for product in products.data]
-            }
-            
-        except Exception as e:
-            return {"success": False, "error": str(e)}
-    
+        stripe = provider_instance.get_stripe_client()
+        products = StripeProductModel._call(lambda: stripe.Product.list(**kwargs))
+        return [dict(product) for product in products.data]
+
     @staticmethod
-    def update_via_provider(provider_instance, external_id: str, **kwargs) -> Dict[str, Any]:
+    def update_via_provider(provider_instance, external_id: str, **kwargs) -> Any:
         """Update product via Stripe provider."""
-        try:
-            stripe = provider_instance.get_stripe_client()
-            product = stripe.Product.modify(external_id, **kwargs)
-            
-            return {
-                "success": True,
-                "data": dict(product)
-            }
-            
-        except stripe.error.InvalidRequestError as e:
-            if "No such product" in str(e):
-                return {"success": False, "error": "Not found"}
-            return {"success": False, "error": str(e)}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
-    
+        stripe = provider_instance.get_stripe_client()
+        product_id = path_segment(external_id, "Stripe product id")
+        return dict(
+            StripeProductModel._call(lambda: stripe.Product.modify(product_id, **kwargs))
+        )
+
     @staticmethod
-    def delete_via_provider(provider_instance, external_id: str) -> Dict[str, Any]:
+    def delete_via_provider(provider_instance, external_id: str) -> Any:
         """Delete product via Stripe provider."""
-        try:
-            stripe = provider_instance.get_stripe_client()
-            stripe.Product.delete(external_id)
-            
-            return {"success": True}
-            
-        except stripe.error.InvalidRequestError as e:
-            if "No such product" in str(e):
-                return {"success": False, "error": "Not found"}
-            return {"success": False, "error": str(e)}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+        stripe = provider_instance.get_stripe_client()
+        product_id = path_segment(external_id, "Stripe product id")
+        StripeProductModel._call(lambda: stripe.Product.delete(product_id))
 ```
 
 ### 2. Create External Manager
@@ -582,7 +555,7 @@ External models are tested against real sandbox/test-mode credentials, not mocks
 def test_stripe_product_creation(model_registry):
     """Test Stripe product creation against real sandbox credentials.
 
-    Automatically xfailed when STRIPE_API_KEY_TEST is absent, with the
+    Skipped, never run, when STRIPE_API_KEY_TEST is absent, with the
     reason naming the exact env var that would unblock the test.
     """
     manager = StripeProductManager(model_registry, requester_id="test_user")
@@ -593,7 +566,7 @@ def test_stripe_product_creation(model_registry):
 
 Two markers govern external-API tests:
 
-- `@pytest.mark.external_api(provider="...")` — requires real (sandbox) credentials; auto-xfailed when missing with a clear skip reason naming the missing env vars; runs end-to-end against the sandbox when present.
+- `@pytest.mark.external_api(provider="...")` — requires real (sandbox) credentials; skipped (never run) when missing, with the reason `live: credentials not set: <provider> (...)` naming the missing env vars, counted by provider in the run's summary; runs end-to-end against the sandbox when present.
 - `@pytest.mark.external_smoke` — deliberately runs without credentials and asserts that the framework's configuration-failure paths surface correctly.
 
 `PRV_Fake_*` providers are an opt-in for offline CI but the recommended path is sandbox credentials. No mocks of `RotationManager`, `*_via_provider` methods, or extension functionality.

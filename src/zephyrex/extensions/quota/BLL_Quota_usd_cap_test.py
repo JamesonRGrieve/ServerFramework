@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Item 84 — tests for the per-tenant USD-cap fields on ``Quota`` and
 the rotation-side pre-check / post-call true-up flow."""
 

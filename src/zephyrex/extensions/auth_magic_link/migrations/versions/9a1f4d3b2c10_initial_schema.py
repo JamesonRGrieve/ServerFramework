@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """initial schema for auth_magic_link
 
 Revision ID: 9a1f4d3b2c10

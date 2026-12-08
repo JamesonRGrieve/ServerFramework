@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Standalone venv + dependency bootstrap for ``python app.py``.
 
 Historically the venv-creation and ``pip install -e .`` logic lived at the

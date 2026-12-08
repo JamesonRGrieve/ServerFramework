@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the SecretEncryption helper.
 
 The env-var defaults are read through ``zephyrex.lib.Environment.env``,

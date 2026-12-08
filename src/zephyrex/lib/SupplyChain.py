@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Supply-chain hygiene primitives for the published package (Item 86).
 
 Three pieces of the supply-chain story have library-level surface that the

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Typed external error hierarchy and rotation policy primitives.
 
@@ -86,6 +87,17 @@ class TransientExternalError(BaseExternalError):
 class AuthExternalError(BaseExternalError):
     """401 / 403 with auth-failure semantics. Marks the provider unhealthy
     for a cool-down window and advances without consuming retry budget."""
+
+    runbook_url: ClassVar[Optional[str]] = (
+        "https://docs.zephyrex.dev/runbooks/auth-external-error"
+    )
+
+
+class NotConfiguredExternalError(AuthExternalError):
+    """The provider instance lacks a setting no call can go without (an API
+    key, an account id). Like any refused credential it is skipped at once
+    for the next account in the chain, without retries: retrying an
+    account that can never succeed only delays the one that can."""
 
     runbook_url: ClassVar[Optional[str]] = (
         "https://docs.zephyrex.dev/runbooks/auth-external-error"

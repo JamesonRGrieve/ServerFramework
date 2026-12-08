@@ -11,7 +11,7 @@ author = "ZephyrexTechnologies"
 entry_module = "EXT_SAMLConsumer"
 minimum_framework_version = "0.0.0"
 
-pip_dependencies = ["defusedxml>=0.7.1", "pysaml2>=7.5.5,<8"]
+pip_dependencies = ["defusedxml>=0.7.1", "pysaml2>=7.5.5"]
 system_dependencies = ["xmlsec1"]
 
 [[extension_dependencies]]

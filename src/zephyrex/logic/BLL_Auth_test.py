@@ -1265,7 +1265,8 @@ class TestInvitationManager(AbstractBLLTest):
 
     class_under_test = InvitationManager
     create_fields = {
-        "code": lambda: f"TEST_{uuid.uuid4().hex[:8].upper()}",
+        # A chosen code is 16+ characters (a generated one is 8).
+        "code": lambda: f"TEST_{uuid.uuid4().hex[:16].upper()}",
         "max_uses": 5,
         "user_id": None,  # Will be set by parent entity
         "team_id": None,  # Will be set by parent entity
@@ -1607,7 +1608,9 @@ class TestInvitationManager(AbstractBLLTest):
 
         assert Invitee is not None
         assert Invitee.created_by_user_id == admin_a.id
-        assert Invitee.user_id == user_c.id
+        # An address names no account: user_c redeems with the code (the
+        # framework does not verify account emails).
+        assert Invitee.user_id is None
 
     def test_invitation_acceptance_at_registration_time(self, server, model_registry):
         """Test accepting an invitation during user registration (user story #3)."""
@@ -1769,11 +1772,20 @@ class TestInvitationManager(AbstractBLLTest):
         # Test unified acceptance via invitee_id
         from zephyrex.extensions.auth_invitations.BLL_Invitations import InvitationModel
 
-        accept_data = InvitationModel.Accept(invitee_id=invitee_id)
+        # The row is for the address, not the account (account emails are
+        # not verified), so its id is not found for the account: the
+        # address's invitation is answered with its code.
+        with pytest.raises(HTTPException) as hidden:
+            manager.accept_invitation_unified(
+                InvitationModel.Accept(invitee_id=invitee_id), existing_user.id
+            )
+        assert hidden.value.status_code == 404
+
+        accept_data = InvitationModel.Accept(invitation_code=invitation.code)
         result = manager.accept_invitation_unified(accept_data, existing_user.id)
 
         assert result["success"] is True
-        assert result["message"] == "Invitation accepted successfully via invitee ID"
+        assert result["message"] == "Invitation accepted successfully via code"
         assert result["team_id"] == test_team.id
         assert result["role_id"] == env("USER_ROLE_ID")
         assert result["user_team_id"] is not None
@@ -1795,7 +1807,7 @@ class TestInvitationManager(AbstractBLLTest):
         assert team_memberships[0].role_id == env("USER_ROLE_ID")
         assert team_memberships[0].enabled is True
 
-        # Verify the invitee record shows acceptance using a fresh manager
+        # The code admitted the account; the address record is left as it was
         invitee_manager = InviteeManager(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
@@ -1804,8 +1816,8 @@ class TestInvitationManager(AbstractBLLTest):
             email=existing_user_email, invitation_id=invitation_id
         )
         assert len(updated_invitees) == 1
-        assert updated_invitees[0].accepted_at is not None
-        assert updated_invitees[0].user_id == existing_user_id
+        assert updated_invitees[0].accepted_at is None
+        assert updated_invitees[0].user_id is None
 
     def test_invitation_list_invitees_bad_invitation_id(
         self, admin_a, server, model_registry
@@ -1926,16 +1938,18 @@ class TestInvitationManager(AbstractBLLTest):
         logger.debug(f"Full metadata: {metadata}")
         assert metadata.get("invitation_team_id") == test_team_id
 
-        # Verify the invitee record was updated to show acceptance
+        # The address's record is left as it was: the code admitted the
+        # account, but an account email is not verified, so the account is
+        # not taken to be the address's invitee.
         invitee_manager = InviteeManager(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
         )
         post_registration_invitees = invitee_manager.list(email=registration_email)
         assert len(post_registration_invitees) == 1
-        accepted_invitee = post_registration_invitees[0]
-        assert accepted_invitee.accepted_at is not None
-        assert accepted_invitee.user_id == user_id
+        address_invitee = post_registration_invitees[0]
+        assert address_invitee.accepted_at is None
+        assert address_invitee.user_id is None
 
         self.tracked_entities["registration_comprehensive_user"] = user
 
@@ -2330,13 +2344,24 @@ class TestInvitationManager(AbstractBLLTest):
         )
         from zephyrex.extensions.auth_invitations.BLL_Invitations import InvitationModel
 
-        accept_data = InvitationModel.Accept(invitee_id=invitee_id)
+        # The row is for the address, not the account (account emails are
+        # not verified), so its id is not found for the account: the
+        # address's invitation is answered with its code.
+        with pytest.raises(HTTPException) as hidden:
+            fresh_invitation_manager.accept_invitation_unified(
+                InvitationModel.Accept(invitee_id=invitee_id), user_id
+            )
+        assert hidden.value.status_code == 404
+
+        accept_data = InvitationModel.Accept(
+            invitation_code=invitee_result["invitation_code"]
+        )
         result = fresh_invitation_manager.accept_invitation_unified(
             accept_data, user_id
         )
 
         assert result["success"] is True
-        assert result["message"] == "Invitation accepted successfully via invitee ID"
+        assert result["message"] == "Invitation accepted successfully via code"
         assert result["team_id"] == test_team_id
         assert result["role_id"] == env("USER_ROLE_ID")
         assert result["user_team_id"] is not None
@@ -2488,15 +2513,25 @@ class TestInvitationManager(AbstractBLLTest):
                 InvitationModel,
             )
 
-            patch_data = InvitationModel.Patch(invitee_id=invitee_id, action="decline")
+            # The row is for the address, not the account (account emails are
+            # not verified), so its id is not found for the account: the
+            # address's invitation is answered with its code.
+            with pytest.raises(HTTPException) as hidden:
+                fresh_invitation_manager.patch_invitation_unified(
+                    InvitationModel.Patch(invitee_id=invitee_id, action="decline"),
+                    user_id,
+                )
+            assert hidden.value.status_code == 404
+
+            patch_data = InvitationModel.Patch(
+                invitation_code=invitee_result["invitation_code"], action="decline"
+            )
             result = fresh_invitation_manager.patch_invitation_unified(
                 patch_data, user_id
             )
 
             assert result["success"] is True
-            assert (
-                result["message"] == "Invitation declined successfully via invitee ID"
-            )
+            assert result["message"] == "Invitation declined successfully via code"
             assert result["team_id"] == test_team_id
             assert result["role_id"] == env("USER_ROLE_ID")
 
@@ -2608,20 +2643,12 @@ class TestInviteeManager(AbstractBLLTest):
         from zephyrex.extensions.auth_invitations.BLL_Invitations import (
             InvitationManager,
         )
-        from zephyrex.logic.BLL_Auth import TeamManager, UserManager
+        from zephyrex.logic.BLL_Auth import TeamManager
 
-        # Create a simple invitation manually to avoid complex parent entity dependencies
-        test_user_data = {
-            "email": f"test_invitee_user_{uuid.uuid4().hex[:8]}@example.com",
-            "username": f"test_invitee_user_{uuid.uuid4().hex[:8]}",
-            "display_name": "Test Invitee User",
-            "password": "TestPassword123!",
-        }
-        test_user = UserManager.register(test_user_data, model_registry)
-
-        team_manager = TeamManager(
-            requester_id=test_user.id, model_registry=model_registry
-        )
+        # The requester's own team and invitation: invitee rows answer to the
+        # invitation's team admins and its creator, not to whoever wrote
+        # the row, so the requester tests them as the inviter.
+        team_manager = TeamManager(requester_id=user_id, model_registry=model_registry)
         test_team = team_manager.create(
             name=f"Test Invitee Team {uuid.uuid4().hex[:8]}",
             description="Team for invitation invitee testing",
@@ -2629,7 +2656,7 @@ class TestInviteeManager(AbstractBLLTest):
 
         # Create invitation
         invitation_manager = InvitationManager(
-            requester_id=test_user.id,
+            requester_id=user_id,
             target_team_id=test_team.id,
             model_registry=model_registry,
         )
@@ -2637,7 +2664,6 @@ class TestInviteeManager(AbstractBLLTest):
             "code": f"TESTINVITEE_{uuid.uuid4().hex[:8].upper()}",
             "team_id": test_team.id,
             "role_id": env("USER_ROLE_ID"),
-            "user_id": test_user.id,
             "max_uses": 5,
         }
         invitation = invitation_manager.create(**invitation_data)
@@ -2961,11 +2987,12 @@ class TestInviteeManager(AbstractBLLTest):
         verify_manager = self.class_under_test(
             requester_id=env("ROOT_ID"), model_registry=self.model_registry
         )
-        # Check for accepted invitations using accepted_at field instead of is_accepted
+        # The code admitted the account; the address's record is left as it
+        # was (an account email is not verified, so it names no account).
         invitees = verify_manager.list(email=invitee_email)
-        accepted_invitees = [inv for inv in invitees if inv.accepted_at is not None]
-        assert len(accepted_invitees) == 1
-        assert accepted_invitees[0].user_id == user_id
+        assert len(invitees) == 1
+        assert invitees[0].accepted_at is None
+        assert invitees[0].user_id is None
 
     def test_decline_invitation_user(self, admin_a, team_a, server, model_registry):
         """Test user declining a direct invitation (no code involved)."""
@@ -3360,6 +3387,23 @@ class TestPermissionManager(AbstractBLLTest):
         self.tracked_entities[key] = manager.create(**create_data)
         return self.tracked_entities[key]
 
+    def _owned_invitation(self, user_id: str, team_id: str) -> str:
+        """A real invitation ``user_id`` created in ``team_id``: a grant needs
+        SHARE on a record that exists (a grant on a random id was accepted
+        only while the grant-management check never ran), and its creator
+        holds every flag on it."""
+        invitation = InvitationManager(
+            requester_id=user_id,
+            target_team_id=team_id,
+            model_registry=self.model_registry,
+        ).create(
+            code=f"GRANT_{uuid.uuid4().hex.upper()}",
+            team_id=team_id,
+            role_id=env("USER_ROLE_ID"),
+            max_uses=1,
+        )
+        return str(invitation.id)
+
     def _create_user_permission(self, user_id: str, resource_id: str, **kwargs):
         """Helper method to create a user permission (Case 1)."""
         create_data = self.create_fields.copy()
@@ -3464,7 +3508,7 @@ class TestPermissionManager(AbstractBLLTest):
         self.server = server
         self.model_registry = model_registry
         # Create a user permission for basic create test
-        resource_id = faker.uuid4()
+        resource_id = self._owned_invitation(admin_a.id, team_a.id)
         permission = self._create_user_permission(admin_a.id, resource_id)
         self.tracked_entities["create"] = permission
         self._create_assert("create")
@@ -3473,7 +3517,7 @@ class TestPermissionManager(AbstractBLLTest):
         """Test creating a user-specific permission (Case 1)."""
         self.server = server
         self.model_registry = model_registry
-        resource_id = faker.uuid4()
+        resource_id = self._owned_invitation(admin_a.id, team_a.id)
         permission = self._create_user_permission(
             admin_a.id,
             resource_id,
@@ -3570,9 +3614,9 @@ class TestPermissionManager(AbstractBLLTest):
         """Test listing permissions with filters."""
         self.server = server
         self.model_registry = model_registry
-        resource_id_1 = faker.uuid4()
-        resource_id_2 = faker.uuid4()
-        resource_id_3 = faker.uuid4()
+        resource_id_1 = self._owned_invitation(admin_a.id, team_a.id)
+        resource_id_2 = self._owned_invitation(admin_a.id, team_a.id)
+        resource_id_3 = self._owned_invitation(admin_a.id, team_a.id)
 
         # Create multiple permissions
         perm1 = self._create_user_permission(admin_a.id, resource_id_1, can_view=True)

@@ -58,9 +58,7 @@ class PRV_Moneris_Payment(AbstractPaymentProvider):
         "payment_refund",
     }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key", "API key", env="MONERIS_API_KEY", secret=True, field="api_key"
-        ),
+        InstanceSetting.api_key("API key", env="MONERIS_API_KEY"),
         InstanceSetting(
             "merchant_id",
             "The thirteen-character merchant id",

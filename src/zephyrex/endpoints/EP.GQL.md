@@ -59,7 +59,7 @@ requester_id = user.id
 
 ## Subscriptions
 
-Real-time via `broadcaster` library:
+Real-time via the subscription bus (`pydantic2/strawberry/bus.py`): over the EventBus's Valkey transport (`EventBus.broadcast` / `subscribe_broadcast`) when a Valkey is configured, so every worker hears every event; in-process otherwise:
 
 ```python
 # Auto-generated channels
@@ -152,7 +152,7 @@ For GraphQL generation, BLL models need:
 | Missing type | Model has proper type annotations |
 | Circular reference error | Reduce `max_recursion_depth` or simplify relationships |
 | Resolver error | Manager method exists and handles context |
-| Subscription not firing | Broadcast channel name matches, broadcaster initialized |
+| Subscription not firing | Broadcast channel name matches; with several workers, a Valkey is configured (else each worker hears only its own events) |
 | Auth failure | `Authorization` header present, valid JWT |
 
 ## Multi-Extension Schema Composition (Item 46)

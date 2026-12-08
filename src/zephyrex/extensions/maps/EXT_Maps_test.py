@@ -14,9 +14,9 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     AuthExternalError,
     InvalidInputExternalError,
-    TransientExternalError,
 )
 from zephyrex.extensions.maps.EXT_Maps import (
     MAX_RESULTS,
@@ -273,7 +273,7 @@ class TestConfiguration:
 
     async def test_google_without_a_key(self, provider_instance, set_env):
         set_env("GOOGLE_MAPS_API_KEY", "")
-        with pytest.raises(TransientExternalError):
+        with pytest.raises(NotConfiguredExternalError):
             await PRV_Google_Maps.geocode(provider_instance(PRV_Google_Maps), "Paris")
 
     async def test_apple_without_credentials(self, provider_instance, set_env):
@@ -283,7 +283,7 @@ class TestConfiguration:
             "APPLE_MAPS_PRIVATE_KEY",
         ):
             set_env(name, "")
-        with pytest.raises(TransientExternalError):
+        with pytest.raises(NotConfiguredExternalError):
             await PRV_Apple_Maps.geocode(provider_instance(PRV_Apple_Maps), "Paris")
 
     def test_secrets_are_declared_write_only(self):

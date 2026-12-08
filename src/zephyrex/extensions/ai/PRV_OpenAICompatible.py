@@ -25,7 +25,7 @@ class PRV_OpenAICompatible_AI(OpenAICompatibleProvider):
     _env: ClassVar[Dict[str, Any]] = {}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting("base_url", "API address, ending /v1"),
-        InstanceSetting("api_key", "API key, if any", secret=True, field="api_key"),
+        InstanceSetting.api_key("API key, if any"),
         InstanceSetting("model", "Chat model", field="model_name"),
         InstanceSetting("embedding_model", "Embedding model"),
         EXTRA_BODY_SETTING,

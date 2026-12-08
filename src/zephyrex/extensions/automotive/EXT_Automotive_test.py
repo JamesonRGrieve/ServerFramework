@@ -19,7 +19,7 @@ from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
-    TransientExternalError,
+    NotConfiguredExternalError,
 )
 
 
@@ -50,7 +50,7 @@ class TestTesla:
 
     async def test_without_a_token_it_fails_over(self, provider_instance, set_env):
         set_env("TESLA_ACCESS_TOKEN", "")
-        with pytest.raises(TransientExternalError, match="access token"):
+        with pytest.raises(NotConfiguredExternalError, match="api_key not configured"):
             await PRV_Tesla_Automotive.get_vehicle_info(
                 provider_instance(PRV_Tesla_Automotive), "1"
             )

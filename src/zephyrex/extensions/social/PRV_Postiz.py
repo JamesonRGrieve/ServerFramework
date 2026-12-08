@@ -56,19 +56,8 @@ class PRV_Postiz_Social(AbstractSocialProvider):
     name: ClassVar[str] = "postiz"
     friendly_name: ClassVar[str] = "Postiz"
     description: ClassVar[str] = "A channel connected in a Postiz workspace"
-    _env: ClassVar[Dict[str, Any]] = {
-        "POSTIZ_API_KEY": "",
-        "POSTIZ_URL": DEFAULT_BASE_URL,
-        "POSTIZ_INTEGRATION_ID": "",
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Postiz API key",
-            env="POSTIZ_API_KEY",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("Postiz API key", env="POSTIZ_API_KEY"),
         InstanceSetting(
             "base_url",
             "Postiz API (self-hosted: https://<host>/api/public/v1)",

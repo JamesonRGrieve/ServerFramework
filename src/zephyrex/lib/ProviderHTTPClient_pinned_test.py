@@ -34,6 +34,7 @@ from zephyrex.lib.ProviderHTTPClient import (
     _shared_sync_clients,
     _shared_unbound_clients,
     pinned_async_transport,
+    pinned_async_transport2,
 )
 
 # A documentation range, made "public" for these tests by taking it off the
@@ -41,6 +42,8 @@ from zephyrex.lib.ProviderHTTPClient import (
 PUBLIC = "203.0.113.7"
 JSON = {"Content-Type": "application/json"}
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+# A Resolver answer: this lookup fails.
+FAILS = "lookup fails"
 
 
 @pytest.fixture(autouse=True)
@@ -97,6 +100,8 @@ class Resolver:
         self.lookups[host] = count + 1
         script = self.answers[host]
         address = script[min(count, len(script) - 1)]
+        if address == FAILS:
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, int(port)))]
 
 
@@ -121,16 +126,47 @@ async def get(url: str, sync: bool) -> Any:
 
 @pytest.mark.parametrize("sync", [False, True], ids=["async", "sync"])
 async def test_a_name_rebound_after_the_check_never_reaches_the_private_address(
-    monkeypatch, local_http_server, sync
+    monkeypatch, local_http_server, sync, offline
 ):
     """Public for every check, loopback for any lookup after them: the
-    socket goes to the public address the check saw, never to loopback."""
+    socket goes to the public address the check saw, never to loopback.
+    The test guard refuses that connect before anything leaves; its record
+    names the address."""
     server = local_http_server({"/": (200, JSON, b"{}")}, allow=False)
     port = server.base_url.rsplit(":", 1)[1]
     Resolver(monkeypatch, {"rebind.test": [PUBLIC, PUBLIC, "127.0.0.1"]})
-    with pytest.raises(BaseExternalError):
-        await get(f"http://rebind.test:{port}/", sync)
+    try:
+        with pytest.raises(BaseExternalError):
+            await get(f"http://rebind.test:{port}/", sync)
+        assert server.requests == []
+        assert offline and {address[0] for address in offline} == {PUBLIC}
+    finally:
+        offline.clear()  # the refused connect was this test's to make
+
+
+@pytest.mark.parametrize("sync", [False, True], ids=["async", "sync"])
+async def test_a_lookup_failing_at_the_check_then_answering_loopback_is_refused(
+    monkeypatch, local_http_server, sync
+):
+    """``validate_outbound_url`` lets a name that does not resolve through
+    (best effort: the request then fails on its own), so a name that fails
+    the check's lookup and answers loopback to the next one (split-horizon
+    DNS, or a rebinding timed to the check) must be stopped by the client:
+    its connect resolves once more and checks that answer. Every caller of
+    the request-time check connects through a pinned client (2026-12-08)."""
+    server = local_http_server({"/": (200, JSON, b"{}")}, allow=False)
+    port = server.base_url.rsplit(":", 1)[1]
+    resolver = Resolver(monkeypatch, {"split.test": [FAILS, "127.0.0.1"]})
+    url = f"http://split.test:{port}/"
+    if sync:
+        module.validate_outbound_url(url)
+    else:
+        await module.validate_outbound_url_async(url)
+    assert resolver.lookups == {"split.test": 1}, "the check looked the name up"
+    with pytest.raises(InvalidInputExternalError, match="blocked address"):
+        await get(url, sync)
     assert server.requests == []
+    assert resolver.lookups == {"split.test": 2}, "the connect looked it up again"
 
 
 @pytest.mark.parametrize("sync", [False, True], ids=["async", "sync"])
@@ -142,6 +178,26 @@ async def test_a_name_answering_a_private_address_is_refused_at_connect(
     Resolver(monkeypatch, {"private.test": ["127.0.0.1"]})
     with pytest.raises(InvalidInputExternalError, match="blocked address"):
         await get(f"http://private.test:{port}/", sync)
+    assert server.requests == []
+
+
+async def test_the_httpx2_transport_is_refused_a_private_address_at_connect(
+    monkeypatch, local_http_server
+):
+    """pinned_async_transport2, the same pool on the httpx2 and httpcore2
+    forks (the MCP SDK's and solana-py's clients), checks at connect too."""
+    httpx2 = pytest.importorskip("httpx2")
+    httpcore2 = pytest.importorskip("httpcore2")
+    server = local_http_server({"/": (200, JSON, b"{}")}, allow=False)
+    port = server.base_url.rsplit(":", 1)[1]
+    Resolver(monkeypatch, {"private.test": ["127.0.0.1"]})
+    async with httpx2.AsyncClient(
+        transport=pinned_async_transport2(httpx2, httpcore2),
+        trust_env=False,
+        timeout=1.0,
+    ) as client:
+        with pytest.raises(Exception, match="blocked address"):
+            await client.get(f"http://private.test:{port}/")
     assert server.requests == []
 
 
@@ -248,6 +304,38 @@ async def test_tls_verifies_the_host_name_on_a_pinned_address(monkeypatch):
         "server_hostname": "tls.test",
         "check_hostname": True,
     }
+
+
+@pytest.mark.parametrize(
+    "stock, pinned, pool, backend",
+    [
+        (
+            httpx.AsyncHTTPTransport,
+            pinned_async_transport,
+            httpcore.AsyncConnectionPool,
+            module._CheckedAsyncBackend,
+        ),
+        (
+            httpx.HTTPTransport,
+            module.pinned_sync_transport,
+            httpcore.ConnectionPool,
+            module._CheckedSyncBackend,
+        ),
+    ],
+    ids=["async", "sync"],
+)
+def test_the_pinned_transport_replaces_the_pool_httpx_sends_through(
+    stock, pinned, pool, backend
+):
+    """The pinning rests on httpx and httpcore internals: httpx's transport
+    sends through its ``_pool``, and the pool connects through its
+    ``_network_backend``. If either is renamed, the replacement would sit
+    beside the real pool unused and every connection would go unchecked, so
+    an httpx or httpcore bump that moves them fails here by name."""
+    assert "_pool" in vars(stock()), "httpx's transport no longer keeps _pool"
+    transport = pinned()
+    assert isinstance(transport._pool, pool)
+    assert isinstance(transport._pool._network_backend, backend)
 
 
 def test_a_client_behind_a_proxy_is_not_pinned(monkeypatch):

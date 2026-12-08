@@ -40,14 +40,11 @@ class PRV_X_Social(AbstractSocialProvider):
     name: ClassVar[str] = "x"
     friendly_name: ClassVar[str] = "X"
     description: ClassVar[str] = "X (formerly Twitter)"
-    _env: ClassVar[Dict[str, Any]] = {"X_ACCESS_TOKEN": ""}
+    api_url: ClassVar[str] = API_URL
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
+        InstanceSetting.api_key(
             "OAuth 2.0 user access token (tweet.read, tweet.write, users.read)",
             env="X_ACCESS_TOKEN",
-            secret=True,
-            field="api_key",
         ),
     )
 
@@ -62,13 +59,7 @@ class PRV_X_Social(AbstractSocialProvider):
         json_body: Optional[Dict[str, Any]] = None,
     ) -> Any:
         try:
-            return await cls.http().request(
-                method,
-                f"{API_URL}{path}",
-                params=params,
-                json=json_body,
-                headers={"Authorization": f"Bearer {cls.token(instance)}"},
-            )
+            return await cls.api(instance, method, path, params=params, json=json_body)
         except AuthExternalError as exc:
             # A 403 from X is a verdict on the request (a duplicate post, an
             # API tier without this endpoint), not on the token.

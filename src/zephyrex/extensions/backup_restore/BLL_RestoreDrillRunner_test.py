@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Integration test for the Item 79 restore-drill runner.
 
 Drives the full runner end-to-end: seed a SQLite DB, take a snapshot,
@@ -8,16 +9,16 @@ when ``sqlite3`` is not on PATH (CI hosts and most dev hosts have it).
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 
 import pytest
 
+from zephyrex.testing.tools import tool_path
+
 
 @pytest.fixture
 def _have_sqlite3():
-    if shutil.which("sqlite3") is None:
-        pytest.skip("sqlite3 binary not present on PATH")
+    tool_path("sqlite3", "the drill dumps and restores through the sqlite3 shell")
 
 
 def test_runner_reports_success(tmp_path, monkeypatch, _have_sqlite3):

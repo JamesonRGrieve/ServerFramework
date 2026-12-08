@@ -12,13 +12,12 @@ from abc import abstractmethod
 from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
 )
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
-from zephyrex.lib.Dependencies import Dependencies
+from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 MEDIA_REQUEST_TIMEOUT_SECONDS = 10.0
@@ -49,10 +48,6 @@ class AbstractMediaProvider(AbstractStaticProvider):
         "get_media_recommendations",
     }
     _env: ClassVar[Dict[str, Any]] = {}
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     def media_id(cls, native_id: str) -> str:
@@ -99,7 +94,15 @@ class EXT_Media(AbstractStaticExtension):
     )
 
     _env: ClassVar[Dict[str, Any]] = {}
-    dependencies: ClassVar[Dependencies] = Dependencies([])
+    dependencies: ClassVar[Dependencies] = Dependencies(
+        [
+            EXT_Dependency(
+                name="acl_rbac",
+                friendly_name="Access control",
+                reason="A watch-list's members are granted access to it",
+            ),
+        ]
+    )
     _abilities: ClassVar[Set[str]] = {
         "search_media",
         "get_media_info",

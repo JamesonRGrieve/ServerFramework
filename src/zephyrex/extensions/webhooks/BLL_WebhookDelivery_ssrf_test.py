@@ -90,19 +90,25 @@ async def test_a_name_answering_loopback_at_connect_is_refused(listener, monkeyp
 
 
 async def test_a_rebinding_name_is_connected_only_where_it_was_checked(
-    listener, monkeypatch
+    listener, monkeypatch, offline
 ):
     """Public to the first lookup, loopback to the next: the one lookup the
     pinned connect makes is the one it connects to, so the loopback answer
-    is never used (the connect goes to the public address, where nothing
-    listens)."""
+    is never used. The connect goes to the public address, which the test
+    guard refuses before anything leaves; its record names the address."""
     resolver = Resolver(monkeypatch, {"rebind.example.test": [PUBLIC, "127.0.0.1"]})
-    with pytest.raises((httpx.ConnectError, httpx.ConnectTimeout)):
-        await _default_http_post(
-            f"http://rebind.example.test:{listener.port}/hook", content=BODY, headers={}
-        )
-    assert resolver.lookups == {"rebind.example.test": 1}
-    assert listener.seen(timeout=0.3) == 0
+    try:
+        with pytest.raises((httpx.ConnectError, httpx.ConnectTimeout)):
+            await _default_http_post(
+                f"http://rebind.example.test:{listener.port}/hook",
+                content=BODY,
+                headers={},
+            )
+        assert resolver.lookups == {"rebind.example.test": 1}
+        assert listener.seen(timeout=0.3) == 0
+        assert [address[0] for address in offline] == [PUBLIC]
+    finally:
+        offline.clear()  # the refused connect was this test's to make
 
 
 async def test_a_redirect_is_not_followed(monkeypatch, local_http_server):
@@ -122,3 +128,42 @@ async def test_a_redirect_is_not_followed(monkeypatch, local_http_server):
     )
     assert response.status_code == 302
     assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "http://127.0.0.1/hook",
+        "http://localhost:8080/hook",
+        "http://[::1]/hook",
+        "http://169.254.169.254/latest/meta-data",
+        "http://10.0.0.5/hook",
+    ],
+)
+def test_a_subscription_to_an_internal_address_is_refused(target):
+    """Refused when the subscription is written, not only at each delivery:
+    a subscription it would never deliver to only probed the network and
+    filled the queue with retries."""
+    from fastapi import HTTPException
+
+    from zephyrex.extensions.webhooks.BLL_WebhookDelivery import checked_target_url
+
+    with pytest.raises(HTTPException) as refused:
+        checked_target_url(target)
+    assert refused.value.status_code == 422
+    assert target not in str(refused.value.detail)
+
+
+def test_a_subscription_to_a_name_is_not_resolved_when_written(monkeypatch):
+    import socket
+
+    from zephyrex.extensions.webhooks.BLL_WebhookDelivery import checked_target_url
+
+    def no_lookup(*_a, **_kw):
+        raise AssertionError("a subscription's host was resolved when written")
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_lookup)
+    assert (
+        checked_target_url("https://hooks.example.com/in")
+        == "https://hooks.example.com/in"
+    )

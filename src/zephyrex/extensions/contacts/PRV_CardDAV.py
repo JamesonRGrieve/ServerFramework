@@ -20,8 +20,8 @@ from vobject.base import ParseError
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.contacts.EXT_Contacts import AbstractContactsProvider
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     PermanentExternalError,
-    TransientExternalError,
 )
 from zephyrex.lib.DAV import (
     CARDDAV,
@@ -153,11 +153,6 @@ class PRV_CardDAV_Contacts(AbstractContactsProvider):
     description: ClassVar[str] = (
         "Any CardDAV address book: iCloud, Fastmail, Nextcloud, Radicale"
     )
-    _env: ClassVar[Dict[str, Any]] = {
-        "CARDDAV_ADDRESSBOOK_URL": "",
-        "CARDDAV_USERNAME": "",
-        "CARDDAV_PASSWORD": "",
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "addressbook_url",
@@ -165,12 +160,9 @@ class PRV_CardDAV_Contacts(AbstractContactsProvider):
             env="CARDDAV_ADDRESSBOOK_URL",
         ),
         InstanceSetting("username", "Sign-in name", env="CARDDAV_USERNAME"),
-        InstanceSetting(
-            "api_key",
+        InstanceSetting.api_key(
             "Password (an app-specific password on iCloud and Fastmail)",
             env="CARDDAV_PASSWORD",
-            secret=True,
-            field="api_key",
         ),
     )
     dependencies: ClassVar[Dependencies] = Dependencies(
@@ -188,7 +180,7 @@ class PRV_CardDAV_Contacts(AbstractContactsProvider):
     def _collection(cls, instance: ProviderInstanceModel) -> str:
         url = str(cls.setting(instance, "addressbook_url") or "")
         if not url:
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "CardDAV address book URL not configured", provider=cls.name
             )
         return collection_url(url)

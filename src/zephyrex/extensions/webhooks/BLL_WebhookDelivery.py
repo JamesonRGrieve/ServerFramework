@@ -40,7 +40,7 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from pydantic import Field
-from sqlalchemy import update
+from sqlalchemy import literal, or_, update
 
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
@@ -64,7 +64,14 @@ from zephyrex.logic.BLL_Auth import UserModel
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
 from zephyrex.pydantic2.registry import BaseModel
 
+# Deprecated (see sign_payload): still sent for receivers written against it.
 SIGNATURE_HEADER = "X-Webhook-Signature"
+# The send time (Unix seconds) and the signature over it and the body: a
+# receiver that checks the timestamp is recent (and remembers the delivery
+# id) refuses a captured delivery replayed later, which the body-only
+# signature cannot tell from the original.
+TIMESTAMP_HEADER = "X-Webhook-Timestamp"
+TIMESTAMP_SIGNATURE_HEADER = "X-Webhook-Timestamp-Signature"
 EVENT_HEADER = "X-Webhook-Event"
 DELIVERY_ID_HEADER = "X-Webhook-Delivery"
 
@@ -91,9 +98,23 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def sign_timestamped_payload(secret: str, timestamp: int, body: bytes) -> str:
+    """``sha256=<hex>`` HMAC-SHA256 of ``<timestamp>.<body>`` keyed by
+    ``secret``: binds the send time into the signature."""
+    signed = str(int(timestamp)).encode("ascii") + b"." + body
+    digest = hmac.new(secret.encode("utf-8"), signed, hashlib.sha256).hexdigest()
+    return f"sha256={digest}"
+
+
 def sign_payload(secret: str, body: bytes) -> str:
     """``sha256=<hex>`` HMAC-SHA256 of ``body`` keyed by ``secret``: the
-    signature receivers verify (mirrors the inbound convention)."""
+    ``X-Webhook-Signature`` value (mirrors the inbound convention).
+
+    Deprecated: it signs the body alone, so a receiver cannot tell a
+    captured delivery replayed later from the original. Receivers verify
+    ``X-Webhook-Timestamp-Signature`` (:func:`sign_timestamped_payload`);
+    this header is still sent, and its retirement is a later contract
+    change."""
     digest = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
     return f"sha256={digest}"
 
@@ -105,8 +126,18 @@ def _text(value: Any, name: str) -> str:
 
 
 def checked_target_url(url: Any) -> str:
-    """An absolute http(s) URL with a host and no credentials, or 422.
-    Where it may point is the SSRF guard's call, at every delivery."""
+    """An absolute http(s) URL with a host and no credentials, that the SSRF
+    guard does not refuse outright, or 422.
+
+    A loopback name or a literal internal address is refused here: it would
+    never be delivered, only retried. A name is not resolved: what it
+    resolves to is the guard's call at every delivery (a lookup now would
+    be a guess a rebinding name defeats)."""
+    from zephyrex.lib.ProviderHTTPClient import (
+        SSRFGuardError,
+        validate_outbound_url_unresolved,
+    )
+
     parts = urlsplit(_text(url, "target_url").strip())
     if parts.scheme not in _TARGET_SCHEMES or not parts.hostname:
         raise HTTPException(
@@ -115,6 +146,13 @@ def checked_target_url(url: Any) -> str:
     if parts.username or parts.password:
         raise HTTPException(
             status_code=422, detail="target_url must not carry credentials"
+        )
+    try:
+        validate_outbound_url_unresolved(parts.geturl())
+    except SSRFGuardError:
+        raise HTTPException(
+            status_code=422,
+            detail="target_url points where deliveries may not be sent",
         )
     return parts.geturl()
 
@@ -318,13 +356,28 @@ def _may_see(
     return found is not None
 
 
-def _live_subscriptions(model_registry: Any, **criteria: Any) -> List[Any]:
-    """Subscriptions not deleted, as ROOT (whose reads include deleted
-    rows unless told otherwise)."""
+def _wanting(model_registry: Any, event_type: str) -> Any:
+    """The subscriptions that may want ``event_type``, as a filter the
+    database applies: ``*`` or a list naming it. A ``LIKE`` over the
+    space-separated list (``_`` in a name matches any one character, so it
+    may admit a near miss); :meth:`WebhookSubscriptionModel.matches` decides
+    exactly. Without it every active subscription of every user was loaded
+    for every event."""
     SubscriptionDB = WebhookSubscriptionModel.DB(model_registry.DB.manager.Base)
-    return WebhookSubscriptionManager(
-        requester_id=env("ROOT_ID"), model_registry=model_registry
-    ).list(filters=[SubscriptionDB.deleted_at.is_(None)], **criteria)
+    padded = literal(" ") + SubscriptionDB.event_types + literal(" ")
+    return or_(
+        padded.like(f"% {ALL_EVENTS} %"),
+        padded.like(f"% {event_type} %"),
+    )
+
+
+def _live_subscriptions(model_registry: Any, *where: Any, **criteria: Any) -> List[Any]:
+    """Subscriptions not deleted (and meeting ``where``), read as ROOT
+    (ROOT's reads are live; the filter is kept as a guard)."""
+    SubscriptionDB = WebhookSubscriptionModel.DB(model_registry.DB.manager.Base)
+    return WebhookSubscriptionManager.as_root(model_registry).list(
+        filters=[SubscriptionDB.deleted_at.is_(None), *where], **criteria
+    )
 
 
 def _audience(
@@ -365,17 +418,22 @@ def dispatch_webhook_event(
     if not _EVENT_TYPE.fullmatch(event_type) or event_type == ALL_EVENTS:
         raise ValueError(f"{event_type!r} is not an event type")
     admitted = _audience(model_registry, about_model, about_id, may_see)
-    subscriptions = _live_subscriptions(model_registry, active=True)
+    subscriptions = _live_subscriptions(
+        model_registry, _wanting(model_registry, event_type), active=True
+    )
+    # One visibility check per owner, however many subscriptions they hold.
+    heard: Dict[str, bool] = {}
     payload = json.dumps(body, separators=(",", ":"), sort_keys=True)
     # SYSTEM writes deliveries throughout: a row ROOT made only ROOT may change.
-    deliveries = WebhookDeliveryManager(
-        requester_id=env("SYSTEM_ID"), model_registry=model_registry
-    )
+    deliveries = WebhookDeliveryManager.as_system(model_registry)
     queued: List[str] = []
     for subscription in subscriptions:
-        if not subscription.matches(event_type) or not admitted(
-            str(subscription.user_id)
-        ):
+        if not subscription.matches(event_type):
+            continue
+        owner = str(subscription.user_id)
+        if owner not in heard:
+            heard[owner] = admitted(owner)
+        if not heard[owner]:
             continue
         delivery = deliveries.create(
             webhook_subscription_id=subscription.id,
@@ -429,9 +487,7 @@ def _claim(model_registry: Any, delivery: Any, now: datetime) -> bool:
 
 
 def _record(model_registry: Any, delivery_id: str, **fields: Any) -> None:
-    WebhookDeliveryManager(
-        requester_id=env("SYSTEM_ID"), model_registry=model_registry
-    ).update(delivery_id, **fields)
+    WebhookDeliveryManager.as_system(model_registry).update(delivery_id, **fields)
 
 
 def _failed(model_registry: Any, delivery_id: str, attempts: int, error: str) -> None:
@@ -464,9 +520,14 @@ def _prepared(
         )
         return None
     body = delivery.payload.encode("utf-8")
+    secret = decrypt_secret(subscription.secret)
+    # Signed at each attempt: a retry carries its own send time.
+    sent_at = int(_now().timestamp())
     headers = {
         "Content-Type": "application/json",
-        SIGNATURE_HEADER: sign_payload(decrypt_secret(subscription.secret), body),
+        SIGNATURE_HEADER: sign_payload(secret, body),
+        TIMESTAMP_HEADER: str(sent_at),
+        TIMESTAMP_SIGNATURE_HEADER: sign_timestamped_payload(secret, sent_at, body),
         EVENT_HEADER: delivery.event_type,
         DELIVERY_ID_HEADER: str(delivery.id),
     }
@@ -522,9 +583,7 @@ async def deliver_due(model_registry: Any, http_post: Optional[HttpPost] = None)
     each by the one worker that claims it. The number this run sent."""
     now = _now()
     DeliveryDB = WebhookDeliveryModel.DB(model_registry.DB.manager.Base)
-    manager = WebhookDeliveryManager(
-        requester_id=env("ROOT_ID"), model_registry=model_registry
-    )
+    manager = WebhookDeliveryManager.as_root(model_registry)
     due = await call_off_loop(
         lambda: list(
             manager.list(

@@ -632,9 +632,9 @@ Optional preemption (cancelling a low-priority job mid-execution to free a worke
 
 ## Audit Log Retention
 
-Each audit event class declares a retention window via `retention: ClassVar[RetentionPolicy]`. The policy carries a window (`30d`, `1y`, `7y`, `forever`), an archival target (S3, GCS, on-disk, none), and a `legal_hold: Optional[str]` field for operations that put a class on indefinite hold pending a regulatory action.
+Each audit event class declares a retention window via `retention: ClassVar[RetentionPolicy]`. The policy carries a window (`30d`, `1y`, `7y`, `forever`), an archival target (an opaque identifier the deployment's archive callback interprets, or `none`), and a `legal_hold: Optional[str]` field for operations that put a class on indefinite hold pending a regulatory action.
 
-A scheduled `RetentionService` (a `ScheduledService`) runs nightly: events past their window are first archived to the configured target as compressed, integrity-checked artifacts, then purged from the live audit table. The archival step is non-skippable for events with non-`none` archival targets — the purge step refuses to run if archival did not succeed for any event in the batch. Archives are written in a stable consumer-friendly format (JSONL or Parquet) so a regulator can be handed an artifact that a third-party tool can read without framework knowledge.
+A scheduled `RetentionService` (a `ScheduledService`) runs nightly: events past their window are first archived to the configured target as compressed, integrity-checked artifacts, then purged from the live audit table. The archival step is non-skippable for events with non-`none` archival targets — the purge step refuses to run if archival did not succeed for any event in the batch. Archives are written in a stable consumer-friendly format (gzip-compressed JSONL) so a regulator can be handed an artifact that a third-party tool can read without framework knowledge.
 
 The audit subsystem itself emits an audit event for each retention pass: how many events were archived, how many purged, the cryptographic digest of the archived artifact. This is the audit-of-the-audit and is itself subject to its own (typically `forever`) retention policy. Together, archival digests and the retention-pass audit trail give a regulator-defensible chain.
 

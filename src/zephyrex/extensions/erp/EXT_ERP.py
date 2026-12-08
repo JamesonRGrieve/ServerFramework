@@ -26,7 +26,6 @@ from typing import Any, ClassVar, Dict, List, Mapping, Optional, Sequence, Set
 from fastapi import HTTPException
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
@@ -60,20 +59,6 @@ class AbstractERPProvider(AbstractStaticProvider):
     _env: ClassVar[Dict[str, Any]] = {}
     dependencies: ClassVar[Dependencies] = Dependencies([])
     http_timeout_seconds: ClassVar[float] = ERP_REQUEST_TIMEOUT_SECONDS
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
-
-    @classmethod
-    def required(cls, instance: ProviderInstanceModel, key: str) -> str:
-        """A setting no call can go without."""
-        value = cls.setting(instance, key)
-        if not value:
-            raise ERPConfigurationError(
-                f"{cls.friendly_name} {key} is not configured", provider=cls.name
-            )
-        return str(value)
 
     @classmethod
     def cannot(cls, what: str) -> PermanentExternalError:
