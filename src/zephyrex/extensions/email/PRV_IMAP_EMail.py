@@ -116,6 +116,15 @@ def _decode_header_value(value: Optional[str]) -> str:
     return out
 
 
+def imap_quoted(text: str) -> str:
+    """``text`` as one IMAP quoted string (RFC 3501 §4.3): backslash and
+    quote escaped. A line break or NUL cannot be quoted, so it is refused
+    (ValueError) rather than sent, where it would end the command."""
+    if any(c in text for c in "\r\n\x00"):
+        raise ValueError("a line break or NUL cannot be in an IMAP string")
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 class IMAPProvider(AbstractEmailProvider):
     """Generic IMAP (receive) + SMTP (send) email provider."""
 
@@ -302,6 +311,65 @@ class IMAPProvider(AbstractEmailProvider):
             return f"Failed to send email: {e}"
 
     @classmethod
+    def _read_messages(
+        cls,
+        cfg: Dict[str, Any],
+        folder_name: str,
+        text: Optional[str],
+        max_emails: int,
+    ) -> List[Dict[str, Any]]:
+        """The newest ``max_emails`` messages of ``folder_name`` (those whose
+        text holds ``text``, when given), as summaries. Blocking: run it off
+        the event loop. The folder is one quoted IMAP string and the text a
+        literal, so neither can add to the command."""
+        try:
+            mailbox = imap_quoted(folder_name)
+        except ValueError as refused:
+            logger.error(f"{cls.get_platform_name()} folder refused: {refused}")
+            return []
+        try:
+            conn = cls._imap_connect(cfg)
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"Error connecting to {cls.get_platform_name()} IMAP: {e}")
+            return []
+        try:
+            conn.select(mailbox)
+            if text is None:
+                typ, data = conn.search(None, "ALL")
+            else:
+                conn.literal = text.encode("utf-8")
+                typ, data = conn.search("UTF-8", "TEXT")
+            if typ != "OK":
+                return []
+            ids = data[0].split()
+            ids = ids[-max_emails:] if max_emails else ids
+            out: List[Dict[str, Any]] = []
+            for msg_id in reversed(ids):
+                typ, msg_data = conn.fetch(msg_id, "(RFC822)")
+                if typ != "OK" or not msg_data or not msg_data[0]:
+                    continue
+                msg = _email.message_from_bytes(msg_data[0][1])
+                summary = {
+                    "id": msg_id.decode(),
+                    "from": _decode_header_value(msg.get("From")),
+                    "to": _decode_header_value(msg.get("To")),
+                    "subject": _decode_header_value(msg.get("Subject")),
+                    "date": _decode_header_value(msg.get("Date")),
+                }
+                if text is not None:
+                    del summary["to"]
+                out.append(summary)
+            return out
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"Error reading {cls.get_platform_name()} emails: {e}")
+            return []
+        finally:
+            try:
+                conn.logout()
+            except Exception:
+                pass
+
+    @classmethod
     @ability(name="email_get")
     async def get_emails(
         cls,
@@ -314,43 +382,9 @@ class IMAPProvider(AbstractEmailProvider):
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
             return []
-        cfg = bonded.sdk
-        try:
-            conn = cls._imap_connect(cfg)
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"Error connecting to {cls.get_platform_name()} IMAP: {e}")
-            return []
-        try:
-            conn.select(folder_name)
-            typ, data = conn.search(None, "ALL")
-            if typ != "OK":
-                return []
-            ids = data[0].split()
-            ids = ids[-max_emails:] if max_emails else ids
-            out: List[Dict[str, Any]] = []
-            for msg_id in reversed(ids):
-                typ, msg_data = conn.fetch(msg_id, "(RFC822)")
-                if typ != "OK" or not msg_data or not msg_data[0]:
-                    continue
-                msg = _email.message_from_bytes(msg_data[0][1])
-                out.append(
-                    {
-                        "id": msg_id.decode(),
-                        "from": _decode_header_value(msg.get("From")),
-                        "to": _decode_header_value(msg.get("To")),
-                        "subject": _decode_header_value(msg.get("Subject")),
-                        "date": _decode_header_value(msg.get("Date")),
-                    }
-                )
-            return out
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"Error fetching {cls.get_platform_name()} emails: {e}")
-            return []
-        finally:
-            try:
-                conn.logout()
-            except Exception:
-                pass
+        return await asyncio.to_thread(
+            cls._read_messages, bonded.sdk, folder_name, None, max_emails
+        )
 
     @classmethod
     @ability(name="email_search")
@@ -366,41 +400,9 @@ class IMAPProvider(AbstractEmailProvider):
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
             return []
-        cfg = bonded.sdk
-        try:
-            conn = cls._imap_connect(cfg)
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"Error connecting to {cls.get_platform_name()} IMAP: {e}")
-            return []
-        try:
-            conn.select(folder_name)
-            typ, data = conn.search(None, "TEXT", f'"{query}"')
-            if typ != "OK":
-                return []
-            ids = data[0].split()[-max_emails:]
-            out: List[Dict[str, Any]] = []
-            for msg_id in reversed(ids):
-                typ, msg_data = conn.fetch(msg_id, "(RFC822)")
-                if typ != "OK" or not msg_data or not msg_data[0]:
-                    continue
-                msg = _email.message_from_bytes(msg_data[0][1])
-                out.append(
-                    {
-                        "id": msg_id.decode(),
-                        "from": _decode_header_value(msg.get("From")),
-                        "subject": _decode_header_value(msg.get("Subject")),
-                        "date": _decode_header_value(msg.get("Date")),
-                    }
-                )
-            return out
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"Error searching {cls.get_platform_name()} emails: {e}")
-            return []
-        finally:
-            try:
-                conn.logout()
-            except Exception:
-                pass
+        return await asyncio.to_thread(
+            cls._read_messages, bonded.sdk, folder_name, query, max_emails
+        )
 
     @staticmethod
     @ability(name="email_draft")
