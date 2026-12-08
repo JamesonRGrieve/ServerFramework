@@ -3,6 +3,7 @@
 rota and its schedule and strangers do not; a swap needs both people, and
 moves the night only once the other one accepts."""
 
+import uuid
 from datetime import date, timedelta
 from typing import Any, Dict
 
@@ -11,7 +12,13 @@ import pytest
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.rota.BLL_Rota import scheduled
 from zephyrex.extensions.rota.EXT_Rota import EXT_Rota
-from zephyrex.testing.factories import create_user
+from zephyrex.lib.Environment import env
+from zephyrex.testing.factories import (
+    add_user_to_team,
+    create_team,
+    create_user,
+    current_if_match,
+)
 
 MONDAY = date(2026, 6, 1)
 
@@ -58,6 +65,11 @@ class TestRota(ExtensionServerMixin):
     @pytest.fixture(scope="class")
     def household(self, server) -> Dict[str, Any]:
         owner, alex, sam, stranger = (create_user(server) for _ in range(4))
+        # The household shares a team, so the owner can hand nights to them;
+        # the stranger is in none of theirs.
+        team = create_team(server, owner.id, name=f"Household {uuid.uuid4().hex[:8]}")
+        for member in (alex, sam):
+            add_user_to_team(server, member.id, team.id, env("USER_ROLE_ID"))
         rota = server.post(
             "/v1/rota",
             json={
@@ -117,6 +129,64 @@ class TestRota(ExtensionServerMixin):
             headers=self._headers(household["owner"]),
         )
         assert twice.status_code == 409, twice.text
+
+    def test_a_night_goes_only_to_someone_the_owner_can_see(self, server):
+        owner, mate, stranger = (create_user(server) for _ in range(3))
+        team = create_team(server, owner.id, name=f"Rota {uuid.uuid4().hex[:8]}")
+        add_user_to_team(server, mate.id, team.id, env("USER_ROLE_ID"))
+        headers = self._headers(owner)
+        rota = server.post(
+            "/v1/rota",
+            json={
+                "rota": {
+                    "name": "Solo",
+                    "cycle_days": 2,
+                    "starts_on": MONDAY.isoformat(),
+                }
+            },
+            headers=headers,
+        )
+        assert rota.status_code == 201, rota.text
+        rota_id = rota.json()["rota"]["id"]
+
+        def night(day_index: int, user_id: str) -> Any:
+            return server.post(
+                "/v1/rota_night",
+                json={
+                    "rota_night": {
+                        "rota_id": rota_id,
+                        "day_index": day_index,
+                        "user_id": user_id,
+                    }
+                },
+                headers=headers,
+            )
+
+        for unseen in (stranger.id, str(uuid.uuid4())):
+            assert night(0, unseen).status_code == 404
+        # The stranger was not made a member: they still cannot read it.
+        refused = server.get(
+            f"/v1/rotas/{rota_id}/schedule", headers=self._headers(stranger)
+        )
+        assert refused.status_code == 404
+        made = night(0, mate.id)
+        assert made.status_code == 201, made.text
+        url = f"/v1/rota_night/{made.json()['rota_night']['id']}"
+        for unseen in (stranger.id, str(uuid.uuid4())):
+            moved = server.put(
+                url,
+                json={"rota_night": {"user_id": unseen}},
+                headers={**headers, **current_if_match(server, url, headers)},
+            )
+            assert moved.status_code == 404, moved.text
+        kept = server.get(url, headers=headers).json()["rota_night"]
+        assert kept["user_id"] == mate.id
+        assert (
+            server.get(
+                f"/v1/rotas/{rota_id}/schedule", headers=self._headers(stranger)
+            ).status_code
+            == 404
+        )
 
     def test_members_see_the_rota_and_strangers_do_not(self, server, household):
         mine = server.get(
