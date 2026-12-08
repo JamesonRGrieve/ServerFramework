@@ -313,7 +313,11 @@ def _stand_in_for_lookups(monkeypatch: pytest.MonkeyPatch, server: StandIn) -> N
     real, real_async = guard._resolve, guard._resolve_async
 
     def stood_in(host: str, port: int) -> Any:
-        if any(_under(host, routed) for routed, _path, _answer in server.routes):
+        # The guard lowercases the host; a route may be written with capitals.
+        name = host.lower()
+        if any(
+            _under(name, routed.lower()) for routed, _path, _answer in server.routes
+        ):
             return [
                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", (STAND_IN_ADDRESS, port))
             ]
