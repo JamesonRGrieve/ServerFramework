@@ -3011,7 +3011,8 @@ class TestInvitationEndpoints(AbstractEPTest):
             return {
                 "team_id": resolved_team_id,
                 "role_id": resolved_role_id,
-                "code": f"TEST{uuid.uuid4().hex[:8].upper()}",
+                # A chosen code is 16+ characters (a generated one is 8).
+                "code": f"TEST{uuid.uuid4().hex[:16].upper()}",
                 "max_uses": 5,
             }
 
@@ -4423,7 +4424,8 @@ class TestInvitationEndpoints(AbstractEPTest):
         root_role_id = env("ROOT_ID")
         payload = {
             "invitation": {
-                "code": uuid.uuid4().hex[:8].upper(),
+                # A valid chosen code: the role is what is refused.
+                "code": uuid.uuid4().hex[:16].upper(),
                 "role_id": root_role_id,
                 "max_uses": 1,
             }

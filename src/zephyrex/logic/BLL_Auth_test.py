@@ -1265,7 +1265,8 @@ class TestInvitationManager(AbstractBLLTest):
 
     class_under_test = InvitationManager
     create_fields = {
-        "code": lambda: f"TEST_{uuid.uuid4().hex[:8].upper()}",
+        # A chosen code is 16+ characters (a generated one is 8).
+        "code": lambda: f"TEST_{uuid.uuid4().hex[:16].upper()}",
         "max_uses": 5,
         "user_id": None,  # Will be set by parent entity
         "team_id": None,  # Will be set by parent entity
