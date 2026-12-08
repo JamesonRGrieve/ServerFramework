@@ -15,6 +15,7 @@ No route deletes an unused token today (neither manager serves CRUD), and an
 account's erasure wipes a token's fingerprint before deleting it; a pairing
 approved by an account that is then erased is soft-deleted as it stands."""
 
+from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List
 
 import pytest
@@ -29,6 +30,7 @@ from zephyrex.extensions.auth_device_pairing.BLL_Auth_DevicePairing import (
 from zephyrex.extensions.auth_device_pairing.EXT_Auth_DevicePairing import (
     EXT_Auth_DevicePairing,
 )
+from zephyrex.extensions.auth_invitations import BLL_Invitations as bll
 from zephyrex.extensions.auth_invitations.BLL_Invitations import (
     InvitationManager,
     InviteeManager,
@@ -222,19 +224,17 @@ class TestInvitationUses(ExtensionServerMixin):
     def test_a_deleted_acceptance_does_not_use_up_the_invitation(
         self, server, model_registry
     ):
-        owner, invitation = self._invitation(server, model_registry)
+        _, invitation = self._invitation(server, model_registry)
         accepted = self._redeem(server, model_registry, invitation.id)
         assert self._spent(model_registry, invitation.id)
 
-        InviteeManager(requester_id=owner.id, model_registry=model_registry).delete(
-            accepted.id
-        )
+        InviteeManager.as_root(model_registry).delete(accepted.id)
         assert not self._spent(model_registry, invitation.id)  # one use left again
 
     def test_a_use_comes_back_only_once(self, server, model_registry):
-        owner, invitation = self._invitation(server, model_registry)
+        _, invitation = self._invitation(server, model_registry)
         accepted = self._redeem(server, model_registry, invitation.id)
-        theirs = InviteeManager(requester_id=owner.id, model_registry=model_registry)
+        theirs = InviteeManager.as_root(model_registry)
         theirs.delete(accepted.id)
         assert self._now(model_registry, invitation.id).uses == 0
 
@@ -257,5 +257,44 @@ class TestInvitationUses(ExtensionServerMixin):
         self._redeem(server, model_registry, invitation.id)
 
         theirs.delete(addressed.id)
+        assert self._now(model_registry, invitation.id).uses == 1
+        assert self._spent(model_registry, invitation.id)
+
+    def test_the_acceptor_cannot_free_the_use(self, server, model_registry):
+        _, invitation = self._invitation(server, model_registry)
+        accepted = self._redeem(server, model_registry, invitation.id)
+        acceptor = str(accepted.user_id)
+
+        try:
+            InviteeManager(requester_id=acceptor, model_registry=model_registry).delete(
+                accepted.id
+            )
+        except HTTPException as refused:
+            assert refused.status_code in (403, 404)
+        assert self._now(model_registry, invitation.id).uses == 1
+        assert self._spent(model_registry, invitation.id)
+
+    def test_a_legacy_acceptance_its_acceptor_deletes_frees_nothing(
+        self, server, model_registry
+    ):
+        """A row written the old way, by the acceptor themselves (so they may
+        delete it), marked by 005's backfill as having taken a use."""
+        _, invitation = self._invitation(server, model_registry)
+        acceptor = create_user(server)
+        bll._take_use(str(invitation.id), model_registry, limited=True)
+        legacy = InviteeManager(
+            requester_id=acceptor.id, model_registry=model_registry
+        ).create(
+            invitation_id=invitation.id,
+            email=acceptor.email,
+            accepted_at=datetime.now(timezone.utc),
+            user_id=acceptor.id,
+        )
+        bll._mark_use_taken(legacy.id, model_registry)
+        assert str(legacy.created_by_user_id) == str(acceptor.id)
+
+        InviteeManager(requester_id=acceptor.id, model_registry=model_registry).delete(
+            legacy.id
+        )
         assert self._now(model_registry, invitation.id).uses == 1
         assert self._spent(model_registry, invitation.id)

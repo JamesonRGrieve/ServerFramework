@@ -164,22 +164,24 @@ def _mark_use_taken(invitee_id: Any, model_registry: Any) -> None:
         session.close()
 
 
-def _return_use_of(invitee_id: str, model_registry: Any) -> None:
+def _return_use_of(invitee_id: str, model_registry: Any, deleted_by: str) -> None:
     """Give back the use a deleted acceptance took, exactly once: the row's
     ``took_use`` is cleared by one conditional UPDATE, and only the delete
     that clears it returns the use, in the same transaction. A row that
     never took one (an address only, a declined invitation), a second
-    delete, or a delete after a restore returns nothing."""
+    delete, or a delete after a restore returns nothing. Nor does the
+    acceptance's own user deleting it: they keep the membership it gave, so
+    freeing the use would let a code be redeemed past ``max_uses``."""
     InviteeDB = InviteeModel.DB(model_registry.DB.manager.Base)
     InvitationDB = InvitationModel.DB(model_registry.DB.manager.Base)
     session = model_registry.DB.session()
     try:
         row = session.execute(
-            select(InviteeDB.invitation_id).where(
+            select(InviteeDB.invitation_id, InviteeDB.user_id).where(
                 InviteeDB.id == invitee_id, InviteeDB.took_use == True
             )
         ).first()
-        if row is None:
+        if row is None or (row[1] is not None and str(row[1]) == str(deleted_by)):
             return
         cleared = session.execute(
             sa_update(InviteeDB)
@@ -955,7 +957,7 @@ class InviteeManager(AbstractBLLManager):
     def delete(self, id: str) -> None:
         """Delete the row; an acceptance that took a use gives it back."""
         super().delete(id)
-        _return_use_of(str(id), self.model_registry)
+        _return_use_of(str(id), self.model_registry, str(self.requester.id))
 
     def create_validation(self, entity):
         if "@" not in entity.email:
@@ -1086,7 +1088,9 @@ class InviteeManager(AbstractBLLManager):
             )
             _mark_use_taken(invitees[0].id, self.model_registry)
         elif not for_email:
-            accepted = self.create(
+            # Written as the server's, like every other acceptance: the
+            # acceptor reads it (its user_id) but cannot delete it.
+            accepted = InviteeManager.as_root(self.model_registry).create(
                 invitation_id=invitation.id,
                 email=user.email,
                 accepted_at=datetime.now(timezone.utc),
