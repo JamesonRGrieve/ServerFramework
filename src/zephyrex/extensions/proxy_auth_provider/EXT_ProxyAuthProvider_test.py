@@ -478,10 +478,19 @@ class TestProxy(ExtensionServerMixin):
         open_name, _ = declare(upstream.base_url + "/app/")
         boxed_name, _ = declare(upstream.base_url + "/app/", sandbox="true")
         opened = server.get(f"/v1/proxy/{open_name}/page", headers=auth(user_b))
-        assert "content-security-policy" not in opened.headers
+        # Only the framework's default policy (an upstream's own would be
+        # kept): no sandbox unless the upstream asks for one.
+        assert not any(
+            policy.startswith("sandbox")
+            for policy in opened.headers.get_list("content-security-policy")
+        )
         boxed = server.get(f"/v1/proxy/{boxed_name}/page", headers=auth(user_b))
-        policy = boxed.headers["content-security-policy"]
-        assert policy.startswith("sandbox ") and "allow-same-origin" not in policy
+        [policy] = [
+            policy
+            for policy in boxed.headers.get_list("content-security-policy")
+            if policy.startswith("sandbox ")
+        ]
+        assert "allow-same-origin" not in policy
 
     # Bounds.
 
