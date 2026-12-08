@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from typing import Any, Callable, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from zephyrex.extensions.audit_retention.BLL_RetentionService import (
     LegalHoldReleaseUnaudited,
     RetentionService,
 )
+from zephyrex.pydantic2.fastapi import AuthType
+from zephyrex.pydantic2.fastapi.resource import get_auth_dependency
 
 
 class LegalHoldReleaseRequest(BaseModel):
@@ -20,11 +22,26 @@ class LegalHoldReleaseRequest(BaseModel):
     reason: str = Field(..., min_length=1)
 
 
-def _default_admin_check() -> None:
-    raise HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="admin authentication not configured",
-    )
+def _default_admin_check(
+    request: Request, user: Any = get_auth_dependency(AuthType.JWT)
+) -> Any:
+    """A signed-in requester (401 otherwise) who is ROOT or SYSTEM (403
+    otherwise): releasing a legal hold lifts it on held data, an operator's
+    act. ``Request`` is imported at module level: this module's annotations
+    are strings, which FastAPI resolves from its globals."""
+    from zephyrex.logic.AbstractLogicManager.ownership import server_side
+
+    requester_id = getattr(user, "id", None)
+    if requester_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Not signed in"
+        )
+    if not server_side(str(requester_id)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Legal holds are released by the operator only",
+        )
+    return user
 
 
 def create_retention_admin_router(
@@ -42,7 +59,8 @@ def create_retention_admin_router(
     ``retention_service_resolver`` that returns one (lazy lookup against the
     framework's :class:`ServiceRegistry`). ``admin_check`` is a FastAPI
     dependency that must raise on unauthenticated/unauthorized callers and
-    return the requester id (or any object). ``requester_resolver`` extracts
+    return the requester id (or any object); by default a signed-in ROOT or
+    SYSTEM requester (401 unsigned, 403 anyone else). ``requester_resolver`` extracts
     a stable string id from whatever ``admin_check`` returned; if absent,
     we fall back to ``str(...)``.
     """
@@ -99,8 +117,10 @@ def create_retention_admin_router(
                 requester_id=requester_id,
             )
         except LegalHoldReleaseUnaudited as exc:
+            # A fixed reply: the exception's text is for the log.
             raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="The release could not be audited; the legal hold stays in force",
             ) from exc
         return {
             "status": "released",

@@ -6,7 +6,7 @@
 
 - A `BackupClass` Literal — every table declares one of `critical | recoverable | ephemeral`.
 - A `BACKUP_REGISTRY` populated at module-import time via `register_backup_class(table, klass)`.
-- A `BackupTarget` ABC with two implementations: `LocalFilesystemBackupTarget` (reference, suitable for self-hosted and CI) and `S3BackupTarget` (stub; concrete object-storage support lands with Item 43).
+- A `BackupTarget` ABC with one implementation: `LocalFilesystemBackupTarget` (suitable for self-hosted and CI). An object-storage target is a `BackupTarget` the deployment supplies; the S3 stub and the unimplemented `backup_run` / `backup_restore` / `restore_drill` abilities were removed (operator, #25).
 - A `BackupCommand` ABC with two engine implementations: `PgDumpBackupCommand` (Postgres) and `SqliteBackupCommand` (test/reference).
 - `BackupService` — a `ScheduledService` flavor that runs `command.dump()` on a configured cadence and uploads the artifact under a timestamped key.
 - `RestoreDrillService` — periodically downloads the latest snapshot, runs `command.restore` into a scratch DB, runs `command.smoke_test`, and discards the scratch DB.
@@ -60,7 +60,7 @@ For Postgres deployments, replicate the workflow against a sandbox Postgres — 
 
 ## Runbook: manual restore
 
-1. Identify the snapshot key. From the `BackupTarget` (S3/GCS/local), list snapshots under the `snapshots/` prefix and pick the most recent successful one. The framework writes keys as `snapshots/snapshot-<UTC-ISO>-<8-char-uuid>.bin`.
+1. Identify the snapshot key. From the `BackupTarget`, list snapshots under the `snapshots/` prefix and pick the most recent successful one. The framework writes keys as `snapshots/snapshot-<UTC-ISO>-<8-char-uuid>.bin`.
 
 2. Take the live application offline (or fail traffic over to a standby). Restoring on top of a live DB is undefined behavior.
 
@@ -93,7 +93,6 @@ For Postgres deployments, replicate the workflow against a sandbox Postgres — 
 ## Cross-references
 
 - Item 28 — `ScheduledService` is the parent of `BackupService` / `RestoreDrillService`.
-- Item 43 — `S3BackupTarget` becomes a real adapter once the object-storage abstract lands.
 - Item 35 — outbox restore semantics.
 - Item 19 — quota restore semantics.
 - Item 56 — audit-log archival is independent of DB backup.
