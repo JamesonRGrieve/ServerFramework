@@ -763,6 +763,7 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
         output_model=InvitationAnswerResponse,
         authentication_type="jwt",
         expose_in=(ExposeIn.REST,),
+        plain_error_detail=True,
         summary="Accept invitation",
         description="Accept or decline an invitation via code or invitee_id.",
     )

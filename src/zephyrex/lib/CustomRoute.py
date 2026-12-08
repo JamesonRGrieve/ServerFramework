@@ -116,6 +116,11 @@ class CustomRouteSpec:
     # The REST success status, when not the default 200 (a route that creates
     # something answers 201).
     status_code: Optional[int] = None
+    # An HTTPException the method raises answers with its detail as raised
+    # (``{"detail": "..."}``) instead of in the ``{message, code, errors}``
+    # envelope: for a route migrated from a legacy custom_routes entry, whose
+    # clients read the bare string.
+    plain_error_detail: bool = False
 
     @property
     def auth_type(self) -> AuthType:
@@ -139,6 +144,7 @@ def custom_route(
     raw_body: bool = False,
     max_body_bytes: Optional[int] = None,
     status_code: Optional[int] = None,
+    plain_error_detail: bool = False,
 ) -> Callable:
     """Decorator: tag a method with its route/SDK/GraphQL contract.
 
@@ -148,7 +154,9 @@ def custom_route(
     JSON, which the method reads from its ``request``. A raw_body route may
     declare ``max_body_bytes``, a cap above the app's global one (an upload).
     ``status_code`` is the REST success status when not 200 (201 for a route
-    that creates something).
+    that creates something). ``plain_error_detail`` keeps a raised
+    HTTPException's detail as raised, outside the error envelope, for a
+    route that must answer as the legacy route it replaced.
     """
 
     def deco(func):
@@ -167,6 +175,7 @@ def custom_route(
             raw_body=raw_body,
             max_body_bytes=max_body_bytes,
             status_code=status_code,
+            plain_error_detail=plain_error_detail,
         )
         if spec.max_body_bytes is not None and (
             not spec.raw_body or spec.max_body_bytes <= 0
@@ -452,6 +461,8 @@ def _make_rest_endpoint(
                 return output.model_dump()
             return output
         except Exception as err:
+            if spec.plain_error_detail and isinstance(err, HTTPException):
+                raise
             handle_resource_operation_error(err)
 
     carry_rate_limit(getattr(manager_cls, method_name), endpoint)

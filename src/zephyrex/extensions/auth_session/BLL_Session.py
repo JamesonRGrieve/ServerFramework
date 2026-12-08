@@ -307,6 +307,7 @@ class SessionManager(AbstractBLLManager, RouterMixin):
         status_code=204,
         authentication_type="jwt",
         expose_in=(ExposeIn.REST,),
+        plain_error_detail=True,
         summary="Revoke session",
         description="Revokes a user session.",
     )

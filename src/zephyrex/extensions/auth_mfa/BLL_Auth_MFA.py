@@ -389,6 +389,7 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
         output_model=RecoveryCodesResponse,
         authentication_type="jwt",
         expose_in=(ExposeIn.REST,),
+        plain_error_detail=True,
         summary="Generate recovery codes for an MFA method",
     )
     def generate_recovery_codes_route(
@@ -411,6 +412,7 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
         output_model=MFAVerifiedResponse,
         authentication_type="jwt",
         expose_in=(ExposeIn.REST,),
+        plain_error_detail=True,
         summary="Verify an MFA code",
     )
     def verify_mfa_code_route(
@@ -427,6 +429,7 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
         output_model=MFAVerifiedResponse,
         authentication_type="jwt",
         expose_in=(ExposeIn.REST,),
+        plain_error_detail=True,
         summary="Verify a recovery code",
     )
     def verify_recovery_code_route(
@@ -446,6 +449,7 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
         output_model=TOTPProvisioningResponse,
         authentication_type="jwt",
         expose_in=(ExposeIn.REST,),
+        plain_error_detail=True,
         summary="otpauth:// URI and key for an unverified TOTP method",
     )
     def totp_provisioning_route(self, mfa_method_id: str) -> Dict[str, str]:
@@ -480,6 +484,7 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
         output_model=MFADisabledResponse,
         authentication_type="jwt",
         expose_in=(ExposeIn.REST,),
+        plain_error_detail=True,
         summary="Disable an MFA method (a verified one needs a current code)",
     )
     def disable_route(
@@ -499,6 +504,7 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
         status_code=204,
         authentication_type="jwt",
         expose_in=(ExposeIn.REST,),
+        plain_error_detail=True,
         summary="Delete an MFA method (a verified one needs a current code)",
     )
     def delete_route(self, mfa_method_id: str, body: MFARouteBody = None) -> Response:
