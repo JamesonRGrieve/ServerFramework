@@ -1032,6 +1032,44 @@ class TestCertificateSignIn(ExtensionServerMixin):
         )
         assert self.login(proxied, pki.client(name), pki.issuing).status_code == 403
 
+    def test_root_does_not_link_a_disabled_account(self, server, pki, anchor):
+        """A link is made only to an account that could sign in: one made
+        to a disabled account would start working, unseen, the day it is
+        re-enabled."""
+        row = anchor(pki.root)
+        user = create_user(server, email=generate_test_email("x509_off"))
+        registry = server.app.state.model_registry
+        UserModel.DB(registry.DB.manager.Base).update(
+            requester_id=env("ROOT_ID"),
+            model_registry=registry,
+            id=user.id,
+            new_properties={"active": False},
+        )
+        name = self.unique("ivan")
+        with pytest.raises(Exception) as refused:
+            self.root_links(server).create(
+                user_id=user.id, trust_anchor_id=str(row.id), identity=name
+            )
+        assert getattr(refused.value, "status_code", None) == 403
+        assert self.links(server, name) == []
+
+    def test_root_does_not_re_point_a_link_at_another_identity(
+        self, server, pki, anchor, user_b
+    ):
+        """A sign-in stamps a link; nothing moves it. Re-pointed at another
+        certificate's identity, it would hand that certificate this
+        account."""
+        row = anchor(pki.root)
+        name = self.unique("judy")
+        link = self.root_links(server).create(
+            user_id=user_b.id, trust_anchor_id=str(row.id), identity=name
+        )
+        with pytest.raises(Exception) as refused:
+            self.root_links(server).update(str(link.id), identity=self.unique("x"))
+        assert getattr(refused.value, "status_code", None) == 403
+        [unchanged] = self.links(server, name)
+        assert unchanged.user_id == user_b.id
+
     def test_a_deleted_account_cannot_sign_in(self, server, proxied, pki, anchor):
         """A deleted account's link still names it; sign-in refuses it."""
         row = anchor(pki.root)

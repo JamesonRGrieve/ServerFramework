@@ -27,6 +27,20 @@ used to carry its own copy of these reads; they live here:
   for a certificate this server issued itself, the account it was issued
   to, so a certificate sign-in never reaches another account whatever its
   names say.
+- :class:`ExternalIdentityLinkManager`: the manager of an extension's
+  links (account to external identity). Users read and remove their own;
+  only ROOT and SYSTEM link (``create``), and only to a live, active
+  account that is not an internal one; a link is never re-pointed
+  (``update`` changes only ``stamp_columns``). ``first_link`` links an
+  identity seen for the first time: to the one account holding the email
+  the protocol vouches for, else to a new account.
+- :func:`register_external_account`: that new account, as
+  ``REGISTRATION_MODE`` allows (``open`` and ``sso``: made; ``invite``:
+  only for a vouched email with a pending invitation, which is applied;
+  ``closed``: refused).
+- :class:`SignInResponse`: the fields a sign-in answers with (a session,
+  or the second factor's challenge); each protocol's response extends it
+  with the identity it proved.
 - :func:`register_authenticator`: the same for what proves an account
   (passkeys, MFA secrets and recovery codes, recovery answers, sign-in and
   pairing tokens), except that a merge drops the absorbed account's: one
@@ -37,6 +51,7 @@ from datetime import datetime, timezone
 from typing import (
     Any,
     Callable,
+    ClassVar,
     Dict,
     FrozenSet,
     List,
@@ -47,10 +62,17 @@ from typing import (
     Union,
 )
 
-from fastapi import HTTPException, Response
+from fastapi import HTTPException, Response, status
+from pydantic import BaseModel as RouteModel
+from pydantic import Field
 
+from zephyrex.database.HookRegistries import _invitation_hooks
+from zephyrex.lib import Environment
 from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
+from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
+from zephyrex.logic.AbstractLogicManager.ownership import server_side
+from zephyrex.pydantic2.fastapi import AuthType, RouteType
 from zephyrex.logic.BLL_Auth import (
     TeamModel,
     UserManager,
@@ -424,3 +446,247 @@ def issued_certificate_owner(
         if owner is not None:
             return str(owner)
     return None
+
+
+# -- signing in as a linked account ------------------------------------------
+
+
+class SignInResponse(RouteModel):
+    """What a proven external identity earns, as a password login answers:
+    the session (``user``, ``token``, ``preferences``, ``teams``,
+    ``session_key``) or, for a user with a verified second factor, the
+    challenge to complete at POST /v1/user/authorize/mfa
+    (``mfa_required``, ``challenge_token``, ``methods``). A protocol's
+    response subclasses it, adding the identity it proved."""
+
+    user: Optional[Dict[str, Any]] = None
+    token: Optional[str] = Field(
+        None, description="JWT to present as Authorization: Bearer"
+    )
+    session_key: Optional[str] = None
+    preferences: Optional[Dict[str, Any]] = None
+    teams: Optional[List[Dict[str, Any]]] = None
+    mfa_required: bool = False
+    challenge_token: Optional[str] = None
+    methods: Optional[List[Dict[str, str]]] = None
+
+
+def register_external_account(
+    model_registry: Any,
+    *,
+    source: str,
+    identity: str,
+    email: Optional[str] = None,
+    display_name: Optional[str] = None,
+    refusal: str = "No account is linked to this identity",
+) -> str:
+    """The id of a new account for an external ``identity`` seen for the
+    first time, as ``REGISTRATION_MODE`` allows: ``open`` and ``sso`` make
+    it; ``invite`` makes it only for an ``email`` with a pending invitation
+    (applied to the account); ``closed`` refuses it (403, ``refusal``).
+
+    ``email`` is one the protocol vouches for, normalized, or None: it is
+    stored on the account, so never pass one a client chose. The display
+    name defaults to ``identity``; ``source`` (the extension) is logged."""
+    from zephyrex.lib.Logging import logger
+
+    # Read through the module: the settings snapshot is replaced when the
+    # environment is reloaded, so an imported name goes stale.
+    mode = Environment.settings.REGISTRATION_MODE
+    invitations: List[Dict[str, Any]] = []
+    if mode == "closed":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=refusal)
+    if mode == "invite":
+        pending_for = _invitation_hooks["pending_invitations_for_user"]
+        if email and pending_for is not None:
+            invitations = pending_for("", email, model_registry)
+        if not invitations:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="User registration requires an invitation",
+            )
+    created = UserModel.DB(model_registry.DB.manager.Base).create(
+        requester_id=env("ROOT_ID"),
+        model_registry=model_registry,
+        return_type="dto",
+        override_dto=model_registry.apply(UserModel),
+        email=email,
+        display_name=display_name or identity,
+    )
+    apply_invitation = _invitation_hooks["apply_to_user"]
+    for invitation in invitations:
+        if apply_invitation is not None:
+            apply_invitation(invitation, str(created.id), model_registry)
+    logger.info("%s: created user %s for %s", source, created.id, identity)
+    return str(created.id)
+
+
+class ExternalIdentityLinkManager(AbstractBLLManager):
+    """The links of one extension's external identities to accounts.
+
+    A subclass sets ``_model`` (with ``user_id``, the ``identity_columns``
+    that name the external identity, and ``last_login_at``), mixes in
+    ``RouterMixin`` with its own ``prefix`` and ``tags``, and may override
+    ``checked_identity`` to validate (and add derived columns to) an
+    identity ROOT links by hand. The messages are class attributes, so
+    each protocol names its own kind of identity.
+
+    - A user reads and removes their own links (GET, LIST, SEARCH,
+      DELETE). There is no CREATE or UPDATE route: a user could otherwise
+      claim another's identity.
+    - ``create`` (ROOT and SYSTEM only) links an identity to a live,
+      active account that is not an internal one (``link_account``). The
+      link is written as its user, so they can see and remove it.
+    - ``update`` (ROOT and SYSTEM only) changes only ``stamp_columns``,
+      what a sign-in records: a link never moves to another account or
+      identity.
+    - ``first_link`` links an identity seen for the first time, and
+      ``stamp`` records a sign-in.
+    """
+
+    auth_type: ClassVar[AuthType] = AuthType.JWT
+    routes_to_register: ClassVar[Optional[List[RouteType]]] = [
+        RouteType.GET,
+        RouteType.LIST,
+        RouteType.SEARCH,
+        RouteType.DELETE,
+    ]
+    identity_columns: ClassVar[Tuple[str, ...]] = ()
+    stamp_columns: ClassVar[FrozenSet[str]] = frozenset({"last_login_at"})
+    linked_by_signing_in: ClassVar[str] = (
+        "Identities are linked by signing in with them"
+    )
+    not_edited: ClassVar[str] = "Identity links are not edited"
+    names_required: ClassVar[str] = "A link names its user and identity"
+    already_linked: ClassVar[str] = "That identity is already linked"
+
+    def create(self, **kwargs: Any) -> Any:
+        """Link an identity to an account: ROOT and SYSTEM only."""
+        if not server_side(str(self.requester.id)):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=self.linked_by_signing_in,
+            )
+        if isinstance(kwargs.get("entities"), list):
+            return [self.create(**dict(entity)) for entity in kwargs["entities"]]
+        user_id = str(kwargs.get("user_id") or "")
+        key = {
+            column: str(kwargs.get(column) or "").strip()
+            for column in self.identity_columns
+        }
+        if not user_id or not all(key.values()):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail=self.names_required
+            )
+        columns = self.checked_identity(dict(key))
+        self.link_account(user_id)
+        if self.linked(**key) is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=self.already_linked
+            )
+        return self._link(user_id, **columns)
+
+    def update(self, id: str, **kwargs: Any) -> Any:
+        """Only a sign-in stamps a link (``stamp_columns``)."""
+        if not server_side(str(self.requester.id)) or set(kwargs) - set(
+            self.stamp_columns
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail=self.not_edited
+            )
+        return super().update(id, **kwargs)
+
+    def checked_identity(self, key: Dict[str, str]) -> Dict[str, Any]:
+        """The columns of a link ROOT creates for ``key`` (the
+        ``identity_columns``, stripped and non-empty). A subclass refuses a
+        malformed or unknown identity here (400, 404) and may add columns
+        derived from it."""
+        return key
+
+    def link_account(self, user_id: str) -> Dict[str, Any]:
+        """The account a new link may name: not an internal account (403),
+        live (404 otherwise) and active (403)."""
+        refuse_internal_account(user_id)
+        user = self._user(user_id)
+        if user.get("active") is False:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="The account is disabled",
+            )
+        return user
+
+    def _user(self, user_id: str) -> Dict[str, Any]:
+        """The live account ``user_id`` as a row; 404 when there is none."""
+        UserDB = UserModel.DB(self.model_registry.DB.manager.Base)
+        users: List[Dict[str, Any]] = UserDB.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=self.model_registry,
+            filters=[UserDB.id == str(user_id)],
+        )
+        if len(users) != 1:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="No such user"
+            )
+        return users[0]
+
+    def linked(self, **key: Any) -> Optional[Any]:
+        """The live link for the identity ``key`` names (exact match)."""
+        links: Optional[List[Any]] = self.DB.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=self.model_registry,
+            return_type="dto",
+            override_dto=self.Model,
+            filters=[
+                getattr(self.DB, column) == value for column, value in key.items()
+            ],
+        )
+        return links[0] if links else None
+
+    def _link(self, user_id: str, **columns: Any) -> Any:
+        return self.DB.create(
+            requester_id=user_id,
+            model_registry=self.model_registry,
+            return_type="dto",
+            override_dto=self.Model,
+            user_id=user_id,
+            **columns,
+        )
+
+    def first_link(
+        self,
+        key: Dict[str, Any],
+        *,
+        source: str,
+        identity: str,
+        email: Optional[str] = None,
+        display_name: Optional[str] = None,
+        refusal: str = "No account is linked to this identity",
+    ) -> Any:
+        """Link the identity ``key`` names (shown as ``identity``), seen for
+        the first time: to the one account holding ``email`` (one the
+        protocol vouches for, normalized), checked as ``link_account``;
+        else to a new account as registration allows
+        (``register_external_account``)."""
+        user_id = UserManager.user_id_for_verified_email(email, self.model_registry)
+        if user_id is not None:
+            self.link_account(user_id)
+        else:
+            user_id = register_external_account(
+                self.model_registry,
+                source=source,
+                identity=identity,
+                email=email,
+                display_name=display_name,
+                refusal=refusal,
+            )
+        return self._link(str(user_id), **key)
+
+    def stamp(self, link: Any, **columns: Any) -> None:
+        """Record a sign-in on ``link``: ``last_login_at`` now, and any
+        other ``stamp_columns`` given."""
+        self.DB.update(
+            requester_id=env("ROOT_ID"),
+            model_registry=self.model_registry,
+            id=link.id,
+            new_properties={"last_login_at": datetime.now(timezone.utc), **columns},
+        )

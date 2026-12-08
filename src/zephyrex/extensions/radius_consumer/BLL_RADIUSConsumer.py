@@ -20,8 +20,9 @@ this server, which sends the answer to the host that asked.
 
 The account is the identity (``RadiusIdentityModel``) for the server and
 the username. A first sign-in with no identity creates the account and its
-identity when ``REGISTRATION_MODE`` is ``open`` and the server allows it;
-under ``invite`` or ``closed`` only identities root has linked sign in.
+identity when the server allows it and ``REGISTRATION_MODE`` does
+(``open`` or ``sso``: IdentityLink.register_external_account); under
+``invite`` or ``closed`` only identities root has linked sign in.
 
 Failures of the RADIUS servers (none answers, replies fail verification)
 are 502 with a generic message; the reason goes to the log.
@@ -56,7 +57,12 @@ from zephyrex.extensions.radius_consumer.RADIUSClient import (
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
-from zephyrex.extensions.IdentityLink import register_identity_link, sign_in_answer
+from zephyrex.extensions.IdentityLink import (
+    SignInResponse,
+    register_external_account,
+    register_identity_link,
+    sign_in_answer,
+)
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.SecretEncryption import decrypt_secret, encrypt_secret
 from zephyrex.logic.AbstractLogicManager import (
@@ -474,21 +480,13 @@ class RadiusChallengeAnswer(RouteModel):
     )
 
 
-class RadiusLoginResult(RouteModel):
+class RadiusLoginResult(SignInResponse):
     """What password sign-in answers (``token``, ``user``, ``teams``,
     ``preferences``, ``session_key``), or its MFA challenge
     (``mfa_required``, ``challenge_token``, ``methods``), or a RADIUS
     challenge to answer (``radius_challenge``, ``radius_challenge_token``,
     ``reply_message``)."""
 
-    token: Optional[str] = None
-    session_key: Optional[str] = None
-    user: Optional[Dict[str, Any]] = None
-    teams: Optional[List[Dict[str, Any]]] = None
-    preferences: Optional[Dict[str, Any]] = None
-    mfa_required: bool = False
-    challenge_token: Optional[str] = None
-    methods: Optional[List[Dict[str, str]]] = None
     radius_challenge: bool = False
     radius_challenge_token: Optional[str] = None
     reply_message: Optional[str] = None
@@ -691,8 +689,6 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
     def _account(self, server: RadiusServerModel, username: str) -> Dict[str, Any]:
         """The active account ``username`` on ``server`` signs in to,
         created on a first sign-in when registration allows."""
-        from zephyrex.lib.Environment import settings
-
         root_id = env("ROOT_ID")
         base = self.model_registry.DB.manager.Base
         IdentityDB = RadiusIdentityModel.DB(base)
@@ -732,30 +728,25 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
             )
             user: Dict[str, Any] = users[0]
             return user
-        mode = settings.REGISTRATION_MODE
-        if mode != "open" or not server.jit_create_users:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No account is linked to this RADIUS identity",
-            )
-        created = UserDB.create(
-            requester_id=root_id,
-            model_registry=self.model_registry,
-            override_dto=self.model_registry.apply(UserModel),
-            return_type="dto",
-            display_name=username,
+        refusal = "No account is linked to this RADIUS identity"
+        if not server.jit_create_users:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=refusal)
+        created_id = register_external_account(
+            self.model_registry,
+            source=f"radius_consumer ({server.id})",
+            identity=username,
+            refusal=refusal,
         )
         IdentityDB.create(
             requester_id=root_id,
             model_registry=self.model_registry,
-            user_id=created.id,
+            user_id=created_id,
             radius_server_id=server.id,
             username=username,
             last_login_at=now,
         )
-        logger.info("RADIUS sign-in created account %s via %s", created.id, server.id)
         fresh: List[Dict[str, Any]] = UserDB.list(
-            requester_id=root_id, model_registry=self.model_registry, id=created.id
+            requester_id=root_id, model_registry=self.model_registry, id=created_id
         )
         return fresh[0]
 

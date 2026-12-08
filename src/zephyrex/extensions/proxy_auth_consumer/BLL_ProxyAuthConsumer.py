@@ -48,14 +48,13 @@ is the proxy's unless ``TRUSTED_PROXIES`` also names it, so that
 
 import re
 import unicodedata
-from datetime import datetime, timezone
-from typing import Any, ClassVar, Dict, List, NamedTuple, Optional
+from datetime import datetime
+from typing import Any, ClassVar, Dict, List, NamedTuple, Optional, Tuple
 
 from fastapi import HTTPException, Request, Response, status
 from pydantic import BaseModel as RouteModel
 from pydantic import Field
 
-from zephyrex.lib import Environment
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env, env_bool
 from zephyrex.lib.InboundSecurity import (
@@ -65,24 +64,23 @@ from zephyrex.lib.InboundSecurity import (
     rate_limit,
     single_header,
 )
-from zephyrex.extensions.IdentityLink import register_identity_link, sign_in_answer
+from zephyrex.extensions.IdentityLink import (
+    ExternalIdentityLinkManager,
+    SignInResponse,
+    register_identity_link,
+    sign_in_answer,
+    sign_in_user,
+)
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.AbstractLogicManager import (
-    AbstractBLLManager,
     ApplicationModel,
     DateSearchModel,
     ModelMeta,
     StringSearchModel,
     UpdateMixinModel,
 )
-from zephyrex.logic.AbstractLogicManager.ownership import server_side
-from zephyrex.logic.BLL_Auth import (
-    UserManager,
-    UserModel,
-    _invitation_hooks,
-    refuse_internal_account,
-)
-from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
+from zephyrex.logic.BLL_Auth import UserManager, UserModel
+from zephyrex.pydantic2.fastapi import RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
 
 ROUTE_PREFIX = "/v1/auth/proxy"
@@ -100,10 +98,6 @@ _HEADER_NAME = re.compile(r"[A-Za-z0-9-]+")
 _EMAIL = re.compile(r"[^@\s,]+@[^@\s,]+")
 
 
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
 def _bad_request(detail: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
 
@@ -113,10 +107,6 @@ def _misconfigured() -> HTTPException:
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="Proxy sign-in is misconfigured",
     )
-
-
-def _forbidden(detail: str) -> HTTPException:
-    return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
 
 # ---------------------------------------------------------------------------
@@ -160,24 +150,12 @@ class ProxyLoginRequest(RouteModel):
     """Nothing: the credential is the trusted proxy's headers."""
 
 
-class ProxyLoginResponse(RouteModel):
-    """The password-login response (``user``, ``token``, ``preferences``,
-    ``teams``, ``session_key``) for the asserted user or, for a user with a
-    verified second factor, the MFA challenge to complete at POST
-    /v1/user/authorize/mfa, exactly as a password login would."""
+class ProxyLoginResponse(SignInResponse):
+    """The session password login issues for the asserted user, or its MFA
+    challenge (see ``SignInResponse``)."""
 
     identity: str
     user_id: str
-    user: Optional[Dict[str, Any]] = None
-    token: Optional[str] = Field(
-        None, description="JWT to present as Authorization: Bearer"
-    )
-    session_key: Optional[str] = None
-    preferences: Optional[Dict[str, Any]] = None
-    teams: Optional[List[Dict[str, Any]]] = None
-    mfa_required: bool = False
-    challenge_token: Optional[str] = None
-    methods: Optional[List[Dict[str, str]]] = None
 
 
 # ---------------------------------------------------------------------------
@@ -291,151 +269,43 @@ def validate_identity(identity: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-class UserProxyAuthLinkManager(AbstractBLLManager, RouterMixin):
-    """A user's proxy identities (read and unlink), and the sign-in."""
+class UserProxyAuthLinkManager(ExternalIdentityLinkManager, RouterMixin):
+    """A user's proxy identities (read and unlink), and the sign-in. The
+    link rules are ``ExternalIdentityLinkManager``'s."""
 
     _model = UserProxyAuthLinkModel
     prefix: ClassVar[Optional[str]] = ROUTE_PREFIX
     tags: ClassVar[Optional[List[str]]] = list(PROXY_AUTH_TAGS)
-    auth_type: ClassVar[AuthType] = AuthType.JWT
-    # No CREATE or UPDATE: links come from a sign-in through the trusted
-    # proxy, or from ROOT and SYSTEM through ``create``; a user could
-    # otherwise claim another's identity.
-    routes_to_register: ClassVar[Optional[List[RouteType]]] = [
-        RouteType.GET,
-        RouteType.LIST,
-        RouteType.SEARCH,
-        RouteType.DELETE,
-    ]
+    identity_columns: ClassVar[Tuple[str, ...]] = ("identity",)
+    linked_by_signing_in: ClassVar[str] = (
+        "Proxy identities are linked by signing in with them"
+    )
+    not_edited: ClassVar[str] = "Proxy identity links are not edited"
 
-    def create(self, **kwargs: Any) -> Any:
-        """Link an identity to a user: ROOT and SYSTEM only. The link is
-        written as its user, so they can see and remove it."""
-        if not server_side(str(self.requester.id)):
-            raise _forbidden("Proxy identities are linked by signing in with them")
-        if isinstance(kwargs.get("entities"), list):
-            return [self.create(**dict(entity)) for entity in kwargs["entities"]]
-        user_id = str(kwargs.get("user_id") or "")
-        identity = str(kwargs.get("identity") or "").strip()
-        if not user_id:
-            raise _bad_request("A link names its user and identity")
-        validate_identity(identity)
-        self._account(user_id)
-        if self.linked(identity) is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="That identity is already linked",
-            )
-        return self._link(identity, user_id)
-
-    def update(self, id: str, **kwargs: Any) -> Any:
-        """Only sign-in stamps a link (its last login)."""
-        if not server_side(str(self.requester.id)):
-            raise _forbidden("Proxy identity links are not edited")
-        kwargs.pop("user_id", None)
-        kwargs.pop("identity", None)
-        return super().update(id, **kwargs)
-
-    def _link(self, identity: str, user_id: str) -> Any:
-        return self.DB.create(
-            requester_id=user_id,
-            model_registry=self.model_registry,
-            return_type="dto",
-            override_dto=self.model_registry.apply(UserProxyAuthLinkModel),
-            identity=identity,
-            user_id=user_id,
-        )
-
-    def linked(self, identity: str) -> Optional[Any]:
-        """The live link for ``identity`` (exact match)."""
-        links = self.DB.list(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            return_type="dto",
-            override_dto=UserProxyAuthLinkModel,
-            filters=[self.DB.identity == identity, self.DB.deleted_at.is_(None)],
-        )
-        return links[0] if links else None
-
-    def _users(self, **filters: Any) -> List[Dict[str, Any]]:
-        UserDB = UserModel.DB(self.model_registry.DB.manager.Base)
-        users: List[Dict[str, Any]] = UserDB.list(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            filters=[UserDB.deleted_at.is_(None)]
-            + [getattr(UserDB, key) == value for key, value in filters.items()],
-        )
-        return users
-
-    def _account(self, user_id: str) -> Dict[str, Any]:
-        """The live, active account ``user_id``, which may not be an
-        internal one (ROOT, SYSTEM, the template user). 403 otherwise."""
-        refuse_internal_account(user_id)
-        users = self._users(id=user_id)
-        if len(users) != 1:
-            raise _forbidden("The account no longer exists")
-        if users[0].get("active") is False:
-            raise _forbidden("The account is disabled")
-        return users[0]
+    def checked_identity(self, key: Dict[str, str]) -> Dict[str, Any]:
+        validate_identity(key["identity"])
+        return key
 
     # -- signing in ---------------------------------------------------------
-
-    def _registered(self, asserted: AssertedIdentity) -> Dict[str, Any]:
-        """A new account for the asserted identity, as REGISTRATION_MODE
-        allows. Its email is set only when the proxy is trusted for it."""
-        # Read through the module: the settings snapshot is replaced when
-        # the environment is reloaded, so an imported name goes stale.
-        mode = Environment.settings.REGISTRATION_MODE
-        invitations: List[Dict[str, Any]] = []
-        if mode == "closed":
-            raise _forbidden("No account is linked to this identity")
-        if mode == "invite":
-            pending_for = _invitation_hooks["pending_invitations_for_user"]
-            if asserted.email and pending_for is not None:
-                invitations = pending_for("", asserted.email, self.model_registry)
-            if not invitations:
-                raise _forbidden("User registration requires an invitation")
-        created = UserModel.DB(self.model_registry.DB.manager.Base).create(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            return_type="dto",
-            override_dto=self.model_registry.apply(UserModel),
-            email=asserted.email,
-            display_name=asserted.name or asserted.identity,
-        )
-        apply_invitation = _invitation_hooks["apply_to_user"]
-        for invitation in invitations:
-            if apply_invitation is not None:
-                apply_invitation(invitation, str(created.id), self.model_registry)
-        logger.info(
-            "proxy_auth_consumer: created user %s for %s", created.id, asserted.identity
-        )
-        return self._account(str(created.id))
-
-    def _first_link(self, asserted: AssertedIdentity) -> Any:
-        """Link an identity seen for the first time: to the one account
-        with its trusted email, else to a new account."""
-        user_id = UserManager.user_id_for_verified_email(
-            asserted.email, self.model_registry
-        )
-        if user_id is not None:
-            user = self._account(user_id)
-        else:
-            user = self._registered(asserted)
-        return self._link(asserted.identity, str(user["id"]))
 
     def resolve_user(self, asserted: AssertedIdentity) -> Dict[str, Any]:
         """The active local user the asserted identity signs in as, linked
         (or created) on first sign-in."""
-        link = self.linked(asserted.identity) or self._first_link(asserted)
-        user = self._account(str(link.user_id))
-        self.DB.update(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            id=link.id,
-            new_properties={"last_login_at": _now()},
+        link = self.linked(identity=asserted.identity) or self.first_link(
+            {"identity": asserted.identity},
+            source="proxy_auth_consumer",
+            identity=asserted.identity,
+            email=asserted.email,
+            display_name=asserted.name,
         )
-        return user
+        user = sign_in_user(
+            self.model_registry,
+            link.user_id,
+            status.HTTP_403_FORBIDDEN,
+            "The account is disabled",
+        )
+        self.stamp(link)
+        return self._user(str(user.id))
 
     @custom_route(
         method="POST",
