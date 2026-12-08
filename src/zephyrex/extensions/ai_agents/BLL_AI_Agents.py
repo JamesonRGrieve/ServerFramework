@@ -1756,16 +1756,22 @@ def _woken_seats(registry: Any, message: Any) -> List[Tuple[Any, List[Any]]]:
     seats = ConversationAgentManager(requester_id=root, model_registry=registry).list(
         conversation_id=message.conversation_id, active=True, deleted_at=None
     )
+    if not seats:
+        return []
     triggers = InvocationTriggerManager(requester_id=root, model_registry=registry)
+    # Every seat's triggers in one query: this runs on every message.
+    by_agent: Dict[str, List[Any]] = {}
+    for trigger in triggers.list(
+        filters=[triggers.DB.agent_id.in_({seat.agent_id for seat in seats})],
+        invocation_type="event",
+        event_source="conversation_message",
+        enabled=True,
+        deleted_at=None,
+    ):
+        by_agent.setdefault(trigger.agent_id, []).append(trigger)
     woken: List[Tuple[Any, List[Any]]] = []
     for seat in seats:
-        listening = triggers.list(
-            agent_id=seat.agent_id,
-            invocation_type="event",
-            event_source="conversation_message",
-            enabled=True,
-            deleted_at=None,
-        )
+        listening = by_agent.get(seat.agent_id, [])
         if seat.auto_respond or listening:
             woken.append((seat, listening))
     return woken
