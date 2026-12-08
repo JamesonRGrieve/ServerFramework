@@ -8,6 +8,7 @@ import dataclasses
 from types import SimpleNamespace
 
 import pytest
+from fastapi import APIRouter, Response
 from pydantic import BaseModel
 
 from zephyrex.lib.CustomRoute import (
@@ -1168,11 +1169,6 @@ def test_a_bodiless_response_class_route_registers():
     response model on a bodiless status at boot, and the REST endpoint's
     ``-> Any`` must not be taken for one (sf-identity-47h: every app with
     auth_mfa or auth_session failed to boot)."""
-    from fastapi import APIRouter, Response
-    from fastapi.testclient import TestClient
-    from fastapi import FastAPI
-
-    from zephyrex.lib.CustomRoute import register_custom_routes
 
     class Gone:
         @custom_route(

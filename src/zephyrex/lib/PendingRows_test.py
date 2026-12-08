@@ -10,7 +10,6 @@ from typing import Any, Iterator, List
 import pytest
 from sqlalchemy import Column, DateTime, String, create_engine, select
 from sqlalchemy.orm import declarative_base, sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from zephyrex.lib import PendingRows
 from zephyrex.lib.PendingRows import (
@@ -51,9 +50,12 @@ NOW = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
 
 
 @pytest.fixture
-def registry(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+def registry(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Iterator[Any]:
+    # A file database: each session takes its own connection, as each request
+    # does, so racing claims are separate transactions the database orders.
     engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+        f"sqlite:///{tmp_path / 'pending.db'}",
+        connect_args={"check_same_thread": False, "timeout": 30},
     )
     Base.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine)
@@ -103,6 +105,7 @@ def test_of_racing_claims_exactly_one_wins(registry: Any) -> None:
         thread.start()
     for thread in threads:
         thread.join()
+    assert len(results) == 8, "a claim raised instead of answering"
     assert results.count(True) == 1
 
 

@@ -3371,7 +3371,7 @@ class TestPermissionManager(AbstractBLLTest):
             target_team_id=team_id,
             model_registry=self.model_registry,
         ).create(
-            code=f"GRANT_{uuid.uuid4().hex[:8].upper()}",
+            code=f"GRANT_{uuid.uuid4().hex.upper()}",
             team_id=team_id,
             role_id=env("USER_ROLE_ID"),
             max_uses=1,
