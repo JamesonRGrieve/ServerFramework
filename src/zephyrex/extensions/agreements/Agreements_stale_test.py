@@ -148,13 +148,82 @@ class TestAStaleAgreementWritesNothing(ExtensionServerMixin):
         now = self._now(server, people["owner"], held["id"])
         assert people["sam"].id in {p["user_id"] for p in now["parties"]}
 
-    def test_an_action_without_if_match_still_applies(self, server, people):
-        """An action POST is held only to an If-Match it sends."""
+    def test_a_confirmation_names_the_version_read(self, server, people):
+        """Confirming means only the version the party read: without an
+        If-Match it is 428 and the party stays unconfirmed."""
         held = self._agreement(server, people)
-        self._changed_behind(server, people, held)
-        confirmed = server.post(
+        unnamed = server.post(
             f"/v1/agreements/{held['id']}/confirm",
             json={},
             headers=self._headers(people["alex"]),
         )
-        assert confirmed.status_code == 200, confirmed.text
+        assert unnamed.status_code == 428, unnamed.text
+        now = self._now(server, people["alex"], held["id"])
+        (alex,) = [p for p in now["parties"] if p["user_id"] == people["alex"].id]
+        assert alex["confirmed_version"] is None
+
+    def test_any_other_action_without_if_match_still_applies(self, server, people):
+        """Every other action POST is held only to an If-Match it sends."""
+        held = self._agreement(server, people)
+        self._changed_behind(server, people, held)
+        added = server.post(
+            f"/v1/agreements/{held['id']}/terms",
+            json={"text": "Bins out on Sunday"},
+            headers=self._headers(people["alex"]),
+        )
+        assert added.status_code == 200, added.text
+
+    def test_a_remove_stopped_part_way_is_finished_by_removing_again(
+        self, server, people, model_registry, monkeypatch
+    ):
+        """The agreement row goes first; if the erase stops after it, its
+        owner removing it again deletes the terms and parties left."""
+        import zephyrex.extensions.agreements.BLL_Agreements as bll
+        from zephyrex.extensions.agreements.BLL_Agreements import (
+            AgreementPartyModel,
+            AgreementTermModel,
+        )
+        from zephyrex.logic.RootAccess import live_rows
+
+        held = self._agreement(server, people)
+        real = bll.root_delete
+        calls = {"n": 0}
+
+        def stops_after_the_agreement(*args: Any, **kwargs: Any) -> int:
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("the erase stopped here")
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(bll, "root_delete", stops_after_the_agreement)
+        with pytest.raises(RuntimeError):
+            server.post(
+                f"/v1/agreements/{held['id']}/remove",
+                json={},
+                headers=self._headers(people["owner"], _as_read(held)),
+            )
+        monkeypatch.setattr(bll, "root_delete", real)
+
+        def left(model: Any) -> int:
+            return len(
+                live_rows(
+                    model,
+                    model_registry,
+                    where=lambda db: [db.agreement_id == held["id"]],
+                )
+            )
+
+        assert left(AgreementTermModel) == 1 and left(AgreementPartyModel) == 3
+        stranger = server.post(
+            f"/v1/agreements/{held['id']}/remove",
+            json={},
+            headers=self._headers(people["alex"]),
+        )
+        assert stranger.status_code == 404, stranger.text
+        again = server.post(
+            f"/v1/agreements/{held['id']}/remove",
+            json={},
+            headers=self._headers(people["owner"]),
+        )
+        assert again.status_code == 200, again.text
+        assert left(AgreementTermModel) == 0 and left(AgreementPartyModel) == 0

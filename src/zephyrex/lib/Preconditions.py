@@ -397,21 +397,25 @@ def check_route_record(manager: Any, entity_id: str) -> None:
         raise PreconditionFailed(current)
 
 
-def check_route_row(row: Any, shown: Callable[[], Any]) -> None:
+def check_route_row(
+    row: Any, shown: Callable[[], Any], *, required: bool = False
+) -> None:
     """Hold a custom route to the request's If-Match on the record it
     loaded, checked now, before it writes anything: for a route whose If-Match
     names a record its writes do not touch, or not first (a party confirms
     the agreement by writing its own party row; a term's change bumps the
     agreement after writing the term). ``row`` is the record as the route
     read it; ``shown`` builds the record as the requester sees it, for the
-    412. A save that sent none is 428 when one is required; an action that
-    sent none is not checked. Outside a write route it checks nothing."""
+    412. A save that sent none is 428 when one is required; so is an action
+    that is only meaningful against the version read (``required``: a
+    confirmation); any other action that sent none is not checked. Outside
+    a write route it checks nothing."""
     pending = _route_request.get()
     if pending is None or not pending.open:
         return
     if_match = _parse(pending.header)
     if if_match is None:
-        if pending.may_require and if_match_required():
+        if (pending.may_require or required) and if_match_required():
             raise PreconditionRequired()
         return
     if not if_match.matches(row):

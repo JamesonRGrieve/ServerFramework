@@ -33,8 +33,10 @@ from zephyrex.extensions.privacy.Export import register_exporter
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Preconditions import check_route_row
 from zephyrex.logic.UserVisibility import require_visible_user
+from zephyrex.database.AbstractDatabaseEntity import audit_reads
 from zephyrex.logic.RootAccess import (
     create_as,
+    db_for,
     live_rows,
     root_delete,
     root_id,
@@ -322,15 +324,31 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
             )
         return agreement, parties
 
-    def _held(self, agreement: Any) -> None:
+    def _held(self, agreement: Any, *, required: bool = False) -> None:
         """Every action on an agreement names it as the client read it: the
         If-Match is the agreement's version, checked before anything is
         written, so a stale one is 412 with the agreement as it now stands
         (a party confirms only terms they have seen; a term changed or
         removed, or a party taken out, from a stale view writes nothing)."""
         check_route_row(
-            agreement, lambda: self._shown(agreement.id).model_dump(mode="json")
+            agreement,
+            lambda: self._shown(agreement.id).model_dump(mode="json"),
+            required=required,
         )
+
+    def _erased_by_me(self, agreement_id: str) -> bool:
+        """Whether the requester started an agreement that is deleted: an
+        erase stopped part way leaves its terms and parties to finish."""
+        db = db_for(AgreementModel, self.model_registry)
+        with audit_reads():
+            found = db.list(
+                requester_id=root_id(),
+                model_registry=self.model_registry,
+                filters=[db.id == agreement_id, db.deleted_at.isnot(None)],
+                return_type="dto",
+                override_dto=AgreementModel,
+            )
+        return any(str(a.created_by_user_id) == self._me for a in found or [])
 
     def _shown(self, agreement_id: str) -> AgreementEntry:
         agreement, parties = self._party_to(agreement_id)
@@ -477,7 +495,15 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
         expose_in=(ExposeIn.REST,),
     )
     def remove_route(self, agreement_id: str, body: NoDetails) -> AgreementList:
-        agreement, _ = self._owned(agreement_id)
+        try:
+            agreement, _ = self._owned(agreement_id)
+        except HTTPException as missing:
+            # The agreement went but its erase stopped part way: removing it
+            # again finishes the erase for the person who started it.
+            if missing.status_code != 404 or not self._erased_by_me(agreement_id):
+                raise
+            erase_agreement(agreement_id, self.model_registry)
+            return self._mine()
         self._held(agreement)
         erase_agreement(agreement.id, self.model_registry)
         return self._mine()
@@ -640,7 +666,8 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
     )
     def confirm_route(self, agreement_id: str, body: NoDetails) -> AgreementEntry:
         agreement, parties = self._party_to(agreement_id)
-        self._held(agreement)
+        # A confirmation means only the version the party read: it names it.
+        self._held(agreement, required=True)
         (mine,) = [p for p in parties if str(p.user_id) == self._me]
         root_update(
             AgreementPartyModel,
@@ -659,7 +686,8 @@ AgreementTermModel.Manager = AgreementTermManager
 def erase_agreement(agreement_id: str, model_registry: Any) -> None:
     """An agreement goes, with its parties and terms. The agreement row goes
     first: a delete refused there (a stale If-Match) leaves everything as it
-    was, and parties and terms of a deleted agreement are never shown."""
+    was, and parties and terms of a deleted agreement are never shown. Safe
+    to run again on an agreement already gone: it deletes what is left."""
     root_delete(
         AgreementModel, model_registry, where=lambda db: [db.id == agreement_id]
     )
