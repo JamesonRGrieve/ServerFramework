@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""A chain's runs in order: (chain_id, created_at, id).
+
+Built CONCURRENTLY on PostgreSQL (no write lock on a large table) and partial
+on ``deleted_at IS NULL`` where the database supports it; the model declares
+the same indexes (``table_indexes``). See ``database/migrations/IndexOps.py``.
+"""
+
+from typing import Sequence, Union
+
+from zephyrex.database.migrations.IndexOps import create_index, drop_index
+
+revision: str = "002_ai_chains_list_order_index"
+down_revision: Union[str, None] = "001_ai_chains_initial"
+branch_labels: Union[str, Sequence[str], None] = None
+depends_on: Union[str, Sequence[str], None] = None
+
+
+def upgrade() -> None:
+    create_index(
+        "ix_chain_runs_chain_created_live",
+        "chain_runs",
+        ["chain_id", "created_at", "id"],
+        where="deleted_at IS NULL",
+    )
+
+
+def downgrade() -> None:
+    drop_index("ix_chain_runs_chain_created_live", "chain_runs")
