@@ -14,8 +14,10 @@ editing ai_agents. The ``@ability`` decorator now takes it:
   or taken from a model;
 - ``agent_invocable=False``: no agent may call it, whoever granted it.
 
-The invoker reads the markers, with its old sets as a fallback; the last
-test shows every entry of those sets is now declared by its extension."""
+The invoker reads only the markers; its sets are gone. The last tests hold
+every bundled extension to them: each entry the sets named is declared by
+its own extension, and any ability taking a parameter only the server sets
+(as_user, instance_ids, params, approved_by) marks it."""
 
 import ast
 import uuid
@@ -31,7 +33,6 @@ from zephyrex.extensions.AbstractExtensionProvider import (
     is_open_ability,
     server_only_parameters,
 )
-from zephyrex.extensions.ai_agents import AbilityInvoker as invoker_module
 from zephyrex.extensions.ai_agents.AbilityInvoker import (
     AbilityAccessDenied,
     AbilityInvoker,
@@ -41,6 +42,28 @@ from zephyrex.extensions.ai_agents.AbilityInvoker import (
 from zephyrex.extensions.ai_agents.BLL_AI_Agents import AbilityGrant
 
 EXTENSIONS = Path(__file__).resolve().parents[1]
+
+# What the invoker's sets named, now each extension's own markers.
+OPEN = {
+    ("websearch", "web_search"),
+    ("websearch", "fetch_page"),
+    ("websearch", "research"),
+    ("math", "calculate_expression"),
+    ("math", "solve_equation"),
+    ("math", "differentiate"),
+    ("math", "integrate"),
+    ("math", "analyze_statistics"),
+    ("math", "create_graph"),
+    ("maps", "search_location"),
+    ("maps", "geocode"),
+    ("maps", "reverse_geocode"),
+    ("maps", "get_directions"),
+    ("maps", "find_nearby"),
+    ("ai", "list_ai_models"),
+}
+NEVER = {"take_turn", "grant_ability", "chat_stream", "complete_text_stream"}
+# Parameters that, wherever an ability takes them, only server code sets.
+SERVERS_PARAMETERS = {"as_user", "instance_ids", "params", "approved_by"}
 
 
 class Probe:
@@ -147,18 +170,19 @@ def declared() -> Tuple[Set[Tuple[str, str]], Dict[str, Set[str]], Set[str], Set
                 ):
                     forbidden.add(name)
                 parameters = {a.arg for a in node.args.args + node.args.kwonlyargs}
-                missing = parameters & invoker_module.SERVER_ONLY - hidden.get(
-                    name, set()
-                )
+                missing = (parameters & SERVERS_PARAMETERS) - hidden.get(name, set())
                 assert not missing, f"{path.name}: {name} takes {missing} unmarked"
     return opened, hidden, forbidden, named
 
 
-def test_every_fallback_entry_is_declared_by_its_extension():
+def test_every_entry_is_declared_by_its_extension():
     opened, _, forbidden, named = declared()
-    assert invoker_module.OPEN_SERVER_ABILITIES <= opened
-    # A name with no static ability anywhere (thinking_turn, a row the
-    # executor types its turns by) cannot run as a tool at all.
-    assert {n for n in invoker_module.NEVER_AGENT_INVOCABLE if n in named} <= (
-        forbidden
-    )
+    assert OPEN <= opened
+    assert NEVER <= named and NEVER <= forbidden
+
+
+def test_the_invoker_names_no_other_extensions_ability():
+    from zephyrex.extensions.ai_agents import AbilityInvoker as invoker_module
+
+    for gone in ("OPEN_SERVER_ABILITIES", "SERVER_ONLY", "NEVER_AGENT_INVOCABLE"):
+        assert not hasattr(invoker_module, gone)
