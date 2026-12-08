@@ -245,7 +245,7 @@ class TestRota(ExtensionServerMixin):
 
             event.listen(Engine, "before_cursor_execute", before)
             try:
-                mine = server.get("/v1/rota/mine", headers=self._headers(user))
+                mine = server.get("/v1/rotas/mine", headers=self._headers(user))
             finally:
                 event.remove(Engine, "before_cursor_execute", before)
             assert mine.status_code == 200, mine.text
