@@ -27,6 +27,7 @@ from sqlalchemy.ext.declarative import declared_attr
 from sqlalchemy.orm import relationship
 
 from zephyrex.database.AbstractDatabaseEntity import BaseMixin, ImageMixin, UpdateMixin
+from zephyrex.database.IdentifierNames import fit_identifier
 from zephyrex.lib.AbstractPydantic2 import default_name_processor
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.TypeUnions import is_optional as is_optional_annotation
@@ -987,7 +988,9 @@ def _ensure_reference_foreign_keys(
                 constraint = ForeignKeyConstraint(
                     [table.c[column_name]],
                     [f"{ref_table_name}.id"],
-                    name=f"fk_{table.name}_{column_name}_{ref_table_name}",
+                    name=fit_identifier(
+                        f"fk_{table.name}_{column_name}_{ref_table_name}"
+                    ),
                 )
                 table.append_constraint(constraint)
             column.nullable = config["is_optional"]

@@ -51,6 +51,7 @@ from sqlalchemy.sql.elements import ColumnClause
 from sqlalchemy.sql.selectable import FromClause, ScalarSelect, SelectBase
 
 from zephyrex.database.DatabaseManager import DatabaseManager
+from zephyrex.database.IdentifierNames import fit_identifier
 from zephyrex.database.StaticPermissions import (
     ROLES_TABLE,
     PermissionType,
@@ -882,6 +883,7 @@ class BaseMixin:
             constraint_name = constraint_name.format(
                 source=cls.__tablename__, target=target_entity.__tablename__
             )
+        constraint_name = fit_identifier(constraint_name)
 
         logger.debug(
             f"Creating FK for {cls.__tablename__} -> {target_entity.__tablename__}: {constraint_name}"

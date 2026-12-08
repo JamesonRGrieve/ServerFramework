@@ -27,15 +27,15 @@ Administrative statements run on the ``postgres`` maintenance database:
 template, so nothing here connects to it.
 """
 
-import hashlib
 import os
 import threading
 import uuid
 from typing import Any, Dict, Set
 
+from zephyrex.database.IdentifierNames import fit_identifier
+
 ENABLE_ENV = "ZEPHYREX_TEST_DATABASE"
 _RUN_ENV = "ZEPHYREX_TEST_PG_RUN"
-_MAX_NAME_BYTES = 63
 
 _created: Set[str] = set()
 _lock = threading.Lock()
@@ -61,12 +61,7 @@ def run_token() -> str:
 def server_name(logical: str) -> str:
     """The database a test's logical name maps to: run token first, and
     never longer than PostgreSQL keeps."""
-    name = f"zt{run_token()}_{logical}"
-    if len(name.encode()) <= _MAX_NAME_BYTES:
-        return name
-    digest = hashlib.sha1(name.encode()).hexdigest()[:12]
-    head = name.encode()[: _MAX_NAME_BYTES - len(digest) - 1].decode("utf-8", "ignore")
-    return f"{head}_{digest}"
+    return fit_identifier(f"zt{run_token()}_{logical}")
 
 
 def _admin_engine() -> Any:
