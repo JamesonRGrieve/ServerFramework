@@ -18,7 +18,7 @@ The model declares the same index as a ``TableIndex`` (same name, columns and
 ``where``) so the migrated schema and the model never drift.
 """
 
-from typing import Optional, Sequence
+from typing import Any, Dict, Optional, Sequence
 
 import sqlalchemy as sa
 from alembic import op
@@ -48,7 +48,7 @@ def create_index(
     """Create ``name`` on ``table`` unless it is there (or the table is not)."""
     if not _inspector().has_table(table) or has_index(table, name):
         return
-    options = {}
+    options: Dict[str, Any] = {}
     if where is not None:
         options = {
             "postgresql_where": sa.text(where),

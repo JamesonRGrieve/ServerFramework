@@ -166,6 +166,9 @@ def _normal(predicate: Optional[str]) -> str:
         return ""
     text = re.sub(r"::[a-z ]+", "", predicate.lower())
     text = text.replace("(", "").replace(")", "").replace('"', "")
+    # PostgreSQL renders "(status)::text = 'pending'": once the cast and
+    # brackets are gone, space every comparison the same way.
+    text = re.sub(r"\s*(<>|!=|<=|>=|=|<|>)\s*", r" \1 ", text)
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -314,9 +317,8 @@ def test_the_lockout_count_plan_on_postgresql(tmp_path: Path) -> None:
 
         sa.event.listen(engine, "before_cursor_execute", capture)
         try:
-            FailedLoginAttemptManager(
-                requester_id=users[0], model_registry=registry
-            ).count_recent(users[0])
+            # As the login threshold reads it: as the server.
+            FailedLoginAttemptManager.as_root(registry).count_recent(users[0])
         finally:
             sa.event.remove(engine, "before_cursor_execute", capture)
         assert seen, "the count issued no statement on failed_login_attempts"

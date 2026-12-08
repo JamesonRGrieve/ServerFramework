@@ -100,7 +100,7 @@ class UnitOfWork:
         self.connection = connection
         self.transaction = transaction
         self.parent = parent
-        self.commits = commit and (parent is None or parent.commits)
+        self.commits: bool = commit and (parent is None or parent.commits)
         self.thread_id = threading.get_ident()
         self.opened_at = time.monotonic()
         info = {ROLLBACK_SCOPE_INFO: True} if not self.commits else {}
