@@ -778,14 +778,7 @@ class LdapLoginManager(AbstractBLLManager, RouterMixin):
                 status_code=403,
                 detail="The directory account's email address is not valid",
             )
-        root_id = env("ROOT_ID")
-        created = UserModel.DB(self.model_registry.DB.manager.Base).create(
-            requester_id=root_id,
-            model_registry=self.model_registry,
-            override_dto=self.model_registry.apply(UserModel),
-            return_type="dto",
-            **fields,
-        )
+        created = UserManager.store_external(self.model_registry, **fields)
         # A password nobody knows: the account signs in through the
         # directory, and a password login for it fails like any wrong one.
         UserCredentialManager(

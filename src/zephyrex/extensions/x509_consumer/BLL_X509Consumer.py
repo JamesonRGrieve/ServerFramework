@@ -77,7 +77,6 @@ from zephyrex.extensions.x509_consumer.X509Verification import (
     verify_chain,
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib import Environment
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_AUTH_RATE_LIMIT,
@@ -98,7 +97,6 @@ from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.logic.BLL_Auth import (
     UserManager,
     UserModel,
-    _invitation_hooks,
     refuse_internal_account,
 )
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
@@ -618,41 +616,12 @@ class UserX509LinkManager(AbstractBLLManager, RouterMixin):
     def _registered(self, identity: str, email: Optional[str]) -> Dict[str, Any]:
         """A new account for ``identity``, as REGISTRATION_MODE allows.
         ``email`` is one the anchor vouches for, or None."""
-        # Read through the module: the settings snapshot is replaced when
-        # the environment is reloaded, so an imported name goes stale.
-        mode = Environment.settings.REGISTRATION_MODE
-        invitations: List[Dict[str, Any]] = []
-        if mode == "closed":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No account is linked to this certificate",
-            )
-        if mode == "invite":
-            pending_for = _invitation_hooks["pending_invitations_for_user"]
-            if email and pending_for is not None:
-                invitations = pending_for("", email, self.model_registry)
-            if not invitations:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="User registration requires an invitation",
-                )
-        created = UserModel.DB(self.model_registry.DB.manager.Base).create(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            return_type="dto",
-            override_dto=self.model_registry.apply(UserModel),
+        created = UserManager.provision_external(
+            self.model_registry,
             email=email,
+            closed_detail="No account is linked to this certificate",
             display_name=identity,
         )
-        apply_invitation = _invitation_hooks["apply_to_user"]
-        for invitation in invitations:
-            if apply_invitation is not None:
-                apply_invitation(
-                    invitation,
-                    str(created.id),
-                    self.model_registry,
-                    vouched_email=email,
-                )
         logger.info("x509_consumer: created user %s for %s", created.id, identity)
         return self._user(str(created.id))
 

@@ -1284,6 +1284,74 @@ class UserManager(AbstractBLLManager, RouterMixin):
         )
 
     @staticmethod
+    def provision_external(
+        model_registry: Any,
+        *,
+        email: Optional[str],
+        closed_detail: str,
+        **profile: Any,
+    ) -> "UserModel":
+        """A new account for an identity a sign-in consumer vouches for
+        (SAML, X.509, proxy-auth, forward-auth), as ``REGISTRATION_MODE``
+        allows:
+        - closed: 403 ``closed_detail`` (the consumer's own wording);
+        - invite: the invitations pending for ``email``, else 403;
+        - otherwise: an account.
+
+        ``email`` must be one the consumer vouches for (a verified
+        assertion, an operator-trusted certificate or proxy), or None; it
+        is the address invitations are matched and applied by. ``profile``
+        holds the other user fields (``display_name``, names). The account
+        is stored by ``store_external``."""
+        from zephyrex.lib import Environment
+
+        # Read through the module: the settings snapshot is replaced when
+        # the environment is reloaded, so an imported name goes stale.
+        mode = Environment.settings.REGISTRATION_MODE
+        invitations: List[Dict[str, Any]] = []
+        if mode == "closed":
+            raise HTTPException(status_code=403, detail=closed_detail)
+        if mode == "invite":
+            pending_for = _invitation_hooks["pending_invitations_for_user"]
+            if email and pending_for is not None:
+                invitations = pending_for("", email, model_registry)
+            if not invitations:
+                raise HTTPException(
+                    status_code=403, detail="User registration requires an invitation"
+                )
+        user = UserManager.store_external(model_registry, email=email, **profile)
+        apply_invitation = _invitation_hooks["apply_to_user"]
+        for invitation in invitations:
+            if apply_invitation is not None:
+                apply_invitation(
+                    invitation, str(user.id), model_registry, vouched_email=email
+                )
+        return user
+
+    @staticmethod
+    def store_external(
+        model_registry: Any, *, email: Optional[str], **profile: Any
+    ) -> "UserModel":
+        """Store a passwordless account a sign-in consumer made, after its
+        own registration rules: the user row as ROOT, through
+        ``_store_account`` as ``register`` and ``create`` do.
+
+        The email is normalized as registration stores it. One another live
+        user signs in by (their email or username: login matches either,
+        ``_identifier_taken``) is refused with 409, as ``register`` refuses
+        it: a second holder would make login match two users and lock the
+        first out. The consumers link an identity to the account that has
+        its email before they get here, so what this refuses is an address
+        that is someone's username."""
+        fields: Dict[str, Any] = {k: v for k, v in profile.items() if v is not None}
+        if email:
+            email = UserManager._normalize_identifier(email)
+            if UserManager._identifier_taken(email, model_registry):
+                raise HTTPException(status_code=409, detail="Email already in use")
+        fields["email"] = email or None
+        return UserManager._store_account(fields, None, model_registry)
+
+    @staticmethod
     def user_id_for_verified_email(
         email: Optional[str], model_registry: Any
     ) -> Optional[str]:

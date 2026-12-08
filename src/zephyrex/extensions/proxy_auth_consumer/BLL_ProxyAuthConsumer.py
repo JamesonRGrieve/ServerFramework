@@ -56,7 +56,6 @@ from fastapi import HTTPException, Request, Response, status
 from pydantic import BaseModel as RouteModel
 from pydantic import Field
 
-from zephyrex.lib import Environment
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env, env_bool
 from zephyrex.lib.InboundSecurity import (
@@ -78,7 +77,6 @@ from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.logic.BLL_Auth import (
     UserManager,
     UserModel,
-    _invitation_hooks,
     refuse_internal_account,
 )
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
@@ -388,35 +386,12 @@ class UserProxyAuthLinkManager(AbstractBLLManager, RouterMixin):
     def _registered(self, asserted: AssertedIdentity) -> Dict[str, Any]:
         """A new account for the asserted identity, as REGISTRATION_MODE
         allows. Its email is set only when the proxy is trusted for it."""
-        # Read through the module: the settings snapshot is replaced when
-        # the environment is reloaded, so an imported name goes stale.
-        mode = Environment.settings.REGISTRATION_MODE
-        invitations: List[Dict[str, Any]] = []
-        if mode == "closed":
-            raise _forbidden("No account is linked to this identity")
-        if mode == "invite":
-            pending_for = _invitation_hooks["pending_invitations_for_user"]
-            if asserted.email and pending_for is not None:
-                invitations = pending_for("", asserted.email, self.model_registry)
-            if not invitations:
-                raise _forbidden("User registration requires an invitation")
-        created = UserModel.DB(self.model_registry.DB.manager.Base).create(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            return_type="dto",
-            override_dto=self.model_registry.apply(UserModel),
+        created = UserManager.provision_external(
+            self.model_registry,
             email=asserted.email,
+            closed_detail="No account is linked to this identity",
             display_name=asserted.name or asserted.identity,
         )
-        apply_invitation = _invitation_hooks["apply_to_user"]
-        for invitation in invitations:
-            if apply_invitation is not None:
-                apply_invitation(
-                    invitation,
-                    str(created.id),
-                    self.model_registry,
-                    vouched_email=asserted.email,
-                )
         logger.info(
             "proxy_auth_consumer: created user %s for %s", created.id, asserted.identity
         )

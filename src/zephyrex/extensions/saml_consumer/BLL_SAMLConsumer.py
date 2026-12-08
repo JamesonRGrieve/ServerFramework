@@ -74,7 +74,6 @@ from zephyrex.extensions.saml_consumer.SAMLProtocol import (
     parse_idp_metadata,
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib import Environment
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_READ_RATE_LIMIT,
@@ -115,7 +114,6 @@ from zephyrex.logic.BLL_Auth import (
     UserIdGrantPayload,
     UserManager,
     UserModel,
-    _invitation_hooks,
     make_user_id_grant_validator,
     register_reauthentication_source,
 )
@@ -1151,41 +1149,14 @@ class SamlAccounts:
         self, identity: AssertedIdentity, email: Optional[str]
     ) -> UserModel:
         """A new account, as REGISTRATION_MODE allows."""
-        # Read when it is needed: the settings object is replaced at boot.
-        mode = Environment.settings.REGISTRATION_MODE
-        verified_email = email if self.idp.emails_verified else None
-        invitations: List[Dict[str, Any]] = []
-        if mode == "closed":
-            raise HTTPException(
-                status_code=403, detail="User registration is currently closed"
-            )
-        if mode == "invite":
-            pending_for = _invitation_hooks["pending_invitations_for_user"]
-            if verified_email and pending_for is not None:
-                invitations = pending_for("", verified_email, self.model_registry)
-            if not invitations:
-                raise HTTPException(
-                    status_code=403, detail="User registration requires an invitation"
-                )
-        user: UserModel = self._db(UserModel).create(
-            requester_id=self.root_id,
-            model_registry=self.model_registry,
-            return_type="dto",
-            override_dto=self.model_registry.apply(UserModel),
-            email=verified_email,
+        user = UserManager.provision_external(
+            self.model_registry,
+            email=email if self.idp.emails_verified else None,
+            closed_detail="User registration is currently closed",
             first_name=identity.attribute(FIRST_NAME_ATTRIBUTES),
             last_name=identity.attribute(LAST_NAME_ATTRIBUTES),
             display_name=identity.attribute(DISPLAY_NAME_ATTRIBUTES),
         )
-        apply_invitation = _invitation_hooks["apply_to_user"]
-        for invitation in invitations:
-            if apply_invitation is not None:
-                apply_invitation(
-                    invitation,
-                    str(user.id),
-                    self.model_registry,
-                    vouched_email=verified_email,
-                )
         logger.info(
             "saml_consumer: made user %s for a sign-in through %s", user.id, self.idp.id
         )
