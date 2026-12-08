@@ -277,8 +277,10 @@ class TestInvitationUses(ExtensionServerMixin):
     def test_a_legacy_acceptance_its_acceptor_deletes_frees_nothing(
         self, server, model_registry
     ):
-        """A row written the old way, by the acceptor themselves (so they may
-        delete it), marked by 005's backfill as having taken a use."""
+        """A row written the old way, by the acceptor themselves, marked by
+        005's backfill as having taken a use. The invitees delete filter
+        already refuses the acceptor; should a delete of theirs get through
+        all the same, it gives no use back (defence in depth)."""
         _, invitation = self._invitation(server, model_registry)
         acceptor = create_user(server)
         bll._take_use(str(invitation.id), model_registry, limited=True)
@@ -293,8 +295,21 @@ class TestInvitationUses(ExtensionServerMixin):
         bll._mark_use_taken(legacy.id, model_registry)
         assert str(legacy.created_by_user_id) == str(acceptor.id)
 
-        InviteeManager(requester_id=acceptor.id, model_registry=model_registry).delete(
-            legacy.id
-        )
+        try:
+            InviteeManager(
+                requester_id=acceptor.id, model_registry=model_registry
+            ).delete(legacy.id)
+        except HTTPException as refused:
+            assert refused.status_code in (403, 404)
+        assert self._now(model_registry, invitation.id).uses == 1
+
+        # Their delete, had it gone through: the row deleted, the use kept.
+        _soft_delete(model_registry, InviteeModel, legacy.id)
+        bll._return_use_of(str(legacy.id), model_registry, str(acceptor.id))
         assert self._now(model_registry, invitation.id).uses == 1
         assert self._spent(model_registry, invitation.id)
+
+        # Anyone else's delete of it returns the use, once.
+        bll._return_use_of(str(legacy.id), model_registry, env("ROOT_ID"))
+        bll._return_use_of(str(legacy.id), model_registry, env("ROOT_ID"))
+        assert self._now(model_registry, invitation.id).uses == 0

@@ -176,10 +176,12 @@ def _return_use_of(invitee_id: str, model_registry: Any, deleted_by: str) -> Non
     InvitationDB = InvitationModel.DB(model_registry.DB.manager.Base)
     session = model_registry.DB.session()
     try:
+        # The row was just soft-deleted: the session's soft-delete filter
+        # (``_soft_delete_criteria``, selects only) would hide it.
         row = session.execute(
-            select(InviteeDB.invitation_id, InviteeDB.user_id).where(
-                InviteeDB.id == invitee_id, InviteeDB.took_use == True
-            )
+            select(InviteeDB.invitation_id, InviteeDB.user_id)
+            .where(InviteeDB.id == invitee_id, InviteeDB.took_use == True)
+            .execution_options(include_deleted=True)
         ).first()
         if row is None or (row[1] is not None and str(row[1]) == str(deleted_by)):
             return
