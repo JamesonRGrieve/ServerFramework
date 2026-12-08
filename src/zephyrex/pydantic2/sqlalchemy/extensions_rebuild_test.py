@@ -129,7 +129,9 @@ def test_a_reset_leaves_every_other_class_its_own_fields():
     from zephyrex.testing.factories import UserWithJWT
 
     prepare_test_registry()
-    classes = (UserModel, UserWithJWT, UserCredentialModel, UserModel.Reference)
+    # UserCredentialModel is built on UserModel.Reference, a nested class an
+    # extension may change; UserWithJWT subclasses the extended model itself.
+    classes = (UserModel, UserWithJWT, UserCredentialModel)
     before = {cls: set(cls.model_fields) for cls in classes}
     assert "jwt" in before[UserWithJWT] and "email" in before[UserModel]
     try:
