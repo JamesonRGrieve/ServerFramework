@@ -286,6 +286,26 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
 
     reasons = [skip_reason(r) for r in terminalreporter.stats.get("skipped", [])]
     terminalreporter.write_line(summary_line(counted_skips(reasons)))
+    terminalreporter.write_line(_registry_additions_line(terminalreporter.stats))
+
+
+def _registry_additions_line(stats) -> str:
+    """How many registry entries tests added (the registry guard counts
+    them; phase 2 decides which may stay), and in how many tests."""
+    from zephyrex.testing.fixtures import REGISTRY_ADDITIONS
+
+    per_test = {}
+    for reports in stats.values():
+        for report in reports:
+            for key, value in getattr(report, "user_properties", ()):
+                if key == REGISTRY_ADDITIONS:
+                    per_test[report.nodeid] = per_test.get(report.nodeid, 0) + value
+    if not per_test:
+        return "registry entries added by tests: none"
+    return (
+        f"registry entries added by tests: {sum(per_test.values())} "
+        f"in {len(per_test)} tests"
+    )
 
 
 def pytest_configure(config):
