@@ -31,7 +31,8 @@ from pydantic import Field
 from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.extensions.privacy.Export import register_exporter
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.Preconditions import check_route_row
+from zephyrex.lib.Logging import logger
+from zephyrex.lib.Preconditions import check_route_row, route_if_match_sent
 from zephyrex.logic.UserVisibility import require_visible_user
 from zephyrex.database.AbstractDatabaseEntity import audit_reads
 from zephyrex.logic.RootAccess import (
@@ -276,6 +277,26 @@ class AgreementTermManager(AbstractBLLManager, RouterMixin):
 
     _model = AgreementTermModel
     routes_to_register: ClassVar[Optional[List[RouteType]]] = []
+
+
+# TODO(set 23): a confirmation without If-Match is refused (428) from set 23.
+# Set 22's deployed clients send none, and apps upgrade client and server
+# separately: for set 22 one is accepted with a deprecation warning, and one
+# that is sent is always checked.
+CONFIRM_REQUIRES_IF_MATCH = False
+_warned_unnamed_confirm = False
+
+
+def _warn_unnamed_confirm() -> None:
+    """Once per process: a client confirmed without naming the version."""
+    global _warned_unnamed_confirm
+    if _warned_unnamed_confirm:
+        return
+    _warned_unnamed_confirm = True
+    logger.warning(
+        "DEPRECATED: an agreement was confirmed without If-Match; from set 23 "
+        "a confirmation must name the version read (428 without one)"
+    )
 
 
 class AgreementManager(AbstractBLLManager, RouterMixin):
@@ -667,7 +688,9 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
     def confirm_route(self, agreement_id: str, body: NoDetails) -> AgreementEntry:
         agreement, parties = self._party_to(agreement_id)
         # A confirmation means only the version the party read: it names it.
-        self._held(agreement, required=True)
+        if not CONFIRM_REQUIRES_IF_MATCH and not route_if_match_sent():
+            _warn_unnamed_confirm()
+        self._held(agreement, required=CONFIRM_REQUIRES_IF_MATCH)
         (mine,) = [p for p in parties if str(p.user_id) == self._me]
         root_update(
             AgreementPartyModel,

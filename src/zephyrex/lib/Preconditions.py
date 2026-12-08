@@ -422,6 +422,12 @@ def check_route_row(
         raise PreconditionFailed(shown())
 
 
+def route_if_match_sent() -> bool:
+    """Whether the running write route was sent an If-Match."""
+    pending = _route_request.get()
+    return pending is not None and pending.open and _parse(pending.header) is not None
+
+
 def expected_version(table: str, entity_id: str) -> Tuple[bool, Optional[IfMatch]]:
     """``(bound, if_match)`` for a record, without claiming it."""
     bound = _open_expectations()
