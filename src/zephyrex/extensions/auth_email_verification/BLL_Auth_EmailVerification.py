@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from zephyrex.extensions.IdentityLink import register_authenticator
 from zephyrex.lib.CustomRoute import custom_route
+from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
 from zephyrex.lib.Logging import logger
@@ -119,14 +120,22 @@ class EmailVerificationManager(AbstractBLLManager, RouterMixin):
         return int(env("EMAIL_VERIFICATION_MAX_PER_HOUR") or 5)
 
     def _sent_in_the_last_hour(self, *filters: Any) -> int:
-        TokenDB = self._db()
+        """Links matching ``filters`` sent in the last hour. The window is
+        compared here, in UTC, as the token expiry is (OneTimeTokenMixin):
+        a stored timestamp's zone is not the database's to guess."""
         since = datetime.now(timezone.utc) - timedelta(hours=1)
-        rows = TokenDB.list(
+        rows = self._db().list(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
-            filters=[*filters, TokenDB.created_at >= since],
+            filters=list(filters),
+            return_type="dto",
+            override_dto=EmailVerificationTokenModel,
         )
-        return len(rows or [])
+        return sum(
+            1
+            for row in rows or []
+            if row.created_at is not None and ensure_utc(row.created_at) >= since
+        )
 
     def send_verification(self) -> EmailVerificationSendResponse:
         """Mail the requester a link proving their current email."""
