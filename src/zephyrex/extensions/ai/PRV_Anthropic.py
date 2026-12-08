@@ -192,13 +192,7 @@ class PRV_Anthropic_AI(AbstractAIProvider):
     _abilities: ClassVar[Set[str]] = {CHAT}
     _env: ClassVar[Dict[str, Any]] = {"ANTHROPIC_API_KEY": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "API key",
-            env="ANTHROPIC_API_KEY",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("API key", env="ANTHROPIC_API_KEY"),
         InstanceSetting(
             "model", "Model", default="claude-sonnet-4-5", field="model_name"
         ),

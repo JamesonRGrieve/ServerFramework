@@ -13,7 +13,6 @@ from abc import abstractmethod
 from typing import Any, ClassVar, Dict, List, Set
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
@@ -64,10 +63,6 @@ class AbstractWikiProvider(AbstractStaticProvider):
     }
     _env: ClassVar[Dict[str, Any]] = {}
     http_timeout_seconds: ClassVar[float] = WIKI_REQUEST_TIMEOUT_SECONDS
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     @abstractmethod

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Permission registration tied to OAuth scope shape.
 
 Item 18 (and refinement covering passwordless freshness gates).
@@ -168,25 +169,6 @@ class PermissionRegistry:
     def sources(self, name: str) -> List[str]:
         """Extensions that registered ``name`` (for diagnostics)."""
         return list(self._sources.get(name, []))
-
-    # ------------------------------------------------------------------
-    # Validation
-    # ------------------------------------------------------------------
-
-    def validate_uniqueness(self) -> None:
-        """Re-walk the merged registry and raise on any collisions.
-
-        ``register`` already raises on collisions, but a callable validator
-        is useful for tests and explicit finalize-time checks. Identical
-        registrations from multiple sources are not collisions.
-        """
-        for name, sources in self._sources.items():
-            if len(sources) <= 1:
-                continue
-            # Identical registrations only -- ``register`` already enforced
-            # equality so reaching here means everything matches. Nothing
-            # more to do.
-            _ = name
 
 
 # ---------------------------------------------------------------------------

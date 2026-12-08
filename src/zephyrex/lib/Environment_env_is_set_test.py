@@ -76,8 +76,19 @@ def test_a_provider_on_defaults_alone_is_not_configured(monkeypatch):
     monkeypatch.delenv(timeout, raising=False)
     assert provider.is_configured() is False
     monkeypatch.setenv(url, "https://configured.invalid")
-    assert provider.is_configured() is False, "every variable must be set"
+    assert provider.is_configured() is True, "the timeout has a default"
     monkeypatch.setenv(timeout, "10")
+    assert provider.is_configured() is True
+
+
+def test_an_unset_optional_variable_does_not_unconfigure_a_provider(monkeypatch):
+    """A required key set plus an unset optional variable with a default."""
+    key, timeout = _name("KEY"), _name("TIMEOUT")
+    provider = _fake_provider({key: "", timeout: "30"})
+    monkeypatch.delenv(key, raising=False)
+    monkeypatch.delenv(timeout, raising=False)
+    assert provider.is_configured() is False, "its key's default is no key"
+    monkeypatch.setenv(key, "operator-key")
     assert provider.is_configured() is True
 
 

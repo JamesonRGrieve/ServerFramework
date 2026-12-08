@@ -12,6 +12,7 @@ import pytest
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
+    NotConfiguredExternalError,
     PermanentExternalError,
     TransientExternalError,
 )
@@ -201,7 +202,7 @@ class TestWolframPods:
 class TestWolframAlpha:
     async def test_without_an_appid(self, provider_instance, set_env):
         set_env("WOLFRAM_ALPHA_APPID", "")
-        with pytest.raises(TransientExternalError):
+        with pytest.raises(NotConfiguredExternalError, match="api_key not configured"):
             await PRV_WolframAlpha_Math.calculate(
                 provider_instance(PRV_WolframAlpha_Math), "2+2"
             )

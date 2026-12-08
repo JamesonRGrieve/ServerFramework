@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """QR-code device-pairing authentication extension manifest (Item 59)."""
 
 from typing import Any, ClassVar, Dict, List, Set

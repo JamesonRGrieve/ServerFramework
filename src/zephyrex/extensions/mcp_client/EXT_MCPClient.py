@@ -9,22 +9,35 @@ for the user named by ``requester_id``: they list and reach only the
 servers (and so the stored tokens) that user can see.
 
 A connection lasts one ability call: the client negotiates the protocol,
-makes its request and closes the session. Results come back as the
+makes its request and closes the session. An answer is bounded: one over
+``MAX_RESULT_CHARACTERS`` (as JSON) is refused, and a list stops at
+``MAX_LISTED_ITEMS`` entries. Results come back as the
 protocol's own JSON shapes. A tool that fails reports ``is_error`` in its
 result, as the protocol does; a refused request (an unknown resource, a
 bad prompt argument) is an invalid-input error.
 """
 
+import json
 from abc import abstractmethod
 from contextlib import AbstractAsyncContextManager
-from typing import Any, Awaitable, Callable, ClassVar, Dict, List, Optional, Set, Tuple
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    ClassVar,
+    Dict,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    TypeVar,
+)
 
 from mcp import Client
 from mcp.shared.exceptions import MCPError
 from mcp_types import INVALID_PARAMS
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
@@ -42,6 +55,8 @@ from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 MCP_REQUEST_TIMEOUT_SECONDS = 60.0
 MAX_LIST_PAGES = 20
+MAX_LISTED_ITEMS = 1000
+MAX_RESULT_CHARACTERS = 1_000_000
 MAX_NAME_LENGTH = 256
 
 Session = Callable[[Client], Awaitable[Any]]
@@ -91,6 +106,22 @@ def tool_entry(tool: Any) -> Dict[str, Any]:
     }
 
 
+Answer = TypeVar("Answer")
+
+
+def within_bounds(answer: Answer) -> Answer:
+    """``answer``, unless as JSON it is over ``MAX_RESULT_CHARACTERS``: a
+    server's answer is handed on (to an agent's turn, which re-sends and
+    stores it) only within that bound."""
+    size = len(json.dumps(answer, default=str))
+    if size > MAX_RESULT_CHARACTERS:
+        raise PermanentExternalError(
+            f"MCP server: the answer is {size} characters, over the "
+            f"{MAX_RESULT_CHARACTERS} allowed"
+        )
+    return answer
+
+
 def call_result(result: Any) -> Dict[str, Any]:
     return {
         "is_error": bool(result.is_error),
@@ -115,10 +146,6 @@ class AbstractMCPServerProvider(AbstractStaticProvider):
     }
     _env: ClassVar[Dict[str, Any]] = {}
     http_timeout_seconds: ClassVar[float] = MCP_REQUEST_TIMEOUT_SECONDS
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     @abstractmethod
@@ -193,9 +220,9 @@ class AbstractMCPServerProvider(AbstractStaticProvider):
             cursor: Optional[str] = None
             for _ in range(MAX_LIST_PAGES):
                 page = await getattr(client, method)(cursor=cursor)
-                found.extend(getattr(page, field))
+                found.extend(getattr(page, field)[: MAX_LISTED_ITEMS - len(found)])
                 cursor = page.next_cursor
-                if not cursor:
+                if not cursor or len(found) >= MAX_LISTED_ITEMS:
                     break
             return found
 
@@ -211,7 +238,7 @@ class AbstractMCPServerProvider(AbstractStaticProvider):
         cls, instance: ProviderInstanceModel, tool: str, arguments: Dict[str, Any]
     ) -> Dict[str, Any]:
         async def run(client: Client) -> Dict[str, Any]:
-            return call_result(await client.call_tool(tool, arguments))
+            return within_bounds(call_result(await client.call_tool(tool, arguments)))
 
         result: Dict[str, Any] = await cls.session(instance, run)
         return result
@@ -225,7 +252,9 @@ class AbstractMCPServerProvider(AbstractStaticProvider):
     async def read(cls, instance: ProviderInstanceModel, uri: str) -> Dict[str, Any]:
         async def run(client: Client) -> Dict[str, Any]:
             result = await client.read_resource(uri)
-            return {"contents": [as_json(item) for item in result.contents]}
+            return within_bounds(
+                {"contents": [as_json(item) for item in result.contents]}
+            )
 
         result: Dict[str, Any] = await cls.session(instance, run)
         return result
@@ -241,10 +270,12 @@ class AbstractMCPServerProvider(AbstractStaticProvider):
     ) -> Dict[str, Any]:
         async def run(client: Client) -> Dict[str, Any]:
             result = await client.get_prompt(name, arguments)
-            return {
-                "description": result.description,
-                "messages": [as_json(message) for message in result.messages],
-            }
+            return within_bounds(
+                {
+                    "description": result.description,
+                    "messages": [as_json(message) for message in result.messages],
+                }
+            )
 
         result: Dict[str, Any] = await cls.session(instance, run)
         return result

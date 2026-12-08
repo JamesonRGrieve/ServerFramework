@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for :mod:`endpoints.EP_Retention_Admin` (Item 56 — task 2)."""
 
 from __future__ import annotations
@@ -90,6 +91,7 @@ def test_post_release_answers_503_and_releases_nothing_when_unaudited():
 
     assert resp.status_code == 503, resp.text
     assert "stays in force" in resp.json()["detail"]
+    assert "audit_login" not in resp.text
     assert not svc.is_released("audit_login")
     listed = client.get("/admin/retention/legal-hold/release").json()
     assert listed == {"released": [], "total": 0}
@@ -191,3 +193,49 @@ def test_router_with_resolver_returns_503_when_unresolved():
     resp = client.get("/admin/retention/legal-hold/release")
 
     assert resp.status_code == 503
+
+
+def _default_guarded(model_registry: Any) -> TestClient:
+    """The router with no ``admin_check``: the default guard."""
+    app = FastAPI()
+    app.state.model_registry = model_registry
+    app.include_router(
+        create_retention_admin_router(
+            retention_service=RetentionService(registrations=[])
+        )
+    )
+    return TestClient(app)
+
+
+class TestTheDefaultGuard:
+    """Releasing a legal hold is the operator's act: by default the router
+    serves ROOT and SYSTEM only (it refused everyone, signed in or not)."""
+
+    def test_an_unsigned_caller_is_refused(self, server: Any, model_registry: Any):
+        got = _default_guarded(model_registry).get(
+            "/admin/retention/legal-hold/release"
+        )
+        assert got.status_code == 401
+
+    def test_a_signed_in_user_is_forbidden(
+        self, server: Any, model_registry: Any, admin_a: Any
+    ):
+        got = _default_guarded(model_registry).get(
+            "/admin/retention/legal-hold/release",
+            headers={"Authorization": f"Bearer {admin_a.jwt}"},
+        )
+        assert got.status_code == 403
+
+    def test_the_server_is_served(
+        self, server: Any, model_registry: Any, monkeypatch: pytest.MonkeyPatch
+    ):
+        import uuid
+
+        system_key = f"system-{uuid.uuid4()}"
+        monkeypatch.setenv("SYSTEM_API_KEY", system_key)
+        got = _default_guarded(model_registry).get(
+            "/admin/retention/legal-hold/release",
+            headers={"Authorization": f"Bearer {system_key}"},
+        )
+        assert got.status_code == 200, got.text
+        assert got.json() == {"released": [], "total": 0}

@@ -47,7 +47,7 @@ class EXT_SAMLConsumer(AbstractStaticExtension):
             PIP_Dependency(
                 name="pysaml2",
                 friendly_name="pysaml2",
-                semver=">=7.5.5,<8",
+                semver=">=7.5.5",
                 reason="SAML 2.0 messages, signatures (via xmlsec1) and metadata",
             ),
             PIP_Dependency(

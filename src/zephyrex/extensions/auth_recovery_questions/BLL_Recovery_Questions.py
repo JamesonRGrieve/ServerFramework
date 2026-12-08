@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Recovery question entity, manager, and verify helpers.
 
 Extracted from `logic/BLL_Auth.py` (Scope #1). Apps that do not want

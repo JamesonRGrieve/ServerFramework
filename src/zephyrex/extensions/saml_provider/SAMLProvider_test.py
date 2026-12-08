@@ -37,11 +37,14 @@ from saml2.xmldsig import DIGEST_SHA256, SIG_RSA_SHA256
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.saml_provider import IdP
 from zephyrex.extensions.saml_provider.BLL_SAMLProvider import (
+    CONTINUE_PATH,
+    SSO_PATH,
     SamlPendingRequestManager,
     SamlServiceProviderManager,
     acs_url_problem,
     checked_registration,
 )
+from zephyrex.lib.PendingRows import claim_once, sweep_lapsed
 from zephyrex.extensions.saml_provider.EXT_SAMLProvider import EXT_SAMLProvider
 from zephyrex.extensions.saml_provider.PRV_SAMLSigning import (
     CERTIFICATE_SETTING,
@@ -49,6 +52,7 @@ from zephyrex.extensions.saml_provider.PRV_SAMLSigning import (
     PRV_SAMLSigningKey,
 )
 from zephyrex.lib.Environment import env, refresh_settings
+from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
 from zephyrex.lib.SessionCookies import SESSION_COOKIE
 from zephyrex.logic.BLL_Providers import (
     ProviderInstanceManager,
@@ -56,6 +60,7 @@ from zephyrex.logic.BLL_Providers import (
     ProviderManager,
 )
 from zephyrex.testing.factories import authorize_user, current_if_match
+from zephyrex.testing.tools import tool_path
 
 # Minted and verified tokens must agree on issuer and audience whichever
 # module runs first (see EP_Conversations_test).
@@ -219,6 +224,14 @@ class ServiceProvider:
 class TestSAMLIdentityProvider(ExtensionServerMixin):
     extension_class = EXT_SAMLProvider
 
+    @pytest.fixture(autouse=True)
+    def fresh_counters(self) -> Any:
+        """The flow routes are rate-limited per IP: each test starts with no
+        requests counted against the test client."""
+        reset_rate_limit_counts()
+        yield
+        reset_rate_limit_counts()
+
     @pytest.fixture(scope="module")
     def signing(self, server) -> Dict[str, Any]:
         """The IdP's signing key, held by a provider instance as root sets
@@ -251,6 +264,8 @@ class TestSAMLIdentityProvider(ExtensionServerMixin):
 
     @pytest.fixture(scope="module")
     def idp_metadata(self, server, signing) -> str:
+        # The IdP signs its metadata and responses through pysaml2's xmlsec1.
+        tool_path("xmlsec1", "pysaml2 signs the IdP's metadata and responses")
         response = server.get(f"{PREFIX}/metadata")
         assert response.status_code == 200, response.text
         metadata: str = response.text
@@ -835,10 +850,55 @@ class TestSAMLIdentityProvider(ExtensionServerMixin):
             expires_at=now - timedelta(minutes=1),
         )
         assert pending.by_ticket(ticket) is not None
-        pending.purge_expired(now)
+        # The one registered sweep (lib/PendingRows) removes it.
+        sweep_lapsed(registry, now)
         assert pending.by_ticket(ticket) is None
-        # Root sees deleted rows; purging again must not trip over them.
-        pending.purge_expired(now)
+        sweep_lapsed(registry, now)
+
+    def test_a_ticket_is_answered_once(self, server):
+        """Two continues racing for one ticket: only the first claim wins."""
+        registry = server.app.state.model_registry
+        pending = SamlPendingRequestManager(
+            model_registry=registry, requester_id=env("ROOT_ID")
+        )
+        registration = SamlServiceProviderManager(
+            model_registry=registry, requester_id=env("ROOT_ID")
+        ).create(
+            name="Once",
+            entity_id=f"https://once-{uuid.uuid4().hex}.example.test",
+            acs_urls=["https://once.example.test/acs"],
+        )
+        ticket = uuid.uuid4().hex
+        row = pending.create(
+            saml_service_provider_id=registration.id,
+            ticket=ticket,
+            request_id=f"id-{ticket}",
+            acs_url="https://once.example.test/acs",
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+        )
+        assert claim_once(registry, pending.DB, row.id, "consumed_at")
+        assert not claim_once(registry, pending.DB, row.id, "consumed_at")
+
+    def test_the_flow_routes_are_rate_limited(self, server):
+        from fastapi.routing import iter_route_contexts
+
+        limited = {
+            (method, context.path): getattr(
+                context.route.endpoint, "_rate_limit_spec", None
+            )
+            for context in iter_route_contexts(server.app.routes)
+            if context.path.startswith(PREFIX)
+            for method in getattr(context.route, "methods", None) or ()
+        }
+        for method, path in (
+            ("GET", f"{PREFIX}/metadata"),
+            ("GET", f"{PREFIX}{SSO_PATH}"),
+            ("POST", f"{PREFIX}{SSO_PATH}"),
+            ("GET", f"{PREFIX}/initiate"),
+            ("GET", f"{PREFIX}{CONTINUE_PATH}"),
+        ):
+            assert (method, path) in limited, (method, path, sorted(limited))
+            assert limited[(method, path)], f"{method} {path} has no rate limit"
 
     def test_a_deleted_sp_is_refused(self, server, make_sp, admin_a):
         """Lookups run as root, who sees deleted rows: a deleted

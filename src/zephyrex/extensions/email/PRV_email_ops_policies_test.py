@@ -71,8 +71,8 @@ class TestOpsPolicyDeclarations:
 
 
 class TestHealthCheckOfflinePath:
-    """`health_check` is defensive: with credentials missing or upstream
-    unreachable, it returns a `HealthReport` with `DOWN` status rather
+    """`health_check` is defensive: with credentials missing it returns a
+    `HealthReport` with `NOT_CONFIGURED` status (and calls nobody) rather
     than raising."""
 
     @pytest.mark.parametrize("provider,rps,burst", PROVIDERS)
@@ -81,9 +81,9 @@ class TestHealthCheckOfflinePath:
     ):
         # Strip every env var the provider knows about so the offline
         # path is exercised. `health_check` must not raise; it must
-        # return a `HealthReport` with `DOWN` status.
+        # return a `HealthReport` with `NOT_CONFIGURED` status.
         for var in operator_variables(provider):
             set_env(var, "")
         report = provider.health_check()
         assert isinstance(report, HealthReport)
-        assert report.status is HealthStatus.DOWN
+        assert report.status is HealthStatus.NOT_CONFIGURED

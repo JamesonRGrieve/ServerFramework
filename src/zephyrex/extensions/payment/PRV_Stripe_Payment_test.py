@@ -16,6 +16,7 @@ import pytest
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
+    NotConfiguredExternalError,
     PermanentExternalError,
     TransientExternalError,
 )
@@ -305,7 +306,7 @@ class TestFailures:
         keyless = provider_instance(
             PRV_Stripe_Payment, settings={"api_base": server.base_url}
         )
-        with pytest.raises(TransientExternalError, match="not configured"):
+        with pytest.raises(NotConfiguredExternalError, match="not configured"):
             await PRV_Stripe_Payment.create_payment(keyless, request())
         assert server.requests == []
 

@@ -4,6 +4,7 @@ bounded queue, a stop that never hangs, failures and restarts counted."""
 
 import asyncio
 import contextvars
+import threading
 import time
 from typing import Any, Iterator, List
 
@@ -14,7 +15,20 @@ from sqlalchemy.orm import Session
 from zephyrex.database.RequestSessions import register_request_session
 from zephyrex.extensions.scim_provider.SCIMWorker import QueueFull, SCIMWorker
 
-WAIT = 5.0
+# Only stops a hang: every wait below ends on an event, not on a clock, so a
+# loaded runner slows these tests without failing them.
+WAIT = 60.0
+
+
+async def until(event: threading.Event) -> bool:
+    """Wait on the worker's loop, without blocking it, for ``event``; False
+    if it is not set within WAIT."""
+    deadline = time.monotonic() + WAIT
+    while not event.is_set():
+        if time.monotonic() > deadline:
+            return False
+        await asyncio.sleep(0.01)
+    return True
 
 
 @pytest.fixture
@@ -44,39 +58,37 @@ def test_two_jobs_for_one_target_run_strictly_in_order(worker):
 
 
 def test_jobs_for_different_targets_interleave(worker):
-    finished: List[str] = []
+    """The first target's job waits for the second's to finish: only if they
+    interleave does it ever see that happen."""
+    fast_done = threading.Event()
 
-    def job(name: str, pause: float) -> Any:
-        async def run() -> None:
-            await asyncio.sleep(pause)
-            finished.append(name)
+    async def slow() -> bool:
+        return await until(fast_done)
 
-        return run
+    async def fast() -> None:
+        fast_done.set()
 
-    slow = worker.submit("target-a", job("slow", 0.3))
-    fast = worker.submit("target-b", job("fast", 0.0))
-    fast.result(WAIT)
-    slow.result(WAIT)
-    assert finished == ["fast", "slow"]
+    waited = worker.submit("target-a", lambda: slow())
+    worker.submit("target-b", lambda: fast()).result(WAIT)
+    assert waited.result(WAIT) is True, "target-b's job waited behind target-a's"
 
 
 def test_a_slow_database_step_does_not_stall_the_app_loop(worker):
-    slow_seconds = 1.0
+    """The job blocks its thread (a synchronous read between HTTP calls)
+    until the app's loop has run another request: were the job on the app's
+    loop, that could never happen and the job would give up."""
+    app_ran = threading.Event()
 
-    async def blocking() -> str:
-        time.sleep(slow_seconds)  # a synchronous read between HTTP calls
-        return "done"
+    async def blocking() -> bool:
+        return bool(app_ran.wait(WAIT))
 
-    async def app() -> Any:
+    async def app() -> bool:
         pushed = asyncio.wrap_future(worker.submit("target-a", lambda: blocking()))
-        started = time.monotonic()
-        await asyncio.sleep(0.05)  # another request's turn on the app's loop
-        waited = time.monotonic() - started
-        return waited, await pushed
+        await asyncio.sleep(0)  # another request's turn on the app's loop
+        app_ran.set()
+        return bool(await pushed)
 
-    waited, result = asyncio.run(app())
-    assert waited < slow_seconds / 2, waited
-    assert result == "done"
+    assert asyncio.run(app()) is True, "the job stalled the app's loop"
 
 
 def test_stop_returns_within_its_timeout_with_work_queued():
@@ -101,15 +113,20 @@ def test_a_full_queue_refuses_at_once_and_counts_it():
     worker.start()
     try:
 
+        release = threading.Event()
+
         async def waiting() -> None:
-            await asyncio.sleep(1)
+            await until(release)
 
         first = worker.submit("target-a", lambda: waiting())
         started = time.monotonic()
         with pytest.raises(QueueFull):
             worker.submit("target-a", lambda: waiting())
-        assert time.monotonic() - started < 0.5
+        # The first job holds its place until released: a submit that waited
+        # for room would have waited all of WAIT, not refused at once.
+        assert time.monotonic() - started < WAIT / 4
         assert worker.overflowed == 1
+        release.set()
         first.result(WAIT)
         # Room again once the first job is done.
         worker.submit("target-a", lambda: waiting()).result(WAIT)

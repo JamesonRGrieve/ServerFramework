@@ -42,17 +42,11 @@ class PRV_TikTok_Social(AbstractSocialProvider):
     name: ClassVar[str] = "tiktok"
     friendly_name: ClassVar[str] = "TikTok"
     description: ClassVar[str] = "TikTok"
-    _env: ClassVar[Dict[str, Any]] = {
-        "TIKTOK_ACCESS_TOKEN": "",
-        "TIKTOK_PRIVACY_LEVEL": DEFAULT_PRIVACY,
-    }
+    api_url: ClassVar[str] = API_URL
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
+        InstanceSetting.api_key(
             "User access token (video.publish, user.info.basic, user.info.stats, video.list)",
             env="TIKTOK_ACCESS_TOKEN",
-            secret=True,
-            field="api_key",
         ),
         InstanceSetting(
             "privacy_level",
@@ -73,12 +67,8 @@ class PRV_TikTok_Social(AbstractSocialProvider):
         params: Optional[Dict[str, Any]] = None,
         json_body: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        answer: Dict[str, Any] = await cls.http().request(
-            method,
-            f"{API_URL}{path}",
-            params=params,
-            json=json_body,
-            headers={"Authorization": f"Bearer {cls.token(instance)}"},
+        answer: Dict[str, Any] = await cls.api(
+            instance, method, path, params=params, json=json_body
         )
         # TikTok can answer 200 with its verdict in error.code.
         error = answer.get("error") or {}

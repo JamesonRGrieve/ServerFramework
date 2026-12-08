@@ -44,12 +44,11 @@ from pydantic import Field, ValidationError
 
 from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
 from zephyrex.extensions.ai_agents.AbilityInvoker import (
-    NEVER_AGENT_INVOCABLE,
+    NOT_A_TOOL,
     may_grant,
 )
 from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptManager, PromptModel
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.Environment import env
 from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.SafeExpression import ExpressionError, check
 from zephyrex.logic.AbstractLogicManager import (
@@ -104,8 +103,9 @@ FAILED: RunStatus = "failed"
 CANCELLED: RunStatus = "cancelled"
 
 # Abilities no chain step may call: running chains (a chain running itself
-# never ends), and everything no agent may use.
-NEVER_CHAIN_INVOCABLE: frozenset[str] = NEVER_AGENT_INVOCABLE | {"run_chain"}
+# never ends), and what is not a tool. An ability its extension marks
+# agent_invocable=False is refused as well (AbilityInvoker.is_allowed).
+NEVER_CHAIN_INVOCABLE: frozenset[str] = NOT_A_TOOL | {"run_chain"}
 
 
 class CancelSignals:
@@ -589,9 +589,7 @@ class ChainStepManager(AbstractBLLManager, RouterMixin):
         """403 for a step only ROOT or SYSTEM may set: an ability that acts
         with the server's authority (as for an agent's grant)."""
         extension = (
-            ExtensionManager(
-                requester_id=env("SYSTEM_ID"), model_registry=self.model_registry
-            )
+            ExtensionManager.as_system(self.model_registry)
             .get(id=ability.extension_id)
             .name
         )
@@ -692,9 +690,7 @@ class ChainRunManager(AbstractBLLManager, RouterMixin):
         one before its next step (or while its current step is awaited)."""
         run = self.update(run_id, cancel_requested=True)
         if run.status == PENDING:
-            ChainRunManager(
-                requester_id=env("ROOT_ID"), model_registry=self.model_registry
-            ).update(
+            ChainRunManager.as_root(self.model_registry).update(
                 run_id,
                 status=CANCELLED,
                 error=reason or "cancelled before it started",

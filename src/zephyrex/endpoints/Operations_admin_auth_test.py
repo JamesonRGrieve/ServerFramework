@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """C-1 — ``/admin/*`` routes must enforce explicit authentication.
 
 The previous implementation relied on ``@rate_limit(scope="user")`` to
@@ -110,6 +111,29 @@ def test_admin_services_reset_with_system_api_key_is_200():
         headers={"X-API-Key": "system-secret-1234567890"},
     )
     assert resp.status_code == 200
+
+
+def test_admin_readiness_anonymous_is_401():
+    """The readiness reasons name internal providers: admins only."""
+    client = _build_router_and_client()
+    assert client.get("/v1/health/readiness").status_code == 401
+
+
+def test_admin_readiness_with_root_api_key_is_200():
+    client = _build_router_and_client()
+    resp = client.get(
+        "/v1/health/readiness",
+        headers={"X-API-Key": "root-secret-1234567890"},
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ready", "problems": []}
+
+
+def test_readyz_does_not_require_auth():
+    """Readiness stays unauthenticated for orchestrators (its body names
+    no problem)."""
+    client = _build_router_and_client()
+    assert client.get("/readyz").status_code == 200
 
 
 def test_healthz_does_not_require_auth():

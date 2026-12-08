@@ -27,10 +27,9 @@ deletes its team. Every change is logged (``ScimProvisioningLogModel``).
 Resources carry weak ETags; PUT, PATCH and DELETE honour ``If-Match``
 (412) and GET ``If-None-Match`` (304)."""
 
-import hashlib
 import hmac
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Callable, ClassVar, Dict, List, Optional, Set
 
 from fastapi import HTTPException, Request
@@ -39,6 +38,8 @@ from pydantic import BaseModel as RouteModel
 from pydantic import ConfigDict, Field
 from sqlalchemy import func, or_
 
+from zephyrex.lib.DateTimeUtils import utc_now
+from zephyrex.lib.SecretDigest import secret_digest
 from zephyrex.database.StaticPermissions import is_any_internal_id, is_root_id
 from zephyrex.extensions.scim_consumer.SCIMErrors import (
     UNIQUENESS,
@@ -108,14 +109,6 @@ OPERATION_PATCH = "patch"
 OPERATION_DELETE = "delete"
 STATUS_SUCCESS = "success"
 STATUS_ERROR = "error"
-
-
-def token_digest(raw: str) -> str:
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 # ---------------------------------------------------------------------------
@@ -361,7 +354,7 @@ class ScimConnectionManager(AbstractBLLManager, RouterMixin):
             model_registry=self.model_registry,
             return_type="dto",
             override_dto=self.model_registry.apply(self.Model),
-            token_hash=token_digest(raw),
+            token_hash=secret_digest(raw),
             is_enabled=True,
             **registration.model_dump(),
         )
@@ -378,7 +371,7 @@ class ScimConnectionManager(AbstractBLLManager, RouterMixin):
             requester_id=self.requester.id,
             model_registry=self.model_registry,
             id=id,
-            new_properties={"token_hash": token_digest(raw)},
+            new_properties={"token_hash": secret_digest(raw)},
         )
         return ScimTokenIssued(
             id=id, name=connection.name, token=raw, base_path=SCIM_PREFIX
@@ -737,7 +730,7 @@ class ScimDirectory:
         UserManager(requester_id=self.root_id, model_registry=self.registry).update(
             id=user_id, active=False
         )
-        self._update_link(link["id"], deprovisioned_at=_now())
+        self._update_link(link["id"], deprovisioned_at=utc_now())
         if self.connection.delete_on_deprovision:
             # Through the user manager, so the account-deletion event runs:
             # sessions, API keys, certificates and every other extension's
@@ -852,7 +845,7 @@ class ScimDirectory:
         self.teams_db.delete(
             requester_id=self.system_id, model_registry=self.registry, id=team_id
         )
-        self._update_link(link["id"], deprovisioned_at=_now())
+        self._update_link(link["id"], deprovisioned_at=utc_now())
 
 
 # ---------------------------------------------------------------------------
@@ -898,7 +891,7 @@ class ScimResourceManager(AbstractBLLManager, RouterMixin):
         )
         if scheme.lower() != "bearer" or not credential.strip():
             raise refused
-        digest = token_digest(credential.strip())
+        digest = secret_digest(credential.strip())
         ConnectionDB = ScimConnectionModel.DB(self.model_registry.DB.manager.Base)
         found = ConnectionDB.list(
             requester_id=env("ROOT_ID"),
@@ -977,7 +970,7 @@ class ScimResourceManager(AbstractBLLManager, RouterMixin):
             status=STATUS_ERROR if error_detail else STATUS_SUCCESS,
             http_status=http_status,
             error_detail=error_detail,
-            received_at=_now(),
+            received_at=utc_now(),
         )
 
     @staticmethod

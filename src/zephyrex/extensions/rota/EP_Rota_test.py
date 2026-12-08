@@ -3,7 +3,8 @@
 rota and its schedule and strangers do not; a swap needs both people, and
 moves the night only once the other one accepts."""
 
-from datetime import date, timedelta
+import uuid
+from datetime import date, datetime, timedelta
 from typing import Any, Dict
 
 import pytest
@@ -11,7 +12,13 @@ import pytest
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.rota.BLL_Rota import scheduled
 from zephyrex.extensions.rota.EXT_Rota import EXT_Rota
-from zephyrex.testing.factories import create_user
+from zephyrex.lib.Environment import env
+from zephyrex.testing.factories import (
+    add_user_to_team,
+    create_team,
+    create_user,
+    current_if_match,
+)
 
 MONDAY = date(2026, 6, 1)
 
@@ -58,6 +65,11 @@ class TestRota(ExtensionServerMixin):
     @pytest.fixture(scope="class")
     def household(self, server) -> Dict[str, Any]:
         owner, alex, sam, stranger = (create_user(server) for _ in range(4))
+        # The household shares a team, so the owner can hand nights to them;
+        # the stranger is in none of theirs.
+        team = create_team(server, owner.id, name=f"Household {uuid.uuid4().hex[:8]}")
+        for member in (alex, sam):
+            add_user_to_team(server, member.id, team.id, env("USER_ROLE_ID"))
         rota = server.post(
             "/v1/rota",
             json={
@@ -117,6 +129,139 @@ class TestRota(ExtensionServerMixin):
             headers=self._headers(household["owner"]),
         )
         assert twice.status_code == 409, twice.text
+
+    def test_a_night_goes_only_to_someone_the_owner_can_see(self, server):
+        owner, mate, stranger = (create_user(server) for _ in range(3))
+        team = create_team(server, owner.id, name=f"Rota {uuid.uuid4().hex[:8]}")
+        add_user_to_team(server, mate.id, team.id, env("USER_ROLE_ID"))
+        headers = self._headers(owner)
+        rota = server.post(
+            "/v1/rota",
+            json={
+                "rota": {
+                    "name": "Solo",
+                    "cycle_days": 2,
+                    "starts_on": MONDAY.isoformat(),
+                }
+            },
+            headers=headers,
+        )
+        assert rota.status_code == 201, rota.text
+        rota_id = rota.json()["rota"]["id"]
+
+        def night(day_index: int, user_id: str) -> Any:
+            return server.post(
+                "/v1/rota_night",
+                json={
+                    "rota_night": {
+                        "rota_id": rota_id,
+                        "day_index": day_index,
+                        "user_id": user_id,
+                    }
+                },
+                headers=headers,
+            )
+
+        for unseen in (stranger.id, str(uuid.uuid4())):
+            assert night(0, unseen).status_code == 404
+        # The stranger was not made a member: they still cannot read it.
+        refused = server.get(
+            f"/v1/rotas/{rota_id}/schedule", headers=self._headers(stranger)
+        )
+        assert refused.status_code == 404
+        made = night(0, mate.id)
+        assert made.status_code == 201, made.text
+        url = f"/v1/rota_night/{made.json()['rota_night']['id']}"
+        for unseen in (stranger.id, str(uuid.uuid4())):
+            moved = server.put(
+                url,
+                json={"rota_night": {"user_id": unseen}},
+                headers={**headers, **current_if_match(server, url, headers)},
+            )
+            assert moved.status_code == 404, moved.text
+        kept = server.get(url, headers=headers).json()["rota_night"]
+        assert kept["user_id"] == mate.id
+        assert (
+            server.get(
+                f"/v1/rotas/{rota_id}/schedule", headers=self._headers(stranger)
+            ).status_code
+            == 404
+        )
+
+    def test_mine_reads_nights_once_however_many_rotas(self, server) -> None:
+        """/mine reads every rota's nights in one read, not one per rota, and
+        each rota still shows its own nights."""
+        import re
+
+        from sqlalchemy import event
+        from sqlalchemy.engine import Engine
+
+        from zephyrex.extensions.rota.BLL_Rota import RotaNightModel
+
+        base = server.app.state.model_registry.DB.manager.Base
+        table = RotaNightModel.DB(base).__tablename__
+        pattern = re.compile(rf"\bfrom\s+\"?{table}\"?\b")
+        owner, mate = create_user(server), create_user(server)
+        team = create_team(server, owner.id, name=f"Mine {uuid.uuid4().hex[:8]}")
+        add_user_to_team(server, mate.id, team.id, env("USER_ROLE_ID"))
+
+        def add(n: int) -> None:
+            for _ in range(n):
+                name = f"R{uuid.uuid4().hex[:6]}"
+                rota = server.post(
+                    "/v1/rota",
+                    json={
+                        "rota": {
+                            "name": name,
+                            "cycle_days": 3,
+                            "starts_on": MONDAY.isoformat(),
+                        }
+                    },
+                    headers=self._headers(owner),
+                )
+                assert rota.status_code == 201, rota.text
+                rota_id = rota.json()["rota"]["id"]
+                for index, who in ((0, owner), (2, mate)):
+                    night = server.post(
+                        "/v1/rota_night",
+                        json={
+                            "rota_night": {
+                                "rota_id": rota_id,
+                                "day_index": index,
+                                "user_id": who.id,
+                            }
+                        },
+                        headers=self._headers(owner),
+                    )
+                    assert night.status_code == 201, night.text
+
+        def reads(user: Any) -> int:
+            seen = [0]
+
+            def before(conn, cursor, statement, parameters, context, many):
+                lowered = statement.lower().strip()
+                if lowered.startswith("select") and pattern.search(lowered):
+                    seen[0] += 1
+
+            event.listen(Engine, "before_cursor_execute", before)
+            try:
+                mine = server.get("/v1/rotas/mine", headers=self._headers(user))
+            finally:
+                event.remove(Engine, "before_cursor_execute", before)
+            assert mine.status_code == 200, mine.text
+            for entry in mine.json()["rotas"]:
+                assert [(n["day_index"], n["user_id"]) for n in entry["nights"]] == [
+                    (0, str(owner.id)),
+                    (2, str(mate.id)),
+                ]
+            return seen[0]
+
+        add(1)
+        one = reads(owner)
+        add(5)
+        assert reads(owner) == one >= 1
+        # A member (not the keeper) sees the same rotas, read the same way.
+        assert reads(mate) == one
 
     def test_members_see_the_rota_and_strangers_do_not(self, server, household):
         mine = server.get(
@@ -208,3 +353,188 @@ class TestRota(ExtensionServerMixin):
             ).json()["rotas"]
             == []
         )
+
+
+def test_swaps_of_a_swapped_night_follow_on_in_order():
+    """A night handed from a to b, then from b to c, is c's; a later swap
+    from someone who no longer holds it moves nothing."""
+    nights = [Night(0, "a")]
+    night = MONDAY + timedelta(days=1)
+    first, second, stale = (
+        Swap(night, "a", "b", "accepted"),
+        Swap(night, "b", "c", "accepted"),
+        Swap(night, "a", "d", "accepted"),
+    )
+    for order, swap in enumerate((first, second, stale)):
+        swap.updated_at = datetime(2026, 6, 1, 12, order)
+    (found,) = scheduled(MONDAY, 1, nights, [stale, second, first], night, 1)
+    assert (found.user_id, found.swapped) == ("c", True)
+
+
+class TestSwapAnswersRecheckTheHolder(ExtensionServerMixin):
+    """Accepting a swap hands over a night only while its asker still holds
+    it: not after the owner reassigned it, nor after another swap moved it."""
+
+    extension_class = EXT_Rota
+    NIGHT = MONDAY + timedelta(days=3)  # day 0 of a 3-night cycle: Alex's
+
+    @staticmethod
+    def _headers(user: Any) -> Dict[str, str]:
+        return {"Authorization": f"Bearer {user.jwt}"}
+
+    @pytest.fixture
+    def rota(self, server) -> Dict[str, Any]:
+        owner, alex, sam, kim = (create_user(server) for _ in range(4))
+        team = create_team(server, owner.id, name=f"Household {uuid.uuid4().hex[:8]}")
+        for member in (alex, sam, kim):
+            add_user_to_team(server, member.id, team.id, env("USER_ROLE_ID"))
+        made = server.post(
+            "/v1/rota",
+            json={
+                "rota": {"name": "Nights", "cycle_days": 3, "starts_on": str(MONDAY)}
+            },
+            headers=self._headers(owner),
+        )
+        assert made.status_code == 201, made.text
+        rota_id = made.json()["rota"]["id"]
+        night_ids = []
+        for index, who in enumerate((alex, sam, kim)):
+            night = server.post(
+                "/v1/rota_night",
+                json={
+                    "rota_night": {
+                        "rota_id": rota_id,
+                        "day_index": index,
+                        "user_id": who.id,
+                    }
+                },
+                headers=self._headers(owner),
+            )
+            assert night.status_code == 201, night.text
+            night_ids.append(night.json()["rota_night"]["id"])
+        return {
+            "owner": owner,
+            "alex": alex,
+            "sam": sam,
+            "kim": kim,
+            "rota_id": rota_id,
+            "night_ids": night_ids,
+        }
+
+    def _ask(self, server, rota, asker, to) -> Dict[str, Any]:
+        asked = server.post(
+            f"/v1/rotas/{rota['rota_id']}/swaps",
+            json={"night": str(self.NIGHT), "to_user_id": to.id},
+            headers=self._headers(asker),
+        )
+        assert asked.status_code == 200, asked.text
+        swap: Dict[str, Any] = asked.json()
+        return swap
+
+    def _answer(self, server, swap, who) -> Any:
+        return server.post(
+            f"/v1/rotas/swaps/{swap['id']}/answer",
+            json={"accept": True},
+            headers=self._headers(who),
+        )
+
+    def _holder(self, server, rota) -> str:
+        schedule = server.get(
+            f"/v1/rotas/{rota['rota_id']}/schedule",
+            params={"start": str(self.NIGHT), "days": 1},
+            headers=self._headers(rota["owner"]),
+        ).json()
+        return str(schedule["nights"][0]["user_id"])
+
+    def _status(self, server, rota, swap) -> str:
+        swaps = server.get(
+            f"/v1/rotas/{rota['rota_id']}/swaps", headers=self._headers(rota["owner"])
+        ).json()["swaps"]
+        return str(next(s for s in swaps if s["id"] == swap["id"])["status"])
+
+    def test_a_night_the_owner_reassigned_is_not_handed_over(self, server, rota):
+        swap = self._ask(server, rota, rota["alex"], rota["sam"])
+        url = f"/v1/rota_night/{rota['night_ids'][0]}"
+        headers = self._headers(rota["owner"])
+        moved = server.put(
+            url,
+            json={"rota_night": {"user_id": rota["kim"].id}},
+            headers={**headers, **current_if_match(server, url, headers)},
+        )
+        assert moved.status_code == 200, moved.text
+        refused = self._answer(server, swap, rota["sam"])
+        assert refused.status_code == 409, refused.text
+        assert self._status(server, rota, swap) == "pending"
+        assert self._holder(server, rota) == rota["kim"].id
+
+    def test_a_night_already_handed_over_is_not_handed_over_again(self, server, rota):
+        to_sam = self._ask(server, rota, rota["alex"], rota["sam"])
+        to_kim = self._ask(server, rota, rota["alex"], rota["kim"])
+        assert self._answer(server, to_sam, rota["sam"]).status_code == 200
+        refused = self._answer(server, to_kim, rota["kim"])
+        assert refused.status_code == 409, refused.text
+        assert self._status(server, rota, to_kim) == "pending"
+        assert self._holder(server, rota) == rota["sam"].id
+
+    def test_a_night_handed_over_can_be_handed_on(self, server, rota):
+        to_sam = self._ask(server, rota, rota["alex"], rota["sam"])
+        assert self._answer(server, to_sam, rota["sam"]).status_code == 200
+        to_kim = self._ask(server, rota, rota["sam"], rota["kim"])
+        assert self._answer(server, to_kim, rota["kim"]).status_code == 200
+        assert self._holder(server, rota) == rota["kim"].id
+
+    def test_two_accepts_at_once_hand_the_night_over_once(self, server, rota):
+        """Two people accepting swaps of the same night at the same moment:
+        one wins, the other is refused, never both."""
+        import threading
+
+        from fastapi import HTTPException
+
+        from zephyrex.extensions.rota.BLL_Rota import RotaSwapManager, SwapAnswer
+
+        registry = server.app.state.model_registry
+        to_sam = self._ask(server, rota, rota["alex"], rota["sam"])
+        to_kim = self._ask(server, rota, rota["alex"], rota["kim"])
+        start = threading.Barrier(2)
+        outcomes: Dict[str, Any] = {}
+
+        def accept(name: str, swap: Dict[str, Any], who: Any) -> None:
+            manager = RotaSwapManager(requester_id=who.id, model_registry=registry)
+            start.wait()
+            try:
+                manager.answer_route(swap["id"], SwapAnswer(accept=True))
+                outcomes[name] = 200
+            except HTTPException as refused:
+                outcomes[name] = refused.status_code
+
+        threads = [
+            threading.Thread(target=accept, args=("sam", to_sam, rota["sam"])),
+            threading.Thread(target=accept, args=("kim", to_kim, rota["kim"])),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+        assert sorted(outcomes.values()) == [200, 409], outcomes
+        winner = next(name for name, code in outcomes.items() if code == 200)
+        assert self._holder(server, rota) == rota[winner].id
+
+
+def test_a_swap_read_with_its_night_as_a_datetime_still_applies():
+    """A row read straight from the table may hold the night as midnight's
+    datetime: it is the same night."""
+    night = MONDAY + timedelta(days=1)
+    swap = Swap(datetime(night.year, night.month, night.day), "a", "b", "accepted")
+    (found,) = scheduled(MONDAY, 1, [Night(0, "a")], [swap], night, 1)
+    assert (found.user_id, found.swapped) == ("b", True)
+
+
+@pytest.mark.parametrize("stored", ["2026-06-02", "2026-06-02 00:00:00.000000"])
+def test_a_swap_read_with_its_night_as_text_still_applies(stored):
+    """The builder keeps a date as its ISO text: read straight from the
+    table, the night is a string, and it is the same night."""
+    night = MONDAY + timedelta(days=1)
+    swap = Swap(night, "a", "b", "accepted")
+    setattr(swap, "night", stored)
+    (found,) = scheduled(MONDAY, 1, [Night(0, "a")], [swap], night, 1)
+    assert (found.user_id, found.swapped) == ("b", True)

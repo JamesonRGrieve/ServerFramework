@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Initial migration for metadata — owns the `metadata` table.
 
 The `metadata` table was originally created by core in

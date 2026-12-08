@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for meta_sdk_ts — opt-in TypeScript SDK generation (issue #217)."""
 
-import shutil
 import subprocess
 
 import pytest
@@ -13,6 +12,7 @@ from zephyrex.extensions.meta_sdk_ts.TypeScriptSDKEmitter import (
     resolve_ts_formatter,
 )
 from zephyrex.pydantic2.fastapi import RouterMixin
+from zephyrex.testing.tools import tool_path
 
 
 class MetaSdkTsWidgetManager(RouterMixin):
@@ -123,9 +123,7 @@ def test_generated_typescript_passes_linter(monkeypatch, tmp_path):
     PATH -- eslint v6 without a TS parser cannot lint the emitted .ts, so it is
     intentionally not used as a fallback here.
     """
-    biome = shutil.which("biome")
-    if not biome:
-        pytest.skip("biome (TS linter) not available")
+    biome = tool_path("biome", "the workspace-standard TS linter")
 
     monkeypatch.setenv(SDK_TS_OUTPUT_DIR_ENV, str(tmp_path))
     generate_typescript_sdk(model_registry=[MetaSdkTsWidgetManager])

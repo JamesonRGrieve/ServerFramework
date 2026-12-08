@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Item 59 - device-pairing BLL tests against a real ModelRegistry & DB."""
 
 import asyncio

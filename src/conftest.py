@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import os
 import shutil
 import sys
@@ -45,6 +46,11 @@ os.environ.setdefault("DATABASE_SSL", "disable")
 # The default itself is tested on AppSettings, and the sign-in tests prove the
 # checks are made (the dummy hash for an unknown user), not how long they take.
 os.environ.setdefault("BCRYPT_ROUNDS", "4")
+# The step-up window (logic/BLL_Auth/recent_auth.py), a day: a module-scoped
+# fixture's token is minted once and used for the module's whole run, which
+# on a loaded runner takes longer than the production 15 minutes. The window
+# itself is tested with a short one set per test.
+os.environ.setdefault("STEP_UP_MAX_AGE_SECONDS", "86400")
 
 # Every run keeps its SQLite files in a directory of its own. Database names
 # are fixed per extension and worker, so in a shared temp dir a run reopened
@@ -80,9 +86,10 @@ project_root = src_path.parent
 # Two markers govern external-API tests:
 #   @pytest.mark.external_api(provider="stripe")
 #       Marks a test that requires real (sandbox) credentials. If the
-#       credentials are absent, the test is automatically xfailed with a
-#       clear reason naming the missing env vars; if they are present, the
-#       test runs end-to-end against the sandbox.
+#       credentials are absent, the test is skipped, never run, with the
+#       reason "live: credentials not set: <provider> (...)" naming the
+#       missing env vars, and the run's summary counts it by provider; if
+#       they are present, the test runs end-to-end against the sandbox.
 #   @pytest.mark.external_smoke
 #       Marks a test that deliberately runs without credentials and asserts
 #       the framework's no-credentials path surfaces correctly.
@@ -239,17 +246,21 @@ def requires_sandbox_credentials(provider: str) -> Tuple[bool, str]:
 
 
 def pytest_collection_modifyitems(config, items):
-    """Auto-xfail external_api tests when sandbox credentials are absent.
+    """Skip external_api tests when sandbox credentials are absent.
 
-    Tests marked ``@pytest.mark.external_api(provider="stripe")`` get an
-    automatic ``xfail(strict=False)`` when the provider's env vars are
-    missing — they still run but a missing-credential failure becomes an
-    xfail-pass rather than a hard fail.
+    Tests marked ``@pytest.mark.external_api(provider="stripe")`` are
+    skipped when the provider's env vars are missing. They used to be
+    marked ``xfail(strict=False)`` and still ran: each one called the real
+    service with an empty key from every gate (a refused connection under
+    the offline guard), and its xfail said nothing about the code. The skip
+    reason starts "live: credentials not set", which the summary counts.
 
     Tests marked ``@pytest.mark.external_smoke`` are unconditional — they
     deliberately exercise the no-credentials path.
     """
     import pytest as _pytest
+
+    from zephyrex.testing.tools import no_credentials_reason
 
     for item in items:
         marker = item.get_closest_marker("external_api")
@@ -262,7 +273,19 @@ def pytest_collection_modifyitems(config, items):
             continue
         has_creds, reason = requires_sandbox_credentials(provider)
         if not has_creds:
-            item.add_marker(_pytest.mark.xfail(reason=reason, strict=False))
+            item.add_marker(
+                _pytest.mark.skip(reason=no_credentials_reason(provider, reason))
+            )
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    """Count the skips a host could not avoid: tests whose tool it lacks,
+    and live tests whose credentials it lacks. Printed on every run, "none"
+    included, so lost coverage is never silent."""
+    from zephyrex.testing.tools import counted_skips, skip_reason, summary_line
+
+    reasons = [skip_reason(r) for r in terminalreporter.stats.get("skipped", [])]
+    terminalreporter.write_line(summary_line(counted_skips(reasons)))
 
 
 def pytest_configure(config):
@@ -274,7 +297,8 @@ def pytest_configure(config):
         "markers",
         (
             "external_api(provider): test requires real sandbox credentials "
-            "for the named provider; auto-xfailed when credentials are absent"
+            "for the named provider; skipped (never run) when credentials are "
+            "absent"
         ),
     )
     config.addinivalue_line(
@@ -307,17 +331,44 @@ prepare_test_registry()
 
 
 @pytest.fixture(autouse=True)
-def _reset_rate_limit_counts_between_tests():
-    """Each test starts with no requests counted against the rate limits.
+def _offline_unless_live(request):
+    """No test reaches beyond this machine unless ZEPHYREX_TEST_LIVE=1
+    (zephyrex.testing.network.offline): a provider test stands in for its
+    upstream, and a live one is marked ``@live``. The modules on
+    NetworkProbes_test.STILL_PROBING are left as they are (GGUF: operator,
+    2026-12-05)."""
+    from zephyrex.testing.NetworkProbes_test import STILL_PROBING
+
+    module = Path(str(request.node.path)).resolve()
+    source_root = Path(__file__).resolve().parent
+    try:
+        relative = module.relative_to(source_root).as_posix()
+    except ValueError:
+        relative = ""
+    if relative not in STILL_PROBING:
+        request.getfixturevalue("offline")
+    yield
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    """Each test starts with no requests counted against the rate limits and
+    no login failures or lockouts recorded.
 
     Every test drives the apps from the same test-client address, so counts
-    left by earlier tests (e.g. registrations) would throttle later ones.
-    Policies stay registered: the session-scoped apps registered them at
-    build time.
+    and failures left by earlier tests (registrations, wrong-password tests)
+    would throttle or lock out later ones. This runs before any of the
+    test's fixtures, so a class- or module-scoped fixture that logs in sees
+    a clean slate too; an autouse function fixture runs after them. Policies
+    stay registered: the session-scoped apps registered them at build time.
     """
-    from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
+    from zephyrex.lib.InboundSecurity import (
+        reset_lockout_state,
+        reset_rate_limit_counts,
+    )
 
     reset_rate_limit_counts()
+    reset_lockout_state()
 
 
 @pytest.fixture(autouse=True)
@@ -422,14 +473,14 @@ def pytest_generate_tests(metafunc):
             elif hasattr(test_class, "entity_name") and test_class.entity_name:
                 try:
                     # Convert entity_name to model class name
-                    import stringcase
+                    from zephyrex.lib import Naming
 
-                    model_name = f"{stringcase.pascalcase(test_class.entity_name)}Model"
+                    model_name = f"{Naming.pascalcase(test_class.entity_name)}Model"
 
                     # Try to import from common BLL modules
                     for module_name in [
                         "zephyrex.logic.BLL_Auth",
-                        f"zephyrex.logic.BLL_{stringcase.pascalcase(test_class.entity_name)}",
+                        f"zephyrex.logic.BLL_{Naming.pascalcase(test_class.entity_name)}",
                     ]:
                         try:
                             module = __import__(module_name, fromlist=[model_name])
@@ -565,7 +616,7 @@ def sandbox_credentials_for():
     test-mode credentials. This fixture returns the env-var dict for the
     requested provider — empty when the credentials are absent, populated
     when they are set in the environment. Pair with the ``external_api``
-    marker (which auto-xfails when creds are missing) so the test body can
+    marker (which skips the test when creds are missing) so the test body can
     use the values directly without a presence check.
 
     Usage::
@@ -584,6 +635,7 @@ def sandbox_credentials_for():
 
 
 from conftest_http import local_http_server  # noqa: F401
+from zephyrex.testing.network import offline  # noqa: F401,E402
 
 # Test modules import these from ``conftest``; they live in the packaged
 # harness the plugin above loads.

@@ -11,7 +11,6 @@ arrive only by webhook, and sent messages cannot be deleted.
 from typing import Any, ClassVar, Dict, List, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
-from zephyrex.extensions.ExternalErrors import TransientExternalError
 from zephyrex.extensions.messaging.EXT_Messaging import AbstractMessagingProvider
 from zephyrex.lib.MetaGraph import meta_graph
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
@@ -21,14 +20,9 @@ class PRV_Facebook_Messaging(AbstractMessagingProvider):
     name: ClassVar[str] = "messenger"
     friendly_name: ClassVar[str] = "Facebook Messenger"
     description: ClassVar[str] = "Facebook Messenger, as a Page"
-    _env: ClassVar[Dict[str, Any]] = {"MESSENGER_PAGE_TOKEN": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Facebook Page access token",
-            env="MESSENGER_PAGE_TOKEN",
-            secret=True,
-            field="api_key",
+        InstanceSetting.api_key(
+            "Facebook Page access token", env="MESSENGER_PAGE_TOKEN"
         ),
     )
 
@@ -36,11 +30,7 @@ class PRV_Facebook_Messaging(AbstractMessagingProvider):
     async def send_message(
         cls, instance: ProviderInstanceModel, recipient: str, text: str
     ) -> Dict[str, Any]:
-        token = cls.setting(instance, "api_key")
-        if not token:
-            raise TransientExternalError(
-                "Messenger Page token not configured", provider=cls.name
-            )
+        token = cls.token(instance)
         sent = await meta_graph(
             cls,
             "POST",

@@ -424,8 +424,8 @@ def enabled_rules(model_registry: Any) -> List[ForwardAuthRuleModel]:
 
 
 def read_enabled_rules(model_registry: Any) -> List[ForwardAuthRuleModel]:
-    """The rules in force, read now: enabled, and not deleted (a ROOT read
-    includes deleted rows)."""
+    """The rules in force, read now: enabled, and not deleted (ROOT's reads
+    are live; the filter is kept as a guard)."""
     RuleDB = ForwardAuthRuleModel.DB(model_registry.DB.manager.Base)
     rules: List[ForwardAuthRuleModel] = RuleDB.list(
         requester_id=env("ROOT_ID"),

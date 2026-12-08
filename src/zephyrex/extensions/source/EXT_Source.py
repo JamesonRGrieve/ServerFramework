@@ -30,7 +30,6 @@ from typing import Any, ClassVar, Dict, List, Optional, Set
 from urllib.parse import urlparse
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
@@ -183,10 +182,6 @@ class AbstractSourceProvider(AbstractStaticProvider):
     }
     _env: ClassVar[Dict[str, Any]] = {}
     http_timeout_seconds: ClassVar[float] = SOURCE_REQUEST_TIMEOUT_SECONDS
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     @abstractmethod

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """add code_fingerprint column for indexed token lookup (H-5)
 
 Revision ID: 8b2e5a4c1d09

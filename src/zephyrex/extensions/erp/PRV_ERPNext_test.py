@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """ERPNext on the wire: what is sent to a Frappe site and how its answers
 and refusals are read, its webhook signatures, and the real ERPNext sandbox
-(auto-xfailed without ERPNEXT_URL, ERPNEXT_API_KEY and ERPNEXT_API_SECRET)."""
+(skipped without ERPNEXT_URL, ERPNEXT_API_KEY and ERPNEXT_API_SECRET)."""
 
 import base64
 import hashlib

@@ -8,6 +8,7 @@ OAuth2 access token; the Google client libraries are optional and guarded.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import importlib.util
 from decimal import Decimal
@@ -23,12 +24,18 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.extensions.billing.BLL_CostModel import ConstantCostModel
 from zephyrex.extensions.email.EXT_EMail import (
-    FROM_EMAIL_SETTING,
     AbstractEmailProvider,
+    Attachment,
     Capability,
+    FROM_EMAIL_SETTING,
     from_email_setting,
 )
-from zephyrex.extensions.ExternalErrors import DegradationPolicy, fail_fast
+from zephyrex.extensions.ExternalErrors import (
+    BaseExternalError,
+    DegradationPolicy,
+    TransientExternalError,
+    fail_fast,
+)
 from zephyrex.extensions.RateLimit import RateLimit
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
 from zephyrex.lib.Logging import logger
@@ -141,7 +148,9 @@ class GoogleProvider(AbstractEmailProvider):
     def health_check(cls) -> HealthReport:
         token = cls._access_token()
         if not token:
-            return HealthReport(HealthStatus.DOWN, detail="access token not configured")
+            return HealthReport(
+                HealthStatus.NOT_CONFIGURED, detail="access token not configured"
+            )
         if not _google_available():
             return HealthReport(HealthStatus.DOWN, detail="google client not installed")
         try:
@@ -149,7 +158,9 @@ class GoogleProvider(AbstractEmailProvider):
             service.users().getProfile(userId="me").execute()
             return HealthReport(HealthStatus.OK, detail="gmail profile reachable")
         except Exception as exc:  # noqa: BLE001 — defensive
-            return HealthReport(HealthStatus.DOWN, detail=f"gmail error: {exc}")
+            return HealthReport(
+                HealthStatus.DOWN, detail=f"gmail error: {type(exc).__name__}"
+            )
 
     @classmethod
     def bond_instance(
@@ -177,7 +188,7 @@ class GoogleProvider(AbstractEmailProvider):
         recipient: str,
         subject: str,
         body: str,
-        attachments: Optional[List[str]] = None,
+        attachments: Optional[List[Attachment]] = None,
         importance: str = "normal",
     ) -> str:
         """Send an email via the Gmail REST API."""
@@ -188,10 +199,15 @@ class GoogleProvider(AbstractEmailProvider):
             logger.error(validation_error)
             return validation_error
         if not _google_available():
-            return "Failed to send email: google client not installed"
+            raise TransientExternalError(
+                "Failed to send email: google client not installed", provider=cls.name
+            )
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
-            return "Failed to send email: could not bond Google instance"
+            raise TransientExternalError(
+                "Failed to send email: could not bond Google instance",
+                provider=cls.name,
+            )
         cfg = bonded.sdk
         from_email = cfg.get("from_email")
         try:
@@ -201,12 +217,44 @@ class GoogleProvider(AbstractEmailProvider):
             if from_email:
                 message["from"] = from_email
             raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
-            service = cls._build_service(cfg["access_token"])
-            service.users().messages().send(userId="me", body={"raw": raw}).execute()
+
+            def deliver() -> None:
+                service = cls._build_service(cfg["access_token"])
+                messages = service.users().messages()
+                messages.send(userId="me", body={"raw": raw}).execute()
+
+            await asyncio.to_thread(deliver)
             return f"Email sent successfully to {recipient}"
+        except BaseExternalError:
+            raise
         except Exception as e:  # noqa: BLE001
             logger.error(f"Error sending Gmail email: {e}")
-            return f"Failed to send email: {e}"
+            # The reason is logged; the answer names only the kind of
+            # failure, never a server's or library's text.
+            raise TransientExternalError(
+                f"Failed to send email: {type(e).__name__}", provider=cls.name
+            ) from e
+
+    @classmethod
+    def _list_messages(
+        cls, token: str, listing: Dict[str, Any], fields: Tuple[str, ...]
+    ) -> List[Dict[str, Any]]:
+        """The messages ``listing`` (``messages.list`` arguments) names, as
+        summaries holding ``fields``. Blocking: run it off the event loop."""
+        service = cls._build_service(token)
+        messages = service.users().messages()
+        results = messages.list(userId="me", **listing).execute()
+        out: List[Dict[str, Any]] = []
+        for ref in results.get("messages", []):
+            msg = messages.get(userId="me", id=ref["id"], format="metadata").execute()
+            headers = {
+                h["name"].lower(): h["value"]
+                for h in msg.get("payload", {}).get("headers", [])
+            }
+            summary = {"id": ref["id"], "snippet": msg.get("snippet", "")}
+            summary.update({name: headers.get(name, "") for name in fields})
+            out.append(summary)
+        return out
 
     @classmethod
     @ability(name="email_get")
@@ -223,37 +271,14 @@ class GoogleProvider(AbstractEmailProvider):
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
             return []
+        listing = {"maxResults": max_emails, "labelIds": [folder_name]}
         try:
-            service = cls._build_service(bonded.sdk["access_token"])
-            results = (
-                service.users()
-                .messages()
-                .list(userId="me", maxResults=max_emails, labelIds=[folder_name])
-                .execute()
+            return await asyncio.to_thread(
+                cls._list_messages,
+                bonded.sdk["access_token"],
+                listing,
+                ("from", "to", "subject", "date"),
             )
-            out: List[Dict[str, Any]] = []
-            for ref in results.get("messages", []):
-                msg = (
-                    service.users()
-                    .messages()
-                    .get(userId="me", id=ref["id"], format="metadata")
-                    .execute()
-                )
-                headers = {
-                    h["name"].lower(): h["value"]
-                    for h in msg.get("payload", {}).get("headers", [])
-                }
-                out.append(
-                    {
-                        "id": ref["id"],
-                        "from": headers.get("from", ""),
-                        "to": headers.get("to", ""),
-                        "subject": headers.get("subject", ""),
-                        "date": headers.get("date", ""),
-                        "snippet": msg.get("snippet", ""),
-                    }
-                )
-            return out
         except Exception as e:  # noqa: BLE001
             logger.error(f"Error fetching Gmail emails: {e}")
             return []
@@ -275,34 +300,12 @@ class GoogleProvider(AbstractEmailProvider):
         if not bonded or not bonded.sdk:
             return []
         try:
-            service = cls._build_service(bonded.sdk["access_token"])
-            results = (
-                service.users()
-                .messages()
-                .list(userId="me", q=query, maxResults=max_emails)
-                .execute()
+            return await asyncio.to_thread(
+                cls._list_messages,
+                bonded.sdk["access_token"],
+                {"q": query, "maxResults": max_emails},
+                ("from", "subject"),
             )
-            out: List[Dict[str, Any]] = []
-            for ref in results.get("messages", []):
-                msg = (
-                    service.users()
-                    .messages()
-                    .get(userId="me", id=ref["id"], format="metadata")
-                    .execute()
-                )
-                headers = {
-                    h["name"].lower(): h["value"]
-                    for h in msg.get("payload", {}).get("headers", [])
-                }
-                out.append(
-                    {
-                        "id": ref["id"],
-                        "from": headers.get("from", ""),
-                        "subject": headers.get("subject", ""),
-                        "snippet": msg.get("snippet", ""),
-                    }
-                )
-            return out
         except Exception as e:  # noqa: BLE001
             logger.error(f"Error searching Gmail emails: {e}")
             return []

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for RetentionService legal-hold release semantics (Item 56 — task 2)."""
 
 from __future__ import annotations

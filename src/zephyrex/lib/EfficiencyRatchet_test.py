@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the efficiency-ratchet mechanism itself (not the hot-path benchmarks).
 
 The complexity-exponent logic (`_lstsq_slope`, `_check_scaling`) is tested

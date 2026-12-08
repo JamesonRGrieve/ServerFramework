@@ -176,6 +176,7 @@ class TestWiring:
             (replay, "_GLOBAL_REPLAY_CACHE", replay._GLOBAL_REPLAY_CACHE),
             (response, "_response_cache", response._response_cache),
             (inbound, "_rate_limit_counter", inbound._rate_limit_counter),
+            (inbound, "_lockout_backend", inbound._lockout_backend),
             (home_module, "_home_loop", home_module._home_loop),
         )
         # The wiring swaps the event bus and closes the one it replaced: give

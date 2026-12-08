@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 from __future__ import annotations
 
 import contextvars
@@ -490,60 +491,33 @@ def external_navigation_property(
 def _unwrap_provider_call(
     model_class: type, method_name: str, fn: Callable, *args, **kwargs
 ) -> Any:
-    """Invoke a `*_via_provider` method and return the unwrapped payload.
+    """Invoke a `*_via_provider` method and return its payload.
 
-    Implements the back-compat shim from Item 1: providers may either
-    raise typed `BaseExternalError` exceptions on failure (the new
-    contract) or return a `{success, data, error}` envelope (the legacy
-    contract). The shim detects the envelope shape and translates it to
-    the equivalent typed exception.
+    A provider raises a typed `BaseExternalError` on failure and returns the
+    external payload on success; a dict is a payload, whatever its keys (the
+    `{success, data, error}` envelope is no longer unwrapped: no provider
+    returns it).
 
-    The `model_class.raises_typed_errors` ClassVar opts a model into the
-    new contract eagerly so providers can migrate atomically per-class.
+    An unknown exception escapes as it is, unless `model_class` opts into
+    `raises_typed_errors`, which surfaces it as a `PermanentExternalError`
+    naming only its kind (its text can carry the request or a credential).
     """
 
     try:
-        result = fn(*args, **kwargs)
+        return fn(*args, **kwargs)
     except BaseExternalError:
         raise
     except HTTPException:
         raise
     except Exception as exc:
-        # Unknown exception: when the model opts in, surface as a
-        # generic typed error rather than letting the raw exception
-        # escape. Otherwise re-raise as-is for legacy callers.
         if getattr(model_class, "raises_typed_errors", False):
             raise PermanentExternalError(
-                str(exc),
+                f"{method_name} failed: {type(exc).__name__}",
                 provider=getattr(fn, "__qualname__", str(fn)),
                 ability=method_name,
                 cause=exc,
             ) from exc
         raise
-
-    # New contract: the method returned the payload directly.
-    # Legacy envelope detection: a dict carrying a `success` key and at least
-    # one of `data` / `error`. Both keys present together is the canonical
-    # legacy shape, but providers in the wild sometimes omit one or the other.
-    if (
-        not isinstance(result, dict)
-        or "success" not in result
-        or not ({"data", "error"} & set(result.keys()))
-    ):
-        return result
-
-    # Legacy envelope shim.
-    if result.get("success", False):
-        return result.get("data")
-    err_msg = result.get("error", "Unknown external error")
-    # Map "Not found" sentinel to InvalidInputExternalError per the
-    # historical contract (the API client further translates it to a 404
-    # for the legacy callers).
-    if err_msg == "Not found":
-        exc: BaseExternalError = InvalidInputExternalError(err_msg, ability=method_name)  # type: ignore[no-redef]
-        exc.upstream_status = 404  # type: ignore[misc]
-        raise exc  # type: ignore[misc]
-    raise PermanentExternalError(err_msg, ability=method_name)
 
 
 class AbstractExternalAPIClient(ABC):
@@ -590,9 +564,8 @@ class AbstractExternalAPIClient(ABC):
             # Convert internal format to external API format
             external_data = self.model_class.to_external_format(kwargs)
 
-            # Call external API via provider rotation. The rotation manager
-            # forwards either a payload (new contract) or a `{success, data}`
-            # dict (legacy); `_unwrap_provider_call` normalizes both shapes.
+            # Call external API via provider rotation, which forwards the
+            # provider's payload (or its typed error).
             payload = _unwrap_provider_call(
                 self.model_class,
                 "create",
@@ -862,180 +835,6 @@ class AbstractExternalAPIClient(ABC):
             raise
 
 
-class DirectProviderAPIClient(AbstractExternalAPIClient):
-    """
-    Direct API client that works with provider classes for testing.
-
-    This client bypasses the rotation system and calls provider methods directly,
-    making it suitable for testing scenarios where no rotation manager is available.
-    """
-
-    def __init__(self, provider_class, model_class: Type["AbstractExternalModel"]):
-        """Initialize direct provider API client."""
-        self.provider_class = provider_class
-        self.model_class = model_class
-        logger.debug(
-            f"Initialized DirectProviderAPIClient for {provider_class.__name__}"
-        )
-
-    def create(
-        self,
-        requester_id: str,
-        db=None,  # Ignored for external APIs
-        return_type: str = "dto",
-        override_dto: Optional[Type] = None,
-        **kwargs,
-    ) -> Any:
-        """Create via direct provider call."""
-        try:
-            # Call the model's create_via_provider method directly
-            result = self.model_class.create_via_provider(self.provider_class, **kwargs)
-
-            if result.get("success"):
-                return result.get("data", result)
-            else:
-                logger.error(
-                    f"Provider create failed: {result.get('error', 'Unknown error')}"
-                )
-                return None
-        except Exception as e:
-            logger.error(f"Direct provider create failed: {e}")
-            return None
-
-    def get(
-        self,
-        requester_id: str,
-        db=None,  # Ignored for external APIs
-        return_type: str = "dto",
-        override_dto: Optional[Type] = None,
-        options: Optional[List] = None,
-        **kwargs,
-    ) -> Any:
-        """Get via direct provider call."""
-        try:
-            # Extract the ID from kwargs
-            external_id = kwargs.get("id")
-            if not external_id:
-                logger.error("No ID provided for get operation")
-                return None
-
-            # Call the model's get_via_provider method directly
-            result = self.model_class.get_via_provider(self.provider_class, external_id)
-
-            if result.get("success"):
-                return result.get("data", result)
-            else:
-                logger.error(
-                    f"Provider get failed: {result.get('error', 'Unknown error')}"
-                )
-                return None
-        except Exception as e:
-            logger.error(f"Direct provider get failed: {e}")
-            return None
-
-    def list(
-        self,
-        requester_id: str,
-        db=None,  # Ignored for external APIs
-        return_type: str = "dto",
-        override_dto: Optional[Type] = None,
-        options: Optional[List] = None,
-        order_by: Optional[List] = None,
-        limit: Optional[int] = None,
-        offset: Optional[int] = None,
-        filters: Optional[List] = None,
-        **kwargs,
-    ) -> List[Any]:
-        """List via direct provider call."""
-        try:
-            # Call the model's list_via_provider method directly
-            result = self.model_class.list_via_provider(self.provider_class, **kwargs)
-
-            if result.get("success"):
-                data = result.get("data", [])
-                return data if isinstance(data, list) else [data]
-            else:
-                logger.error(
-                    f"Provider list failed: {result.get('error', 'Unknown error')}"
-                )
-                return []
-        except Exception as e:
-            logger.error(f"Direct provider list failed: {e}")
-            return []
-
-    def update(
-        self,
-        requester_id: str,
-        db=None,  # Ignored for external APIs
-        return_type: str = "dto",
-        override_dto: Optional[Type] = None,
-        new_properties: Optional[Dict] = None,
-        **kwargs,
-    ) -> Any:
-        """Update via direct provider call."""
-        try:
-            # Extract the ID from kwargs
-            external_id = kwargs.get("id")
-            if not external_id:
-                logger.error("No ID provided for update operation")
-                return None
-
-            # Merge new_properties with kwargs for update data
-            update_data = {**kwargs}
-            if new_properties:
-                update_data.update(new_properties)
-
-            # Remove ID from update data
-            update_data.pop("id", None)
-
-            # Call the model's update_via_provider method directly
-            result = self.model_class.update_via_provider(
-                self.provider_class, external_id, **update_data
-            )
-
-            if result.get("success"):
-                return result.get("data", result)
-            else:
-                logger.error(
-                    f"Provider update failed: {result.get('error', 'Unknown error')}"
-                )
-                return None
-        except Exception as e:
-            logger.error(f"Direct provider update failed: {e}")
-            return None
-
-    def delete(self, requester_id: str, db=None, **kwargs) -> None:
-        """Delete via direct provider call."""
-        try:
-            # Extract the ID from kwargs
-            external_id = kwargs.get("id")
-            if not external_id:
-                logger.error("No ID provided for delete operation")
-                return
-
-            # Call the model's delete_via_provider method directly
-            result = self.model_class.delete_via_provider(
-                self.provider_class, external_id
-            )
-
-            if not result.get("success"):
-                logger.error(
-                    f"Provider delete failed: {result.get('error', 'Unknown error')}"
-                )
-        except Exception as e:
-            logger.error(f"Direct provider delete failed: {e}")
-
-    def exists(self, requester_id: str, db=None, **kwargs) -> bool:
-        """Check existence via direct provider call."""
-        try:
-            # Try to get the entity to check if it exists
-            result = self.get(requester_id, db=db, **kwargs)
-            return result is not None
-        except Exception as e:
-            logger.error(f"Direct provider exists check failed: {e}")
-            return False
-
-
 class AbstractExternalModel(BaseModel, ABC):
     """
     Abstract base class for models representing external API resources.
@@ -1058,9 +857,9 @@ class AbstractExternalModel(BaseModel, ABC):
     # Normalization happens lazily inside `to_external_format`/`from_external_format`.
     field_mappings: ClassVar[Union[Dict[str, str], List[FieldMapping]]] = {}
 
-    # Item 1: opt-in flag declaring this model's `*_via_provider` methods raise
-    # typed `BaseExternalError` exceptions on failure rather than returning the
-    # legacy `{success, data, error}` envelope. Providers may migrate per-class.
+    # Item 1: opt-in flag: an unknown exception from this model's
+    # `*_via_provider` methods surfaces as a `PermanentExternalError` (see
+    # `_unwrap_provider_call`) instead of escaping as it is.
     raises_typed_errors: ClassVar[bool] = False
 
     # Provider method mappings for CRUD operations
@@ -1223,7 +1022,7 @@ class AbstractExternalModel(BaseModel, ABC):
             **kwargs: Creation parameters in external format
 
         Returns:
-            Dict with success status and data/error
+            The external payload; a failure raises a BaseExternalError.
         """
         pass
 
@@ -1239,7 +1038,7 @@ class AbstractExternalModel(BaseModel, ABC):
             external_id: External resource ID
 
         Returns:
-            Dict with success status and data/error
+            The external payload; a failure raises a BaseExternalError.
         """
         pass
 
@@ -1255,7 +1054,7 @@ class AbstractExternalModel(BaseModel, ABC):
             **kwargs: Query parameters in external format
 
         Returns:
-            Dict with success status and data/error
+            The external payload; a failure raises a BaseExternalError.
         """
         pass
 
@@ -1274,7 +1073,7 @@ class AbstractExternalModel(BaseModel, ABC):
             **kwargs: Update parameters in external format
 
         Returns:
-            Dict with success status and data/error
+            The external payload; a failure raises a BaseExternalError.
         """
         pass
 
@@ -1290,7 +1089,7 @@ class AbstractExternalModel(BaseModel, ABC):
             external_id: External resource ID
 
         Returns:
-            Dict with success status and data/error
+            The external payload; a failure raises a BaseExternalError.
         """
         pass
 
@@ -1512,13 +1311,6 @@ class AbstractExternalManager(AbstractBLLManager):
         # Set up API client for the model
         if self.Model and rotation_manager:
             self._api_client = AbstractExternalAPIClient(rotation_manager, self.Model)
-        elif self.Model and hasattr(self, "provider_class"):
-            # For testing or when no rotation manager is available,
-            # create a direct API client that uses the provider class directly
-            logger.debug(
-                f"No rotation manager provided, creating direct API client for {self.provider_class.__name__}"
-            )
-            self._api_client = DirectProviderAPIClient(self.provider_class, self.Model)
         else:
             self._api_client = None  # type: ignore[assignment]
 

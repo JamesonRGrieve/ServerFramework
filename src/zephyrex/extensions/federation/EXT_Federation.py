@@ -26,7 +26,12 @@ class EXT_Federation(AbstractStaticExtension):
         "model lift, surface integration"
     )
 
-    _env: ClassVar[Dict[str, Any]] = {}
+    _env: ClassVar[Dict[str, Any]] = {
+        # Who may use a source the federation lifted (and its GQL→REST
+        # projection), served with the operator's credentials: user, admin
+        # (an administrator of some team) or root (BLL_Federation_Bootstrap).
+        "FEDERATION_MINIMUM_ROLE": "admin",
+    }
     _abilities: ClassVar[Set[str]] = {
         "federation_gql",
         "federation_rest",

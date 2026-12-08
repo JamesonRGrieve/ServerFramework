@@ -25,7 +25,7 @@ from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
-    PermanentExternalError,
+    NotConfiguredExternalError,
     RateLimitExternalError,
 )
 from zephyrex.extensions.scim_provider.BLL_SCIMProvider import (
@@ -635,7 +635,7 @@ class TestRefusals(Live):
     async def test_a_target_without_a_base_url(self, registry, provider_instance):
         instance = provider_instance(PRV_SCIM_SCIMProvider, api_key=TOKEN)
 
-        with pytest.raises(PermanentExternalError):
+        with pytest.raises(NotConfiguredExternalError):
             await EXT_SCIMProvider.push(registry, instance.id)
 
     async def test_an_unknown_target(self, registry):

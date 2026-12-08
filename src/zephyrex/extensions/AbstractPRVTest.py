@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import inspect
 import json
 import time
@@ -7,7 +8,7 @@ from enum import Enum
 from typing import Any, Dict, List, Set, Type, TypeVar
 
 import pytest
-import stringcase
+from zephyrex.lib import Naming
 from zephyrex.testing.fake import lazy_faker
 
 from pydantic import ConfigDict, Field
@@ -104,7 +105,7 @@ class GraphQLTestMixin:
 
         entity_name = self.graphql_config.external_entity_name
         if "_" in entity_name:
-            entity_name = stringcase.camelcase(entity_name)
+            entity_name = Naming.camelcase(entity_name)
 
         if plural:
             # inflect's plural is untyped where its stubs are missing:
@@ -118,7 +119,7 @@ class GraphQLTestMixin:
         entity_name = self._get_graphql_entity_name()
         if not entity_name:
             return None  # type: ignore[return-value]
-        return f"{operation}{stringcase.pascalcase(entity_name)}"
+        return f"{operation}{Naming.pascalcase(entity_name)}"
 
     def _create_test_data(self) -> Dict[str, Any]:
         """Create test data for external entity."""

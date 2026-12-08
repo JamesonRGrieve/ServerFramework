@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Initial migration for auth_lockout — owns `failed_login_attempts`.
 
 The `failed_login_attempts` table was originally created by core in

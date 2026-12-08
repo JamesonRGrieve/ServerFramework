@@ -12,7 +12,6 @@ from typing import Any, Dict, List, Tuple
 
 import pytest
 
-from zephyrex.extensions.ai_agents.AbilityInvoker import NEVER_AGENT_INVOCABLE
 from zephyrex.extensions.external_vtt.EXT_External_VTT import (
     MAX_DOCUMENTS,
     WRITE_ABILITIES,
@@ -21,6 +20,7 @@ from zephyrex.extensions.external_vtt.EXT_External_VTT import (
 from zephyrex.extensions.external_vtt.PRV_Foundry import PRV_Foundry, tool_value
 from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
+    NotConfiguredExternalError,
     PermanentExternalError,
     TransientExternalError,
 )
@@ -109,15 +109,17 @@ def test_an_agent_can_never_approve_a_write():
     """Agents may call the writes (an AI campaign's GM is one), but never
     name who approved one: in assistant mode only the app, after the GM's
     tap, can."""
-    from zephyrex.extensions.ai_agents.AbilityInvoker import (
-        SERVER_ONLY,
-        ability_to_tool_schema,
+    from zephyrex.extensions.AbstractExtensionProvider import (
+        agent_invocable,
+        server_only_parameters,
     )
+    from zephyrex.extensions.ai_agents.AbilityInvoker import ability_to_tool_schema
 
-    assert not WRITE_ABILITIES & NEVER_AGENT_INVOCABLE
-    assert "approved_by" in SERVER_ONLY
     for name in WRITE_ABILITIES:
-        schema = ability_to_tool_schema(name, getattr(EXT_External_VTT, name))
+        method = getattr(EXT_External_VTT, name)
+        assert agent_invocable(method)
+        assert "approved_by" in server_only_parameters(method)
+        schema = ability_to_tool_schema(name, method)
         assert "approved_by" not in schema["function"]["parameters"]["properties"]
 
 
@@ -172,7 +174,7 @@ class TestFoundry:
     async def test_an_unconfigured_world_is_passed_over(
         self, provider_instance, server
     ):
-        with pytest.raises(TransientExternalError, match="mcp_server"):
+        with pytest.raises(NotConfiguredExternalError, match="mcp_server"):
             await PRV_Foundry.status(provider_instance(PRV_Foundry, settings={}))
         assert server == []
 

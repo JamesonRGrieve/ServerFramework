@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the GraphQL deprecation/sunset directive integration (Item 39).
 
 These tests exercise the helpers in :mod:`lib.Pydantic2Strawberry` that read

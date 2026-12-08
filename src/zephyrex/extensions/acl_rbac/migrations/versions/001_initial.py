@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Initial migration for acl_rbac — owns `permissions`.
 
 The `permissions` table was originally created by core in

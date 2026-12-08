@@ -11,8 +11,8 @@ from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     BaseExternalError,
     InvalidInputExternalError,
+    NotConfiguredExternalError,
     PermanentExternalError,
-    TransientExternalError,
 )
 from zephyrex.extensions.messaging.EXT_Messaging import EXT_Messaging, history_limit
 from zephyrex.extensions.messaging.PRV_Discord import PRV_Discord_Messaging
@@ -115,7 +115,7 @@ class TestConfiguration:
         for variable in variables:
             set_env(variable, "")
         recipient = "channel:1" if provider is PRV_TeamSpeak_Messaging else "123"
-        with pytest.raises(TransientExternalError, match="not configured"):
+        with pytest.raises(NotConfiguredExternalError, match="not configured"):
             await provider.send_message(provider_instance(provider), recipient, "hi")
 
     @pytest.mark.parametrize(

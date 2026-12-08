@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for ``lib.DistributedCounter``."""
 
 from __future__ import annotations

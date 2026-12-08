@@ -3,7 +3,7 @@
 resource's v1 API (``https://<resource>.openai.azure.com``), the model
 named by its deployment."""
 
-from typing import Any, ClassVar, Dict, Set, Tuple
+from typing import Any, ClassVar, Dict, Optional, Set, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ai.EXT_AI import CHAT, EMBEDDINGS, EXTRA_BODY_SETTING
@@ -28,13 +28,7 @@ class PRV_Azure_AI(OpenAICompatibleProvider):
             "Resource endpoint (https://<resource>.openai.azure.com)",
             env="AZURE_OPENAI_ENDPOINT",
         ),
-        InstanceSetting(
-            "api_key",
-            "API key",
-            env="AZURE_OPENAI_API_KEY",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("API key", env="AZURE_OPENAI_API_KEY"),
         InstanceSetting("model", "Chat deployment name", field="model_name"),
         InstanceSetting("embedding_model", "Embedding deployment name"),
         EXTRA_BODY_SETTING,
@@ -50,6 +44,6 @@ class PRV_Azure_AI(OpenAICompatibleProvider):
         return f"{endpoint}/openai/v1"
 
     @classmethod
-    def auth_headers(cls, instance: ProviderInstanceModel) -> Dict[str, str]:
+    def auth_headers(cls, instance: Optional[ProviderInstanceModel]) -> Dict[str, str]:
         key = cls.setting(instance, "api_key")
         return {"api-key": str(key)} if key else {}

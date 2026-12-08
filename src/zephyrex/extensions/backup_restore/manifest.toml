@@ -6,7 +6,7 @@
 
 name = "backup_restore"
 version = "1.0.0"
-description = "Backup commands (sqlite3 / pg_dump), archival targets (local / S3 / GCS), and the restore-drill runner"
+description = "Backup commands (sqlite3 / pg_dump), a local archival target, and the restore-drill runner"
 author = "ZephyrexTechnologies"
 entry_module = "EXT_BackupRestore"
 minimum_framework_version = "0.0.0"

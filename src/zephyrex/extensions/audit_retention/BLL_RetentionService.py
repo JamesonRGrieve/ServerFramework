@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """RetentionService — nightly archive + purge driver for Item 56.
 
 Wraps :class:`logic.AbstractService.ScheduledService` so deployments can

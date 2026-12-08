@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """auth_recovery_questions extension definition."""
 
 from typing import ClassVar

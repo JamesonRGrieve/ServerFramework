@@ -27,9 +27,9 @@ from zephyrex.extensions.calendar.EXT_Calendar import (
     iso,
 )
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     InvalidInputExternalError,
     PermanentExternalError,
-    TransientExternalError,
 )
 from zephyrex.lib.DAV import (
     CALDAV,
@@ -192,11 +192,6 @@ class PRV_CalDAV_Calendar(AbstractCalendarProvider):
     description: ClassVar[str] = (
         "Any CalDAV calendar: iCloud, Fastmail, Nextcloud, Radicale"
     )
-    _env: ClassVar[Dict[str, Any]] = {
-        "CALDAV_CALENDAR_URL": "",
-        "CALDAV_USERNAME": "",
-        "CALDAV_PASSWORD": "",
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "calendar_url",
@@ -204,12 +199,9 @@ class PRV_CalDAV_Calendar(AbstractCalendarProvider):
             env="CALDAV_CALENDAR_URL",
         ),
         InstanceSetting("username", "Sign-in name", env="CALDAV_USERNAME"),
-        InstanceSetting(
-            "api_key",
+        InstanceSetting.api_key(
             "Password (an app-specific password on iCloud and Fastmail)",
             env="CALDAV_PASSWORD",
-            secret=True,
-            field="api_key",
         ),
     )
     dependencies: ClassVar[Dependencies] = Dependencies(
@@ -227,7 +219,7 @@ class PRV_CalDAV_Calendar(AbstractCalendarProvider):
     def _collection(cls, instance: ProviderInstanceModel) -> str:
         url = str(cls.setting(instance, "calendar_url") or "")
         if not url:
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "CalDAV calendar URL not configured", provider=cls.name
             )
         return collection_url(url)

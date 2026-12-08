@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Privacy extension — PII classification, redaction, right-to-erasure."""
 
 from typing import Any, ClassVar, Dict, List, Set

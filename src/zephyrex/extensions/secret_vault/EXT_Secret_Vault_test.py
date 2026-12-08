@@ -173,6 +173,18 @@ class TestEnvHelpers:
         monkeypatch.setenv("VAULT_TOKEN", "s.vault")
         assert _get_token() == "s.vault"
 
+    def test_a_setting_resolves_as_the_framework_resolves_it(self, monkeypatch):
+        """A declared default answers when the process environment does not
+        set the name: the provider used to read os.environ only, so a value
+        the framework resolves from elsewhere never reached it."""
+        from zephyrex.lib import Environment
+
+        monkeypatch.delenv("OPENBAO_NAMESPACE", raising=False)
+        monkeypatch.setitem(
+            Environment._EXTENSION_ENV_DEFAULTS, "OPENBAO_NAMESPACE", "team-a"
+        )
+        assert _get_namespace() == "team-a"
+
     def test_get_mount_default(self, monkeypatch):
         monkeypatch.delenv("OPENBAO_MOUNT_POINT", raising=False)
         assert _get_mount() == "secret"
@@ -237,7 +249,7 @@ class TestOpenBaoHealthCheck:
         monkeypatch.delenv("OPENBAO_ADDR", raising=False)
         monkeypatch.delenv("VAULT_ADDR", raising=False)
         report = OpenBaoProvider.health_check()
-        assert report.status == HealthStatus.DOWN
+        assert report.status == HealthStatus.NOT_CONFIGURED
         assert "not set" in report.detail
 
     def test_health_unreachable(self, monkeypatch):
@@ -408,9 +420,12 @@ class TestOpenBaoLiveCRUD:
 class _FakeKvV2:
     """Fake KV v2 surface recording ops; optionally fails a read once."""
 
-    def __init__(self, calls: list, *, fail_read_with=None) -> None:
+    def __init__(
+        self, calls: list, *, fail_read_with=None, fail_list_with=None
+    ) -> None:
         self._calls = calls
         self._fail_read_with = fail_read_with
+        self._fail_list_with = fail_list_with
 
     def read_secret_version(self, **kwargs):
         self._calls.append(("read", kwargs.get("path")))
@@ -426,6 +441,8 @@ class _FakeKvV2:
 
     def list_secrets(self, path, mount_point):
         self._calls.append(("list", path))
+        if self._fail_list_with is not None:
+            raise self._fail_list_with
         return {"data": {"keys": ["a", "b"]}}
 
 
@@ -438,13 +455,18 @@ class _FakeClient:
         *,
         authed: bool = True,
         fail_read_with: BaseException | None = None,
+        fail_list_with: BaseException | None = None,
     ) -> None:
         self._counters = counters
         self._authed: bool = authed
         self.calls: list = []
         self.secrets = types.SimpleNamespace(
             kv=types.SimpleNamespace(
-                v2=_FakeKvV2(self.calls, fail_read_with=fail_read_with)
+                v2=_FakeKvV2(
+                    self.calls,
+                    fail_read_with=fail_read_with,
+                    fail_list_with=fail_list_with,
+                )
             )
         )
 
@@ -499,6 +521,29 @@ class TestOpenBaoClientCaching:
         # One client build and one auth round-trip for FOUR ops (was one per op).
         assert counters["build"] == 1
         assert counters["is_authenticated"] == 1
+
+    def _listing_fails_with(self, monkeypatch, failure):
+        monkeypatch.setattr(
+            PRV_OpenBao,
+            "_build_client",
+            lambda addr, token=None, namespace=None: _FakeClient(
+                {"build": 0, "is_authenticated": 0}, fail_list_with=failure
+            ),
+        )
+        return OpenBaoProvider.list_secrets(self._inst(), "apps")
+
+    def test_listing_an_empty_path_answers_no_keys(self, monkeypatch):
+        assert (
+            self._listing_fails_with(monkeypatch, hvac.exceptions.InvalidPath()) == []
+        )
+
+    def test_a_failed_listing_is_raised_not_answered_empty(self, monkeypatch):
+        """A vault that is down or answers 500 is not a path holding
+        nothing: the caller must see the failure."""
+        with pytest.raises(hvac.exceptions.InternalServerError):
+            self._listing_fails_with(
+                monkeypatch, hvac.exceptions.InternalServerError("boom")
+            )
 
     def test_env_change_rebinds_new_client(self, monkeypatch):
         counters = {"build": 0, "is_authenticated": 0}

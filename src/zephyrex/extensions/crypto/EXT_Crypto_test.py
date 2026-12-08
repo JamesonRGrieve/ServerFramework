@@ -7,7 +7,9 @@ nodes (on mainnet, Sepolia and devnet with ZEPHYREX_TEST_LIVE=1), and
 live sends from funded test wallets."""
 
 import json
+import socket
 from decimal import Decimal
+from typing import Any
 
 import httpx
 import pytest
@@ -21,7 +23,14 @@ from zephyrex.extensions.crypto.PRV_Bitcoin import (
 )
 from zephyrex.extensions.crypto.PRV_Ethereum import PRV_Ethereum_Crypto
 from zephyrex.extensions.crypto.PRV_Solana import PRV_Solana_Crypto
+from zephyrex.testing.mail_api_servers import (
+    LOOPBACK,
+    Answer,
+    LoopbackAPIServer,
+    RecordedRequest,
+)
 from zephyrex.extensions.ExternalErrors import (
+    BaseExternalError,
     InvalidInputExternalError,
     TransientExternalError,
 )
@@ -34,6 +43,11 @@ GENESIS = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
 SEPOLIA_RPC = "https://ethereum-sepolia-rpc.publicnode.com"
 SOLANA_DEVNET = "https://api.devnet.solana.com"
 ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
+# A node's name for the rebinding tests, and the public address it first
+# answers with: only ever checked, never connected to (the guard refuses
+# the documentation ranges, so it is an ordinary public address).
+REBINDING = "node.example.test"
+PUBLIC = "93.184.215.14"
 
 
 def answering(url: str) -> pytest.MarkDecorator:
@@ -184,7 +198,7 @@ class TestAddresses:
         with pytest.raises(InvalidInputExternalError):
             PRV_Ethereum_Crypto.endpoint(instance, "rpc_url")
 
-    def test_ccip_read_is_off(self, provider_instance):
+    def test_ccip_read_is_off(self, provider_instance, unsent_to_sepolia):
         instance = provider_instance(
             PRV_Ethereum_Crypto, settings={"rpc_url": SEPOLIA_RPC}
         )
@@ -192,7 +206,7 @@ class TestAddresses:
         assert web3.provider.global_ccip_read_enabled is False
 
     async def test_a_contracts_offchain_lookup_is_never_fetched(
-        self, provider_instance, monkeypatch
+        self, provider_instance, monkeypatch, unsent_to_sepolia
     ):
         """A token contract is the caller's to name; one answering with an
         EIP-3668 OffchainLookup must not make the server fetch its URLs
@@ -273,11 +287,20 @@ def json_rpc(results: dict, calls: list):
 
 
 @pytest.fixture
-def sepolia(monkeypatch) -> list:
-    """web3 sends with aiohttp, so the node stands in at its provider: the
-    JSON-RPC request in, the node's bytes out."""
-    from web3.providers.rpc.async_rpc import AsyncHTTPProvider
+def unsent_to_sepolia(stand_in) -> None:
+    """The Sepolia node stood in for a test that sends it nothing: the
+    guard's check of the node's URL then resolves no real name."""
 
+    def unexpected(request):
+        raise AssertionError(f"sent {request.method} {request.url}")
+
+    stand_in.on(httpx.URL(SEPOLIA_RPC).host, unexpected)
+
+
+@pytest.fixture
+def sepolia(stand_in) -> list:
+    """A stand-in Sepolia node: web3's posts go through the provider's
+    ProviderHTTPClient, so the stand-in answers them like any other."""
     calls: list = []
     node = json_rpc(
         {
@@ -292,11 +315,14 @@ def sepolia(monkeypatch) -> list:
         calls,
     )
 
-    async def node_request(provider, method, request_data):
-        assert provider.endpoint_uri == SEPOLIA_RPC
-        return node(request_data)
-
-    monkeypatch.setattr(AsyncHTTPProvider, "_make_request", node_request)
+    stand_in.on(
+        "ethereum-sepolia-rpc.publicnode.com",
+        lambda request: httpx.Response(
+            200,
+            content=node(request.content),
+            headers={"Content-Type": "application/json"},
+        ),
+    )
     return calls
 
 
@@ -360,6 +386,104 @@ class TestChainReads:
             5000
         )
         assert calls[0][0] == "getBalance" and calls[0][1][0] == fresh
+
+
+class Recorder(LoopbackAPIServer):
+    """Records every request, answering each with ``status`` (a redirect
+    to ``location`` when set) or a JSON-RPC result."""
+
+    def __init__(self, status: int = 200, location: str = "") -> None:
+        super().__init__()
+        self.status, self.location = status, location
+
+    def answer(self, request: RecordedRequest) -> Answer:
+        return self.status, {"jsonrpc": "2.0", "id": 0, "result": "0x0"}
+
+    def _handler(self) -> Any:
+        handler = super()._handler()
+        server = self
+
+        def send_header(request: Any, keyword: str, value: str) -> None:
+            handler.send_header(request, keyword, value)
+            if keyword == "Content-Type" and server.location:
+                handler.send_header(request, "Location", server.location)
+
+        return type("Redirecting", (handler,), {"send_header": send_header})
+
+
+@pytest.fixture
+def rebinding(monkeypatch) -> None:
+    """:data:`REBINDING` answers its first lookup with a public address and
+    every later one with the server's own loopback: the DNS rebinding a
+    check that resolves once, apart from the connection, lets through."""
+    real = socket.getaddrinfo
+    asked: list = []
+
+    def resolve(host: Any, port: Any, *args: Any, **kwargs: Any) -> Any:
+        if host == REBINDING:
+            asked.append(host)
+            if len(asked) == 1:
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (PUBLIC, port))]
+            host = LOOPBACK
+        return real(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+
+
+class TestTheNodeIsReachedOnlyAsChecked:
+    """A node's address is checked where it is connected to, not only when
+    it is configured, and no redirect is followed past the check."""
+
+    @pytest.fixture(autouse=True)
+    def guarded(self, monkeypatch) -> None:
+        monkeypatch.delenv("EGRESS_ALLOWED_HOSTS", raising=False)
+        monkeypatch.delenv("DISABLE_SSRF_GUARD", raising=False)
+
+    async def test_an_ethereum_node_rebinding_to_the_servers_network_is_refused(
+        self, provider_instance, rebinding
+    ):
+        with Recorder() as node:
+            wallet = provider_instance(
+                PRV_Ethereum_Crypto,
+                settings={
+                    "address": ZERO_ADDRESS,
+                    "rpc_url": f"http://{REBINDING}:{node.port}",
+                },
+            )
+            with pytest.raises(InvalidInputExternalError):
+                await PRV_Ethereum_Crypto.balance(wallet, None)
+        assert node.requests == []
+
+    async def test_a_solana_node_rebinding_to_the_servers_network_is_refused(
+        self, provider_instance, rebinding
+    ):
+        with Recorder() as node:
+            wallet = provider_instance(
+                PRV_Solana_Crypto,
+                settings={
+                    "address": PRV_Solana_Crypto.generate(None)["address"],
+                    "rpc_url": f"http://{REBINDING}:{node.port}",
+                },
+            )
+            with pytest.raises(InvalidInputExternalError):
+                await PRV_Solana_Crypto.balance(wallet, None)
+        assert node.requests == []
+
+    async def test_an_ethereum_node_cannot_redirect_past_the_guard(
+        self, provider_instance, monkeypatch
+    ):
+        with (
+            Recorder() as inside,
+            Recorder(status=307, location=f"{inside.base_url}/") as node,
+        ):
+            monkeypatch.setenv("EGRESS_ALLOWED_HOSTS", node.host)
+            wallet = provider_instance(
+                PRV_Ethereum_Crypto,
+                settings={"address": ZERO_ADDRESS, "rpc_url": node.base_url},
+            )
+            with pytest.raises(BaseExternalError):
+                await PRV_Ethereum_Crypto.balance(wallet, None)
+        assert len(node.requests) == 1 and inside.requests == []
 
 
 class TestChainReadsLive:

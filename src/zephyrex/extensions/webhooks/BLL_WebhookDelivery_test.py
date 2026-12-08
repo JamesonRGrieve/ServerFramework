@@ -8,6 +8,7 @@ deliveries are read by their owner and written only by the server."""
 import hashlib
 import hmac
 import json
+import time
 import secrets
 import threading
 import uuid
@@ -16,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Iterator, List
 
 import pytest
+
 from fastapi import HTTPException
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
@@ -28,6 +30,8 @@ from zephyrex.extensions.webhooks.BLL_WebhookDelivery import (
     MAX_ATTEMPTS,
     PENDING,
     SIGNATURE_HEADER,
+    TIMESTAMP_HEADER,
+    TIMESTAMP_SIGNATURE_HEADER,
     WebhookDeliveryManager,
     WebhookSubscriptionModel,
     _claim,
@@ -38,7 +42,7 @@ from zephyrex.extensions.webhooks.EXT_Webhooks import EXT_Webhooks
 from zephyrex.lib.Environment import env
 from zephyrex.lib.SecretEncryption import decrypt_secret
 from zephyrex.logic.BLL_Auth import TeamModel
-from zephyrex.testing.factories import current_if_match
+from zephyrex.testing.factories import create_user, current_if_match
 
 SUBSCRIPTIONS = "/v1/webhook-subscription"
 DELIVERIES = "/v1/webhook-delivery"
@@ -200,6 +204,58 @@ class TestSubscriptions(ExtensionServerMixin):
                 may_see=lambda user_id: True,
             )
 
+    def test_an_owner_is_asked_once_however_many_subscriptions_they_hold(self, server):
+        owner = create_user(server)
+        event = f"many.subs.{uuid.uuid4().hex[:8]}"
+        for n in range(3):
+            subscribe(
+                server, owner, f"https://hooks.example.com/m{n}", event_types=event
+            )
+        asked: List[str] = []
+
+        def may_see(user_id: str) -> bool:
+            asked.append(user_id)
+            return user_id == str(owner.id)
+
+        queued = dispatch_webhook_event(
+            server.app.state.model_registry, event, {"n": 1}, may_see=may_see
+        )
+        assert len(queued) == 3
+        assert asked.count(str(owner.id)) == 1
+
+    def test_subscriptions_to_other_events_are_not_loaded(self, server, monkeypatch):
+        """The database leaves out a subscription naming neither the event
+        nor ``*``: it used to load every active subscription for every
+        event and sort them in Python."""
+        owner = create_user(server)
+        tag = uuid.uuid4().hex[:8]
+        wanted = subscribe(
+            server,
+            owner,
+            "https://hooks.example.com/w",
+            event_types=f"wanted.{tag} other.{tag}",
+        )
+        unwanted = subscribe(
+            server, owner, "https://hooks.example.com/x", event_types=f"x_{tag}.y"
+        )
+        looked_at: List[str] = []
+        matches = WebhookSubscriptionModel.matches
+
+        def recording(self, event_type):
+            looked_at.append(str(self.id))
+            return matches(self, event_type)
+
+        monkeypatch.setattr(WebhookSubscriptionModel, "matches", recording)
+        queued = dispatch_webhook_event(
+            server.app.state.model_registry,
+            f"wanted.{tag}",
+            {"n": 1},
+            may_see=lambda user_id: user_id == str(owner.id),
+        )
+        assert len(queued) == 1
+        assert wanted["id"] in looked_at
+        assert unwanted["id"] not in looked_at
+
     def test_an_event_about_no_local_record_reaches_only_whom_may_see_admits(
         self, server, admin_a, admin_b
     ):
@@ -266,6 +322,14 @@ class TestDelivery(ExtensionServerMixin):
             wanted["plain_secret"].encode(), request["body"], hashlib.sha256
         ).hexdigest()
         assert headers[SIGNATURE_HEADER.lower()] == f"sha256={expected}"
+        sent_at = headers[TIMESTAMP_HEADER.lower()]
+        assert abs(int(sent_at) - time.time()) < 120
+        timestamped = hmac.new(
+            wanted["plain_secret"].encode(),
+            sent_at.encode() + b"." + request["body"],
+            hashlib.sha256,
+        ).hexdigest()
+        assert headers[TIMESTAMP_SIGNATURE_HEADER.lower()] == f"sha256={timestamped}"
         assert headers[EVENT_HEADER.lower()] == event
         assert headers[DELIVERY_ID_HEADER.lower()] == delivery_id
         assert json.loads(request["body"])["team_id"] == str(team_a.id)
@@ -314,16 +378,37 @@ class TestDelivery(ExtensionServerMixin):
         assert as_root(server).get(id=delivery_id).attempts == 1
 
     async def test_the_ssrf_guard_holds_without_an_allowance(
-        self, server, admin_a, team_a, receiver
+        self, server, admin_a, team_a, allowed, monkeypatch
     ):
+        """The guard decides at every delivery, not only when the
+        subscription was written: an allowance withdrawn since (or a name
+        that resolves elsewhere now) is refused at the send."""
         event = f"team.guarded.{uuid.uuid4().hex[:8]}"
-        subscribe(server, admin_a, receiver.url, event_types=event)
+        subscribe(server, admin_a, allowed.url, event_types=event)
+        monkeypatch.delenv("EGRESS_ALLOWED_HOSTS")
+        receiver = allowed
         [delivery_id] = dispatch(server, event, team_a)
         await deliver_due(server.app.state.model_registry)
         refused = as_root(server).get(id=delivery_id)
         assert refused.status == PENDING and refused.attempts == 1
         assert refused.last_error
         assert receiver.requests == []
+
+    def test_a_subscription_to_the_servers_network_is_refused_when_written(
+        self, server, admin_a, receiver
+    ):
+        response = server.post(
+            SUBSCRIPTIONS,
+            json={
+                "webhook_subscription": {
+                    "target_url": receiver.url,
+                    "secret": secrets.token_hex(16),
+                }
+            },
+            headers=bearer(admin_a),
+        )
+        assert response.status_code == 422, response.text
+        assert receiver.url not in response.text
 
     async def test_a_removed_subscription_dead_letters_what_it_had_queued(
         self, server, admin_a, team_a, allowed

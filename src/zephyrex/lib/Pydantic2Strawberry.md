@@ -68,9 +68,9 @@ For each model, the following operations are generated with authentication and c
 - **`delete{ModelName}(id: String!)`**: Delete item with broadcast events
 
 ### Subscriptions
-- **`{modelName}Created`**: Subscribe to creation events via broadcaster
-- **`{modelName}Updated`**: Subscribe to update events via broadcaster
-- **`{modelName}Deleted`**: Subscribe to deletion events via broadcaster
+- **`{modelName}Created`**: Subscribe to creation events via the subscription bus (EventBus.broadcast / subscribe_broadcast)
+- **`{modelName}Updated`**: Subscribe to update events via the subscription bus
+- **`{modelName}Deleted`**: Subscribe to deletion events via the subscription bus
 
 ### Authentication Handling
 - All operations require authentication via JWT or API key

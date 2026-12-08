@@ -23,7 +23,10 @@ class EXT_Entitlements(AbstractStaticExtension):
         "Plans, features, limits and shared seats, from payment subscriptions"
     )
 
-    _env: ClassVar[Dict[str, Any]] = {}
+    # ENTITLEMENT_DEFAULT_PLAN names the plan everyone has without paying
+    # (e.g. the top plan for a test phase); unset, it is the free plan.
+    # (ENTITLEMENT_<PLAN>_PLAN_IDS are named per plan, so are not listed.)
+    _env: ClassVar[Dict[str, Any]] = {"ENTITLEMENT_DEFAULT_PLAN": ""}
     dependencies: ClassVar[Dependencies] = Dependencies(
         [
             EXT_Dependency(

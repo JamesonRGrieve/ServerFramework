@@ -21,6 +21,7 @@ import pytest
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.email.EmailTestSupport import email_instance
+from zephyrex.extensions.ExternalErrors import BaseExternalError
 from zephyrex.extensions.email.EXT_EMail import EXT_EMail
 from zephyrex.extensions.email.PinnedMail import (
     PinnedIMAP4_SSL,
@@ -149,8 +150,8 @@ class TestAUsersMailServer(ExtensionServerMixin):
             requester_id=admin_a.id,
             scope="user",
         )
-        answer = await IMAPProvider.send_email(user, "bob@example.org", "Hi", "Hi")
-        assert answer.startswith("Failed to send email")
+        with pytest.raises(BaseExternalError):
+            await IMAPProvider.send_email(user, "bob@example.org", "Hi", "Hi")
         assert listener.seen(timeout=0.3) == 0
 
 

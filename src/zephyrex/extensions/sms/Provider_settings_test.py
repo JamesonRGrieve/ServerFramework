@@ -84,6 +84,7 @@ class TestProviderSettings(ExtensionServerMixin):
             "write_only": False,
             "field": None,
             "multiline": False,
+            "optional": False,
         }
         assert settings["api_key"]["field"] == "api_key"
 

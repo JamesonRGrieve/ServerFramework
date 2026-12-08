@@ -33,7 +33,7 @@ from __future__ import annotations
 
 from typing import Callable, Dict, List, Optional
 
-import stringcase
+from zephyrex.lib import Naming
 from mypy.mro import MroError, calculate_mro
 from mypy.nodes import (
     MDEF,
@@ -76,7 +76,7 @@ def _uses_model_meta(info: TypeInfo) -> bool:
 def _reference_field_name(model_name: str) -> str:
     """Mirror ``ModelMeta._create_reference_class``'s field naming."""
     stem = model_name[: -len("Model")] if model_name.endswith("Model") else model_name
-    return str(stringcase.snakecase(stem))
+    return str(Naming.snakecase(stem))
 
 
 def _optional(typ: Type) -> Type:

@@ -4,8 +4,6 @@
 from __future__ import annotations
 
 import base64
-import mimetypes
-import os
 from decimal import Decimal
 from email.utils import formataddr, parseaddr
 from typing import Any, ClassVar, Dict, List, Mapping, Optional, Set, Tuple, Type
@@ -19,15 +17,29 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.extensions.billing.BLL_CostModel import ConstantCostModel
 from zephyrex.extensions.email.EXT_EMail import (
-    FROM_EMAIL_SETTING,
     AbstractEmailProvider,
+    Attachment,
     Capability,
     EmailDeliveryEvent,
-    Importance,
-    dispatch_email_delivery_event,
+    FROM_EMAIL_SETTING,
     from_email_setting,
+    Importance,
 )
-from zephyrex.extensions.ExternalErrors import DegradationPolicy, fail_fast
+from zephyrex.extensions.email.DeliveryWebhooks import (
+    BODY_REPLAY_WINDOW_SECONDS,
+    WEBHOOK_SECRET_SETTING,
+    body_replay_keys,
+    event_time,
+    DeliveryWebhooks,
+    webhook_secret_setting,
+)
+from zephyrex.extensions.ExternalErrors import (
+    BaseExternalError,
+    DegradationPolicy,
+    TransientExternalError,
+    fail_fast,
+    map_upstream_status,
+)
 from zephyrex.extensions.FieldMappings import (
     Compose,
     EnumRemap,
@@ -41,18 +53,9 @@ from zephyrex.extensions.QueryTranslators import (
 )
 from zephyrex.extensions.RateLimit import RateLimit
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
-from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 from zephyrex.lib.ConstantTime import secure_equals
-
-try:
-    import httpx as _httpx
-
-    _httpx_available = True
-except ImportError:
-    _httpx = None  # type: ignore[assignment]
-    _httpx_available = False
 
 try:
     from zephyrex.extensions.email.PRV_SendGrid_EMail import _build_auth_strategy
@@ -129,13 +132,7 @@ class Smtp2goProvider(AbstractEmailProvider):
 
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         *AbstractEmailProvider.instance_settings,
-        InstanceSetting(
-            "api_key",
-            "SMTP2go API key",
-            env="SMTP2GO_API_KEY",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("SMTP2go API key", env="SMTP2GO_API_KEY"),
         from_email_setting("SMTP2GO_FROM_EMAIL"),
         InstanceSetting(
             "api_url",
@@ -143,6 +140,7 @@ class Smtp2goProvider(AbstractEmailProvider):
             env="SMTP2GO_API_URL",
             default="https://api.smtp2go.com/v3",
         ),
+        webhook_secret_setting("SMTP2GO_WEBHOOK_SECRET"),
     )
 
     @classmethod
@@ -155,9 +153,6 @@ class Smtp2goProvider(AbstractEmailProvider):
 
     @classmethod
     def validate_config(cls, instance: Optional[ProviderInstanceModel] = None) -> bool:
-        if not _httpx_available:
-            logger.error("httpx package not available")
-            return False
         if not cls.setting(instance, "api_key"):
             logger.error("SMTP2go API key not configured")
             return False
@@ -169,7 +164,7 @@ class Smtp2goProvider(AbstractEmailProvider):
         api_url = cls.setting(None, "api_url") or ""
         if not api_key:
             return HealthReport(
-                HealthStatus.DOWN, detail="SMTP2go API key not configured"
+                HealthStatus.NOT_CONFIGURED, detail="SMTP2go API key not configured"
             )
         try:
             from zephyrex.lib.ProviderHTTPClient import ClientPolicy, get_sync_client
@@ -192,15 +187,14 @@ class Smtp2goProvider(AbstractEmailProvider):
                 HealthStatus.DOWN, detail=f"email_summary status {status}"
             )
         except Exception as exc:
-            return HealthReport(HealthStatus.DOWN, detail=f"network error: {exc}")
+            return HealthReport(
+                HealthStatus.DOWN, detail=f"network error: {type(exc).__name__}"
+            )
 
     @classmethod
     def bond_instance(
         cls, instance: Optional[ProviderInstanceModel]
     ) -> Optional[AbstractProviderInstance_SDK]:
-        if not _httpx_available:
-            logger.error("httpx package not available")
-            return None
         try:
             api_key = cls.setting(instance, "api_key")
             api_url = cls.setting(instance, "api_url") or ""
@@ -208,12 +202,10 @@ class Smtp2goProvider(AbstractEmailProvider):
             if not api_key:
                 logger.error("SMTP2go API key missing")
                 return None
-            client = _httpx.AsyncClient(base_url=api_url, timeout=30.0)
             auth_strategy = _build_auth_strategy(
                 cls.default_auth_strategy, api_key=api_key
             )
             config = {
-                "client": client,
                 "api_key": api_key,
                 "from_email": from_email,
                 "api_url": api_url,
@@ -226,7 +218,9 @@ class Smtp2goProvider(AbstractEmailProvider):
 
     # Item 94 — inbound webhook (bounce-activity) verification. SMTP2go
     # authenticates its callbacks with a bearer token.
-    SMTP2GO_WEBHOOK_SECRET_ENV: ClassVar[str] = "SMTP2GO_WEBHOOK_SECRET"
+    # Signed over the body only: one delivery of a body per window.
+    replay_window_seconds: ClassVar[int] = BODY_REPLAY_WINDOW_SECONDS
+    extract_replay_keys = staticmethod(body_replay_keys)
 
     @classmethod
     def verify_signature(cls, headers: Mapping[str, str], body: bytes) -> bool:
@@ -237,11 +231,11 @@ class Smtp2goProvider(AbstractEmailProvider):
         ``SMTP2GO_WEBHOOK_SECRET``. Returns False on missing secret/header or
         mismatch; never raises.
         """
-        secret = env(cls.SMTP2GO_WEBHOOK_SECRET_ENV)
+        secret = cls.setting(None, WEBHOOK_SECRET_SETTING)
         if not secret:
             logger.warning(
-                f"SMTP2go webhook verification: {cls.SMTP2GO_WEBHOOK_SECRET_ENV} "
-                "not set; rejecting."
+                "SMTP2go webhook verification: SMTP2GO_WEBHOOK_SECRET not set; "
+                "rejecting."
             )
             return False
         normalized = {k.lower(): v for k, v in (headers or {}).items()}
@@ -260,7 +254,7 @@ class Smtp2goProvider(AbstractEmailProvider):
         recipient: str,
         subject: str,
         body: str,
-        attachments: Optional[List[str]] = None,
+        attachments: Optional[List[Attachment]] = None,
         importance: str = "normal",
     ) -> str:
         """Send an email via SMTP2go's /email/send REST API."""
@@ -271,17 +265,20 @@ class Smtp2goProvider(AbstractEmailProvider):
             logger.error(validation_error)
             return validation_error
 
-        if not _httpx_available:
-            return "Failed to send email: httpx not installed"
-
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
-            return "Failed to send email: could not bond SMTP2go instance"
+            raise TransientExternalError(
+                "Failed to send email: could not bond SMTP2go instance",
+                provider=cls.name,
+            )
 
         config = bonded.sdk
         from_email = config.get("from_email")
         if not from_email:
-            return "Failed to send email: SMTP2go from_email not configured"
+            raise TransientExternalError(
+                "Failed to send email: SMTP2go from_email not configured",
+                provider=cls.name,
+            )
 
         is_html = "<html" in body.lower()
         payload: Dict[str, Any] = {
@@ -297,20 +294,12 @@ class Smtp2goProvider(AbstractEmailProvider):
 
         if attachments:
             payload_attachments = []
-            for attachment_path in attachments:
-                if not os.path.exists(attachment_path):
-                    logger.warning(f"Attachment file not found: {attachment_path}")
-                    continue
-                with open(attachment_path, "rb") as fh:
-                    encoded = base64.b64encode(fh.read()).decode("ascii")
+            for attached in attachments:
                 payload_attachments.append(
                     {
-                        "filename": os.path.basename(attachment_path),
-                        "fileblob": encoded,
-                        "mimetype": (
-                            mimetypes.guess_type(attachment_path)[0]
-                            or "application/octet-stream"
-                        ),
+                        "filename": attached.filename,
+                        "fileblob": base64.b64encode(attached.content).decode("ascii"),
+                        "mimetype": attached.mime_type,
                     }
                 )
             if payload_attachments:
@@ -330,15 +319,20 @@ class Smtp2goProvider(AbstractEmailProvider):
             if 200 <= response.status_code < 300:
                 logger.debug(f"SMTP2go: email sent successfully to {recipient}")
                 return f"Email sent successfully to {recipient}"
-            return f"Failed to send email: {response.status_code}: {response.text}"
-        except Exception as e:
+            raise map_upstream_status(
+                response.status_code,
+                f"Failed to send email: status {response.status_code}",
+                provider=cls.name,
+            )
+        except BaseExternalError:
+            raise
+        except Exception as e:  # noqa: BLE001
             logger.error(f"Error sending SMTP2go email: {e}")
-            return f"Failed to send email: {e}"
-        finally:
-            try:
-                await config["client"].aclose()
-            except Exception:
-                pass
+            # The reason is logged; the answer names only the kind of
+            # failure, never a server's or library's text.
+            raise TransientExternalError(
+                f"Failed to send email: {type(e).__name__}", provider=cls.name
+            ) from e
 
     @staticmethod
     @ability(name="email_get")
@@ -396,21 +390,6 @@ class Smtp2goProvider(AbstractEmailProvider):
 # ============================================================================
 
 
-def _ts_to_float(value: Any) -> Optional[float]:
-    try:
-        return float(value) if value is not None else None
-    except (TypeError, ValueError):
-        return None
-
-
-class _EmailExtensionStub:
-    """Pass-through stub for ``webhook_handler``'s ``extension_class``; pins the
-    extension name to ``"email"`` so registration doesn't depend on
-    ``EXT_EMail``'s module-load order (mirrors ``PRV_SendGrid_EMail``)."""
-
-    extension_name = "email"
-
-
 def _coerce_smtp2go_event(raw: Dict[str, Any], event_type: str) -> EmailDeliveryEvent:
     """Translate one SMTP2go bounce-activity row into an ``EmailDeliveryEvent``."""
     return EmailDeliveryEvent(
@@ -418,46 +397,15 @@ def _coerce_smtp2go_event(raw: Dict[str, Any], event_type: str) -> EmailDelivery
         provider="smtp2go",
         event_type=event_type,
         recipient=raw.get("rcpt", "") or raw.get("email", "") or "",
-        timestamp=_ts_to_float(raw.get("ts") or raw.get("timestamp")),
+        timestamp=event_time(raw.get("ts") or raw.get("timestamp")),
         raw=raw,
     )
 
 
-async def _dispatch_smtp2go_events(payload: Any, fallback_event: str) -> None:
-    """Fan an SMTP2go webhook payload (list, single dict, or ``{"data": [...]}``
-    envelope) through the canonical hook bus."""
-    rows: List[Dict[str, Any]]
-    if isinstance(payload, list):
-        rows = payload
-    elif isinstance(payload, dict):
-        rows = payload["data"] if isinstance(payload.get("data"), list) else [payload]
-    else:
-        return
-    for row in rows:
-        event_type = row.get("event") or row.get("type") or fallback_event
-        await dispatch_email_delivery_event(_coerce_smtp2go_event(row, event_type))
-
-
-def _register_smtp2go_webhook_handlers() -> None:
-    """Register SMTP2go bounce-activity webhook handlers + wire the verifier.
-
-    Idempotent; a no-op if the optional ``webhooks`` extension isn't loaded.
-    """
-    try:
-        from zephyrex.extensions.webhooks import WebhookContext, webhook_handler
-        from zephyrex.extensions.webhooks.BLL_Webhooks import _PROVIDER_CLASSES
-    except ImportError:
-        return
-
-    for event_name in ("bounce", "spam", "unsubscribe"):
-
-        @webhook_handler(_EmailExtensionStub, provider="smtp2go", event=event_name)
-        async def _handler(ctx: "WebhookContext", _evt: str = event_name) -> None:
-            await _dispatch_smtp2go_events(ctx.payload, _evt)
-
-    # Wire SMTP2go as the verifier for `(email, smtp2go)` so the webhook router
-    # calls `Smtp2goProvider.verify_signature` at dispatch time.
-    _PROVIDER_CLASSES[("email", "smtp2go")] = Smtp2goProvider
-
-
-_register_smtp2go_webhook_handlers()
+SMTP2GO_WEBHOOKS = DeliveryWebhooks(
+    Smtp2goProvider,
+    ("bounce", "spam", "unsubscribe"),
+    _coerce_smtp2go_event,
+    envelope="data",
+)
+SMTP2GO_WEBHOOKS.register()

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Schema-drift detection for external-provider OpenAPI specs (Item 11).
 
 External APIs change beneath us — fields appear, enums shift, error

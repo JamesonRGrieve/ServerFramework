@@ -40,6 +40,12 @@ def _app() -> FastAPI:
     def stale():
         raise HTTPException(status_code=401, detail="Session revoked")
 
+    @app.get("/fresher")
+    def fresher():
+        from zephyrex.logic.BLL_Auth.recent_auth import step_up_refusal
+
+        raise step_up_refusal("do this", 900)
+
     @app.post("/login")
     def login(response: Response):
         set_session_cookies(response, "session-jwt", MAX_AGE)
@@ -117,6 +123,18 @@ def test_a_401_on_the_cookie_clears_both_cookies(client):
     assert response.status_code == 401
     assert SESSION_COOKIE not in client.cookies
     assert CSRF_COOKIE not in client.cookies
+
+
+def test_a_step_up_401_on_the_cookie_keeps_both_cookies(client):
+    """step_up_required (WWW-Authenticate error="insufficient_user_
+    authentication") refuses one action; the session is still good."""
+    _logged_in(client)
+    response = client.get("/fresher")
+    assert response.status_code == 401
+    assert "insufficient_user_authentication" in response.headers["www-authenticate"]
+    assert response.headers.get_list("set-cookie") == []
+    assert client.cookies[SESSION_COOKIE] == "session-jwt"
+    assert CSRF_COOKIE in client.cookies
 
 
 def test_a_401_to_an_explicit_credential_leaves_the_cookies(client):

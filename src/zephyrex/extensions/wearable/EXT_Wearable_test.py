@@ -9,7 +9,7 @@ import pytest
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
-    TransientExternalError,
+    NotConfiguredExternalError,
 )
 from zephyrex.extensions.wearable.EXT_Wearable import (
     EXT_Wearable,
@@ -72,7 +72,7 @@ class TestFitbit:
 
     async def test_without_a_token_it_fails_over(self, provider_instance, set_env):
         set_env("FITBIT_ACCESS_TOKEN", "")
-        with pytest.raises(TransientExternalError, match="access token"):
+        with pytest.raises(NotConfiguredExternalError, match="api_key not configured"):
             await PRV_FitBit_Wearable.get_devices(
                 provider_instance(PRV_FitBit_Wearable)
             )

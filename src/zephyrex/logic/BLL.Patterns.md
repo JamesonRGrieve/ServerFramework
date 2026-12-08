@@ -17,49 +17,23 @@ For example, `BLL_Auth.py` contains both `UserModel` (Pydantic schema) and `User
 
 ### Standard Manager Structure
 ```python
-class EntityManager(AbstractBLLManager):
-    _model = EntityModel  # Set the model class for the manager
-
-    def __init__(
-        self,
-        model_registry,
-        requester_id: str,
-        target_id: Optional[str] = None,
-        target_team_id: Optional[str] = None,
-        parent: Optional[Any] = None,
-    ) -> None:
-        """
-        Initialize EntityManager.
-        
-        Args:
-            model_registry: ModelRegistry instance (required, first parameter)
-            requester_id: ID of the user making the request
-            target_id: ID of the target entity for operations
-            target_team_id: ID of the target team
-            parent: Parent manager for nested operations
-        """
-        super().__init__(
-            model_registry=model_registry,
-            requester_id=requester_id,
-            target_id=target_id,
-            target_team_id=target_team_id,
-            parent=parent,
-        )
-        # Initialize manager-specific properties
-        self._child_manager = None
-
-    @property
-    def child_manager(self) -> "ChildManager":
-        """Lazy-loaded child manager to avoid circular imports"""
-        if self._child_manager is None:
-            self._child_manager = ChildManager(
-                model_registry=self.model_registry,
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-            )
-        return self._child_manager
+class EntityManager(AbstractBLLManager, RouterMixin):
+    _model = EntityModel
 ```
+
+A manager needs no `__init__`. The base takes `model_registry`, `requester_id`, `target_id`, `target_team_id` and `parent`. Override `__init__` only to add state of the manager's own, and pass `*args, **kwargs` through unchanged. Child managers are lazy properties (see [Lazy Property Pattern](#lazy-property-pattern)).
+
+### Acting as the framework
+Code that has already checked access itself, or that runs for no user (seeding, jobs, deliveries), builds the manager with `as_root` or `as_system` rather than passing a requester id by hand:
+
+```python
+members = UserTeamManager.as_root(self.model_registry, target_id=user_id)
+deliveries = WebhookDeliveryManager.as_system(self.model_registry)
+```
+
+- **ROOT and SYSTEM:** neither gets a permission filter. Use ROOT for reads and writes on a user's behalf after your own check; use SYSTEM for the framework's own work.
+- **`trusted(registry)`:** `as_root` whose reads stay live even inside `audit_reads()`.
+- **Before you reach for either:** a read the requester could make themselves should run as the requester.
 
 ### Validation Patterns
 ```python
@@ -255,21 +229,19 @@ def create_validation(self, entity):
         raise HTTPException(status_code=404, detail="Parent not found")
 
     # Uniqueness validation → 409
-    if Entity.exists(requester_id=self.requester.id, db=self.db, name=entity.name):
+    if self.DB.exists(
+        requester_id=self.requester.id,
+        model_registry=self.model_registry,
+        name=entity.name,
+    ):
         raise HTTPException(status_code=409, detail="Name already in use")
 
     # Business rule validation → 400
     if not self._check_business_rule(entity):
         raise HTTPException(status_code=400, detail="Business rule violation")
-
-def get(self, **kwargs) -> Any:
-    """404 handling with ResourceNotFoundError"""
-    entity = super().get(**kwargs)
-    if entity is None:
-        from zephyrex.endpoints.AbstractEndpointRouter import ResourceNotFoundError
-        raise ResourceNotFoundError("entity", kwargs.get("id") or "unknown")
-    return entity
 ```
+
+**Not found:** `get` already raises 404 when the record is missing or out of the requester's reach, and never returns `None`, so don't override it to check. Set `_entity_label` on the manager to name the record in the 404's detail.
 
 ## Batch Operation Patterns
 
@@ -359,11 +331,7 @@ def get_metadata(self) -> Dict[str, str]:
 
 ### Lazy Property Pattern
 ```python
-def __init__(self, **kwargs):
-    super().__init__(**kwargs)
-    # Initialize to None to prevent circular imports
-    self._child_manager = None
-    self._related_manager = None
+_child_manager: Optional["ChildManager"] = None  # class attribute; no __init__
 
 @property
 def child_manager(self):
@@ -382,36 +350,27 @@ def child_manager(self):
 ## Permission Validation Patterns
 
 ### Access Control
-```python
-def get(self, **kwargs) -> Any:
-    """Pattern for permission checking in operations"""
-    # Check read permissions
-    if "team_id" in kwargs:
-        if not self.DB.user_has_read_access(
-            user_id=self.requester.id,
-            team_id=kwargs.get("team_id"),
-            db=self.db
-        ):
-            raise HTTPException(status_code=403, detail="Read access denied")
-    
-    return super().get(**kwargs)
+The core permission rule is the access check. The base `get`, `list`, `update` and `delete` filter every query by it: VIEW for reads, EDIT or DELETE for writes, from ownership, team membership and role, and explicit grants. A record the requester can't reach answers 404 whether or not it exists.
 
-def update(self, id: str, **kwargs):
-    """Pattern for update permission checking"""
-    # Get entity to check permissions
-    entity = self.get(id=id)
-    
-    # Check write permissions
-    if hasattr(entity, 'team_id') and entity.team_id:
-        if not self.DB.user_has_write_access(
-            user_id=self.requester.id,
-            team_id=entity.team_id,
-            db=self.db
-        ):
-            raise HTTPException(status_code=403, detail="Write access denied")
-    
-    return super().update(id, **kwargs)
+Don't check access by hand before calling `super()`. A pre-check answers differently for a hidden record (403) and a missing one (404), which tells an outsider which ids exist. It also drifts from the core rule: `TeamManager.update` once admitted any member, whatever their role, and refused hidden teams with a 403. Where an operation needs a rule the core one doesn't express, such as a role rank (`TeamAuthority`), apply it **after** a permitted read, and keep unreachable records at 404:
+
+```python
+def promote(self, membership_id: str, role_id: str) -> Any:
+    membership = self.get(id=membership_id)  # 404 unless the requester can see it
+    TeamAuthority(self.requester.id, membership.team_id, self.model_registry).assert_may_grant(role_id)
+    return super().update(membership_id, role_id=role_id)
 ```
+
+### Live reads inside an audit
+A ROOT request with `include_deleted=true` runs its whole endpoint, hooks and manager overrides included, inside `audit_reads()` (`pydantic2/fastapi/include_deleted.py`, `pydantic2/strawberry/manager.py`). There, ROOT's reads include soft-deleted rows. A nested ROOT read that computes part of the answer (live memberships, current roles) keeps an explicit filter so it stays live:
+
+```python
+members = UserTeamManager.as_root(self.model_registry).list(
+    filters=[UserTeamDB.team_id == team_id, UserTeamDB.deleted_at.is_(None)]
+)
+```
+
+Outside an audit the filter is a no-op, which is why these filters look redundant. Keep them; don't sweep them out. `trusted()` gives the same effect for every read of one manager.
 
 ## Runtime Discovery Patterns
 
@@ -484,7 +443,7 @@ def list_runtime_extensions():
 4. **Flexibility** - Support both simple and complex search parameters
 
 ### Hook Usage
-1. **Decoration** - Use `@bll_hook` decorator for hook methods
+1. **Decoration** - Use the `@hook_bll` decorator for hook methods
 2. **Discovery** - Hooks are automatically discovered during manager initialization
 3. **Error Handling** - Hook errors should not prevent core operations
 
