@@ -30,6 +30,7 @@ from zephyrex.testing import fixtures
 from zephyrex.testing.permission_matrix import (
     ACTORS,
     ADMIN_CREATED_TEAM_RECORD,
+    GRANTED,
     INHERITED_TEAM_RECORD,
     LEVELS,
     OWN_RECORD,
@@ -860,3 +861,74 @@ def test_a_departed_author_keeps_nothing(worlds, extension, table, path, level):
     record = authored_record(held.world, table, "departed")
     got = ask(held.world, held.managers, table, lambda: record, path, level, "departed")
     assert got == REFUSED, f"the departed author: {got} {level} on {table} via {path}"
+
+
+# The team-key routes beside generic CRUD (SF Identity, 1e978b05): a key with
+# a team_id is a team admin's to issue, rotate and revoke; its holder may
+# still revoke it after losing admin; ROOT may do all of it.
+TEAM_KEY_ROUTES: Dict[str, frozenset] = {
+    "issue_for_team": frozenset({"admin", "root"}),
+    "issue_for_self_on_team": frozenset({"admin", "root"}),
+    "rotate_team_key": frozenset({"admin", "root"}),
+    "revoke_team_key": frozenset({"admin", "root"}),
+    "rotate_held_team_key": frozenset({"admin", "root"}),
+    "revoke_held_team_key": frozenset({"creator", "admin", "root"}),
+}
+
+
+def _team_key_answer(held: "_Worlds", action: str, actor: str) -> str:
+    from fastapi import HTTPException
+
+    from zephyrex.extensions.auth_api_keys.BLL_Auth_APIKeys import APIKeyManager
+    from zephyrex.lib.Environment import env
+
+    world = held.world
+
+    def manager(who: str) -> Any:
+        return APIKeyManager(
+            requester_id=world.ids[who], model_registry=world.model_registry
+        )
+
+    team = world.team
+    # A fresh key per question, so a revoke never answers the next one. A
+    # held key is the creator's own on T (minted while they were an admin;
+    # here ROOT mints it for them).
+    if action in ("rotate_team_key", "revoke_team_key"):
+        key = manager("admin").issue_key(name="pmx team key", team_id=team).id
+    elif action in ("rotate_held_team_key", "revoke_held_team_key"):
+        key = (
+            APIKeyManager(
+                requester_id=env("ROOT_ID"), model_registry=world.model_registry
+            )
+            .issue_key(name="pmx held key", user_id=world.ids["creator"], team_id=team)
+            .id
+        )
+    try:
+        if action == "issue_for_team":
+            manager(actor).issue_key(name="pmx", team_id=team)
+        elif action == "issue_for_self_on_team":
+            manager(actor).issue_key(name="pmx", user_id=world.ids[actor], team_id=team)
+        elif action.startswith("rotate"):
+            manager(actor).rotate_key(key)
+        else:
+            manager(actor).revoke_key(key)
+    except HTTPException as refused:
+        if refused.status_code in (403, 404):
+            return REFUSED
+        raise AssertionError(
+            f"{action} answered {refused.status_code}: {refused.detail}"
+        )
+    return GRANTED
+
+
+@pytest.mark.parametrize(
+    "extension", _extension_cells(("auth_api_keys",)), indirect=True
+)
+@pytest.mark.parametrize("action", sorted(TEAM_KEY_ROUTES))
+def test_team_key_routes(worlds, extension, action):
+    held = worlds.get(extension)
+    got = frozenset(
+        actor for actor in ACTORS if _team_key_answer(held, action, actor) != REFUSED
+    )
+    want = TEAM_KEY_ROUTES[action]
+    assert got == want, f"{action}: granted {sorted(got)}, declared {sorted(want)}"
