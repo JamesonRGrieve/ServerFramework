@@ -97,10 +97,10 @@ class POP3Provider(IMAPProvider):
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
             return []
-        return await asyncio.to_thread(cls._read_messages, bonded.sdk, max_emails)
+        return await asyncio.to_thread(cls._read_mailbox, bonded.sdk, max_emails)
 
     @classmethod
-    def _read_messages(
+    def _read_mailbox(
         cls, cfg: Dict[str, Any], max_emails: int
     ) -> List[Dict[str, Any]]:
         """The newest ``max_emails`` messages, as summaries. Blocking: run it
