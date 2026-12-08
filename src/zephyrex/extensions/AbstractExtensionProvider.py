@@ -1791,10 +1791,13 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
         if not env_dict:
             return True
         set_names = {name for name in env_dict if env_is_set(name)}
+        # getattr: a provider-shaped class built without __init_subclass__
+        # (a test's stand-in borrowing this method) declares none optional.
+        optional: FrozenSet[str] = getattr(cls, "_optional_env", frozenset())
         required = {
             name
             for name, default in env_dict.items()
-            if default in ("", None) and name not in cls._optional_env
+            if default in ("", None) and name not in optional
         }
         return bool(set_names) and required <= set_names
 

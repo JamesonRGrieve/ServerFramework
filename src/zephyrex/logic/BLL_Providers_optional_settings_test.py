@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Set, Tuple
 
 import pytest
 
+from zephyrex.lib import Environment
 from zephyrex.logic.BLL_Providers_declared_settings_test import (
     PROVIDERS,
     _by_name,
@@ -50,9 +51,23 @@ def _optional_envs(provider_cls: Any) -> Set[str]:
     return {declared.env for declared in _declared(provider_cls) if declared.optional}
 
 
+def _set(monkeypatch, name: str, value: str) -> None:
+    """Set ``name`` as the deployment would: a core setting (the database's
+    ``DATABASE_*``) is read from ``settings``, not the process environment."""
+    monkeypatch.setenv(name, value)
+    if hasattr(Environment.settings, name):
+        monkeypatch.setattr(Environment.settings, name, value)
+
+
+def _unset(monkeypatch, name: str) -> None:
+    monkeypatch.delenv(name, raising=False)
+    if hasattr(Environment.settings, name):
+        monkeypatch.setattr(Environment.settings, name, "")
+
+
 def _unset_all(monkeypatch, provider_cls: Any) -> None:
     for name in dict.keys(provider_cls._env):
-        monkeypatch.delenv(name, raising=False)
+        _unset(monkeypatch, name)
 
 
 PROVIDERS_WITH_REQUIRED = [cls for cls in PROVIDERS if _required_envs(cls)]
@@ -77,16 +92,26 @@ def test_a_setting_described_as_optional_is_declared_optional(provider_cls):
     assert misdeclared == set()
 
 
+# The base provider's generic helpers (``token`` reads ``api_key``) serve a
+# provider that calls them; one whose key is optional reads it its own way.
+_GENERIC = "zephyrex.extensions.AbstractExtensionProvider"
+
+
 def _required_reads(provider_cls: Any) -> List[Tuple[str, str]]:
     """Every ``required(<instance>, "<key>")`` in the provider's class
-    hierarchy's modules, with the function it is in: ``required`` raises
-    when the setting is unset."""
+    hierarchy's own modules (not the base's generic helpers), with the
+    function it is in: ``required`` raises when the setting is unset."""
     found: List[Tuple[str, str]] = []
     seen: Set[str] = set()
     for klass in provider_cls.__mro__:
         module = sys.modules.get(klass.__module__)
         path = getattr(module, "__file__", None)
-        if not path or path in seen or not klass.__module__.startswith("zephyrex."):
+        if (
+            not path
+            or path in seen
+            or not klass.__module__.startswith("zephyrex.")
+            or klass.__module__ == _GENERIC
+        ):
             continue
         seen.add(path)
         tree = ast.parse(open(path).read())
@@ -131,12 +156,12 @@ def test_an_optional_setting_is_required_only_by_webhook_verification(provider_c
 def test_required_settings_alone_configure_a_provider(provider_cls, monkeypatch):
     _unset_all(monkeypatch, provider_cls)
     for name in _required_envs(provider_cls):
-        monkeypatch.setenv(name, "set-by-the-deployment")
+        _set(monkeypatch, name, "set-by-the-deployment")
     assert provider_cls.is_configured() is True
     for name in _required_envs(provider_cls):
-        monkeypatch.delenv(name)
+        _unset(monkeypatch, name)
         assert provider_cls.is_configured() is False, name
-        monkeypatch.setenv(name, "set-by-the-deployment")
+        _set(monkeypatch, name, "set-by-the-deployment")
 
 
 def test_the_root_status_shows_the_flag(monkeypatch):
@@ -176,7 +201,7 @@ def test_a_working_deployment_reads_configured(name, monkeypatch):
     _unset_all(monkeypatch, provider_cls)
     for variable, value in variables.items():
         assert variable in provider_cls._env, variable
-        monkeypatch.setenv(variable, value)
+        _set(monkeypatch, variable, value)
     assert provider_cls.is_configured() is True
     status = {setting.key: setting for setting in _listed(provider_cls).values()}
     assert all(status[variable].optional for variable in left_unset)

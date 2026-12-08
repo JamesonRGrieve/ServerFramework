@@ -40,7 +40,7 @@ PHANTOM_SUFFIXES = (
 
 def _subclasses(cls: type) -> Set[type]:
     found: Set[type] = set()
-    for sub in cls.__subclasses__():
+    for sub in type.__subclasses__(cls):
         found.add(sub)
         found |= _subclasses(sub)
     return found
@@ -66,7 +66,7 @@ def _providers() -> List[Any]:
             for cls in _subclasses(AbstractStaticProvider)
             if ".PRV_" in cls.__module__
             and not cls.__module__.endswith("_test")
-            and getattr(cls, "name", "")
+            and bool(getattr(cls, "name", ""))
         ),
         key=lambda cls: (cls.__module__, cls.__name__),
     )
