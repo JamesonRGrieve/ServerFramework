@@ -18,11 +18,13 @@ from fastapi import HTTPException
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.auth_marketplace.BLL_Auth_Marketplace import (
     TeamPaymentPortalManager,
+    TeamPaymentPortalModel,
 )
 from zephyrex.extensions.auth_marketplace.EXT_Auth_Marketplace import (
     EXT_Auth_Marketplace,
 )
 from zephyrex.lib.Environment import env
+from zephyrex.logic.RootAccess import root_update
 from zephyrex.testing.factories import add_user_to_team, create_team, create_user
 
 
@@ -109,10 +111,14 @@ class TestTeamPortalsBelongToTheTeam(ExtensionServerMixin):
         """The generic filter lets a row's user and creator read it; a
         team's portal is the team's, so an outsider named on it sees and
         changes nothing."""
-        made = self._as(team, "root").create(
-            team_id=team["team_id"],
-            payment_portal_id="portal-y",
-            customer_id="cus_team",
+        # The admin's link, then named to the outsider (as ROOT can): a row
+        # ROOT itself created is kept from everyone else, so it would not
+        # show what an outsider named on a team's row may do.
+        made = self._portal(team)
+        root_update(
+            TeamPaymentPortalModel,
+            team["registry"],
+            made.id,
             user_id=team["stranger"].id,
         )
         stranger = self._as(team, "stranger")
