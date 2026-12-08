@@ -114,3 +114,32 @@ def test_step_up_still_refuses_through_a_paired_device(
 
     assert refused.status_code == 401, refused.text
     assert refused.json()["detail"]["code"] == "step_up_required"
+
+
+def test_a_token_from_before_auth_time_is_not_recent(server) -> None:
+    """A session token minted before the claim (a paired device's among
+    them, with a fresh iat) carries no auth_time: step-up treats it as never
+    signed in (fail closed), however new its iat."""
+    from zephyrex.lib.Environment import env
+
+    user = create_user(server, email=f"pair_{uuid.uuid4().hex[:8]}@example.com")
+    manager = MultifactorMethodManager(
+        requester_id=user.id, model_registry=server.app.state.model_registry
+    )
+    method = manager.create(method_type=MultifactorMethodType.TOTP)
+    totp = pyotp.TOTP(manager.totp_provisioning_route(method.id)["secret"])
+    assert manager.verify_mfa_code(method.id, totp.now())
+    legacy = {k: v for k, v in _claims(user.jwt).items() if k != "auth_time"}
+    legacy["iat"] = int(time.time())
+    token = pyjwt.encode(legacy, env("JWT_SECRET"), algorithm=env("JWT_ALGORITHM"))
+    me = server.get("/v1/user", headers={"Authorization": f"Bearer {token}"})
+    assert me.status_code == 200, me.text  # a live session's token
+
+    refused = server.post(
+        f"/v1/user/mfa/{method.id}/disable",
+        json={"code": totp.at(time.time() + totp.interval)},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert refused.status_code == 401, refused.text
+    assert refused.json()["detail"]["code"] == "step_up_required"

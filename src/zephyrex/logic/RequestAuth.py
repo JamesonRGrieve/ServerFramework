@@ -188,16 +188,18 @@ async def verify_request_token(token: str, model_registry: Any) -> Dict[str, Any
 AUTH_TIME_CLAIM = "auth_time"
 
 
-def token_authenticated_at(payload: Dict[str, Any]) -> Optional[float]:
+def token_authenticated_at(payload: Dict[str, Any]) -> float:
     """When a verified token's user last authenticated, in epoch seconds: its
-    ``auth_time``, else (a token minted before the claim) its ``iat``. What
-    step-up and OIDC ``max_age`` judge."""
-    for claim in (AUTH_TIME_CLAIM, "iat"):
-        value = payload.get(claim)
-        if isinstance(value, bool):
-            continue
-        try:
-            return float(value)
-        except (TypeError, ValueError):
-            continue
-    return None
+    ``auth_time``. What step-up and OIDC ``max_age`` judge.
+
+    A token without one (minted before the claim) is the epoch, never its
+    ``iat``: device pairing minted a fresh ``iat`` with no proof, so falling
+    back to it would keep that bypass until such tokens expire. Failing
+    closed costs a session from before the claim one step-up prompt."""
+    value = payload.get(AUTH_TIME_CLAIM)
+    if isinstance(value, bool):
+        return 0.0
+    try:
+        return float(value) if value is not None else 0.0
+    except (TypeError, ValueError):
+        return 0.0

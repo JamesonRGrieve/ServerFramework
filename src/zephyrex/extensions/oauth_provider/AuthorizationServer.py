@@ -431,9 +431,9 @@ class AuthorizationServer:
 
     def signed_in(self, authorization: Optional[str]) -> Optional[SignedInUser]:
         """The framework user a bearer session token names, and when they
-        last signed in: the token's ``auth_time`` (``iat`` for a token minted
-        before it), as step-up reads it; else the session's start. None
-        without a live session."""
+        last signed in: the token's ``auth_time`` as step-up reads it (the
+        epoch for a token minted before it: fail closed). None without a
+        live session."""
         from zephyrex.extensions.auth_session.BLL_Session import SessionModel
         from zephyrex.logic.BLL_Auth import UserManager
 
@@ -455,11 +455,8 @@ class AuthorizationServer:
             return None
         from zephyrex.logic.RequestAuth import token_authenticated_at
 
-        authenticated_at = token_authenticated_at(payload)
-        auth_time = (
-            datetime.fromtimestamp(int(authenticated_at), timezone.utc)
-            if authenticated_at is not None
-            else ensure_utc(session.created_at)
+        auth_time = datetime.fromtimestamp(
+            int(token_authenticated_at(payload)), timezone.utc
         )
         return SignedInUser(user_id, auth_time)
 
