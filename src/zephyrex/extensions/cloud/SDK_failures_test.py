@@ -37,34 +37,39 @@ def _s3(status: Any, code: str, headers: Dict[str, str] | None = None) -> Except
     metadata: Dict[str, Any] = {"HTTPHeaders": headers or {}}
     if status is not None:
         metadata["HTTPStatusCode"] = status
-    return ClientError(
+    error: Exception = ClientError(
         {"Error": {"Code": code, "Message": SECRET}, "ResponseMetadata": metadata},
         "ListObjectsV2",
     )
+    return error
 
 
 def _s3_unreachable() -> Exception:
     from botocore.exceptions import EndpointConnectionError
 
-    return EndpointConnectionError(endpoint_url=f"https://{SECRET}")
+    error: Exception = EndpointConnectionError(endpoint_url=f"https://{SECRET}")
+    return error
 
 
 def _dropbox_refused() -> Exception:
     from dropbox.exceptions import BadInputError
 
-    return BadInputError("request-1", SECRET)
+    error: Exception = BadInputError("request-1", SECRET)
+    return error
 
 
 def _dropbox_limited() -> Exception:
     from dropbox.exceptions import RateLimitError
 
-    return RateLimitError("request-1", backoff=WAIT_SECONDS)
+    error: Exception = RateLimitError("request-1", backoff=WAIT_SECONDS)
+    return error
 
 
 def _dropbox_unanswered() -> Exception:
     from dropbox.exceptions import DropboxException
 
-    return DropboxException("request-1", SECRET)
+    error: Exception = DropboxException("request-1", SECRET)
+    return error
 
 
 def _azure(status: int, headers: Dict[str, str] | None = None) -> Exception:

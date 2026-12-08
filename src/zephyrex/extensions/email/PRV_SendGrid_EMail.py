@@ -1476,7 +1476,7 @@ class SendGrid_ContactModel(AbstractExternalModel):
         )
 
     @staticmethod
-    def list_via_provider(provider_instance, **kwargs) -> List[Any]:
+    def list_via_provider(provider_instance, **kwargs) -> Any:
         answer = _sendgrid_answer(
             provider_instance, lambda api: api.marketing.contacts.get()
         )
@@ -1496,7 +1496,7 @@ class SendGrid_ContactModel(AbstractExternalModel):
         return {"id": contact_id, **kwargs}
 
     @staticmethod
-    def delete_via_provider(provider_instance, external_id: str) -> None:
+    def delete_via_provider(provider_instance, external_id: str) -> Any:
         contact_id = path_segment(external_id, "SendGrid contact id")
         _sendgrid_answer(
             provider_instance,
@@ -1558,7 +1558,7 @@ class SendGrid_TemplateModel(AbstractExternalModel):
         )
 
     @staticmethod
-    def list_via_provider(provider_instance, **kwargs) -> List[Any]:
+    def list_via_provider(provider_instance, **kwargs) -> Any:
         answer = _sendgrid_answer(
             provider_instance, lambda api: api.templates.get(**kwargs)
         )
@@ -1573,7 +1573,7 @@ class SendGrid_TemplateModel(AbstractExternalModel):
         )
 
     @staticmethod
-    def delete_via_provider(provider_instance, external_id: str) -> None:
+    def delete_via_provider(provider_instance, external_id: str) -> Any:
         template_id = path_segment(external_id, "SendGrid template id")
         _sendgrid_answer(
             provider_instance, lambda api: api.templates._(template_id).delete()
@@ -1676,7 +1676,7 @@ class SendGrid_CampaignModel(AbstractExternalModel):
         )
 
     @staticmethod
-    def list_via_provider(provider_instance, **kwargs) -> List[Any]:
+    def list_via_provider(provider_instance, **kwargs) -> Any:
         answer = _sendgrid_answer(
             provider_instance, lambda api: api.marketing.campaigns.get(**kwargs)
         )
@@ -1693,7 +1693,7 @@ class SendGrid_CampaignModel(AbstractExternalModel):
         )
 
     @staticmethod
-    def delete_via_provider(provider_instance, external_id: str) -> None:
+    def delete_via_provider(provider_instance, external_id: str) -> Any:
         campaign_id = path_segment(external_id, "SendGrid campaign id")
         _sendgrid_answer(
             provider_instance,
