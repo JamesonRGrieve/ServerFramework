@@ -4,18 +4,30 @@ API key). Paths are relative to the app's folder or the account root,
 as the token's app type decides.
 """
 
-import asyncio
-from typing import Any, Callable, ClassVar, Dict, List, Tuple
+from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
-from zephyrex.extensions.cloud.EXT_Cloud import AbstractCloudProvider
-from zephyrex.extensions.ExternalErrors import (
-    AuthExternalError,
-    InvalidInputExternalError,
-    TransientExternalError,
-)
+from zephyrex.extensions.cloud.EXT_Cloud import AbstractCloudProvider, run_sdk_call
+from zephyrex.extensions.ExternalErrors import TransientExternalError
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency, importable
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
+
+
+def _status(exc: BaseException) -> Optional[int]:
+    """The HTTP status of Dropbox's answer: an endpoint's own error (an
+    ``ApiError``: no such path, a conflict) comes as 409; the rest carry
+    theirs. A connection or TLS failure has none."""
+    from dropbox.exceptions import ApiError
+
+    if isinstance(exc, ApiError):
+        return 409
+    status = getattr(exc, "status_code", None)
+    return status if isinstance(status, int) else None
+
+
+def _retry_after(exc: BaseException) -> Optional[float]:
+    backoff = getattr(exc, "backoff", None)
+    return float(backoff) if isinstance(backoff, (int, float)) else None
 
 
 class PRV_Dropbox_Cloud(AbstractCloudProvider):
@@ -61,22 +73,17 @@ class PRV_Dropbox_Cloud(AbstractCloudProvider):
 
     @classmethod
     async def _call(cls, call: Callable[[], Any]) -> Any:
-        from dropbox.exceptions import ApiError, AuthError, DropboxException
+        from dropbox.exceptions import DropboxException
 
-        try:
-            return await asyncio.to_thread(call)
-        except AuthError as exc:
-            raise AuthExternalError(
-                "Dropbox refused the token", provider=cls.name
-            ) from exc
-        except ApiError as exc:
-            raise InvalidInputExternalError(
-                f"Dropbox: {exc.error}", provider=cls.name, upstream_status=409
-            ) from exc
-        except DropboxException as exc:
-            raise TransientExternalError(
-                f"Dropbox: {type(exc).__name__}", provider=cls.name
-            ) from exc
+        return await run_sdk_call(
+            call,
+            provider=cls.name,
+            # The SDK sends with requests, whose failures to reach Dropbox
+            # (a ``RequestException``) are ``OSError``s: never an answer.
+            errors=(DropboxException, OSError),
+            status_of=_status,
+            retry_after_of=_retry_after,
+        )
 
     @classmethod
     async def upload(

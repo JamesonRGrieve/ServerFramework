@@ -32,7 +32,17 @@ import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Set, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Set,
+    Tuple,
+)
 
 from fastapi import HTTPException, status
 from fastapi.encoders import jsonable_encoder
@@ -286,11 +296,29 @@ def expect_route_version(
     action (POST) only to the If-Match it sends. A path that names no single
     record (several ids, or none, as the requester's own ``/v1/user``)
     leaves the binding to the route: :func:`expect_route_record` for the
-    record it writes, :func:`check_route_record` for one it acts for."""
+    record it writes, :func:`check_route_record` for one it acts for. A
+    route whose If-Match names a record it loaded itself, whatever its path
+    names, checks it with :func:`check_route_row`."""
     verb = method.upper()
     if verb not in _WRITE_METHODS:
         yield
         return
+    # Every write route's If-Match, whichever record its path names, for a
+    # route that checks the record it loaded (check_route_row).
+    sent = _RouteIfMatch(if_match, verb in _SAVE_METHODS)
+    sent_token = _route_request.set(sent)
+    try:
+        with _bound_route_version(manager, verb, path_params, if_match):
+            yield
+    finally:
+        sent.open = False
+        _route_request.reset(sent_token)
+
+
+@contextmanager
+def _bound_route_version(
+    manager: Any, verb: str, path_params: Mapping[str, Any], if_match: Optional[str]
+) -> Iterator[None]:
     target = route_target_id(path_params)
     if target is None:
         # The path names its record by more than one id (a membership is
@@ -320,6 +348,11 @@ class _RouteIfMatch:
 
 _route_if_match: ContextVar[Optional[_RouteIfMatch]] = ContextVar(
     "zephyrex_route_if_match", default=None
+)
+# The If-Match of every running write route, its path naming one record or
+# several (``_route_if_match`` is set only for the latter).
+_route_request: ContextVar[Optional[_RouteIfMatch]] = ContextVar(
+    "zephyrex_route_request", default=None
 )
 
 
@@ -362,6 +395,37 @@ def check_route_record(manager: Any, entity_id: str) -> None:
     current = manager.visible_current(entity_id)
     if not if_match.matches(current):
         raise PreconditionFailed(current)
+
+
+def check_route_row(
+    row: Any, shown: Callable[[], Any], *, required: bool = False
+) -> None:
+    """Hold a custom route to the request's If-Match on the record it
+    loaded, checked now, before it writes anything: for a route whose If-Match
+    names a record its writes do not touch, or not first (a party confirms
+    the agreement by writing its own party row; a term's change bumps the
+    agreement after writing the term). ``row`` is the record as the route
+    read it; ``shown`` builds the record as the requester sees it, for the
+    412. A save that sent none is 428 when one is required; so is an action
+    that is only meaningful against the version read (``required``: a
+    confirmation); any other action that sent none is not checked. Outside
+    a write route it checks nothing."""
+    pending = _route_request.get()
+    if pending is None or not pending.open:
+        return
+    if_match = _parse(pending.header)
+    if if_match is None:
+        if (pending.may_require or required) and if_match_required():
+            raise PreconditionRequired()
+        return
+    if not if_match.matches(row):
+        raise PreconditionFailed(shown())
+
+
+def route_if_match_sent() -> bool:
+    """Whether the running write route was sent an If-Match."""
+    pending = _route_request.get()
+    return pending is not None and pending.open and _parse(pending.header) is not None
 
 
 def expected_version(table: str, entity_id: str) -> Tuple[bool, Optional[IfMatch]]:

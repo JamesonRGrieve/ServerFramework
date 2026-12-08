@@ -328,6 +328,16 @@ class RotaSwapManager(AbstractBLLManager, RouterMixin):
             self.model_registry,
             where=lambda db: [(db.created_by_user_id == me) | (db.id.in_(mine))],
         )
+        # Every rota's nights in one read, not one per rota.
+        shown = [rota.id for rota in rotas]
+        nights: Dict[str, List[Any]] = {rota_id: [] for rota_id in shown}
+        if shown:
+            for night in live_rows(
+                RotaNightModel,
+                self.model_registry,
+                where=lambda db: [db.rota_id.in_(shown)],
+            ):
+                nights[night.rota_id].append(night)
         return RotaList(
             rotas=[
                 RotaEntry(
@@ -344,10 +354,7 @@ class RotaSwapManager(AbstractBLLManager, RouterMixin):
                             created_at=night.created_at,
                             updated_at=night.updated_at,
                         )
-                        for night in sorted(
-                            _nights(rota.id, self.model_registry),
-                            key=lambda n: n.day_index,
-                        )
+                        for night in sorted(nights[rota.id], key=lambda n: n.day_index)
                     ],
                 )
                 for rota in sorted(rotas, key=lambda r: r.name)

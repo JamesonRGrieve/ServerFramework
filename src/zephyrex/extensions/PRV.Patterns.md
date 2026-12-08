@@ -261,16 +261,20 @@ class Stripe_ProviderInstance(AbstractProviderInstance_SDK):
         self.currency = currency
     
     def create_customer(self, email: str, name: str = None, **metadata) -> dict:
-        """Create a Stripe customer."""
+        """Create a Stripe customer: the customer, or a typed error by
+        Stripe's status (never the SDK's text, which can carry the request)."""
         try:
-            customer = self.sdk.Customer.create(
+            return self.sdk.Customer.create(
                 email=email,
                 name=name,
                 metadata=metadata
             )
-            return {"success": True, "data": customer}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+        except self.sdk.error.StripeError as e:
+            if e.http_status is None:
+                raise TransientExternalError(f"Stripe: {type(e).__name__}") from e
+            raise map_upstream_status(
+                e.http_status, f"Stripe: {type(e).__name__} {e.http_status}"
+            ) from e
 ```
 
 ### Rotation Manager Integration
@@ -970,7 +974,7 @@ Provider Test Environment:
 These primitives wrap every provider call; an author who follows the patterns above inherits the behavior without writing the cross-cutting code.
 
 ### Typed external errors
-`*_via_provider` methods raise typed exceptions on failure and return the unwrapped external payload on success. The `BaseExternalError` hierarchy in `extensions.ExternalErrors` defines `TransientExternalError` (5xx — retryable, advances chain on exhaustion), `RateLimitExternalError` (429 — backoff against same provider), `AuthExternalError` (401/403 — cool-down + advance), `InvalidInputExternalError` (4xx — never rotates), `PermanentExternalError`. The dict envelope `{"success", "data", "error"}` is internal to the rotation system and never escapes to caller code.
+`*_via_provider` methods raise typed exceptions on failure and return the unwrapped external payload on success. The `BaseExternalError` hierarchy in `extensions.ExternalErrors` defines `TransientExternalError` (5xx — retryable, advances chain on exhaustion), `RateLimitExternalError` (429 — backoff against same provider), `AuthExternalError` (401/403 — cool-down + advance), `InvalidInputExternalError` (4xx — never rotates), `PermanentExternalError`. A returned dict is always a payload: the `{"success", "data", "error"}` envelope is gone (no provider returns it, and nothing unwraps it). Messages name the error's kind and status, never an SDK's or server's own text.
 
 ### Failure classification and rotation policy
 Each provider declares `rotation_policy: ClassVar[RotationPolicy]` carrying `transient_max_retries`, `transient_base_ms`/`max_ms`/`jitter`, `rate_limit_base_ms`/`max_ms`, `auth_cooldown_seconds`, and a per-provider `header_parser` for `Retry-After` / `X-RateLimit-Reset` semantics. 4xx are caught at the request-homogenization layer before the call leaves us and never trigger rotation.

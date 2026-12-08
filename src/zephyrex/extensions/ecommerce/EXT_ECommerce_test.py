@@ -318,3 +318,40 @@ class TestMirror(ExtensionServerMixin):
         manager = StoreOrderManager(model_registry=registry, requester_id=admin_a.id)
         report = sales_report(manager, PLACED - timedelta(days=1), store["id"])
         assert report["orders"] == 2 and report["revenue"] == {"CAD": "40"}
+
+    def test_sales_report_reads_in_pages_and_adds_up_the_same(
+        self, server, admin_a, store, monkeypatch
+    ):
+        """The report reads orders a page at a time (never every order at
+        once) and its sums come out the same as one big read."""
+        from zephyrex.extensions.ecommerce import BLL_ECommerce
+
+        registry = server.app.state.model_registry
+        batch = [
+            order(
+                f"P{uuid.uuid4().hex[:8]}",
+                status="cancelled" if index == 3 else "processing",
+                total=f"{index + 1}.25",
+                currency="CAD" if index % 2 else "USD",
+                order_date=PLACED.isoformat(),
+                line_items=[item(f"SKU-{index % 3}", "Thing", index + 1, "1")],
+            )
+            for index in range(7)
+        ]
+        mirror(registry, store["id"], "order", batch)
+        manager = StoreOrderManager(model_registry=registry, requester_id=admin_a.id)
+        since = PLACED - timedelta(days=1)
+        whole = sales_report(manager, since, store["id"])
+
+        reads = []
+        real = manager.search
+
+        def paged(**kwargs):
+            reads.append(kwargs.get("limit"))
+            return real(**kwargs)
+
+        monkeypatch.setattr(manager, "search", paged)
+        monkeypatch.setattr(BLL_ECommerce, "SALES_REPORT_PAGE", 3)
+        assert sales_report(manager, since, store["id"]) == whole
+        assert reads and set(reads) == {3}
+        assert len(reads) == whole["orders"] // 3 + 1

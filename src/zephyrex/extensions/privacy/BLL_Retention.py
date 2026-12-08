@@ -40,6 +40,7 @@ from pydantic import Field
 from zephyrex.extensions.privacy.Retention import FOREVER, Due, as_utc
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.Preconditions import check_route_row
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -387,6 +388,9 @@ class LegalHoldView(ResponseModel):
     released_by_user_id: Optional[str] = None
     released_at: Optional[datetime] = None
     release_reason: Optional[str] = None
+    updated_at: Optional[datetime] = Field(
+        None, description="The hold's version: a release names it in If-Match"
+    )
 
 
 def _view(user_id: str, hold: Optional[PrivacyLegalHoldModel]) -> LegalHoldView:
@@ -401,6 +405,7 @@ def _view(user_id: str, hold: Optional[PrivacyLegalHoldModel]) -> LegalHoldView:
         released_by_user_id=hold.released_by_user_id,
         released_at=hold.released_at,
         release_reason=hold.release_reason,
+        updated_at=hold.updated_at or hold.created_at,
     )
 
 
@@ -471,6 +476,11 @@ class LegalHoldManager(AbstractBLLManager, RouterMixin):
     )
     def release_route(self, user_id: str, body: LegalHoldRequest) -> LegalHoldView:
         me = self._as_root()
+        hold = active_hold(self.model_registry, user_id)
+        if hold is not None:
+            # An If-Match names the hold as read: a release from a stale
+            # view (the hold changed or was replaced) releases nothing.
+            check_route_row(hold, lambda: _view(user_id, hold).model_dump(mode="json"))
         try:
             released = release_hold(self.model_registry, user_id, body.reason, me)
         except LegalHoldReleaseUnaudited as exc:

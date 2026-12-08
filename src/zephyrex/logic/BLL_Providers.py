@@ -2158,6 +2158,12 @@ class RotationManager(AbstractBLLManager, RouterMixin):
         estimated = self._estimate_pre_call_cost(
             self._resolve_cost_model(provider_instance), args, kwargs
         )
+        reserve = getattr(usd_quota, "reserve", None)
+        if reserve is not None:
+            # A persisted cap (quota.BLL_QuotaLedger): the database holds the
+            # estimate or refuses (QuotaExhaustedError), across processes.
+            reserve(estimated)
+            return
         if estimated is None or not usd_quota.is_usd_exhausted(additional=estimated):
             return
         from zephyrex.extensions.quota.BLL_Quota import QuotaExhaustedError
@@ -2185,6 +2191,8 @@ class RotationManager(AbstractBLLManager, RouterMixin):
         cost_model = self._resolve_cost_model(provider_instance)
         if cost_model is None:
             return
+        settle = getattr(usd_quota, "settle", None)
+        cost_dec: Optional[Decimal] = None
         try:
             cost = cost_model((args, kwargs), result)
             cost_dec = Decimal(str(cost))
@@ -2221,7 +2229,8 @@ class RotationManager(AbstractBLLManager, RouterMixin):
             # the actual cost. Atomic via the Quota module's
             # fallback lock so concurrent rotations agree.
             if (
-                usd_quota is not None
+                settle is None
+                and usd_quota is not None
                 and getattr(usd_quota, "limit_usd", None) is not None
             ):
                 from zephyrex.extensions.quota.BLL_Quota import (
@@ -2236,6 +2245,25 @@ class RotationManager(AbstractBLLManager, RouterMixin):
                 getattr(provider_instance, "name", "unknown"),
                 cost_exc,
             )
+        if settle is not None and cost_dec is not None:
+            # The call has already run, so a failed true-up cannot undo it;
+            # the estimate held for it stays charged (never less than held).
+            held = getattr(usd_quota, "held", None)
+            try:
+                settle(cost_dec)
+            except Exception:
+                requester = self.optional_requester
+                logger.exception(
+                    "quota: settling a call's cost failed; its estimate stays "
+                    "charged (requester=%s ability=%s provider=%s model=%s "
+                    "estimate_usd=%s actual_usd=%s)",
+                    getattr(requester, "id", None),
+                    ability,
+                    getattr(provider_instance, "name", None),
+                    kwargs.get("model") if isinstance(kwargs, dict) else None,
+                    held,
+                    cost_dec,
+                )
 
     def _emit_health_for(self, provider_instance) -> None:
         """Item 34 — best-effort: read the provider's health and emit
@@ -2269,6 +2297,36 @@ class RotationManager(AbstractBLLManager, RouterMixin):
         if user_id:
             return str(user_id)
         return "unknown"
+
+    def _persisted_usd_quota(self, ability: Optional[str]) -> Optional[Any]:
+        """The requester's persisted spend caps on ``ability`` (the quota
+        extension's ``QuotaModel`` rows), when the caller passed none of its
+        own: what production enforces. None when nothing caps their spend.
+        A quota that cannot be read raises: the call does not run."""
+        requester = self.optional_requester
+        if requester is None or not ability:
+            return None
+        from zephyrex.extensions.quota.BLL_QuotaLedger import persisted_usd_quota
+
+        team_id = getattr(requester, "team_id", None)
+        return persisted_usd_quota(
+            self.model_registry,
+            str(requester.id),
+            str(team_id) if team_id else None,
+            ability,
+        )
+
+    @staticmethod
+    def _release_usd_hold(usd_quota: Optional[Any]) -> None:
+        """A call that failed gives back the estimate held for it."""
+        release = getattr(usd_quota, "release", None)
+        if release is None:
+            return
+        try:
+            release()
+        except Exception:
+            # The estimate stays charged: a cap only ever errs tight.
+            logger.exception("quota: releasing a failed call's estimate failed")
 
     def _backoff_delay(
         self, base_ms: int, max_ms: int, jitter: float, attempt: int
@@ -2333,6 +2391,7 @@ class RotationManager(AbstractBLLManager, RouterMixin):
                 self.model_registry, provider_instance, args, kwargs
             )
         except Exception as exc:
+            self._release_usd_hold(usd_quota)
             policy_mod = self._load_rotation_policy_module()
             if policy_mod is not None:
                 InvalidInput = getattr(policy_mod, "InvalidInputExternalError", None)
@@ -2421,6 +2480,8 @@ class RotationManager(AbstractBLLManager, RouterMixin):
         # rotation pre-checks the estimated USD cost against the quota's
         # remaining headroom and updates `consumed_usd` post-call.
         usd_quota: Optional[Any] = kwargs.pop("usd_quota", None)
+        if usd_quota is None:
+            usd_quota = self._persisted_usd_quota(ability)
         # Only these provider instances may serve the call (an operation on
         # something one provider owns, such as its message or media id).
         only_instances: Optional[Collection[str]] = kwargs.pop(
@@ -2761,6 +2822,9 @@ class RotationManager(AbstractBLLManager, RouterMixin):
                         _sticky_set(sticky_key, ability, str(rpi.provider_instance_id))
                     return result
                 except Exception as exc:
+                    # A failed attempt gives back what it held (nothing, when
+                    # the cap itself refused it).
+                    self._release_usd_hold(usd_quota)
                     # Item 84 — USD-cap pre-check refusal must surface
                     # immediately (operator-visible quota error), not get
                     # absorbed by the back-compat advance path.
