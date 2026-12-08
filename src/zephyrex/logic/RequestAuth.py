@@ -172,7 +172,7 @@ async def verify_request_token(token: str, model_registry: Any) -> Dict[str, Any
     from zephyrex.logic.BLL_Auth import UserManager
 
     payload = UserManager._decode_jwt(token)
-    remember_authentication("session", token_issued_at(payload))
+    remember_authentication("session", token_authenticated_at(payload))
     if model_registry is not None:
         # asyncio.to_thread copies this context: the worker sees the
         # request's memo, so what it verifies is remembered for the request.
@@ -182,10 +182,22 @@ async def verify_request_token(token: str, model_registry: Any) -> Dict[str, Any
     return payload
 
 
-def token_issued_at(payload: Dict[str, Any]) -> Optional[float]:
-    """A verified token's ``iat`` in epoch seconds (it is required)."""
-    issued_at = payload.get("iat")
-    try:
-        return float(issued_at) if issued_at is not None else None
-    except (TypeError, ValueError):
-        return None
+# The claim a session token carries for when its user last proved who they
+# are. ``iat`` is when the token was minted; they differ when a token is
+# minted without a proof (a paired device inherits its approver's).
+AUTH_TIME_CLAIM = "auth_time"
+
+
+def token_authenticated_at(payload: Dict[str, Any]) -> Optional[float]:
+    """When a verified token's user last authenticated, in epoch seconds: its
+    ``auth_time``, else (a token minted before the claim) its ``iat``. What
+    step-up and OIDC ``max_age`` judge."""
+    for claim in (AUTH_TIME_CLAIM, "iat"):
+        value = payload.get(claim)
+        if isinstance(value, bool):
+            continue
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            continue
+    return None

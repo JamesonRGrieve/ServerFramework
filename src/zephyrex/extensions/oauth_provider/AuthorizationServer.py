@@ -431,9 +431,9 @@ class AuthorizationServer:
 
     def signed_in(self, authorization: Optional[str]) -> Optional[SignedInUser]:
         """The framework user a bearer session token names, and when they
-        last signed in: the token's ``iat`` (a token is minted only on a
-        proof: sign-in, or reauthentication renewing the same session), else
-        the session's start. None without a live session."""
+        last signed in: the token's ``auth_time`` (``iat`` for a token minted
+        before it), as step-up reads it; else the session's start. None
+        without a live session."""
         from zephyrex.extensions.auth_session.BLL_Session import SessionModel
         from zephyrex.logic.BLL_Auth import UserManager
 
@@ -453,10 +453,12 @@ class AuthorizationServer:
         )
         if session is None or session.created_at is None or self.user(user_id) is None:
             return None
-        issued_at = payload.get("iat")
+        from zephyrex.logic.RequestAuth import token_authenticated_at
+
+        authenticated_at = token_authenticated_at(payload)
         auth_time = (
-            datetime.fromtimestamp(int(issued_at), timezone.utc)
-            if isinstance(issued_at, (int, float))
+            datetime.fromtimestamp(int(authenticated_at), timezone.utc)
+            if authenticated_at is not None
             else ensure_utc(session.created_at)
         )
         return SignedInUser(user_id, auth_time)
