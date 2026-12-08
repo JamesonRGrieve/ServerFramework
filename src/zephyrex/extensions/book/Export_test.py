@@ -79,6 +79,11 @@ def test_filenames_are_safe(title, name):
     assert filename(title, "txt") == name
 
 
+def test_a_long_title_is_cut_without_a_trailing_separator():
+    """Cut at 80 characters where a separator falls, none is left dangling."""
+    assert filename("a" * 79 + " tail", "txt") == "a" * 79 + ".txt"
+
+
 def test_word_count():
     assert word_count("one  two\nthree") == 3
     assert word_count("") == 0 and word_count(None) == 0
