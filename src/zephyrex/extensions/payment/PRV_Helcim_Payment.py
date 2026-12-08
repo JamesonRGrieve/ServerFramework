@@ -30,11 +30,9 @@ from zephyrex.extensions.payment.EXT_Payment import (
     AbstractPaymentProvider,
     MoneyAction,
     PaymentRequest,
-    fresh,
-    hmac_sha256,
-    one_matches,
 )
 from zephyrex.lib.ProviderHTTPClient import path_segment
+from zephyrex.lib.SignedRequests import fresh, hmac_sha256, one_matches
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 _KINDS = {"purchase": "succeeded", "capture": "succeeded", "preauth": "authorized"}

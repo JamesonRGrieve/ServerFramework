@@ -9,8 +9,6 @@ depends only on ``aiosmtplib`` + the standard-library ``email`` package.
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import mimetypes
 import os
 from decimal import Decimal
@@ -31,8 +29,17 @@ from zephyrex.extensions.email.EXT_EMail import (
     Capability,
     EmailDeliveryEvent,
     Importance,
-    dispatch_email_delivery_event,
     from_email_setting,
+)
+from zephyrex.extensions.email.DeliveryWebhooks import (
+    BODY_REPLAY_WINDOW_SECONDS,
+    WEBHOOK_SECRET_SETTING,
+    body_replay_keys,
+    body_signed,
+    event_time,
+    header,
+    DeliveryWebhooks,
+    webhook_secret_setting,
 )
 from zephyrex.extensions.email.PinnedMail import GUARDED, smtp_target
 from zephyrex.extensions.ExternalErrors import DegradationPolicy, fail_fast
@@ -49,10 +56,8 @@ from zephyrex.extensions.QueryTranslators import (
 )
 from zephyrex.extensions.RateLimit import RateLimit
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
-from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
-from zephyrex.lib.ConstantTime import secure_equals
 
 
 def _build_auth_strategy(strategy_name: str, **kwargs):
@@ -172,6 +177,7 @@ class StalwartProvider(AbstractEmailProvider):
             default="true",
         ),
         from_email_setting("STALWART_FROM_EMAIL"),
+        webhook_secret_setting("STALWART_WEBHOOK_SECRET"),
     )
 
     @classmethod
@@ -284,37 +290,29 @@ class StalwartProvider(AbstractEmailProvider):
 
     # Item 94 — inbound webhook (inbound-mail) verification. Stalwart signs each
     # callback with HMAC-SHA256 over the raw body.
-    STALWART_WEBHOOK_SECRET_ENV: ClassVar[str] = "STALWART_WEBHOOK_SECRET"
     STALWART_SIGNATURE_HEADER: ClassVar[str] = "x-stalwart-signature"
+
+    # Signed over the body only: one delivery of a body per window.
+    replay_window_seconds: ClassVar[int] = BODY_REPLAY_WINDOW_SECONDS
+    extract_replay_keys = staticmethod(body_replay_keys)
 
     @classmethod
     def verify_signature(cls, headers: Mapping[str, str], body: bytes) -> bool:
-        """Verify a Stalwart webhook via HMAC-SHA256 over the raw body.
-
-        Stalwart signs each callback with HMAC-SHA256 of the raw request body
-        keyed by ``STALWART_WEBHOOK_SECRET``, presented hex-encoded in the
+        """Verify a Stalwart webhook: the hex HMAC-SHA256 of the raw body,
+        keyed by the webhook secret (``STALWART_WEBHOOK_SECRET``), in the
         ``X-Stalwart-Signature`` header (an optional ``sha256=`` prefix is
-        tolerated). Compared in constant time. Returns False on missing
-        secret/header or mismatch; never raises.
-        """
-        secret = env(cls.STALWART_WEBHOOK_SECRET_ENV)
+        tolerated). Compared in constant time. False on a missing secret or
+        header, or a mismatch; never raises."""
+        secret = cls.setting(None, WEBHOOK_SECRET_SETTING)
         if not secret:
             logger.warning(
-                f"Stalwart webhook verification: {cls.STALWART_WEBHOOK_SECRET_ENV} "
-                "not set; rejecting."
+                "Stalwart webhook verification: STALWART_WEBHOOK_SECRET not set; "
+                "rejecting."
             )
             return False
-        normalized = {k.lower(): v for k, v in (headers or {}).items()}
-        provided = normalized.get(cls.STALWART_SIGNATURE_HEADER, "") or ""
-        if not provided:
-            logger.debug("Stalwart webhook missing signature header; rejecting.")
-            return False
-        if provided.lower().startswith("sha256="):
-            provided = provided[7:]
-        expected = hmac.new(
-            secret.encode("utf-8"), body or b"", hashlib.sha256
-        ).hexdigest()
-        return secure_equals(expected, provided)
+        return body_signed(
+            secret, header(dict(headers or {}), cls.STALWART_SIGNATURE_HEADER), body
+        )
 
     @classmethod
     @ability(name="email_send")
@@ -454,21 +452,6 @@ class StalwartProvider(AbstractEmailProvider):
 # ============================================================================
 
 
-def _ts_to_float(value: Any) -> Optional[float]:
-    try:
-        return float(value) if value is not None else None
-    except (TypeError, ValueError):
-        return None
-
-
-class _EmailExtensionStub:
-    """Pass-through stub for ``webhook_handler``'s ``extension_class``; pins the
-    extension name to ``"email"`` so registration doesn't depend on
-    ``EXT_EMail``'s module-load order (mirrors ``PRV_SendGrid_EMail``)."""
-
-    extension_name = "email"
-
-
 def _coerce_stalwart_event(raw: Dict[str, Any], event_type: str) -> EmailDeliveryEvent:
     """Translate one Stalwart hook row into an ``EmailDeliveryEvent``."""
     return EmailDeliveryEvent(
@@ -481,47 +464,12 @@ def _coerce_stalwart_event(raw: Dict[str, Any], event_type: str) -> EmailDeliver
         provider="stalwart",
         event_type=event_type,
         recipient=raw.get("rcpt", "") or raw.get("to", "") or "",
-        timestamp=_ts_to_float(raw.get("ts") or raw.get("timestamp")),
+        timestamp=event_time(raw.get("ts") or raw.get("timestamp")),
         raw=raw,
     )
 
 
-async def _dispatch_stalwart_events(payload: Any, fallback_event: str) -> None:
-    """Fan a Stalwart webhook payload (list, single dict, or ``{"events": [...]}``
-    envelope) through the canonical hook bus."""
-    rows: List[Dict[str, Any]]
-    if isinstance(payload, list):
-        rows = payload
-    elif isinstance(payload, dict):
-        rows = (
-            payload["events"] if isinstance(payload.get("events"), list) else [payload]
-        )
-    else:
-        return
-    for row in rows:
-        event_type = row.get("event") or row.get("type") or fallback_event
-        await dispatch_email_delivery_event(_coerce_stalwart_event(row, event_type))
-
-
-def _register_stalwart_webhook_handlers() -> None:
-    """Register Stalwart inbound-mail + delivery webhook handlers + wire the
-    verifier. Idempotent; a no-op if the optional ``webhooks`` extension isn't
-    loaded."""
-    try:
-        from zephyrex.extensions.webhooks import WebhookContext, webhook_handler
-        from zephyrex.extensions.webhooks.BLL_Webhooks import _PROVIDER_CLASSES
-    except ImportError:
-        return
-
-    for event_name in ("inbound", "delivered", "bounce"):
-
-        @webhook_handler(_EmailExtensionStub, provider="stalwart", event=event_name)
-        async def _handler(ctx: "WebhookContext", _evt: str = event_name) -> None:
-            await _dispatch_stalwart_events(ctx.payload, _evt)
-
-    # Wire Stalwart as the verifier for `(email, stalwart)` so the webhook router
-    # calls `StalwartProvider.verify_signature` at dispatch time.
-    _PROVIDER_CLASSES[("email", "stalwart")] = StalwartProvider
-
-
-_register_stalwart_webhook_handlers()
+STALWART_WEBHOOKS = DeliveryWebhooks(
+    StalwartProvider, ("inbound", "delivered", "bounce"), _coerce_stalwart_event
+)
+STALWART_WEBHOOKS.register()
