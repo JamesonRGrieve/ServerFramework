@@ -423,7 +423,9 @@ def _missing_paths(sent: Any, kept: Any, where: str = "") -> List[str]:
 
 def _record_dropped_keys(route: str, spec: CustomRouteSpec, output: Any) -> None:
     directory = os.environ.get(RESPONSE_DROP_LOG_ENV)
-    if not directory or spec.output_model is None:
+    if not directory or spec.output_model is None or isinstance(output, Response):
+        # A Response the method built goes out as built: FastAPI applies
+        # no response_model to it.
         return
     from fastapi.encoders import jsonable_encoder
 
