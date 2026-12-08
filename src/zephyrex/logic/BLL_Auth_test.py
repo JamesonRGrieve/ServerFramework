@@ -3360,6 +3360,23 @@ class TestPermissionManager(AbstractBLLTest):
         self.tracked_entities[key] = manager.create(**create_data)
         return self.tracked_entities[key]
 
+    def _owned_invitation(self, user_id: str, team_id: str) -> str:
+        """A real invitation ``user_id`` created in ``team_id``: a grant needs
+        SHARE on a record that exists (a grant on a random id was accepted
+        only while the grant-management check never ran), and its creator
+        holds every flag on it."""
+        invitation = InvitationManager(
+            requester_id=user_id,
+            target_team_id=team_id,
+            model_registry=self.model_registry,
+        ).create(
+            code=f"GRANT_{uuid.uuid4().hex[:8].upper()}",
+            team_id=team_id,
+            role_id=env("USER_ROLE_ID"),
+            max_uses=1,
+        )
+        return str(invitation.id)
+
     def _create_user_permission(self, user_id: str, resource_id: str, **kwargs):
         """Helper method to create a user permission (Case 1)."""
         create_data = self.create_fields.copy()
@@ -3464,7 +3481,7 @@ class TestPermissionManager(AbstractBLLTest):
         self.server = server
         self.model_registry = model_registry
         # Create a user permission for basic create test
-        resource_id = faker.uuid4()
+        resource_id = self._owned_invitation(admin_a.id, team_a.id)
         permission = self._create_user_permission(admin_a.id, resource_id)
         self.tracked_entities["create"] = permission
         self._create_assert("create")
@@ -3473,7 +3490,7 @@ class TestPermissionManager(AbstractBLLTest):
         """Test creating a user-specific permission (Case 1)."""
         self.server = server
         self.model_registry = model_registry
-        resource_id = faker.uuid4()
+        resource_id = self._owned_invitation(admin_a.id, team_a.id)
         permission = self._create_user_permission(
             admin_a.id,
             resource_id,
@@ -3570,9 +3587,9 @@ class TestPermissionManager(AbstractBLLTest):
         """Test listing permissions with filters."""
         self.server = server
         self.model_registry = model_registry
-        resource_id_1 = faker.uuid4()
-        resource_id_2 = faker.uuid4()
-        resource_id_3 = faker.uuid4()
+        resource_id_1 = self._owned_invitation(admin_a.id, team_a.id)
+        resource_id_2 = self._owned_invitation(admin_a.id, team_a.id)
+        resource_id_3 = self._owned_invitation(admin_a.id, team_a.id)
 
         # Create multiple permissions
         perm1 = self._create_user_permission(admin_a.id, resource_id_1, can_view=True)
