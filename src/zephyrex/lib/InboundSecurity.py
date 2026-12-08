@@ -30,6 +30,7 @@ import json
 import os
 import re
 import time
+import weakref
 from abc import ABC, abstractmethod
 from collections import defaultdict, deque
 from collections.abc import Callable
@@ -125,6 +126,7 @@ __all__ = [
     "parse_rate_spec",
     "rate_limit",
     "register_rate_limited_route",
+    "reset_lockout_state",
     "reset_rate_limit_state",
     "resolve_client_ip",
     "resolve_principal_from_api_key",
@@ -1168,6 +1170,8 @@ class InMemoryLockoutBackend:
 
 
 _lockout_backend: LockoutBackend | None = None
+# Every tracker made, so a test suite can forget their per-process state.
+_trackers: "weakref.WeakSet[LockoutTracker]" = weakref.WeakSet()
 
 
 def set_lockout_backend(backend: LockoutBackend | None) -> None:
@@ -1194,6 +1198,7 @@ class LockoutTracker:
     def __init__(self, policy: LockoutPolicy | None = None) -> None:
         self.policy = policy or LockoutPolicy()
         self._local = InMemoryLockoutBackend()
+        _trackers.add(self)
         self._warn_if_multi_worker()
 
     @staticmethod
@@ -1423,6 +1428,23 @@ def reset_rate_limit_counts() -> None:
     counts from earlier tests would otherwise throttle later ones.
     """
     _inmemory_counter.reset()
+
+
+def reset_lockout_state() -> None:
+    """For tests (and a hot reload) only: forget every tracker's failures and
+    locks, and unwire any shared lockout backend. Never call it from
+    serving code: it lifts every lockout in the process.
+
+    The trackers are process-wide (``UserManager``'s password login, MFA
+    verify, LDAP) and every test logs in from the same client address, so
+    failures one test records would lock the next one out. A backend wired
+    by a test (``wire_framework_backends`` over a mock client) would
+    otherwise outlive it and answer for every tracker after it.
+    """
+    global _lockout_backend
+    _lockout_backend = None
+    for tracker in list(_trackers):
+        tracker._local = InMemoryLockoutBackend()
 
 
 def reset_rate_limit_state() -> None:

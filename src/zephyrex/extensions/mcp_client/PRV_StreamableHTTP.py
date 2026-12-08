@@ -11,6 +11,7 @@ endpoint's origin."""
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any, AsyncIterator, ClassVar, Dict, List, Tuple
 
+import httpcore2
 import httpx2
 from mcp.client.streamable_http import streamable_http_client
 
@@ -97,7 +98,7 @@ class PRV_StreamableHTTP_MCPClient(AbstractMCPServerProvider):
             headers["Authorization"] = f"Bearer {token}"
         return httpx2.AsyncClient(
             headers=headers,
-            transport=pinned_async_transport2(),
+            transport=pinned_async_transport2(httpx2, httpcore2),
             timeout=httpx2.Timeout(
                 CONNECT_TIMEOUT_SECONDS, read=cls.http_timeout_seconds
             ),

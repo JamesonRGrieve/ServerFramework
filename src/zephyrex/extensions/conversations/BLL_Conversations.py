@@ -67,6 +67,7 @@ from zephyrex.logic.AbstractLogicManager.ownership import (
 )
 from zephyrex.logic.BLL_Auth import TeamModel, UserModel
 from zephyrex.logic.EventBus import follow, get_event_bus
+from zephyrex.logic.UserVisibility import require_visible_user
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
 
@@ -424,6 +425,20 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
     prefix: ClassVar[Optional[str]] = "/v1/conversation"
     tags: ClassVar[Optional[List[str]]] = ["Conversations"]
     auth_type: ClassVar[AuthType] = AuthType.JWT
+    # A conversation's participants are read as its own nested resource:
+    # GET /v1/conversation/{conversation_id}/participants[/{id}], scoped to
+    # the conversation and seen as the requester sees memberships. Adding
+    # and removing stay the custom routes below, whose rules live in
+    # ConversationUserManager (create checks every user named is visible;
+    # delete is remove_participant's owner-removes, anyone-leaves).
+    nested_resources: ClassVar[Dict[str, Any]] = {
+        "participants": {
+            "child_resource_name": "participants",
+            "manager_property": "conversation_users",
+            "child_manager_class": lambda: ConversationUserManager,
+            "routes_to_register": ["get", "list"],
+        }
+    }
 
     @property
     def messages(self) -> "MessageManager":
@@ -445,7 +460,9 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
 
     def create_validation(self, entity: Any) -> None:
         if entity.user_id:
-            _visible_user(self.model_registry, self.requester.id, entity.user_id)
+            require_visible_user(
+                self.model_registry, self.requester.id, str(entity.user_id)
+            )
 
     def create(self, **kwargs: Any) -> Any:
         """A conversation owned by its creator, who is its first participant.
@@ -536,7 +553,7 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=400, detail="A direct message needs another user"
             )
-        _visible_user(self.model_registry, requester_id, other_user_id)
+        require_visible_user(self.model_registry, requester_id, str(other_user_id))
         # Only the direct conversations the other user is in are candidates:
         # one filtered read, not every direct conversation the requester has.
         memberships = self.conversation_users
@@ -580,7 +597,7 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Conversations",),
         summary="Add a participant to a conversation",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def add_participant_route(
         self, conversation_id: str, body: ParticipantRequest
@@ -594,7 +611,7 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("Conversations",),
         summary="Remove a participant from a conversation, or leave it",
         output_model=ParticipantRemoved,
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def remove_participant_route(
         self, conversation_id: str, user_id: str
@@ -610,7 +627,7 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Conversations",),
         summary="Open (or find) a direct conversation with another user",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def direct_message_route(self, body: DirectMessageRequest) -> DirectMessageResponse:
         return DirectMessageResponse(
@@ -661,7 +678,9 @@ class ConversationUserManager(AbstractBLLManager, RouterMixin):
             # and must be a 404 rather than reach the foreign key.
             user_id = dict(fields).get("user_id")
             if user_id is not None:
-                _visible_user(self.model_registry, self.requester.id, user_id)
+                require_visible_user(
+                    self.model_registry, self.requester.id, str(user_id)
+                )
         result = super().create(**kwargs)
         conversations = ConversationManager(
             requester_id=env("ROOT_ID"), model_registry=self.model_registry
@@ -866,7 +885,7 @@ class MessageManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Messages",),
         summary="A message and its replies",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def thread_route(
         self, message_id: str, depth: int = MAX_THREAD_DEPTH
@@ -881,7 +900,7 @@ class MessageManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Messages",),
         summary="Post a recording as a message, transcribed by the AI extension",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     async def voice_route(self, body: VoiceMessageRequest) -> MessageModel:
         # The caller must be able to post before any audio leaves the server.
@@ -1083,22 +1102,6 @@ class ArtifactManager(AbstractBLLManager, RouterMixin):
             return fields
 
         return super().create(**each_created(kwargs, placed))
-
-
-def _visible_user(model_registry: Any, requester_id: str, user_id: str) -> None:
-    """A user named as a participant must be one the requester can see
-    (the users rule: a shared live team hierarchy, either direction; ROOT
-    and SYSTEM see everyone, which is how the server seats participants on
-    its own account). An invisible user is a 404, as a missing one is, so
-    a known id never reaches a stranger."""
-    from zephyrex.logic.BLL_Auth import UserManager
-
-    try:
-        UserManager(requester_id=requester_id, model_registry=model_registry).get(
-            id=user_id
-        )
-    except HTTPException:
-        raise HTTPException(status_code=404, detail="User not found") from None
 
 
 def _grant(model_registry: Any, conversation_id: str, user_id: str) -> None:

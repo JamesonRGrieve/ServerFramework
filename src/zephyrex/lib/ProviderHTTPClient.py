@@ -542,17 +542,16 @@ def pinned_async_transport(verify: bool = True) -> httpx.AsyncHTTPTransport:
     return transport
 
 
-def pinned_async_transport2() -> Any:
-    """:func:`pinned_async_transport` on the httpx2 and httpcore2 forks, for
-    a library that takes an httpx2 client (the MCP SDK, solana-py). They are
-    imported when called: only the extensions that use them install them."""
-    import httpcore2
-    import httpx2
-
-    transport = httpx2.AsyncHTTPTransport()
-    transport._pool = httpcore2.AsyncConnectionPool(
-        ssl_context=httpx2.create_ssl_context(),
-        network_backend=checked_async_backend(httpcore2),
+def pinned_async_transport2(client: Any, core: Any) -> Any:
+    """:func:`pinned_async_transport` on an httpx fork and its httpcore
+    (``httpx2`` and ``httpcore2``), for a library that takes an httpx2
+    client (the MCP SDK, solana-py). The caller passes the two modules, as
+    :func:`checked_async_backend` takes its ``core``: only the extensions
+    that use the forks install them, so core never imports them."""
+    transport = client.AsyncHTTPTransport()
+    transport._pool = core.AsyncConnectionPool(
+        ssl_context=client.create_ssl_context(),
+        network_backend=checked_async_backend(core),
         **_pool_limits(),
     )
     return transport
