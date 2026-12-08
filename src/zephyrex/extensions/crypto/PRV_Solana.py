@@ -23,9 +23,34 @@ from zephyrex.extensions.ExternalErrors import (
     TransientExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
+from zephyrex.lib.ProviderHTTPClient import SSRFGuardError, checked_async_backend
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 DEFAULT_RPC_URL = "https://api.mainnet-beta.solana.com"
+
+
+def pinned_session() -> Any:
+    """An httpx2 client for solana-py's provider that connects only to
+    addresses the SSRF guard checked: solana-py's own would resolve the
+    node's name again, past endpoint()'s check, so the name could answer
+    that check one address and the connection another."""
+    import httpcore2
+    import httpx2
+
+    transport = httpx2.AsyncHTTPTransport()
+    limits = httpx2.Limits()
+    transport._pool = httpcore2.AsyncConnectionPool(
+        ssl_context=httpx2.create_ssl_context(),
+        max_connections=limits.max_connections,
+        max_keepalive_connections=limits.max_keepalive_connections,
+        keepalive_expiry=limits.keepalive_expiry,
+        network_backend=checked_async_backend(httpcore2),
+    )
+    return httpx2.AsyncClient(
+        transport=transport,
+        timeout=httpx2.Timeout(CRYPTO_REQUEST_TIMEOUT_SECONDS),
+        trust_env=False,
+    )
 
 
 class PRV_Solana_Crypto(AbstractCryptoProvider):
@@ -73,7 +98,9 @@ class PRV_Solana_Crypto(AbstractCryptoProvider):
             if cls.setting(instance, "rpc_url")
             else DEFAULT_RPC_URL
         )
-        return AsyncClient(url, timeout=CRYPTO_REQUEST_TIMEOUT_SECONDS)
+        client = AsyncClient(url, timeout=CRYPTO_REQUEST_TIMEOUT_SECONDS)
+        client._provider.session = pinned_session()
+        return client
 
     @classmethod
     def _keypair(cls, instance: ProviderInstanceModel) -> Any:
@@ -131,6 +158,10 @@ class PRV_Solana_Crypto(AbstractCryptoProvider):
             return await getattr(client, method)(*args, **kwargs)
         except BaseExternalError:
             raise
+        except SSRFGuardError as exc:
+            raise InvalidInputExternalError(
+                f"Outbound URL refused by SSRF guard: {exc}", provider=cls.name
+            ) from exc
         except RPCException as exc:
             raise InvalidInputExternalError(
                 f"the node refused: {exc}", provider=cls.name
