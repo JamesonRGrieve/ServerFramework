@@ -942,7 +942,14 @@ An HTTP provider authenticates through `auth_headers(instance)`, which
 `api()` sends on every call: by default `Authorization: <auth_scheme>
 <api_key>`, with `auth_scheme = "Bearer"` unless the class sets another.
 Override `auth_headers` for another header (Azure's `api-key`) or to add one
-(Kanka's `Accept`). The email providers and `AbstractGraphQLProvider` use
+(Kanka's `Accept`). A provider that trades its credentials for a
+short-lived token (an OAuth client-credentials or refresh-token flow)
+overrides the async `request_headers(instance)`, which `api()` awaits, and
+gets the token from `access_token(instance, fetch, *credentials)`: `fetch`
+does the exchange, the token is reused until shortly before it expires, a
+refused exchange is `AuthExternalError`, and a call `api()` sees refused
+drops the token so the next one exchanges again (eBay, Walmart, Etsy,
+Amazon). The email providers and `AbstractGraphQLProvider` use
 the strategy registry in `extensions.AuthStrategy` (`auth_strategy_name`,
 `build_auth_strategy`) for schemes beyond a key: basic, OAuth2 and others.
 
