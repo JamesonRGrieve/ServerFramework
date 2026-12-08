@@ -20,7 +20,18 @@ bad prompt argument) is an invalid-input error.
 import json
 from abc import abstractmethod
 from contextlib import AbstractAsyncContextManager
-from typing import Any, Awaitable, Callable, ClassVar, Dict, List, Optional, Set, Tuple
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    ClassVar,
+    Dict,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    TypeVar,
+)
 
 from mcp import Client
 from mcp.shared.exceptions import MCPError
@@ -96,7 +107,10 @@ def tool_entry(tool: Any) -> Dict[str, Any]:
     }
 
 
-def within_bounds(answer: Any) -> Any:
+Answer = TypeVar("Answer")
+
+
+def within_bounds(answer: Answer) -> Answer:
     """``answer``, unless as JSON it is over ``MAX_RESULT_CHARACTERS``: a
     server's answer is handed on (to an agent's turn, which re-sends and
     stores it) only within that bound."""
