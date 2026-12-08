@@ -150,9 +150,9 @@ class BackupTarget(ABC):
 class LocalFilesystemBackupTarget(BackupTarget):
     """Reference :class:`BackupTarget` that writes to a local directory.
 
-    Suitable for self-hosted deployments and the reference restore drill in
-    CI. Production deployments should use the object-storage target wired via
-    Item 43.
+    The only target the framework ships. Suitable for self-hosted deployments
+    and the reference restore drill in CI. A deployment that archives to its
+    own object storage supplies its own :class:`BackupTarget`.
     """
 
     def __init__(self, path: str) -> None:
