@@ -568,11 +568,10 @@ class GraphQLManager(ErrorHandlerMixin):
         built, and their resolvers hold the manager (sf-tests-24d)."""
         self._contributions.unsubscribe_rebuild(self._on_contributions_changed)
         types_module = getattr(self, "_types_module", None)
-        if (
-            types_module is not None
-            and sys.modules.get(types_module.__name__) is types_module
-        ):
-            del sys.modules[types_module.__name__]
+        if types_module is not None:
+            module_name = types_module.__name__
+            if sys.modules.get(module_name) is types_module:
+                del sys.modules[module_name]
 
     def _on_contributions_changed(self) -> None:
         """Subscriber callback for registry mutations.
