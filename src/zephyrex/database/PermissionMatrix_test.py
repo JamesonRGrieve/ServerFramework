@@ -188,9 +188,11 @@ FINDING_TEXT: Dict[int, str] = {
     "(the view-set CTE counts invitations for record VIEW); the team row "
     "alone is theirs to view",
     7: "LOW: a membership's holder SHAREs it (user_id ownership); admins only",
-    8: "MEDIUM: the filter and check grant T's admins DELETE on T's records, "
-    "the delete path refuses anyone but the creator ('Only the creator can "
-    "delete this record'); one of the two is the rule",
+    8: "MEDIUM: the delete path refuses T's admins DELETE on T's records "
+    "('Only the creator can delete this record'); the rule (Zephyrex "
+    "Server, 2026-12-08) is the filter's: a team's admins soft-delete its "
+    "records, creator-only stays for records in no team; SF Data's "
+    "(AbstractDatabaseEntity.delete)",
 }
 
 # Cells that disagree on main today, by finding: table-path-level-actor.
