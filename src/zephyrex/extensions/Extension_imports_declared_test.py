@@ -4,7 +4,7 @@ imports, and the manifest and extra say the same as the code.
 
 Found missing when extras were introduced: observability declared none of
 its four backends, payment's Square SDK range admitted the incompatible v42,
-and database, fileio and auth_oauth2_client each imported an undeclared
+and database, fileio (since deleted) and auth_oauth2_client each imported an undeclared
 package.
 """
 
