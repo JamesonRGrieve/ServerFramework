@@ -188,6 +188,81 @@ class TestRota(ExtensionServerMixin):
             == 404
         )
 
+    def test_mine_reads_nights_once_however_many_rotas(self, server) -> None:
+        """/mine reads every rota's nights in one read, not one per rota, and
+        each rota still shows its own nights."""
+        import re
+
+        from sqlalchemy import event
+        from sqlalchemy.engine import Engine
+
+        from zephyrex.extensions.rota.BLL_Rota import RotaNightModel
+
+        base = server.app.state.model_registry.DB.manager.Base
+        table = RotaNightModel.DB(base).__tablename__
+        pattern = re.compile(rf"\bfrom\s+\"?{table}\"?\b")
+        owner, mate = create_user(server), create_user(server)
+        team = create_team(server, owner.id, name=f"Mine {uuid.uuid4().hex[:8]}")
+        add_user_to_team(server, mate.id, team.id, env("USER_ROLE_ID"))
+
+        def add(n: int) -> None:
+            for _ in range(n):
+                name = f"R{uuid.uuid4().hex[:6]}"
+                rota = server.post(
+                    "/v1/rota",
+                    json={
+                        "rota": {
+                            "name": name,
+                            "cycle_days": 3,
+                            "starts_on": MONDAY.isoformat(),
+                        }
+                    },
+                    headers=self._headers(owner),
+                )
+                assert rota.status_code == 201, rota.text
+                rota_id = rota.json()["rota"]["id"]
+                for index, who in ((0, owner), (2, mate)):
+                    night = server.post(
+                        "/v1/rota_night",
+                        json={
+                            "rota_night": {
+                                "rota_id": rota_id,
+                                "day_index": index,
+                                "user_id": who.id,
+                            }
+                        },
+                        headers=self._headers(owner),
+                    )
+                    assert night.status_code == 201, night.text
+
+        def reads(user: Any) -> int:
+            seen = [0]
+
+            def before(conn, cursor, statement, parameters, context, many):
+                lowered = statement.lower().strip()
+                if lowered.startswith("select") and pattern.search(lowered):
+                    seen[0] += 1
+
+            event.listen(Engine, "before_cursor_execute", before)
+            try:
+                mine = server.get("/v1/rota/mine", headers=self._headers(user))
+            finally:
+                event.remove(Engine, "before_cursor_execute", before)
+            assert mine.status_code == 200, mine.text
+            for entry in mine.json()["rotas"]:
+                assert [(n["day_index"], n["user_id"]) for n in entry["nights"]] == [
+                    (0, str(owner.id)),
+                    (2, str(mate.id)),
+                ]
+            return seen[0]
+
+        add(1)
+        one = reads(owner)
+        add(5)
+        assert reads(owner) == one >= 1
+        # A member (not the keeper) sees the same rotas, read the same way.
+        assert reads(mate) == one
+
     def test_members_see_the_rota_and_strangers_do_not(self, server, household):
         mine = server.get(
             "/v1/rotas/mine", headers=self._headers(household["alex"])

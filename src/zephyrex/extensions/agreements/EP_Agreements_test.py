@@ -105,6 +105,83 @@ class TestAgreements(ExtensionServerMixin):
         entry = next(a for a in shown.json()["agreements"] if a["id"] == made["id"])
         assert len(entry["parties"]) == 2
 
+    def test_mine_reads_parties_and_terms_once_however_many(self, server) -> None:
+        """/mine reads every agreement's parties and terms in one read each,
+        not one per agreement, and each agreement still shows its own."""
+        import re
+
+        from sqlalchemy import event
+        from sqlalchemy.engine import Engine
+
+        from zephyrex.extensions.agreements.BLL_Agreements import (
+            AgreementPartyModel,
+            AgreementTermModel,
+        )
+
+        base = server.app.state.model_registry.DB.manager.Base
+        tables = {
+            "parties": AgreementPartyModel.DB(base).__tablename__,
+            "terms": AgreementTermModel.DB(base).__tablename__,
+        }
+        patterns = {
+            key: re.compile(rf"\bfrom\s+\"?{name}\"?\b") for key, name in tables.items()
+        }
+        owner, partner = create_user(server), create_user(server)
+        team = create_team(server, owner.id, name=f"Pair {uuid.uuid4().hex[:8]}")
+        add_user_to_team(server, partner.id, team.id, env("USER_ROLE_ID"))
+
+        def reads() -> Dict[str, int]:
+            seen = {key: 0 for key in patterns}
+
+            def before(conn, cursor, statement, parameters, context, many):
+                lowered = statement.lower().strip()
+                if lowered.startswith("select"):
+                    for key, pattern in patterns.items():
+                        if pattern.search(lowered):
+                            seen[key] += 1
+
+            event.listen(Engine, "before_cursor_execute", before)
+            try:
+                mine = server.get("/v1/agreements/mine", headers=self._headers(owner))
+            finally:
+                event.remove(Engine, "before_cursor_execute", before)
+            assert mine.status_code == 200, mine.text
+            for entry in mine.json()["agreements"]:
+                assert [t["text"] for t in entry["terms"]] == [f"Term {entry['title']}"]
+                assert {p["user_id"] for p in entry["parties"]} == {
+                    str(owner.id),
+                    str(partner.id),
+                }
+            return seen
+
+        def add(n: int) -> None:
+            for _ in range(n):
+                title = f"A{uuid.uuid4().hex[:6]}"
+                started = server.post(
+                    "/v1/agreements",
+                    json={
+                        "title": title,
+                        "revisit_on": "2027-01-01",
+                        "party_user_ids": [partner.id],
+                    },
+                    headers=self._headers(owner),
+                )
+                assert started.status_code in (200, 201), started.text
+                made = started.json()
+                term = server.post(
+                    f"/v1/agreements/{made['id']}/terms",
+                    json={"text": f"Term {title}"},
+                    headers=self._headers(owner),
+                )
+                assert term.status_code == 200, term.text
+
+        add(1)
+        one = reads()
+        add(5)
+        six = reads()
+        assert one == six, (one, six)
+        assert all(count >= 1 for count in six.values()), six
+
     def test_only_the_people_in_it_see_it(self, server, people):
         made = self._start(server, people["owner"], people["alex"])
         assert [p["user_id"] for p in made["parties"]] == [
