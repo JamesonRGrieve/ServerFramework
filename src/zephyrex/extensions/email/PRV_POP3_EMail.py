@@ -9,6 +9,7 @@ path is inherited unchanged. Standard library only.
 
 from __future__ import annotations
 
+import asyncio
 import email as _email
 import poplib
 from typing import Any, ClassVar, Dict, List, Tuple
@@ -96,7 +97,14 @@ class POP3Provider(IMAPProvider):
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
             return []
-        cfg = bonded.sdk
+        return await asyncio.to_thread(cls._read_mailbox, bonded.sdk, max_emails)
+
+    @classmethod
+    def _read_mailbox(
+        cls, cfg: Dict[str, Any], max_emails: int
+    ) -> List[Dict[str, Any]]:
+        """The newest ``max_emails`` messages, as summaries. Blocking: run it
+        off the event loop."""
         conn: poplib.POP3
         try:
             pop3 = pop3_class(bool(cfg.get(GUARDED)), cfg["use_ssl"])

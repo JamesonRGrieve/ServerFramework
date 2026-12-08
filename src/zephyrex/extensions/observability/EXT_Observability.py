@@ -51,7 +51,7 @@ class EXT_Observability(AbstractStaticExtension):
             PIP_Dependency(
                 name="sentry-sdk",
                 friendly_name="Sentry SDK",
-                semver=">=2.0.0",
+                semver=">=2.8.0",
                 reason="SENTRY_DSN error reporting",
             ),
             PIP_Dependency(

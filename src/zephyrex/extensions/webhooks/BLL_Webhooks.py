@@ -98,6 +98,12 @@ class ReplayCache:
             self._entries[key] = expires_at
             return True
 
+    def forget(self, key: Tuple[str, str, str]) -> None:
+        """Forget ``key``: its delivery was not processed, so a retry of it
+        is not a duplicate."""
+        with self._lock:
+            self._entries.pop(key, None)
+
     def _evict_expired(self, now: float) -> None:
         for k in [k for k, exp in self._entries.items() if exp <= now]:
             self._entries.pop(k, None)
@@ -227,6 +233,40 @@ def parse_payload(body_bytes: bytes) -> dict:
     return {"raw": parsed}
 
 
+# The reason :func:`check_replay` gives for a delivery already accepted: a
+# provider retrying after a lost acknowledgement, answered 200 without
+# processing it again (the signature has passed), not refused.
+REPLAY_DUPLICATE = "replay nonce reuse"
+
+
+def _replay_key(extension: str, provider: str, nonce: Any) -> Tuple[str, str, str]:
+    return (extension.lower(), provider.lower(), str(nonce))
+
+
+def release_replay(
+    extension: str,
+    provider: str,
+    provider_class: Any,
+    headers: Dict[str, str],
+    body_bytes: bytes,
+) -> None:
+    """Forget an accepted delivery's nonce when it was not processed (its
+    handler failed), so the provider's retry is processed rather than
+    acknowledged as a duplicate."""
+    extractor = getattr(provider_class, "extract_replay_keys", None)
+    if (
+        extractor is None
+        or getattr(provider_class, "replay_window_seconds", None) is None
+    ):
+        return
+    try:
+        _, nonce = extractor(headers, body_bytes)
+    except Exception:  # pragma: no cover - it extracted moments ago
+        return
+    if nonce is not None:
+        _REPLAY_CACHE.forget(_replay_key(extension, provider, nonce))
+
+
 def check_replay(
     extension: str,
     provider: str,
@@ -236,7 +276,8 @@ def check_replay(
 ) -> Optional[str]:
     """Run provider-declared replay protection.
 
-    Returns ``None`` on accept, or a string reason on reject.
+    Returns ``None`` on accept, or a string reason on reject:
+    :data:`REPLAY_DUPLICATE` for a nonce already accepted in the window.
 
     A provider opts in by exposing both:
       * ``replay_window_seconds`` (int, class attribute)
@@ -255,16 +296,18 @@ def check_replay(
     try:
         ts, nonce = extractor(headers, body_bytes)
     except Exception as exc:  # pragma: no cover - defensive
-        return f"replay-key extraction failed: {exc}"
+        logger.warning(
+            f"Replay-key extraction raised {type(exc).__name__} for "
+            f"{extension}/{provider}"
+        )
+        return "replay-key extraction failed"
     if ts is None or nonce is None:
         return "replay timestamp or nonce missing"
     now = time.time()
     if abs(now - float(ts)) > float(window):
         return "replay timestamp outside window"
     expires = now + float(window)
-    accepted = _REPLAY_CACHE.remember(
-        (extension.lower(), provider.lower(), str(nonce)), expires
-    )
+    accepted = _REPLAY_CACHE.remember(_replay_key(extension, provider, nonce), expires)
     if not accepted:
-        return "replay nonce reuse"
+        return REPLAY_DUPLICATE
     return None

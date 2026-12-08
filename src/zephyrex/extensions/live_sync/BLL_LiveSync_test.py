@@ -221,6 +221,60 @@ class TestLiveSync(ExtensionServerMixin):
         assert "slow" not in HUB.connected(str(admin_a.id), "prompter-d")
         await slow.close()
 
+    async def test_one_channel_holds_a_bounded_number_of_devices(
+        self, model_registry, admin_a, monkeypatch
+    ):
+        """It used to take any number of client ids, each holding a queue and
+        a connection open for as long as the client liked."""
+        from fastapi import HTTPException
+
+        from zephyrex.extensions.live_sync import BLL_LiveSync
+
+        monkeypatch.setattr(BLL_LiveSync, "MAX_STREAMS_PER_CHANNEL", 2, raising=False)
+        held = [
+            await self._join(model_registry, admin_a, "capped-a", f"d{n}")
+            for n in range(2)
+        ]
+        try:
+            with pytest.raises(HTTPException) as refused:
+                await self._join(model_registry, admin_a, "capped-a", "d2")
+            assert refused.value.status_code == 429
+            assert "d2" not in HUB.connected(str(admin_a.id), "capped-a")
+            # A device rejoining replaces its own stream: not refused.
+            again = await self._join(model_registry, admin_a, "capped-a", "d0")
+            held.append(again)
+        finally:
+            for device in held:
+                await device.close()
+
+    async def test_one_user_holds_a_bounded_number_of_streams(
+        self, model_registry, admin_a, monkeypatch
+    ):
+        from fastapi import HTTPException
+
+        from zephyrex.extensions.live_sync import BLL_LiveSync
+
+        # Three more than any this user already holds (from other tests).
+        already = sum(
+            len(streams)
+            for (owner, _), streams in HUB._streams.items()
+            if owner == str(admin_a.id)
+        )
+        monkeypatch.setattr(
+            BLL_LiveSync, "MAX_STREAMS_PER_USER", already + 3, raising=False
+        )
+        held = [
+            await self._join(model_registry, admin_a, f"capped-u{n}", "phone")
+            for n in range(3)
+        ]
+        try:
+            with pytest.raises(HTTPException) as refused:
+                await self._join(model_registry, admin_a, "capped-u3", "phone")
+            assert refused.value.status_code == 429
+        finally:
+            for device in held:
+                await device.close()
+
     def test_http_refusals(self, server, admin_a):
         headers = {"Authorization": f"Bearer {admin_a.jwt}"}
         assert server.get("/v1/live/prompter/devices").status_code == 401

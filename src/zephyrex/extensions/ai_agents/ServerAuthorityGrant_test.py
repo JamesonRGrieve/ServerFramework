@@ -7,7 +7,7 @@ ability (``database.execute_sql``, ``crypto.send``) and run a turn, and the
 tool ran on the operator's provider instances. Now only ROOT or SYSTEM may
 grant one, checked when the grant is made and again at every use, so a grant
 made before the rule is refused too. A few that only read public data or
-compute stay open to anyone (``OPEN_SERVER_ABILITIES``).
+compute stay open to anyone (marked ``authority="open"``).
 
 The probe abilities stand in for a server-authority ability and a user one,
 so these tests do not depend on which extension's abilities take a
@@ -128,11 +128,11 @@ class TestPolicy:
         assert not policy().may_grant(
             "someone", "websearch", "crawl_site", _server_probe
         )
-        assert all(
-            extension in {"websearch", "math", "maps", "ai"}
-            for extension, _ in policy().OPEN_SERVER_ABILITIES
-        )
-        assert ("ai", "embed") not in policy().OPEN_SERVER_ABILITIES
+        from zephyrex.extensions.AbstractExtensionProvider import is_open_ability
+        from zephyrex.extensions.ai.EXT_AI import EXT_AI
+
+        assert is_open_ability(EXT_AI.list_ai_models)
+        assert not is_open_ability(EXT_AI.embed)
 
 
 class TestServerAuthorityGrants(ExtensionServerMixin):

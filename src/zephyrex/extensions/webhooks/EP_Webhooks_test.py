@@ -41,10 +41,10 @@ def _reset_registry():
     reset_replay_cache_for_test()
 
 
-def _client() -> TestClient:
+def _client(raise_server_exceptions: bool = True) -> TestClient:
     app = FastAPI()
     app.include_router(create_webhook_router())
-    return TestClient(app)
+    return TestClient(app, raise_server_exceptions=raise_server_exceptions)
 
 
 @pytest.mark.unit
@@ -174,11 +174,11 @@ def test_replay_protection_rejects_stale_timestamp():
         headers={"X-Ts": str(stale_ts), "X-Nonce": "n1"},
     )
     assert r.status_code == 401
-    assert "Replay" in r.text
+    assert r.json() == {"detail": "Replay rejected"}
 
 
 @pytest.mark.unit
-def test_replay_protection_rejects_nonce_reuse():
+def test_a_signed_duplicate_is_acknowledged_and_not_processed_again():
     class _ReplayProvider:
         replay_window_seconds = 60
 
@@ -194,9 +194,11 @@ def test_replay_protection_rejects_nonce_reuse():
         extension_name = "replay_ext2"
         PRV_Stripe = _ReplayProvider
 
+    processed: list = []
+
     @webhook_handler(_ReplayExtension, provider="stripe", event="evt")
     def handle(ctx: WebhookContext) -> None:
-        return None
+        processed.append(ctx.payload)
 
     client = _client()
     fresh_ts = int(time.time())
@@ -205,7 +207,107 @@ def test_replay_protection_rejects_nonce_reuse():
         "/webhook/replay_ext2/stripe/evt", json={"id": "x"}, headers=headers
     )
     assert r1.status_code == 200
+    # The provider lost the 200 and retries: acknowledged (or it retries
+    # until it gives up), but processed once.
     r2 = client.post(
         "/webhook/replay_ext2/stripe/evt", json={"id": "x"}, headers=headers
     )
-    assert r2.status_code == 401
+    assert r2.status_code == 200
+    assert processed == [{"id": "x"}]
+
+
+class _NonceProvider:
+    replay_window_seconds = 60
+    accept_signatures = True
+
+    @staticmethod
+    def verify_signature(headers, body) -> bool:
+        return _NonceProvider.accept_signatures
+
+    @staticmethod
+    def extract_replay_keys(headers, body):
+        return (int(headers.get("x-ts", "0")), headers.get("x-nonce", ""))
+
+
+class _NonceExtension:
+    extension_name = "nonce_ext"
+    PRV_Stripe = _NonceProvider
+
+
+@pytest.fixture
+def nonce_signatures():
+    _NonceProvider.accept_signatures = True
+    yield _NonceProvider
+    _NonceProvider.accept_signatures = True
+
+
+def _fresh(nonce: str) -> dict:
+    return {"X-Ts": str(int(time.time())), "X-Nonce": nonce}
+
+
+@pytest.mark.unit
+def test_a_replay_with_a_bad_signature_is_refused(nonce_signatures):
+    processed: list = []
+
+    @webhook_handler(_NonceExtension, provider="stripe", event="evt")
+    def handle(ctx: WebhookContext) -> None:
+        processed.append(ctx.payload)
+
+    client = _client()
+    headers = _fresh("seen")
+    assert (
+        client.post("/webhook/nonce_ext/stripe/evt", json={"a": 1}, headers=headers)
+    ).status_code == 200
+    nonce_signatures.accept_signatures = False
+    forged = client.post(
+        "/webhook/nonce_ext/stripe/evt", json={"a": 2}, headers=headers
+    )
+    assert forged.status_code == 401
+    assert processed == [{"a": 1}]
+
+
+@pytest.mark.unit
+def test_a_delivery_whose_handler_failed_is_processed_on_retry(nonce_signatures):
+    attempts: list = []
+
+    @webhook_handler(_NonceExtension, provider="stripe", event="evt")
+    def handle(ctx: WebhookContext) -> None:
+        attempts.append(ctx.payload)
+        if len(attempts) == 1:
+            raise RuntimeError("database at /var/lib/secret unavailable")
+
+    client = _client(raise_server_exceptions=False)
+    headers = _fresh("retried")
+    failed = client.post(
+        "/webhook/nonce_ext/stripe/evt", json={"a": 1}, headers=headers
+    )
+    assert failed.status_code == 500
+    assert "secret" not in failed.text
+    retried = client.post(
+        "/webhook/nonce_ext/stripe/evt", json={"a": 1}, headers=headers
+    )
+    assert retried.status_code == 200
+    assert len(attempts) == 2
+
+
+@pytest.mark.unit
+def test_an_unsigned_body_is_never_parsed(monkeypatch):
+    from zephyrex.extensions.webhooks import EP_Webhooks
+
+    parsed: list = []
+    real = EP_Webhooks.parse_payload
+
+    def recording(body):
+        parsed.append(body)
+        return real(body)
+
+    monkeypatch.setattr(EP_Webhooks, "parse_payload", recording)
+
+    @webhook_handler(_FakeExtension, provider="stripe", event="evt")
+    def handle(ctx: WebhookContext) -> None:
+        return None
+
+    _FakeProvider.accept_signatures = False
+    r = _client().post("/webhook/fakepay/stripe/evt", content=b'{"deep": [[[[1]]]]}')
+    assert r.status_code == 401
+    assert parsed == []

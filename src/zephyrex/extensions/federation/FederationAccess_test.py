@@ -238,21 +238,31 @@ class TestTheRequestCredential:
         assert hashed and "secret-token" not in hashed and len(hashed) == 64
         assert credentials_hash("") == ""
 
-    def test_a_graphql_request_never_logs_the_credential(
-        self, server: Any, admin_a: Any
+    def test_resolvers_never_see_the_credential(
+        self, server: Any, admin_a: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from zephyrex.lib.Logging import logger
+        """The GraphQL context reaches every resolver and extension: it
+        carries a hash that tells requesters apart, never the token."""
+        import hashlib
 
-        lines: List[str] = []
-        sink = logger.add(lambda message: lines.append(str(message)), level="DEBUG")
-        try:
-            got = server.post(
-                "/graphql",
-                json={"query": "{ __typename }"},
-                headers=_bearer(admin_a),
-            )
-        finally:
-            logger.remove(sink)
+        schema = server.app.state.model_registry.gql
+        contexts: List[Any] = []
+        execute = type(schema).execute
+
+        async def capturing(self: Any, *args: Any, **kwargs: Any) -> Any:
+            contexts.append(kwargs.get("context_value"))
+            return await execute(self, *args, **kwargs)
+
+        monkeypatch.setattr(type(schema), "execute", capturing)
+        got = server.post(
+            "/graphql",
+            json={"query": "{ __typename }"},
+            headers=_bearer(admin_a),
+        )
         assert got.status_code == 200, got.text
-        assert lines, "the GraphQL request logged nothing at DEBUG"
-        assert not [line for line in lines if admin_a.jwt in line]
+        (context,) = contexts
+        assert admin_a.jwt not in repr(context)
+        assert (
+            context["federation_credentials_hash"]
+            == hashlib.sha256(f"Bearer {admin_a.jwt}".encode()).hexdigest()
+        )

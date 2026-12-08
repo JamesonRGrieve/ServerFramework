@@ -147,7 +147,8 @@ class TestPublicationRecord:
         assert found.provider_instance_id == str(instance.id)
 
     def test_the_record_is_read_only_over_the_api(self, extension_app):
-        """Publications come from the ability; a client cannot forge one."""
+        """Publications come from the ability; a client cannot forge one.
+        The /changes feed is a read like the others."""
         paths = extension_app.openapi()["paths"]
         assert {
             (method, path)
@@ -157,6 +158,7 @@ class TestPublicationRecord:
         } == {
             ("get", "/v1/social_publication"),
             ("get", "/v1/social_publication/{id}"),
+            ("get", "/v1/social_publication/changes"),
             ("post", "/v1/social_publication/search"),
         }
 

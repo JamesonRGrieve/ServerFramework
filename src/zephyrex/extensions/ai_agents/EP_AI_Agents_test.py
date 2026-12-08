@@ -13,6 +13,9 @@ from zephyrex.AbstractTest import (
 )
 from zephyrex.endpoints.AbstractEPTest import AbstractEPTest
 from zephyrex.endpoints.EP_Auth_test import TestTeamEndpoints as CoreTeamEndpointTests
+from zephyrex.endpoints.EP_Extensions_test import (
+    TestAbilityEndpoints as AbilityEndpointTests,
+)
 from zephyrex.endpoints.EP_Providers_test import (
     TestProviderEndpoints as ProviderEndpointTests,
 )
@@ -240,8 +243,6 @@ class TestProviderInstanceAgentAbilityEndpoints(AbstractEPTest, ExtensionServerM
     update_fields = {"state": True}
     unique_fields = []
 
-    from zephyrex.endpoints.EP_Extensions_test import TestAbilityEndpoints
-
     # Parent NAMES must match the model's include relationships
     # (valid_includes: agent, provider_instance, ability) --
     # ProviderInstanceEndpointTests creates its own provider dependency.
@@ -252,7 +253,7 @@ class TestProviderInstanceAgentAbilityEndpoints(AbstractEPTest, ExtensionServerM
             nullable=False,
             system=True,
             is_path=False,
-            test_class=TestAbilityEndpoints,
+            test_class=AbilityEndpointTests,
         ),
         ParentEntity(
             name="provider_instance",
@@ -903,8 +904,6 @@ class TestActivityEndpoints(AbstractEPTest, ExtensionServerMixin):
     }
     unique_fields = []
 
-    from zephyrex.endpoints.EP_Extensions_test import TestAbilityEndpoints
-
     parent_entities = [
         ParentEntity(
             name="invocation_instance",
@@ -920,7 +919,7 @@ class TestActivityEndpoints(AbstractEPTest, ExtensionServerMixin):
             nullable=False,
             system=True,
             is_path=False,
-            test_class=TestAbilityEndpoints,
+            test_class=AbilityEndpointTests,
         ),
     ]
 

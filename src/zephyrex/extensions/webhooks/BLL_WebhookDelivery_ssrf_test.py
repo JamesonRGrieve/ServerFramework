@@ -122,3 +122,42 @@ async def test_a_redirect_is_not_followed(monkeypatch, local_http_server):
     )
     assert response.status_code == 302
     assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "http://127.0.0.1/hook",
+        "http://localhost:8080/hook",
+        "http://[::1]/hook",
+        "http://169.254.169.254/latest/meta-data",
+        "http://10.0.0.5/hook",
+    ],
+)
+def test_a_subscription_to_an_internal_address_is_refused(target):
+    """Refused when the subscription is written, not only at each delivery:
+    a subscription it would never deliver to only probed the network and
+    filled the queue with retries."""
+    from fastapi import HTTPException
+
+    from zephyrex.extensions.webhooks.BLL_WebhookDelivery import checked_target_url
+
+    with pytest.raises(HTTPException) as refused:
+        checked_target_url(target)
+    assert refused.value.status_code == 422
+    assert target not in str(refused.value.detail)
+
+
+def test_a_subscription_to_a_name_is_not_resolved_when_written(monkeypatch):
+    import socket
+
+    from zephyrex.extensions.webhooks.BLL_WebhookDelivery import checked_target_url
+
+    def no_lookup(*_a, **_kw):
+        raise AssertionError("a subscription's host was resolved when written")
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_lookup)
+    assert (
+        checked_target_url("https://hooks.example.com/in")
+        == "https://hooks.example.com/in"
+    )

@@ -24,14 +24,16 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.extensions.billing.BLL_CostModel import ConstantCostModel
 from zephyrex.extensions.email.EXT_EMail import (
-    FROM_EMAIL_SETTING,
     AbstractEmailProvider,
+    Attachment,
     Capability,
+    FROM_EMAIL_SETTING,
     from_email_setting,
 )
 from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
     DegradationPolicy,
+    TransientExternalError,
     fail_fast,
 )
 from zephyrex.extensions.RateLimit import RateLimit
@@ -171,7 +173,7 @@ class MicrosoftProvider(AbstractEmailProvider):
         recipient: str,
         subject: str,
         body: str,
-        attachments: Optional[List[str]] = None,
+        attachments: Optional[List[Attachment]] = None,
         importance: str = "normal",
     ) -> str:
         """Send an email via the Microsoft Graph /me/sendMail endpoint."""
@@ -183,7 +185,10 @@ class MicrosoftProvider(AbstractEmailProvider):
             return validation_error
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
-            return "Failed to send email: could not bond Microsoft instance"
+            raise TransientExternalError(
+                "Failed to send email: could not bond Microsoft instance",
+                provider=cls.name,
+            )
         cfg = bonded.sdk
         content_type = "HTML" if "<html" in body.lower() else "Text"
         importance_map = {"high": "High", "low": "Low", "normal": "Normal"}

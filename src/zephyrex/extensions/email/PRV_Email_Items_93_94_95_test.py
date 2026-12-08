@@ -51,10 +51,9 @@ from zephyrex.extensions.email.PRV_SendGrid_EMail import (
     SendgridEmailInstance,
     SendgridProvider,
     _coerce_sendgrid_event,
-    _dispatch_sendgrid_events,
     _sendgrid_message_to_sg_payload,
     _sendgrid_payload_to_message_kwargs,
-    _register_sendgrid_webhook_handlers,
+    SENDGRID_WEBHOOKS,
 )
 from zephyrex.extensions.email.PRV_SMTP2Go_EMail import Smtp2goProvider
 from zephyrex.extensions.email.PRV_Stalwart_EMail import StalwartProvider
@@ -600,7 +599,7 @@ def test_dispatch_sendgrid_events_normalises_payload():
                 "timestamp": 1700000001,
             },
         ]
-        _run(_dispatch_sendgrid_events(payload, "bounce"))
+        _run(SENDGRID_WEBHOOKS.dispatch(payload, "bounce"))
         assert len(captured) == 2
         assert captured[0].event_type == "bounce"
         assert captured[0].recipient == "a@b.c"
@@ -642,7 +641,7 @@ def test_webhook_e2e_signature_failure_returns_401(monkeypatch):
     monkeypatch.setenv("SENDGRID_WEBHOOK_PUBLIC_KEY", "")
     monkeypatch.setenv("SENDGRID_WEBHOOK_SECRET", "shh-shared")
     # Make sure provider class is registered (re-register is idempotent).
-    _register_sendgrid_webhook_handlers()
+    SENDGRID_WEBHOOKS.register()
 
     captured = []
 
@@ -676,7 +675,7 @@ def test_webhook_e2e_valid_signature_dispatches_event(monkeypatch):
     secret = "shh-shared"
     monkeypatch.setenv("SENDGRID_WEBHOOK_PUBLIC_KEY", "")
     monkeypatch.setenv("SENDGRID_WEBHOOK_SECRET", secret)
-    _register_sendgrid_webhook_handlers()
+    SENDGRID_WEBHOOKS.register()
 
     captured = []
 
@@ -765,7 +764,7 @@ def test_smtp2go_verify_signature_no_secret_rejects(monkeypatch):
 
 
 def test_dispatch_smtp2go_events_normalises_payload():
-    from zephyrex.extensions.email.PRV_SMTP2Go_EMail import _dispatch_smtp2go_events
+    from zephyrex.extensions.email.PRV_SMTP2Go_EMail import SMTP2GO_WEBHOOKS
 
     captured = []
 
@@ -775,7 +774,7 @@ def test_dispatch_smtp2go_events_normalises_payload():
     subscribe_email_delivery(cb)
     try:
         payload = {"data": [{"event": "bounce", "rcpt": "a@b.c", "message-id": "m-1"}]}
-        _run(_dispatch_smtp2go_events(payload, "bounce"))
+        _run(SMTP2GO_WEBHOOKS.dispatch(payload, "bounce"))
         assert len(captured) == 1
         e = captured[0]
         assert e.provider == "smtp2go"
@@ -814,7 +813,7 @@ def test_stalwart_verify_signature_no_secret_rejects(monkeypatch):
 
 
 def test_dispatch_stalwart_events_normalises_payload():
-    from zephyrex.extensions.email.PRV_Stalwart_EMail import _dispatch_stalwart_events
+    from zephyrex.extensions.email.PRV_Stalwart_EMail import STALWART_WEBHOOKS
 
     captured = []
 
@@ -826,7 +825,7 @@ def test_dispatch_stalwart_events_normalises_payload():
         payload = {
             "events": [{"event": "inbound", "rcpt": "in@b.c", "message-id": "s-1"}]
         }
-        _run(_dispatch_stalwart_events(payload, "inbound"))
+        _run(STALWART_WEBHOOKS.dispatch(payload, "inbound"))
         assert len(captured) == 1
         e = captured[0]
         assert e.provider == "stalwart"

@@ -139,13 +139,16 @@ def generate_sdk_handler_for(manager_cls: Type) -> str:
         ]
     )
 
+    supports_batch = any(
+        resource.serves(op) for op in ("batch_create", "batch_update", "batch_delete")
+    )
     config_kwargs = sorted(
         [
             f'name="{resource_name}"',
             f'name_plural="{resource_name_plural}"',
             f'endpoint="{endpoint}"',
-            "supports_batch=True",
-            "supports_search=True",
+            f"supports_batch={supports_batch}",
+            f"supports_search={resource.serves('search')}",
         ]
     )
     config_kwargs_block = ",\n                ".join(config_kwargs)
@@ -201,125 +204,183 @@ def generate_sdk_handler_for(manager_cls: Type) -> str:
     lines.append("            ),")
     lines.append("        }")
     lines.append("")
-    lines.append(
-        f"    def list{method_suffix}("
-        "\n        self,"
-        "\n        offset: int = 0,"
-        "\n        limit: int = 100,"
-        "\n        next_token: Optional[str] = None,"
-        "\n        fields: Optional[List[str]] = None,"
-        "\n        **filters: Any,"
-        "\n    ) -> Dict[str, Any]:"
-    )
-    lines.append(f'        """List ``{resource_name_plural}`` with pagination."""')
-    lines.append("        params: Dict[str, Any] = dict(filters)")
-    lines.append('        params["offset"] = offset')
-    lines.append('        params["limit"] = limit')
-    lines.append("        if next_token is not None:")
-    lines.append('            params["next_token"] = next_token')
-    lines.append("        if fields is not None:")
-    lines.append('            params["fields"] = ",".join(fields)')
-    lines.append(f'        return getattr(self, "{manager_attr}").list(**params)')
-    lines.append("")
-    lines.append(
-        f"    def get{method_suffix}("
-        "\n        self,"
-        "\n        resource_id: str,"
-        "\n        fields: Optional[List[str]] = None,"
-        "\n    ) -> Dict[str, Any]:"
-    )
-    lines.append(f'        """Get a single ``{resource_name}`` by id."""')
-    lines.append(f'        manager = getattr(self, "{manager_attr}")')
-    lines.append("        if fields is None:")
-    lines.append("            return manager.get(resource_id)")
-    lines.append(
-        "        return self._request("
-        '\n            "GET",'
-        f'\n            f"{endpoint}/{{resource_id}}",'
-        '\n            query_params={"fields": ",".join(fields)},'
-        f'\n            resource_name="{resource_name}",'
-        "\n        )"
-    )
-    lines.append("")
-    lines.append(
-        f"    def create{method_suffix}(self, data: Dict[str, Any]) -> Dict[str, Any]:"
-    )
-    lines.append(f'        """Create a new ``{resource_name}``."""')
-    lines.append(f'        return getattr(self, "{manager_attr}").create(data)')
-    lines.append("")
-    lines.append(
-        f"    def update{method_suffix}("
-        "\n        self,"
-        "\n        resource_id: str,"
-        "\n        updates: Dict[str, Any],"
-        "\n    ) -> Dict[str, Any]:"
-    )
-    lines.append(f'        """Update an existing ``{resource_name}``."""')
-    lines.append(
-        f'        return getattr(self, "{manager_attr}").update('
-        "resource_id, updates)"
-    )
-    lines.append("")
-    lines.append(f"    def delete{method_suffix}(self, resource_id: str) -> None:")
-    lines.append(f'        """Delete a ``{resource_name}`` by id."""')
-    lines.append(f'        getattr(self, "{manager_attr}").delete(resource_id)')
-    lines.append("")
-    lines.append(
-        f"    def search{method_suffix}("
-        "\n        self,"
-        "\n        criteria: Dict[str, Any],"
-        "\n        offset: int = 0,"
-        "\n        limit: int = 100,"
-        "\n        next_token: Optional[str] = None,"
-        "\n        fields: Optional[List[str]] = None,"
-        "\n    ) -> Dict[str, Any]:"
-    )
-    lines.append(f'        """Search ``{resource_name_plural}``."""')
-    lines.append("        query: Dict[str, Any] = {}")
-    lines.append("        if next_token is not None:")
-    lines.append('            query["next_token"] = next_token')
-    lines.append("        if fields is not None:")
-    lines.append('            query["fields"] = ",".join(fields)')
-    lines.append(
-        f'        return getattr(self, "{manager_attr}").search('
-        "criteria, offset=offset, limit=limit, **query)"
-    )
-    lines.append("")
-    lines.append(
-        f"    def batch_create{method_suffix}(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:"
-    )
-    lines.append(
-        f'        """Create multiple ``{resource_name_plural}`` in one call."""'
-    )
-    lines.append(f'        return getattr(self, "{manager_attr}").batch_create(items)')
-    lines.append("")
-    lines.append(
-        f"    def batch_update{method_suffix}("
-        "\n        self,"
-        "\n        updates: Dict[str, Any],"
-        "\n        resource_ids: List[str],"
-        "\n    ) -> Dict[str, Any]:"
-    )
-    lines.append(
-        f'        """Update multiple ``{resource_name_plural}`` in one call."""'
-    )
-    lines.append(
-        f'        return getattr(self, "{manager_attr}").batch_update('
-        "updates, resource_ids)"
-    )
-    lines.append("")
-    lines.append(
-        f"    def batch_delete{method_suffix}(self, resource_ids: List[str]) -> Dict[str, Any]:"
-    )
-    lines.append(
-        f'        """Delete multiple ``{resource_name_plural}`` in one call."""'
-    )
-    lines.append(
-        f'        return getattr(self, "{manager_attr}").batch_delete(resource_ids)'
-    )
-    lines.append("")
+    lines.extend(_method_lines(resource, manager_attr, method_suffix))
 
     return "\n".join(lines)
+
+
+def _method_lines(resource: Any, manager_attr: str, method_suffix: str) -> List[str]:
+    """The handler's methods: one per operation the resource really serves
+    (``SDKModel.operations_for``), so a generated client has no method that
+    could only answer 404 or 405."""
+    name = resource.name
+    plural = resource.name_plural
+    endpoint = resource.endpoint
+    manager = f'getattr(self, "{manager_attr}")'
+    blocks: List[List[str]] = []
+    if resource.serves("list"):
+        blocks.append(
+            [
+                f"    def list{method_suffix}(",
+                "        self,",
+                "        offset: int = 0,",
+                "        limit: int = 100,",
+                "        next_token: Optional[str] = None,",
+                "        fields: Optional[List[str]] = None,",
+                "        include_deleted: bool = False,",
+                "        **filters: Any,",
+                "    ) -> Dict[str, Any]:",
+                f'        """List ``{plural}`` with pagination. ``include_deleted``',
+                '        (ROOT only) lists soft-deleted ones too."""',
+                "        params: Dict[str, Any] = dict(filters)",
+                '        params["offset"] = offset',
+                '        params["limit"] = limit',
+                '        params["include_deleted"] = include_deleted',
+                "        if next_token is not None:",
+                '            params["next_token"] = next_token',
+                "        if fields is not None:",
+                '            params["fields"] = ",".join(fields)',
+                f"        return {manager}.list(**params)",
+            ]
+        )
+    if resource.serves("changes"):
+        blocks.append(
+            [
+                f"    def changes{method_suffix}(",
+                "        self,",
+                "        since: Optional[str] = None,",
+                "        after: Optional[str] = None,",
+                "        limit: Optional[int] = None,",
+                "    ) -> Dict[str, Any]:",
+                f'        """``{plural}`` changed at or after ``since``, oldest first;',
+                '        pass the previous page\'s ``next`` as ``after``."""',
+                f"        return {manager}.changes(since=since, after=after, limit=limit)",
+            ]
+        )
+    if resource.serves("get"):
+        blocks.append(
+            [
+                f"    def get{method_suffix}(",
+                "        self,",
+                "        resource_id: str,",
+                "        fields: Optional[List[str]] = None,",
+                "        include_deleted: bool = False,",
+                "    ) -> Dict[str, Any]:",
+                f'        """Get a single ``{name}`` by id. ``include_deleted`` (ROOT',
+                '        only) answers a soft-deleted one with its tombstone."""',
+                f"        manager = {manager}",
+                "        if fields is None:",
+                "            return manager.get(resource_id, include_deleted=include_deleted)",
+                '        query: Dict[str, Any] = {"fields": ",".join(fields)}',
+                "        if include_deleted:",
+                '            query["include_deleted"] = "true"',
+                "        return self._request(",
+                '            "GET",',
+                f'            f"{endpoint}/{{resource_id}}",',
+                "            query_params=query,",
+                f'            resource_name="{name}",',
+                "        )",
+            ]
+        )
+    if resource.serves("create"):
+        blocks.append(
+            [
+                f"    def create{method_suffix}(self, data: Dict[str, Any]) -> Dict[str, Any]:",
+                f'        """Create a new ``{name}``."""',
+                f"        return {manager}.create(data)",
+            ]
+        )
+    if resource.serves("update"):
+        blocks.append(
+            [
+                f"    def update{method_suffix}(",
+                "        self,",
+                "        resource_id: str,",
+                "        updates: Dict[str, Any],",
+                "        if_match: Optional[str] = None,",
+                "    ) -> Dict[str, Any]:",
+                f'        """Update an existing ``{name}``, at the version ``if_match``',
+                '        names (the ETag its GET answered with)."""',
+                f"        return {manager}.update(resource_id, updates, if_match=if_match)",
+            ]
+        )
+    if resource.serves("delete"):
+        blocks.append(
+            [
+                f"    def delete{method_suffix}(",
+                "        self, resource_id: str, if_match: Optional[str] = None",
+                "    ) -> None:",
+                f'        """Delete a ``{name}`` by id, at the version ``if_match`` names."""',
+                f"        {manager}.delete(resource_id, if_match=if_match)",
+            ]
+        )
+    if resource.serves("search"):
+        blocks.append(
+            [
+                f"    def search{method_suffix}(",
+                "        self,",
+                "        criteria: Dict[str, Any],",
+                "        offset: int = 0,",
+                "        limit: int = 100,",
+                "        next_token: Optional[str] = None,",
+                "        fields: Optional[List[str]] = None,",
+                "        include_deleted: bool = False,",
+                "    ) -> Dict[str, Any]:",
+                f'        """Search ``{plural}``."""',
+                "        query: Dict[str, Any] = {}",
+                "        if next_token is not None:",
+                '            query["next_token"] = next_token',
+                "        if fields is not None:",
+                '            query["fields"] = ",".join(fields)',
+                f"        return {manager}.search(",
+                "            criteria,",
+                "            offset=offset,",
+                "            limit=limit,",
+                "            include_deleted=include_deleted,",
+                "            **query,",
+                "        )",
+            ]
+        )
+    if resource.serves("batch_create"):
+        blocks.append(
+            [
+                f"    def batch_create{method_suffix}(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:",
+                f'        """Create multiple ``{plural}`` in one call."""',
+                f"        return {manager}.batch_create(items)",
+            ]
+        )
+    if resource.serves("batch_update"):
+        blocks.append(
+            [
+                f"    def batch_update{method_suffix}(",
+                "        self,",
+                "        updates: Dict[str, Any],",
+                "        resource_ids: List[str],",
+                "        if_match: Optional[str] = None,",
+                "    ) -> Dict[str, Any]:",
+                f'        """Update multiple ``{plural}`` in one call; ``if_match``',
+                '        names every row\'s version."""',
+                f"        return {manager}.batch_update(",
+                "            updates, resource_ids, if_match=if_match",
+                "        )",
+            ]
+        )
+    if resource.serves("batch_delete"):
+        blocks.append(
+            [
+                f"    def batch_delete{method_suffix}(",
+                "        self, resource_ids: List[str], if_match: Optional[str] = None",
+                "    ) -> Dict[str, Any]:",
+                f'        """Delete multiple ``{plural}`` in one call; ``if_match``',
+                '        names every row\'s version."""',
+                f"        return {manager}.batch_delete(resource_ids, if_match=if_match)",
+            ]
+        )
+    lines: List[str] = []
+    for block in blocks:
+        lines.extend(block)
+        lines.append("")
+    return lines
 
 
 def _path_for(manager_cls: Type, output_dir: Path) -> Path:
