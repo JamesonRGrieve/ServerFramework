@@ -1722,3 +1722,23 @@ class TestRateLimitAsyncCounter:
     async def test_a_slow_or_failing_counter_fails_open(self):
         start, _ = await self._run(TimeoutError())
         assert start["status"] == 200
+
+
+def test_the_rate_limit_counter_is_public() -> None:
+    """Extensions keeping a budget of their own (inbound webhooks, the meta
+    log) reach the counter by a public name: they imported the private
+    _get_counter."""
+    from zephyrex.lib import InboundSecurity
+
+    assert "rate_limit_counter" in InboundSecurity.__all__
+
+    class _Counter:
+        def incr(self, key: str, window_seconds: int) -> int:
+            return 1
+
+    wired = _Counter()
+    InboundSecurity.set_rate_limit_counter(wired)
+    try:
+        assert InboundSecurity.rate_limit_counter() is wired
+    finally:
+        InboundSecurity.set_rate_limit_counter(None)

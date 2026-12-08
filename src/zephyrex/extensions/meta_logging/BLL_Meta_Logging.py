@@ -21,7 +21,7 @@ from typing import Any, ClassVar, Dict, List, Optional, Self
 from fastapi import HTTPException
 from pydantic import Field, model_validator
 
-from zephyrex.lib.InboundSecurity import _get_counter
+from zephyrex.lib.InboundSecurity import rate_limit_counter
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -222,7 +222,7 @@ def query_rate_limit_hook(context: HookContext) -> None:
     requester = context.manager.optional_requester
     if requester is None:
         return
-    attempts = _get_counter().incr(
+    attempts = rate_limit_counter().incr(
         f"meta_logging_query:{requester.id}", META_LOG_QUERY_WINDOW_SECONDS
     )
     if attempts > META_LOG_QUERY_LIMIT:
