@@ -722,8 +722,10 @@ def build_app(model_registry: ModelRegistry):
         docs_url="/docs" if docs_enabled else None,
         redoc_url="/redoc" if docs_enabled else None,
         lifespan=lifespan,
-        openapi_version="3.1.0",
     )
+    # FastAPI 0.16x takes the OpenAPI version as an attribute only (the
+    # keyword raised TypeError); pinned so a moved default can't change it.
+    app.openapi_version = "3.1.0"
     app.extensions = {}  # type: ignore[attr-defined]
 
     # ------------------------------------------------------------------
