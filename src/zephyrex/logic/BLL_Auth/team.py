@@ -17,7 +17,6 @@ from zephyrex.logic.AbstractLogicManager import (
     StringSearchModel,
     UpdateMixinModel,
 )
-from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.logic.BLL_Auth._shared import (
     BaseModel,
     _invitation_hooks,
@@ -367,31 +366,9 @@ class TeamManager(AbstractBLLManager, RouterMixin):
         return team
 
     def update(self, id: str, **kwargs):
-        """Update a team with metadata"""
-        if not server_side(self.requester.id):
-            db_session = self.model_registry.DB.session()
-            try:
-                team_db = TeamModel.DB(self.model_registry.DB.manager.Base)
-                team = db_session.query(team_db).filter(team_db.id == id).first()
-                if team is None:
-                    raise HTTPException(status_code=404, detail="Team not found")
-                is_creator = team.created_by_user_id == self.requester.id
-                from zephyrex.logic.BLL_Auth.user_team import UserTeamModel
-
-                ut_db = UserTeamModel.DB(self.model_registry.DB.manager.Base)
-                is_member = (
-                    db_session.query(ut_db)
-                    .filter(ut_db.team_id == id, ut_db.user_id == self.requester.id)
-                    .first()
-                    is not None
-                )
-                if not is_creator and not is_member:
-                    raise HTTPException(
-                        status_code=403, detail="Not a member of this team"
-                    )
-            finally:
-                db_session.close()
-
+        """Update a team with metadata. Who may is the core EDIT rule alone,
+        applied by the base update: a team the requester can't change answers
+        404 whether or not it exists, as a read does."""
         # Extract metadata fields (non-model fields)
         metadata_fields = {}
         model_fields = {}
