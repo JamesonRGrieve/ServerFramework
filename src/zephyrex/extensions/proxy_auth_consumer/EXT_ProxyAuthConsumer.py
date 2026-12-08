@@ -39,9 +39,9 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
 from zephyrex.lib.InboundSecurity import (
-    _parse_trusted_proxies,
     forwarded_allow_ips,
     forwarded_allow_networks,
+    parse_trusted_proxies,
 )
 from zephyrex.lib.Environment import env
 from zephyrex.lib.OffLoop import off_loop
@@ -116,7 +116,7 @@ class EXT_ProxyAuthConsumer(AbstractStaticExtension):
                 "proxy sign-in is refused from every address"
             ]
         try:
-            trusted = _parse_trusted_proxies(raw)
+            trusted = parse_trusted_proxies(raw)
         except ValueError as exc:
             return [f"PROXY_AUTH_CONSUMER_TRUSTED_PROXIES: {exc}"]
         problem = forwarding_wider_than(trusted, forwarded_allow_ips())
