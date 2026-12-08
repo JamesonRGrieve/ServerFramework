@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for ``lib.Federation_GQL`` (Item 16 — GQL upstream federation).
 
 Covers schema-stitching, Apollo Federation v2, selection-set push-down,

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tenant data-isolation primitives (Item 55).
 
 Tenant-scoped models declare themselves via TenantScopedMixin which

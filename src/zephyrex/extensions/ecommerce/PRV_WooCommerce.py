@@ -78,7 +78,7 @@ class PRV_WooCommerce_ECommerce(AbstractEcommerceProvider):
     friendly_name: ClassVar[str] = "WooCommerce"
     description: ClassVar[str] = "A WooCommerce store"
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting("api_key", "REST consumer key", secret=True, field="api_key"),
+        InstanceSetting.api_key("REST consumer key"),
         InstanceSetting("consumer_secret", "REST consumer secret", secret=True),
         InstanceSetting("site_url", "The store's address (https://shop.example.com)"),
     )

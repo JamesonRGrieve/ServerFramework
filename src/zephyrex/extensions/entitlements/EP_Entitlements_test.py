@@ -114,6 +114,16 @@ class TestEntitlements(ExtensionServerMixin):
             model_registry=server.app.state.model_registry, requester_id=env("ROOT_ID")
         ).update(id=subscription_id, status="canceled", active=False)
 
+    @classmethod
+    def _teammate_of(cls, server, user) -> Any:
+        """A new account in a team with ``user``, so ``user`` can give it a seat."""
+        from zephyrex.testing.factories import add_user_to_team, create_team
+
+        mate = cls._new_user(server)
+        team = create_team(server, user.id, name=f"Seats {uuid.uuid4().hex[:8]}")
+        add_user_to_team(server, mate.id, team.id, env("USER_ROLE_ID"))
+        return mate
+
     def _plan(self, server, user) -> Dict[str, Any]:
         response = server.get("/v1/entitlement", headers=self._headers(user))
         assert response.status_code == 200, response.text
@@ -129,6 +139,17 @@ class TestEntitlements(ExtensionServerMixin):
             0,
         )
 
+    def test_the_default_plan_setting_is_declared(self, server):
+        """ENTITLEMENT_DEFAULT_PLAN is one of the extension's declared
+        settings, with no plan by default."""
+        from zephyrex.extensions.entitlements.EXT_Entitlements import (
+            EXT_Entitlements,
+        )
+        from zephyrex.lib.Environment import extension_env_defaults
+
+        assert EXT_Entitlements._env.get("ENTITLEMENT_DEFAULT_PLAN") == ""
+        assert extension_env_defaults().get("ENTITLEMENT_DEFAULT_PLAN") == ""
+
     def test_a_default_plan_is_everyones_without_paying(
         self, server, user_b, monkeypatch
     ):
@@ -139,9 +160,8 @@ class TestEntitlements(ExtensionServerMixin):
         monkeypatch.setenv("ENTITLEMENT_DEFAULT_PLAN", "gold")
         assert self._plan(server, user_b)["plan"] == "basic"
 
-    def test_a_subscription_buys_its_plan_and_shares_a_seat(
-        self, server, admin_a, admin_b
-    ):
+    def test_a_subscription_buys_its_plan_and_shares_a_seat(self, server, admin_a):
+        admin_b = self._teammate_of(server, admin_a)
         subscription = self._subscribe(server, admin_a.id, active=True)
         body = self._plan(server, admin_a)
         assert (body["plan"], body["seats"]) == ("plus", 1)
@@ -160,9 +180,10 @@ class TestEntitlements(ExtensionServerMixin):
         )
 
         # The plan has one seat, and a seat holder cannot give seats on.
+        third = self._teammate_of(server, admin_a)
         again = server.post(
             "/v1/entitlement/seats",
-            json={"user_id": str(uuid.uuid4())},
+            json={"user_id": third.id},
             headers=self._headers(admin_a),
         )
         assert again.status_code == 402, again.text
@@ -178,8 +199,11 @@ class TestEntitlements(ExtensionServerMixin):
         assert self._plan(server, admin_b)["plan"] == "basic"
         assert self._plan(server, admin_a)["plan"] == "basic"
 
-    def test_a_seat_can_be_taken_back_only_by_its_giver(self, server, user_b):
+    def test_a_seat_can_be_taken_back_only_by_its_giver(self, server, user_b, team_b):
+        from zephyrex.testing.factories import add_user_to_team
+
         subscriber = self._new_user(server)
+        add_user_to_team(server, subscriber.id, team_b.id, env("USER_ROLE_ID"))
         self._subscribe(server, subscriber.id, active=True)
         given = server.post(
             "/v1/entitlement/seats",
@@ -205,6 +229,94 @@ class TestEntitlements(ExtensionServerMixin):
         )
         assert taken.status_code == 200, taken.text
         assert self._plan(server, user_b)["plan"] == "basic"
+
+    def test_a_seat_goes_only_to_someone_you_can_see(self, server):
+        subscriber, stranger = self._new_user(server), self._new_user(server)
+        self._subscribe(server, subscriber.id, active=True)
+        for unseen in (stranger.id, str(uuid.uuid4())):
+            response = server.post(
+                "/v1/entitlement/seats",
+                json={"user_id": unseen},
+                headers=self._headers(subscriber),
+            )
+            assert response.status_code == 404, response.text
+        # The seat is still there to give, and the stranger has none.
+        assert self._plan(server, stranger)["plan"] == "basic"
+        mate = self._teammate_of(server, subscriber)
+        given = server.post(
+            "/v1/entitlement/seats",
+            json={"user_id": mate.id},
+            headers=self._headers(subscriber),
+        )
+        assert given.status_code == 200, given.text
+
+    def test_a_plan_reads_the_same_however_many_seats_are_held(self, server):
+        """Resolving a plan reads subscriptions, payments and seats a fixed
+        number of times, not once more per seat held (and per giver)."""
+        import re
+
+        from sqlalchemy import event
+        from sqlalchemy.engine import Engine
+
+        from zephyrex.extensions.entitlements.BLL_Entitlements import (
+            EntitlementSeatModel,
+        )
+        from zephyrex.extensions.payment.BLL_Payment import (
+            PaymentModel,
+            PaymentSubscriptionModel,
+        )
+        from zephyrex.testing.factories import add_user_to_team, create_team
+
+        base = server.app.state.model_registry.DB.manager.Base
+        patterns = {
+            model.__name__: re.compile(
+                rf"\bfrom\s+\"?{model.DB(base).__tablename__}\"?\b"
+            )
+            for model in (EntitlementSeatModel, PaymentModel, PaymentSubscriptionModel)
+        }
+        holder = self._new_user(server)
+        givers: list = []
+
+        def give(n: int) -> None:
+            for _ in range(n):
+                giver = self._new_user(server)
+                team = create_team(
+                    server, giver.id, name=f"Givers {uuid.uuid4().hex[:8]}"
+                )
+                add_user_to_team(server, holder.id, team.id, env("USER_ROLE_ID"))
+                self._subscribe(server, giver.id, active=True)
+                given = server.post(
+                    "/v1/entitlement/seats",
+                    json={"user_id": holder.id},
+                    headers=self._headers(giver),
+                )
+                assert given.status_code == 200, given.text
+                givers.append(str(giver.id))
+
+        def reads() -> Dict[str, int]:
+            seen = {key: 0 for key in patterns}
+
+            def before(conn, cursor, statement, parameters, context, many):
+                lowered = statement.lower().strip()
+                if lowered.startswith("select"):
+                    for key, pattern in patterns.items():
+                        if pattern.search(lowered):
+                            seen[key] += 1
+
+            event.listen(Engine, "before_cursor_execute", before)
+            try:
+                body = self._plan(server, holder)
+            finally:
+                event.remove(Engine, "before_cursor_execute", before)
+            assert (body["plan"], body["seats"], body["seats_given"]) == ("plus", 0, 0)
+            assert body["via_seat_from"] in givers
+            return seen
+
+        give(1)
+        one = reads()
+        give(4)
+        five = reads()
+        assert one == five, (one, five)
 
     def test_a_seat_is_for_someone_else(self, server):
         subscriber = self._new_user(server)

@@ -37,6 +37,10 @@ from zephyrex.lib.ConstantTime import secure_equals
 from zephyrex.lib.RoutePath import route_path
 
 SESSION_COOKIE = "zx_session"
+# A 401 whose WWW-Authenticate carries this error (RFC 9470) refuses one
+# action for want of a fresher sign-in: the session is still good, so its
+# cookies stay.
+INSUFFICIENT_USER_AUTHENTICATION = "insufficient_user_authentication"
 CSRF_COOKIE = "zx_csrf"
 CSRF_HEADER = "x-csrf-token"
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -108,6 +112,7 @@ def _clearing_cookies_on_401(
         if (
             message["type"] == "http.response.start"
             and message["status"] == _UNAUTHORIZED
+            and not _session_still_good(message.get("headers", []))
         ):
             message = {
                 **message,
@@ -116,6 +121,15 @@ def _clearing_cookies_on_401(
         await send(message)
 
     return _send
+
+
+def _session_still_good(headers: List[Tuple[bytes, bytes]]) -> bool:
+    """The 401 asks for a fresher sign-in, not a new session (step-up)."""
+    marker = f'error="{INSUFFICIENT_USER_AUTHENTICATION}"'.encode("latin-1")
+    return any(
+        name.lower() == b"www-authenticate" and marker in value
+        for name, value in headers
+    )
 
 
 def _same_app_origin(present: Dict[bytes, bytes]) -> bool:

@@ -561,6 +561,17 @@
           "module": "zephyrex.logic.BLL_Auth",
           "kind": "class",
           "summary": "BLL manager for user creation, login, grants, and erasure."
+        },
+        {
+          "name": "register_reauthentication_source",
+          "module": "zephyrex.logic.BLL_Auth",
+          "kind": "function",
+          "summary": "Registers how a user can prove themselves again inside their session; step_up_required names the requester's under detail.sign_in_methods.",
+          "invariants": [
+            "Keys password, passkey, oauth and saml are always present (false or empty when no loaded extension answers).",
+            "Only ever asked about the requester's own account.",
+            "A source that raises is logged and answers its default."
+          ]
         }
       ]
     },

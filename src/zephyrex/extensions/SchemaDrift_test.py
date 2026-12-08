@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for ``extensions.SchemaDrift`` (Item 11).
 
 Pure utility tests of the structural diff. Tagged ``@pytest.mark.unit``

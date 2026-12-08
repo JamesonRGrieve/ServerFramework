@@ -11,7 +11,10 @@ names, in the shape MCP clients share::
                               "env": {"LOG_LEVEL": "warn"}}}}
 
 An instance only picks one of them by name (its ``server`` setting); no
-setting or ability argument can name a command. The command gets the
+setting or ability argument can name a command. Only the operator holds
+such an instance: one is made in the root or system scope only
+(``operator_scopes_only``), and one in any other scope, made before that
+rule, never starts its command. The command gets the
 SDK's minimal environment plus the entry's own ``env``, not the server's
 secrets."""
 
@@ -23,12 +26,33 @@ from typing import Any, ClassVar, Dict, List, Mapping, Tuple
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
-from zephyrex.extensions.ExternalErrors import TransientExternalError
+from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
+    PermanentExternalError,
+    TransientExternalError,
+)
 from zephyrex.extensions.mcp_client.EXT_MCPClient import AbstractMCPServerProvider
 from zephyrex.lib.Environment import env
-from zephyrex.logic.BLL_Providers import ProviderInstanceModel
+from zephyrex.lib.Logging import logger
+from zephyrex.logic.BLL_Providers import OPERATOR_SCOPES, ProviderInstanceModel
 
 SERVERS_FILE_ENV = "MCP_STDIO_SERVERS_FILE"
+
+
+# The servers file as last parsed, by path, with the modification time and
+# size it was parsed at: read again only when either changes.
+_PARSED: Dict[str, Tuple[int, int, Any]] = {}
+
+
+def servers_file(path: Path) -> Any:
+    """The parsed JSON of the servers file at ``path``."""
+    stat = path.stat()
+    kept = _PARSED.get(str(path))
+    if kept is not None and kept[:2] == (stat.st_mtime_ns, stat.st_size):
+        return kept[2]
+    declared = json.loads(path.read_text())
+    _PARSED[str(path)] = (stat.st_mtime_ns, stat.st_size, declared)
+    return declared
 
 
 def declared_server(declared: Any, name: str) -> StdioServerParameters:
@@ -65,6 +89,8 @@ class PRV_Stdio_MCPClient(AbstractMCPServerProvider):
         "A local MCP server the operator has declared, run over stdio"
     )
     _env: ClassVar[Dict[str, Any]] = {SERVERS_FILE_ENV: ""}
+    # Its instances start the operator's commands: no user or team holds one.
+    operator_scopes_only: ClassVar[bool] = True
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "server", "The server's name in the operator's MCP servers file"
@@ -73,25 +99,33 @@ class PRV_Stdio_MCPClient(AbstractMCPServerProvider):
 
     @classmethod
     def parameters(cls, instance: ProviderInstanceModel) -> StdioServerParameters:
+        if instance.scope not in OPERATOR_SCOPES:
+            raise PermanentExternalError(
+                "A local MCP server is started only by the operator's "
+                "(root- or system-scoped) instances",
+                provider=cls.name,
+            )
         name = str(cls.setting(instance, "server") or "").strip()
         path = env(SERVERS_FILE_ENV).strip()
         if not name or not path:
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 f"MCP stdio server not configured (the instance's server and "
                 f"{SERVERS_FILE_ENV})",
                 provider=cls.name,
             )
         try:
-            declared = json.loads(Path(path).read_text())
-            return declared_server(declared, name)
+            return declared_server(servers_file(Path(path)), name)
         except KeyError:
             raise TransientExternalError(
                 f"The MCP servers file declares no server {name!r}", provider=cls.name
             ) from None
         except (OSError, ValueError) as exc:
+            # The detail (a path, a piece of the operator's file) is the
+            # operator's to read, in the log; the caller is told only this.
+            logger.warning("The MCP servers file cannot be used: %s", exc)
             raise TransientExternalError(
-                f"The MCP servers file cannot be used: {exc}", provider=cls.name
-            ) from exc
+                "The MCP servers file cannot be used", provider=cls.name
+            ) from None
 
     @classmethod
     def transport(

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the H-4 ``SecurityHeadersMiddleware`` and M-1
 ``BodySizeLimitMiddleware`` defaults.
 

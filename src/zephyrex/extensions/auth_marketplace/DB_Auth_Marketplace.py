@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 from sqlalchemy import Column, String
 
 from zephyrex.database.AbstractDatabaseEntity import BaseMixin, UpdateMixin

@@ -27,7 +27,6 @@ from dataclasses import dataclass
 from typing import Any, ClassVar, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
@@ -212,10 +211,6 @@ class AbstractMapsProvider(AbstractStaticProvider):
     modes: ClassVar[Mapping[str, str]] = {}
 
     @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
-
-    @classmethod
     def mode(cls, mode: str) -> str:
         """This service's name for travel ``mode``."""
         native = cls.modes.get(mode)
@@ -314,7 +309,7 @@ class EXT_Maps(AbstractStaticExtension):
     }
 
     @classmethod
-    @ability("search_location")
+    @ability("search_location", authority="open")
     async def search_location(
         cls, query: str, limit: int = DEFAULT_RESULTS
     ) -> List[Dict[str, Any]]:
@@ -325,14 +320,14 @@ class EXT_Maps(AbstractStaticExtension):
         return result
 
     @classmethod
-    @ability("geocode")
+    @ability("geocode", authority="open")
     async def geocode(cls, address: str) -> Optional[Dict[str, Any]]:
         """The place an address names, None when nothing matches."""
         result: Optional[Dict[str, Any]] = await cls.rotate_provider("geocode", address)
         return result
 
     @classmethod
-    @ability("reverse_geocode")
+    @ability("reverse_geocode", authority="open")
     async def reverse_geocode(cls, lat: float, lon: float) -> Optional[Dict[str, Any]]:
         """The place at a coordinate, None when there is none."""
         lat, lon = coordinates(lat, lon)
@@ -342,7 +337,7 @@ class EXT_Maps(AbstractStaticExtension):
         return result
 
     @classmethod
-    @ability("get_directions")
+    @ability("get_directions", authority="open")
     async def get_directions(
         cls, origin: str, destination: str, mode: str = "driving"
     ) -> Dict[str, Any]:
@@ -357,7 +352,7 @@ class EXT_Maps(AbstractStaticExtension):
         return result
 
     @classmethod
-    @ability("find_nearby")
+    @ability("find_nearby", authority="open")
     async def find_nearby(
         cls,
         near: str,

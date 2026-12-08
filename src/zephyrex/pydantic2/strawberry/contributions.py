@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import inspect as _inspect
 from dataclasses import dataclass, field as _dc_field
 from enum import Enum

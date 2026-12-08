@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Per-provider rate-limit and concurrency primitives (Item 17).
 

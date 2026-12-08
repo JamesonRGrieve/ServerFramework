@@ -1,9 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 from typing import Any, ClassVar, Dict, Set
+from unittest.mock import MagicMock
 
 import pytest
-from ordered_set import OrderedSet
+from zephyrex.lib.OrderedSet import OrderedSet
 
 from zephyrex.extensions.AbstractExtensionProvider import (
+    InstanceSetting,
     AbstractProviderInstance,
     AbstractProviderInstance_SDK,
     AbstractStaticExtension,
@@ -468,13 +471,17 @@ class TestAbstractExtensionProvider:
     def test_env_registration_does_not_leak_into_the_base(self):
         """An external extension declaring no ``_env`` of its own used to write
         its settings into AbstractStaticExtension's map, so every extension
-        defined afterwards (the parked providers among them) reported them."""
+        defined afterwards (the parked providers among them) reported them.
+        Its settings' variables now go into its own map only."""
 
         class LeakingExternal(AbstractStaticExtension):
             name: ClassVar[str] = "env_leak_external"
             description: ClassVar[str] = "External extension with no _env"
             version: ClassVar[str] = "1.0.0"
             dependencies: ClassVar[Dependencies] = Dependencies([])
+            instance_settings = (
+                InstanceSetting("api_key", "Key", env="ENV_LEAK_EXTERNAL_API_KEY"),
+            )
 
             @classproperty
             def types(cls) -> Set[ExtensionType]:
@@ -524,20 +531,13 @@ class TestAbstractExtensionProvider:
         root = TestExtension.root
         assert root is None  # Should return None when no DB manager
 
-    def test_api_provider_env_registration(self):
-        """Test API provider environment variable registration."""
+    def test_an_external_provider_gains_no_undeclared_settings(self):
+        """An external provider's settings are only the ones it declares: no
+        <NAME>_API_KEY, _SECRET_KEY, _WEBHOOK_SECRET, _CURRENCY, _TIMEOUT or
+        _RETRY_COUNT is added for it."""
         TestAPIProvider._register_env_vars()
 
-        # Should have added API-specific env vars
-        expected_env_keys = [
-            "TEST_API_PROVIDER_API_KEY",
-            "TEST_API_PROVIDER_SECRET_KEY",
-            "TEST_API_PROVIDER_WEBHOOK_SECRET",
-            "TEST_API_PROVIDER_CURRENCY",
-        ]
-
-        for key in expected_env_keys:
-            assert key in TestAPIProvider._env
+        assert TestAPIProvider._env == {}
 
     def test_provider_abilities_access(self):
         """Test provider abilities access method."""
@@ -584,15 +584,13 @@ class TestAbstractExtensionProvider:
         # Test hook inheritance
         assert ("test", "hook", "path", "func", "before") in ChildExtension._hooks
 
-    def test_abstract_methods(self):
-        """Test abstract method requirements."""
-        with pytest.raises(TypeError):
-            # Cannot instantiate abstract class
-            AbstractStaticProvider()
-
-        # Concrete implementation should work
-        assert TestProvider.bond_instance is not None
-        assert callable(TestProvider.bond_instance)
+    def test_the_base_bonds_an_instance_by_default(self):
+        """No provider has to write bond_instance: the base bonds the
+        instance itself (a provider with an SDK client overrides it)."""
+        instance = MagicMock()
+        bonded = AbstractStaticProvider.bond_instance(instance)
+        assert isinstance(bonded, AbstractProviderInstance)
+        assert bonded.model is instance
 
 
 class TestExtensionRegistry:

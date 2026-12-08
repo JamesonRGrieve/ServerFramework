@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Audit-retention extension — retention policies, archival, legal hold."""
 
 from typing import Any, ClassVar, Dict, List, Set
@@ -17,16 +18,15 @@ class EXT_AuditRetention(AbstractStaticExtension):
     name: ClassVar[str] = "audit_retention"
     version: ClassVar[str] = "1.0.0"
     description: ClassVar[str] = (
-        "Retention policies, archival to S3/GCS/local, and legal-hold "
-        "workflows for the framework's audit log"
+        "Retention policies, archival to a deployment's object storage, "
+        "and legal-hold workflows for the framework's audit log"
     )
 
     _env: ClassVar[Dict[str, Any]] = {}
-    _abilities: ClassVar[Set[str]] = {
-        "retention_policy",
-        "retention_archive",
-        "legal_hold",
-    }
+    # None: retention runs as the scheduled RetentionService and the admin
+    # endpoints, not as abilities (the unimplemented ones were removed, as
+    # backup_restore's were, #25).
+    _abilities: ClassVar[Set[str]] = set()
     _providers: ClassVar[List] = []
 
     @classmethod

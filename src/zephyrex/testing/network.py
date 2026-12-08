@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+import threading
 from dataclasses import dataclass
 from typing import (
     Any,
@@ -30,6 +32,7 @@ from typing import (
     Iterator,
     List,
     Sequence,
+    Set,
     Tuple,
     Union,
 )
@@ -290,6 +293,46 @@ def close_pools() -> None:
     client._shared_clients.clear()
 
 
+# What a stand-in host resolves to for the SSRF guard's request-time check:
+# a public address (RFC 7526's retired 6to4 relay, on no blocked list), so
+# the check passes as it would for the real host. Nothing connects to it:
+# the transports are stood in, and the offline guard would refuse it.
+STAND_IN_ADDRESS = "192.88.99.1"
+
+
+def _stand_in_for_lookups(monkeypatch: pytest.MonkeyPatch, server: StandIn) -> None:
+    """The guard's check of a URL looks its host up before the request
+    leaves, even when a stand-in will answer it: a real DNS query from a
+    test (2026-12-08). A host a route of ``server`` covers resolves to
+    :data:`STAND_IN_ADDRESS` instead; any other name, a test's own resolver
+    included, is looked up as before."""
+    import socket
+
+    from zephyrex.lib import ProviderHTTPClient as guard
+
+    real, real_async = guard._resolve, guard._resolve_async
+
+    def stood_in(host: str, port: int) -> Any:
+        # The guard lowercases the host; a route may be written with capitals.
+        name = host.lower()
+        if any(
+            _under(name, routed.lower()) for routed, _path, _answer in server.routes
+        ):
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", (STAND_IN_ADDRESS, port))
+            ]
+        return None
+
+    def resolve(host: str, port: int) -> Any:
+        return stood_in(host, port) or real(host, port)
+
+    async def resolve_async(host: str, port: int) -> Any:
+        return stood_in(host, port) or await real_async(host, port)
+
+    monkeypatch.setattr(guard, "_resolve", resolve)
+    monkeypatch.setattr(guard, "_resolve_async", resolve_async)
+
+
 @pytest.fixture
 def stand_in(monkeypatch: pytest.MonkeyPatch) -> Iterator[StandIn]:
     """Every request an httpx, httpx2, requests or botocore transport would
@@ -315,6 +358,7 @@ def stand_in(monkeypatch: pytest.MonkeyPatch) -> Iterator[StandIn]:
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(name.upper(), raising=False)
     close_pools()
+    _stand_in_for_lookups(monkeypatch, server)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async)
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
     _stand_in_for_httpx2(monkeypatch, server)
@@ -324,3 +368,130 @@ def stand_in(monkeypatch: pytest.MonkeyPatch) -> Iterator[StandIn]:
     close_pools()
     if server.unanswered:
         pytest.fail(f"requests no stand-in answered: {server.unanswered}")
+
+
+# ---------------------------------------------------------------------------
+# Offline by default: a connection that escapes to the network fails the test
+# ---------------------------------------------------------------------------
+
+
+class LiveCallEscaped(ConnectionRefusedError):
+    """A test connected beyond this machine without ``ZEPHYREX_TEST_LIVE=1``.
+
+    A ``ConnectionRefusedError``, so the code under test meets it as it
+    would meet an unreachable host; the test then fails at teardown whatever
+    that code did with it (a provider that turns every error into a result
+    would otherwise hide it)."""
+
+
+def _is_local(family: int, address: Any) -> bool:
+    """Whether ``address`` (as ``socket.connect`` takes it) is this machine:
+    a Unix socket, a loopback address or ``localhost``."""
+    import ipaddress
+    import socket
+
+    if family == getattr(socket, "AF_UNIX", None):
+        return True
+    if not isinstance(address, tuple) or not address:
+        return True  # not an internet address
+    host = str(address[0])
+    if host in ("localhost", ""):
+        return True
+    try:
+        return ipaddress.ip_address(host.split("%", 1)[0]).is_loopback
+    except ValueError:  # a name: connect() would look it up
+        return False
+
+
+_SENTRY_WORKER = "sentry-sdk.BackgroundWorker"
+# A hang bound, not a speed: a closed worker ends well inside it.
+_SENTRY_WORKER_BOUND = 30.0
+
+
+def _sentry_workers() -> Set[threading.Thread]:
+    """The live threads of sentry-sdk's transports."""
+    return {t for t in threading.enumerate() if t.name == _SENTRY_WORKER}
+
+
+def _sentry_client() -> Any:
+    """The current Sentry client, or None when sentry-sdk was never imported
+    (the guard does not import it)."""
+    sdk = sys.modules.get("sentry_sdk")
+    return sdk.get_client() if sdk is not None else None
+
+
+def _fail_on_new_sentry_workers(
+    before: Set[threading.Thread], client_before: Any
+) -> None:
+    """Fail a test that leaves a Sentry client running. Its BackgroundWorker
+    outlives the test and sends whatever later, unrelated tests log as an
+    error, so they make the outside connections (2026-12-08: a reporter test
+    left one, and the guard caught its sends in other tests). The worker
+    starts on the first event, so a client that sent nothing yet is caught
+    by being new and holding a transport. ``close()`` stops a worker only
+    after a terminator reaches it, which on a loaded runner can take a while,
+    so the wait shows that a new worker ends, not how fast: a second, then up to
+    ``_SENTRY_WORKER_BOUND`` seconds before calling it leaked (SF Tests)."""
+    client = _sentry_client()
+    # Only a client with a transport (a DSN) can send; sentry-sdk 3 counts
+    # any real client as active, one built without a DSN included.
+    left = (
+        client is not client_before and getattr(client, "transport", None) is not None
+    )
+    for thread in _sentry_workers() - before:
+        thread.join(timeout=1.0)
+        if thread.is_alive():
+            thread.join(timeout=_SENTRY_WORKER_BOUND)
+        left = left or thread.is_alive()
+    if left:
+        pytest.fail(
+            "the test left a Sentry client running: close it and restore the "
+            "previous one (sentry_sdk.get_client().close(timeout=0); "
+            "sentry_sdk.get_global_scope().set_client(saved))"
+        )
+
+
+@pytest.fixture
+def offline() -> Iterator[List[Any]]:
+    """Unless ``ZEPHYREX_TEST_LIVE=1``, a connection beyond this machine
+    raises :class:`LiveCallEscaped` and fails the test at teardown. Yields
+    the escaped addresses. The root conftest applies it to every test;
+    ``@live`` tests run only with the flag set, when it stands aside.
+
+    It patches with its own ``MonkeyPatch``, never the test's: requesting
+    the shared ``monkeypatch`` fixture from an autouse fixture would set it
+    up before the module's own autouse fixtures, so it would be undone
+    after them, and their teardown would still see the test's patches."""
+    import socket
+
+    escaped: List[Any] = []
+    workers_before, client_before = _sentry_workers(), _sentry_client()
+    if os.environ.get(LIVE) == "1":
+        yield escaped
+        _fail_on_new_sentry_workers(workers_before, client_before)
+        return
+    connect = socket.socket.connect
+    connect_ex = socket.socket.connect_ex
+
+    def refuse(sock: socket.socket, address: Any) -> None:
+        if not _is_local(sock.family, address):
+            escaped.append(address)
+            raise LiveCallEscaped(
+                f"test connected to {address!r}; set {LIVE}=1 for a live test"
+            )
+
+    def guarded_connect(sock: socket.socket, address: Any) -> None:
+        refuse(sock, address)
+        connect(sock, address)
+
+    def guarded_connect_ex(sock: socket.socket, address: Any) -> int:
+        refuse(sock, address)
+        return connect_ex(sock, address)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(socket.socket, "connect", guarded_connect)
+        patch.setattr(socket.socket, "connect_ex", guarded_connect_ex)
+        yield escaped
+    if escaped:
+        pytest.fail(f"connections beyond this machine without {LIVE}=1: {escaped}")
+    _fail_on_new_sentry_workers(workers_before, client_before)

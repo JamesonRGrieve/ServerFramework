@@ -1,7 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Unit tests for the provider-instance / provider-class contract surface.
 
 Items 26 (AbstractProviderInstance), 27 (HealthReport / cached_health_check),
-37 (Settings/EnvSchema), 10 (auth_strategy_name + build_auth_strategy),
+10 (auth_strategy_name + build_auth_strategy),
 17 (rate_limit / concurrency_limit ClassVars).
 Marked `unit` per AGENTS.md — pure-utility tests, no DB or extension load.
 """
@@ -9,10 +10,9 @@ Marked `unit` per AGENTS.md — pure-utility tests, no DB or extension load.
 from __future__ import annotations
 
 import time
-from typing import ClassVar, Optional, Type
+from typing import ClassVar, Optional
 
 import pytest
-from pydantic import BaseModel
 
 from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractProviderInstance,
@@ -53,49 +53,6 @@ def test_abstract_static_provider_has_typed_instance_attribute():
     assert hasattr(AbstractStaticProvider, "_instance")
     # Default class-level value is None; type is Optional[AbstractProviderInstance].
     assert AbstractStaticProvider._instance is None
-
-
-# ----- Item 37 -------------------------------------------------------------
-
-
-@pytest.mark.unit
-def test_settings_envschema_classvars_default_none():
-    """`Settings` and `EnvSchema` are declared as ClassVar[Optional[Type[BaseModel]]]
-    with default None on the system-component base."""
-    assert AbstractStaticExtensionSystemComponent.Settings is None
-    assert AbstractStaticExtensionSystemComponent.EnvSchema is None
-
-
-@pytest.mark.unit
-def test_get_setting_consults_settings_then_env():
-    """`get_setting` prefers `Settings` (Pydantic) when present,
-    falls back to `_env` dict otherwise."""
-
-    class _Settings(BaseModel):
-        base_url: str = "https://api.example"
-
-    class _Component(AbstractStaticExtensionSystemComponent):
-        name = "sample_component"
-        Settings = _Settings
-        _env = {"timeout": "30"}
-
-    # Pydantic-typed value wins for Settings-declared keys.
-    assert _Component.get_setting("base_url") == "https://api.example"
-    # Falls back to _env for keys not on Settings.
-    assert _Component.get_setting("timeout") == "30"
-    # Default returned when neither has the key.
-    assert _Component.get_setting("nope", "fallback") == "fallback"
-
-
-@pytest.mark.unit
-def test_settings_must_inherit_basemodel():
-    """Declaring a non-BaseModel as Settings raises TypeError at class
-    definition time (Item 37 enforcement)."""
-    with pytest.raises(TypeError, match="BaseModel"):
-
-        class _Bad(AbstractStaticExtensionSystemComponent):
-            name = "bad_component"
-            Settings = object  # not a BaseModel
 
 
 # ----- Item 27 -------------------------------------------------------------

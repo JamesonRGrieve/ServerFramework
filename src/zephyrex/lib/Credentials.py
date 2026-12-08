@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Credential vault primitives for the framework (Item 32, Item 50).
 
@@ -141,46 +142,48 @@ _CACHE = _CredentialCache()
 
 
 def _resolve_openbao(path: str, version: Optional[str]) -> Optional[str]:
-    """Resolve via OpenBao/Vault HTTP API. Falls through (None) when no
-    address is configured, hvac is not installed, or the server is
-    unreachable.
+    """Resolve via OpenBao/Vault KV v2. Falls through (None) when no address
+    is configured, hvac is not installed, or the server is unreachable.
+
+    Reads through the secret_vault provider's bonded client: authenticated
+    once per connection and re-authenticated only when its token expires,
+    at the operator's mount (``OPENBAO_MOUNT_POINT``). Building a client per
+    lookup paid an authentication round-trip (an AppRole login) on every
+    read, and the KV default mount ignored a deployment's own.
     """
     from zephyrex.extensions.secret_vault.PRV_OpenBao import (
-        _build_client,
+        OpenBaoProvider,
         _get_addr,
-        _get_namespace,
-        _get_token,
         _hvac_available,
     )
 
-    addr = _get_addr()
-    if not addr:
+    if not _get_addr():
         return None
     if not _hvac_available:
         logging.getLogger(__name__).debug("hvac not installed; skipping OpenBao tier")
         return None
-    try:
-        client = _build_client(addr, _get_token(), _get_namespace())
-        if not client.is_authenticated():
-            logging.getLogger(__name__).warning("OpenBao client not authenticated")
-            return None
-        kwargs: Dict[str, Any] = {"path": path}
+
+    def read(client: Any, mount_point: str) -> Any:
+        kwargs: Dict[str, Any] = {"path": path, "mount_point": mount_point}
         if version:
             kwargs["version"] = int(version)
-        resp = client.secrets.kv.v2.read_secret_version(**kwargs)
-        data = resp.get("data", {}).get("data", {}) if resp else {}
-        # Convention: secret is stored under the "value" key, or the leaf path component.
-        if "value" in data:
-            return str(data["value"])
-        leaf = path.rsplit("/", 1)[-1]
-        if leaf in data:
-            return str(data[leaf])
-        return None
+        return client.secrets.kv.v2.read_secret_version(**kwargs)
+
+    try:
+        resp = OpenBaoProvider._run_with_client(None, read)
     except Exception as exc:
         logging.getLogger(__name__).debug(
-            "OpenBao resolve failed for %s: %s", path, exc
+            "OpenBao resolve failed for %s: %s", path, type(exc).__name__
         )
         return None
+    data = resp.get("data", {}).get("data", {}) if resp else {}
+    # Convention: secret is stored under the "value" key, or the leaf path component.
+    if "value" in data:
+        return str(data["value"])
+    leaf = path.rsplit("/", 1)[-1]
+    if leaf in data:
+        return str(data[leaf])
+    return None
 
 
 def _env_suffix_for(app_env: Optional[str]) -> str:

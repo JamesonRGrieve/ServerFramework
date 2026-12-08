@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 from zephyrex.testing.fake import lazy_faker
 
 from zephyrex.AbstractTest import CategoryOfTest, ClassOfTestsConfig, ParentEntity

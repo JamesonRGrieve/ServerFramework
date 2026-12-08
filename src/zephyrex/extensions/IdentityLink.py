@@ -8,7 +8,8 @@ a proxy vouches for to a local account, then signs that account in. Each
 used to carry its own copy of these reads; they live here:
 
 - :func:`live_users` / :func:`live_user`: accounts read as ROOT, live only
-  (a ROOT read includes deleted rows): a deleted account is never found,
+  (every read is live, ROOT's too; the filter is kept as a guard): a
+  deleted account is never found,
   so an identity linked to one signs no one in.
 - :func:`sign_in_user`: the account an identity may sign in as: not an
   internal account (ROOT, SYSTEM, the template user), not deleted, active.
@@ -66,8 +67,6 @@ from fastapi import HTTPException, Response, status
 from pydantic import BaseModel as RouteModel
 from pydantic import Field
 
-from zephyrex.database.HookRegistries import _invitation_hooks
-from zephyrex.lib import Environment
 from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
 from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
@@ -237,7 +236,8 @@ class IdentityLinkKind:
         return self.extension in model_registry.loaded_extension_names()
 
     def links_of(self, model_registry: Any, user_id: str) -> List[Any]:
-        """The live links of ``user_id`` (ROOT reads include deleted rows)."""
+        """The live links of ``user_id`` (ROOT's reads are live; the
+        ``deleted_at`` filter is kept as a guard)."""
         DB = self._db(model_registry)
         rows: Optional[List[Any]] = DB.list(
             requester_id=env("ROOT_ID"),
@@ -481,42 +481,22 @@ def register_external_account(
     refusal: str = "No account is linked to this identity",
 ) -> str:
     """The id of a new account for an external ``identity`` seen for the
-    first time, as ``REGISTRATION_MODE`` allows: ``open`` and ``sso`` make
-    it; ``invite`` makes it only for an ``email`` with a pending invitation
-    (applied to the account); ``closed`` refuses it (403, ``refusal``).
+    first time, as ``REGISTRATION_MODE`` allows
+    (``UserManager.provision_external``: ``closed`` refuses it with 403
+    ``refusal``; ``invite`` makes it only for an ``email`` with a pending
+    invitation, applied to the account; ``open`` and ``sso`` make it).
 
-    ``email`` is one the protocol vouches for, normalized, or None: it is
-    stored on the account, so never pass one a client chose. The display
-    name defaults to ``identity``; ``source`` (the extension) is logged."""
+    ``email`` is one the protocol vouches for, or None: it is stored on the
+    account, so never pass one a client chose. The display name defaults
+    to ``identity``; ``source`` (the extension) is logged."""
     from zephyrex.lib.Logging import logger
 
-    # Read through the module: the settings snapshot is replaced when the
-    # environment is reloaded, so an imported name goes stale.
-    mode = Environment.settings.REGISTRATION_MODE
-    invitations: List[Dict[str, Any]] = []
-    if mode == "closed":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=refusal)
-    if mode == "invite":
-        pending_for = _invitation_hooks["pending_invitations_for_user"]
-        if email and pending_for is not None:
-            invitations = pending_for("", email, model_registry)
-        if not invitations:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="User registration requires an invitation",
-            )
-    created = UserModel.DB(model_registry.DB.manager.Base).create(
-        requester_id=env("ROOT_ID"),
-        model_registry=model_registry,
-        return_type="dto",
-        override_dto=model_registry.apply(UserModel),
+    created = UserManager.provision_external(
+        model_registry,
         email=email,
+        closed_detail=refusal,
         display_name=display_name or identity,
     )
-    apply_invitation = _invitation_hooks["apply_to_user"]
-    for invitation in invitations:
-        if apply_invitation is not None:
-            apply_invitation(invitation, str(created.id), model_registry)
     logger.info("%s: created user %s for %s", source, created.id, identity)
     return str(created.id)
 

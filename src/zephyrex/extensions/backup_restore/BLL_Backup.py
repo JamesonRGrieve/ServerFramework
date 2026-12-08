@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Backup, restore, and point-in-time recovery primitive (Item 79).
 
 This module owns the framework's backup contract. It is intentionally minimal in
@@ -35,9 +36,9 @@ is the abstract DB-engine-specific dump/restore primitive. ``BackupService``
 schedule. ``RestoreDrillService`` performs the restore-and-verify drill
 non-destructively into a scratch DB.
 
-This module's S3 target is a stub that points to Item 43 (object-storage
-abstract) for the production implementation; the local-filesystem target is
-the reference implementation usable in tests and self-hosted deployments.
+The local-filesystem target is the one implementation: for tests,
+self-hosted deployments and the restore drill. An object-storage target is a
+``BackupTarget`` a deployment supplies.
 """
 
 from __future__ import annotations
@@ -53,7 +54,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import IO, Any, Dict, Iterator, List, Literal, Optional
+from typing import IO, Any, Dict, Iterator, List, Literal, Optional, Tuple
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict
 
@@ -155,7 +157,8 @@ class LocalFilesystemBackupTarget(BackupTarget):
 
     def __init__(self, path: str) -> None:
         self.path = Path(path)
-        self.path.mkdir(parents=True, exist_ok=True)
+        # A dump holds every row of the database: only its owner reads it.
+        self.path.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     def _resolve(self, key: str) -> Path:
         # Reject path-traversal in ``key``.
@@ -168,8 +171,12 @@ class LocalFilesystemBackupTarget(BackupTarget):
 
     def upload(self, stream: IO[bytes], key: str) -> str:
         dest = self._resolve(key)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        with dest.open("wb") as fh:
+        dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Created owner-only whatever the umask, and narrowed if it already
+        # existed under a wider mode: a dump is the whole database.
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as fh:
             shutil.copyfileobj(stream, fh)
         return str(dest)
 
@@ -191,39 +198,6 @@ class LocalFilesystemBackupTarget(BackupTarget):
         target = self._resolve(key)
         if target.exists():
             target.unlink()
-
-
-class S3BackupTarget(BackupTarget):
-    """Stub that defers to Item 43's object-storage abstract.
-
-    This class exists so callers can declare their intent today, but every
-    method raises :class:`NotImplementedError`. When Item 43 lands, this
-    stub will be replaced with a thin adapter over the framework's
-    object-storage interface.
-    """
-
-    def __init__(self, bucket: str, prefix: str = "") -> None:
-        self.bucket = bucket
-        self.prefix = prefix
-
-    def _not_yet(self) -> NotImplementedError:
-        return NotImplementedError(
-            "S3BackupTarget is a stub; concrete object-storage support lands "
-            "with Item 43 (object-storage abstract). Use "
-            "LocalFilesystemBackupTarget for now or wire Item 43's adapter."
-        )
-
-    def upload(self, stream: IO[bytes], key: str) -> str:  # pragma: no cover - stub
-        raise self._not_yet()
-
-    def download(self, key: str) -> IO[bytes]:  # pragma: no cover - stub
-        raise self._not_yet()
-
-    def list_keys(self, prefix: str = "") -> List[str]:  # pragma: no cover - stub
-        raise self._not_yet()
-
-    def delete(self, key: str) -> None:  # pragma: no cover - stub
-        raise self._not_yet()
 
 
 # ---------------------------------------------------------------------------
@@ -252,9 +226,66 @@ class BackupCommand(ABC):
     def restore(self, artifact: bytes, target_db: str) -> None:
         """Restore ``artifact`` into ``target_db`` (a scratch database identifier)."""
 
+    def restore_stream(self, stream: IO[bytes], target_db: str) -> None:
+        """Restore the artifact ``stream`` reads into ``target_db``
+        (memory-safe). The default buffers via :meth:`restore`; the engine
+        commands pipe the stream to their client, so a large snapshot is
+        never held whole in memory (the mirror of :meth:`dump_stream`)."""
+        self.restore(stream.read(), target_db)
+
     @abstractmethod
     def smoke_test(self, target_db: str) -> bool:
         """Run a minimal post-restore query. Return True on success."""
+
+
+def _pipe_into(cmd: List[str], stream: IO[bytes], **popen: Any) -> None:
+    """Run ``cmd`` with ``stream`` copied to its stdin a chunk at a time;
+    CalledProcessError (with its stderr) when it fails."""
+    proc = subprocess.Popen(  # noqa: S603 - explicit args, no shell
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        **popen,
+    )
+    assert proc.stdin is not None
+    try:
+        shutil.copyfileobj(stream, proc.stdin)
+    except BrokenPipeError:  # it exited early: its return code says why
+        pass
+    finally:
+        try:
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+    stderr = proc.stderr.read() if proc.stderr else b""
+    if proc.stderr:
+        proc.stderr.close()
+    rc = proc.wait()
+    if rc != 0:
+        raise subprocess.CalledProcessError(rc, cmd, stderr=stderr)
+
+
+def libpq_connection(database_url: str) -> Tuple[str, Dict[str, str]]:
+    """``database_url`` without its password, and the environment that
+    carries the password instead (``PGPASSWORD``).
+
+    A process's argv is readable by every local user (``ps``,
+    ``/proc/<pid>/cmdline``); its environment only by the same user. So
+    ``pg_dump``/``psql`` get the URL with the password taken out, and the
+    password through their environment."""
+    parts = urlsplit(database_url)
+    if parts.password is None:
+        return database_url, dict(os.environ)
+    host = parts.hostname or ""
+    if ":" in host:  # an IPv6 literal keeps its brackets
+        host = f"[{host}]"
+    netloc = host if parts.port is None else f"{host}:{parts.port}"
+    if parts.username is not None:
+        netloc = f"{parts.username}@{netloc}"
+    environment = dict(os.environ)
+    environment["PGPASSWORD"] = unquote(parts.password)
+    return urlunsplit(parts._replace(netloc=netloc)), environment
 
 
 class PgDumpBackupCommand(BackupCommand):
@@ -278,18 +309,21 @@ class PgDumpBackupCommand(BackupCommand):
         self.psql_path = psql_path
 
     def dump(self) -> bytes:
+        url, environment = libpq_connection(self.database_url)
         result = subprocess.run(  # noqa: S603 - explicit args, no shell
-            [self.pg_dump_path, self.database_url],
+            [self.pg_dump_path, url],
             check=True,
             capture_output=True,
+            env=environment,
         )
         return result.stdout
 
     @contextmanager
     def dump_stream(self) -> Iterator[IO[bytes]]:
-        cmd = [self.pg_dump_path, self.database_url]
+        url, environment = libpq_connection(self.database_url)
+        cmd = [self.pg_dump_path, url]
         proc = subprocess.Popen(  # noqa: S603 - explicit args, no shell
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment
         )
         assert proc.stdout is not None
         try:
@@ -304,18 +338,26 @@ class PgDumpBackupCommand(BackupCommand):
                 raise subprocess.CalledProcessError(rc, cmd, stderr=stderr)
 
     def restore(self, artifact: bytes, target_db: str) -> None:
+        url, environment = libpq_connection(target_db)
         subprocess.run(  # noqa: S603
-            [self.psql_path, target_db],
+            [self.psql_path, url],
             input=artifact,
             check=True,
             capture_output=True,
+            env=environment,
         )
 
+    def restore_stream(self, stream: IO[bytes], target_db: str) -> None:
+        url, environment = libpq_connection(target_db)
+        _pipe_into([self.psql_path, url], stream, env=environment)
+
     def smoke_test(self, target_db: str) -> bool:
+        url, environment = libpq_connection(target_db)
         result = subprocess.run(  # noqa: S603
-            [self.psql_path, target_db, "-c", "SELECT 1"],
+            [self.psql_path, url, "-c", "SELECT 1"],
             check=False,
             capture_output=True,
+            env=environment,
         )
         return result.returncode == 0
 
@@ -368,6 +410,11 @@ class SqliteBackupCommand(BackupCommand):
             check=True,
             capture_output=True,
         )
+
+    def restore_stream(self, stream: IO[bytes], target_db: str) -> None:
+        if os.path.exists(target_db):
+            os.remove(target_db)
+        _pipe_into([self.sqlite3_path, target_db], stream)
 
     def smoke_test(self, target_db: str) -> bool:
         result = subprocess.run(  # noqa: S603
@@ -547,9 +594,9 @@ class RestoreDrillService(_BackupServiceBase):  # type: ignore[misc, valid-type]
             if key is None:
                 report.error = "no backup keys present at target"
                 return report
+            # Streamed: a snapshot is never held whole in memory.
             with active_target.download(key) as stream:
-                artifact = stream.read()
-            self.command.restore(artifact, self.scratch_db)
+                self.command.restore_stream(stream, self.scratch_db)
             smoke = self.command.smoke_test(self.scratch_db)
             report.smoke_test_pass = smoke
             report.success = bool(smoke)
@@ -594,9 +641,9 @@ __all__ = [
     "get_tables_for_class",
     "BackupTarget",
     "LocalFilesystemBackupTarget",
-    "S3BackupTarget",
     "BackupCommand",
     "PgDumpBackupCommand",
+    "libpq_connection",
     "SqliteBackupCommand",
     "BackupService",
     "RestoreDrillService",

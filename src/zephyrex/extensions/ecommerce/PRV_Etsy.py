@@ -8,7 +8,7 @@ Etsy); those are refused. Marking an order shipped takes its tracking.
 """
 
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, ClassVar, Dict, List, Mapping, Optional, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
@@ -19,7 +19,6 @@ from zephyrex.extensions.ecommerce.EXT_ECommerce import (
     product,
 )
 from zephyrex.extensions.ExternalErrors import (
-    AuthExternalError,
     InvalidInputExternalError,
 )
 from zephyrex.lib.ProviderHTTPClient import path_segment
@@ -46,6 +45,28 @@ def etsy_money(money: Optional[Mapping[str, Any]]) -> Optional[str]:
     return format(
         (Decimal(money["amount"]) / Decimal(money["divisor"])).normalize(), "f"
     )
+
+
+def etsy_price(value: Any) -> float:
+    """``value`` as the number Etsy's inventory takes for a price: checked as
+    a decimal first, so it is a finite, non-negative amount in whole cents
+    (a fraction of a cent is refused, not rounded). Such an amount survives
+    the float exactly as written ("19.99" is sent as 19.99)."""
+    try:
+        amount = Decimal(str(value)) if isinstance(value, (str, int)) else None
+    except InvalidOperation:
+        amount = None
+    if (
+        amount is None
+        or not amount.is_finite()
+        or amount < 0
+        or amount != amount.quantize(Decimal("0.01"))
+    ):
+        raise InvalidInputExternalError(
+            f"A price is an amount in whole cents, not {value!r}",
+            provider="etsy",
+        )
+    return float(amount)
 
 
 def etsy_order(receipt: Mapping[str, Any]) -> Dict[str, Any]:
@@ -124,17 +145,14 @@ class PRV_Etsy_ECommerce(AbstractEcommerceProvider):
     async def _call(
         cls, instance: ProviderInstanceModel, method: str, path: str, **kwargs: Any
     ) -> Any:
-        headers = {
+        return await cls.api(instance, method, f"{API_URL}{path}", **kwargs)
+
+    @classmethod
+    async def request_headers(cls, instance: ProviderInstanceModel) -> Dict[str, str]:
+        return {
             "x-api-key": cls._api_key(instance),
             "Authorization": f"Bearer {await cls._token(instance)}",
         }
-        try:
-            return await cls.http().request(
-                method, f"{API_URL}{path}", headers=headers, **kwargs
-            )
-        except AuthExternalError:
-            cls.drop_token(instance)
-            raise
 
     @classmethod
     async def orders(
@@ -250,7 +268,9 @@ class PRV_Etsy_ECommerce(AbstractEcommerceProvider):
         price: Optional[str],
     ) -> None:
         """Etsy replaces a listing's whole inventory: read it, change the
-        SKU's offerings, write it back."""
+        SKU's offerings, write it back. A new price is checked before
+        anything is read or written."""
+        new_price = None if price is None else etsy_price(price)
         listing = await cls._listing_with(instance, sku)
         current = await cls._call(instance, "GET", f"/listings/{listing}/inventory")
         products = []
@@ -259,10 +279,12 @@ class PRV_Etsy_ECommerce(AbstractEcommerceProvider):
             for offering in entry.get("offerings", []):
                 offerings.append(
                     {
-                        "price": float(
-                            price
-                            if price is not None and entry.get("sku") == sku
-                            else etsy_money(offering.get("price")) or 0
+                        "price": (
+                            new_price
+                            if new_price is not None and entry.get("sku") == sku
+                            # Etsy's own price for an offering left alone,
+                            # sent back as Etsy gave it.
+                            else float(etsy_money(offering.get("price")) or 0)
                         ),
                         "quantity": (
                             quantity

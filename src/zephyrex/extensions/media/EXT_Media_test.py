@@ -8,7 +8,7 @@ from fastapi import HTTPException
 
 from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
-    TransientExternalError,
+    NotConfiguredExternalError,
 )
 from zephyrex.extensions.media.EXT_Media import EXT_Media, split_media_id
 from zephyrex.extensions.media.PRV_TMDb import PRV_TMDb_Media
@@ -76,7 +76,7 @@ class TestExtension:
     async def test_tmdb_without_a_key_says_so(self, provider_instance, set_env):
         """The error the rotation logs for a keyless TMDb instance."""
         set_env("TMDB_API_KEY", "")
-        with pytest.raises(Exception, match="TMDb API key"):
+        with pytest.raises(Exception, match="TMDb api_key not configured"):
             await PRV_TMDb_Media.get_info(
                 provider_instance(PRV_TMDb_Media), TMDB_MATRIX
             )
@@ -114,7 +114,9 @@ class TestProviders:
         set_env("YOUTUBE_API_KEY", "")
         set_env("TMDB_API_KEY", "")
         for provider in (PRV_YouTube_Media, PRV_TMDb_Media):
-            with pytest.raises(TransientExternalError, match="API key"):
+            with pytest.raises(
+                NotConfiguredExternalError, match="api_key not configured"
+            ):
                 await provider.search(provider_instance(provider), "x")
 
     async def test_a_kind_the_catalogue_does_not_hold_is_no_results(

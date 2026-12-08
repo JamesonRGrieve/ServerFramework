@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for Permissions registry and resolver (Item 18)."""
 
 from __future__ import annotations
@@ -190,12 +191,12 @@ def test_iter_extension_permissions_uses_get_permissions():
     assert pairs[0][1].name == "fake.thing.read"
 
 
-def test_validate_uniqueness_no_op_when_clean():
+def test_an_identical_registration_from_another_source_is_accepted():
     reg = PermissionRegistry()
     reg.register([PermissionDef(name="p.r.a", description="d")], source="ext1")
-    # Identical duplicate accepted -> validate_uniqueness must still pass.
     reg.register([PermissionDef(name="p.r.a", description="d")], source="ext2")
-    reg.validate_uniqueness()  # no raise
+    assert reg.names() == {"p.r.a"}
+    assert reg.sources("p.r.a") == ["ext1", "ext2"]
 
 
 def test_collect_extension_permissions_into():
@@ -338,12 +339,3 @@ class TestExpandWildcard:
     def test_non_wildcard_unknown_returns_empty(self, registry):
         result = expand_wildcard("unknown.perm", registry)
         assert result == set()
-
-
-class TestValidateUniqueness:
-    def test_no_collision_on_identical_registrations(self):
-        reg = PermissionRegistry()
-        p = PermissionDef(name="x", description="x")
-        reg.register([p], source="a")
-        reg.register([p], source="b")
-        reg.validate_uniqueness()

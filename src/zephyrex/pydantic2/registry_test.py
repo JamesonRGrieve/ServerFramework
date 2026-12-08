@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import inspect
 import os
 import unittest
@@ -1541,7 +1542,7 @@ class TestModelRegistry:
         already-bound model twice per add (O(B^2) overall); the name index
         makes each guard an O(1) dict lookup, so the set is never iterated.
         """
-        from ordered_set import OrderedSet
+        from zephyrex.lib.OrderedSet import OrderedSet
         from pydantic import create_model
 
         iter_counts = {"n": 0}

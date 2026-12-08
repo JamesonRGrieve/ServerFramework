@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Cycle detection for parent-chain trees and DAG dependency edges.
 
 Used by managers that own self-referential or many-to-many graph

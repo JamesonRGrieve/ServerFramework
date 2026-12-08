@@ -23,9 +23,7 @@ class PRV_Google_AI(OpenAICompatibleProvider):
     )
     embedding_model: ClassVar[str] = "gemini-embedding-001"
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key", "API key", env="GEMINI_API_KEY", secret=True, field="api_key"
-        ),
+        InstanceSetting.api_key("API key", env="GEMINI_API_KEY"),
         InstanceSetting(
             "model", "Model", default="gemini-2.5-flash", field="model_name"
         ),

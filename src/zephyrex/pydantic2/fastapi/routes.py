@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import inspect
 import json
 from datetime import date, datetime, timezone
@@ -15,7 +16,7 @@ from typing import (
     Union,
 )
 
-import stringcase
+from zephyrex.lib import Naming
 from fastapi import (
     APIRouter,
     Body,
@@ -371,8 +372,7 @@ def _require_under_parent(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=(
-                f"{stringcase.titlecase(resource_name)} not found: "
-                f"{', '.join(missing)}"
+                f"{Naming.titlecase(resource_name)} not found: " f"{', '.join(missing)}"
             ),
         )
 
@@ -744,7 +744,7 @@ def _build_get_route(
     @accepts_include_deleted(get_manager, manager_property, [resource_name])
     def get_resource(
         request: Dict = Depends(get_request_info),
-        id: str = Path(..., description=f"{stringcase.titlecase(resource_name)} ID"),
+        id: str = Path(..., description=f"{Naming.titlecase(resource_name)} ID"),
         query_params: network_model.GET = Depends(get_query_dependency),
         manager=Depends(manager_factory),
     ):
@@ -799,7 +799,7 @@ def _build_get_route(
             if result is None:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"{stringcase.titlecase(resource_name)} with ID '{id}' not found",
+                    detail=f"{Naming.titlecase(resource_name)} with ID '{id}' not found",
                 )
 
             # Ensure the manager return value is serialized into plain data
@@ -1699,7 +1699,7 @@ def _build_update_route(
     def update_resource(
         response: Response,
         request: Dict = Depends(get_request_info),
-        id: str = Path(..., description=f"{stringcase.titlecase(resource_name)} ID"),
+        id: str = Path(..., description=f"{Naming.titlecase(resource_name)} ID"),
         # see get_resource() above: dynamic attr-as-annotation, live at runtime
         body: network_model.PUT = Body(...),
         if_match: Optional[str] = _IF_MATCH,
@@ -1872,7 +1872,7 @@ def _build_delete_route(
     )
     def delete_resource(
         request: Dict = Depends(get_request_info),
-        id: str = Path(..., description=f"{stringcase.titlecase(resource_name)} ID"),
+        id: str = Path(..., description=f"{Naming.titlecase(resource_name)} ID"),
         if_match: Optional[str] = _IF_MATCH,
         manager=Depends(manager_factory),
     ):
@@ -2238,7 +2238,7 @@ def _build_batch_update_route(
     # Or, per row, each record's own fields:
     # {"<plural>": [{"id", "if_match"?, ...fields}]}.
     BatchUpdateModel = create_model(  # type: ignore[call-overload]
-        f"{stringcase.capitalcase(resource_name)}BatchUpdateModel",
+        f"{Naming.capitalcase(resource_name)}BatchUpdateModel",
         **{
             resource_name: (Optional[Dict[str, Any]], None),
             "target_ids": (
@@ -2545,25 +2545,12 @@ def register_custom_route(
                 ) or request.headers.get("Authorization")
 
             if "ip_address" in sig.parameters:
-                # Honour X-Forwarded-For ONLY when the upstream peer is a
-                # configured trusted proxy. Without this guard a remote
-                # client can spoof their IP for audit-log and rate-limit
-                # purposes simply by setting the header.
-                from zephyrex.lib.Environment import env
+                # The one reading of the client's address (lib/InboundSecurity):
+                # X-Forwarded-For only from a TRUSTED_PROXIES peer, and then its
+                # nearest untrusted hop, never the client-written leftmost.
+                from zephyrex.lib.InboundSecurity import resolve_client_ip
 
-                trusted = [
-                    p.strip()
-                    for p in (env("TRUSTED_PROXIES") or "").split(",")
-                    if p.strip()
-                ]
-                peer_host = request.client.host if request.client else None
-                if trusted and peer_host in trusted:
-                    forwarded = request.headers.get("X-Forwarded-For")
-                    method_args["ip_address"] = (
-                        forwarded.split(",")[0].strip() if forwarded else peer_host
-                    )
-                else:
-                    method_args["ip_address"] = peer_host
+                method_args["ip_address"] = resolve_client_ip(request)
 
             if "req_uri" in sig.parameters:
                 method_args["req_uri"] = request.headers.get("Referer")

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Abstract provider template for AI / LLM providers (Item 43).
 
 Reference targets: OpenAI, Anthropic, Google Gemini, Cohere, Mistral,

@@ -229,13 +229,13 @@ Integration with the environment management system for configuration and validat
 
 ## Known Installation Issues
 
-### pytest-dependency and stringcase
-Fail to build wheels on setuptools >= 58 due to deprecated `install_layout` attribute.
+### pytest-dependency
+Fails to build a wheel on setuptools >= 58 due to deprecated `install_layout` attribute.
 
 **Error:** `AttributeError: install_layout`
 
 **Workarounds:**
-1. Use prebuilt wheels: `pip install pytest-dependency stringcase`
+1. Use prebuilt wheels: `pip install pytest-dependency`
 2. Downgrade setuptools in venv: `pip install 'setuptools<58'` before installing packages
 3. Find alternative packages
 

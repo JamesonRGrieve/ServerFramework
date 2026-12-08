@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for hook-system extensions (Items 21, 22, 41).
 
 Pure-utility tests for the topological sort, the blocking flag, the

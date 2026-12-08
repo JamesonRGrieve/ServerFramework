@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Data residency BLL for auth_privacy.
 
 Two responsibilities:
@@ -149,9 +150,7 @@ class DataRegionManager(AbstractBLLManager, RouterMixin):
         from zephyrex.lib.Environment import env
 
         if is_root_id(self.requester.id):
-            with DataRegionManager(
-                requester_id=env("SYSTEM_ID"), model_registry=self.model_registry
-            ) as catalog:
+            with DataRegionManager.as_system(self.model_registry) as catalog:
                 return catalog.create(**kwargs)
         return super().create(**kwargs)
 

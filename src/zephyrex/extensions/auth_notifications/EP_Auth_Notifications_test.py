@@ -11,6 +11,7 @@ yet dispatch them: it inspects the hook-wrapped method's
 and does not await ``async`` route methods.
 """
 
+import uuid
 from typing import Any, Dict, Optional
 
 import pytest
@@ -132,6 +133,34 @@ class TestNotificationEndpoints(ExtensionServerMixin):
 
         listed = server.get(NOTIFICATIONS, headers=_bearer(admin_a.jwt))
         assert "foreign-team" not in listed.text
+
+    def test_a_member_who_is_not_a_team_admin_cannot_notify_the_team(
+        self, server, user_b, team_b
+    ):
+        """A team broadcast speaks to every member in the app's voice: a
+        plain member may not send one (a phishing channel), though they may
+        still write their own."""
+        response = self._create_notification(
+            server, user_b.jwt, "member-broadcast", team_id=team_b.id
+        )
+        assert response.status_code == 403, response.text
+        own = self._create_notification(
+            server, user_b.jwt, "member-own", user_id=user_b.id
+        )
+        assert own.status_code == 201, own.text
+
+    def test_a_delivery_row_names_a_real_notification(self, server, admin_a):
+        response = server.post(
+            USER_NOTIFICATIONS,
+            json={
+                "user_notification": {
+                    "notification_id": str(uuid.uuid4()),
+                    "user_id": admin_a.id,
+                }
+            },
+            headers=_bearer(admin_a.jwt),
+        )
+        assert 400 <= response.status_code < 500, response.text
 
     def test_root_may_address_any_team(self, server, team_b):
         response = server.post(

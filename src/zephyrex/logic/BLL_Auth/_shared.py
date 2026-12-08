@@ -41,6 +41,7 @@ from zephyrex.database.HookRegistries import (
 )
 from zephyrex.database.StaticPermissions import is_any_internal_id
 from zephyrex.lib.DateTimeUtils import ensure_utc
+from zephyrex.lib.ExtensionSlot import ExtensionSlot, ExtensionSlots
 from zephyrex.lib.Environment import env
 
 # Resolve _BCRYPT_ROUNDS from env now that the import is available.
@@ -311,11 +312,36 @@ def make_user_id_grant_validator(
 
 # Hook callables — populated by extensions at registration time. None when
 # the extension isn't loaded; core code falls back to a safe default.
-_lockout_hooks: dict = {
-    "assert_within_threshold": None,  # (user_id, model_registry) -> None | raises
-    "record_failure": None,  # (user_id, ip, model_registry) -> None
-    "manager_factory": None,  # (*, requester_id, target_id, model_registry) -> manager
-}
+class LockoutSlots:
+    """The auth_lockout extension's per-user lockout, when it is loaded.
+
+    - ``assert_within_threshold(user_id, model_registry)``: raises (429)
+      when the user has failed too often; answers nothing otherwise.
+    - ``record_failure(user_id, ip_address, model_registry)``: counts one
+      failed sign-in.
+    - ``manager_factory(*, requester_id, target_id, model_registry)``: the
+      failed-login records' manager."""
+
+    def __init__(self) -> None:
+        self.assert_within_threshold: ExtensionSlot[[str, Any], None] = ExtensionSlot(
+            "auth_lockout.assert_within_threshold"
+        )
+        self.record_failure: ExtensionSlot[[str, Optional[str], Any], None] = (
+            ExtensionSlot("auth_lockout.record_failure")
+        )
+        self.manager_factory: ExtensionSlot[..., Any] = ExtensionSlot(
+            "auth_lockout.manager_factory"
+        )
+
+    def all(self) -> Dict[str, ExtensionSlot[..., Any]]:
+        return {
+            "assert_within_threshold": self.assert_within_threshold,
+            "record_failure": self.record_failure,
+            "manager_factory": self.manager_factory,
+        }
+
+
+lockout_slots = LockoutSlots()
 
 
 def register_lockout_hooks(
@@ -326,11 +352,11 @@ def register_lockout_hooks(
 ) -> None:
     """Called when `auth_lockout.BLL_Lockout` is imported."""
     if assert_within_threshold is not None:
-        _lockout_hooks["assert_within_threshold"] = assert_within_threshold
+        lockout_slots.assert_within_threshold.register(assert_within_threshold)
     if record_failure is not None:
-        _lockout_hooks["record_failure"] = record_failure
+        lockout_slots.record_failure.register(record_failure)
     if manager_factory is not None:
-        _lockout_hooks["manager_factory"] = manager_factory
+        lockout_slots.manager_factory.register(manager_factory)
 
 
 # auth_session extension hooks — populated when ``auth_session.BLL_Session`` is
@@ -346,6 +372,7 @@ _session_hooks: dict = {
     "manager_factory": None,  # (*, requester_id, target_id, target_team_id, model_registry) -> manager
     "revoke_user_sessions": None,  # (*, user_id, requester_id, model_registry) -> int
     "revoke_session_key": None,  # (*, session_key, model_registry) -> None
+    "renew_session": None,  # (*, session_key, user_id, model_registry) -> bool
 }
 
 
@@ -356,6 +383,7 @@ def register_session_hooks(
     manager_factory=None,
     revoke_user_sessions=None,
     revoke_session_key=None,
+    renew_session=None,
 ) -> None:
     """Called when ``auth_session.BLL_Session`` is imported.
 
@@ -368,6 +396,7 @@ def register_session_hooks(
         ("manager_factory", manager_factory),
         ("revoke_user_sessions", revoke_user_sessions),
         ("revoke_session_key", revoke_session_key),
+        ("renew_session", renew_session),
     ):
         if fn is not None:
             _session_hooks[name] = fn
@@ -401,9 +430,9 @@ def require_team_membership(
 # env-configured keys (ROOT/SYSTEM/TEMPLATE) fail to match, so keys issued by
 # the extension authenticate requests without core importing the extension.
 # When the extension is not loaded, only the env keys authenticate.
-_api_key_hooks: Dict[str, Optional[Callable[[str, Any], Optional[str]]]] = {
-    "resolve_principal": None,  # (raw_key, model_registry) -> Optional[user_id]
-}
+resolve_api_key_principal_slot: ExtensionSlot[[str, Any], Optional[str]] = (
+    ExtensionSlot("auth_api_keys.resolve_principal")
+)
 
 
 def register_api_key_hooks(
@@ -420,7 +449,7 @@ def register_api_key_hooks(
     credential rather than being bound to an arbitrary principal.
     """
     if resolve_principal is not None:
-        _api_key_hooks["resolve_principal"] = resolve_principal
+        resolve_api_key_principal_slot.register(resolve_principal)
 
 
 MFALoginMethods = Callable[[str, Any], List[Dict[str, str]]]
@@ -445,6 +474,45 @@ class MFAMethodSource:
 # Second-factor sources by name, registered when each contributing
 # extension's BLL module is imported (auth_mfa, webauthn_consumer). Without
 # any, no user has a second factor and login is a single step.
+# How a user can prove themselves again inside their session (step-up): each
+# source answers one key of ``sign_in_methods``. Core answers "password";
+# webauthn_consumer "passkey"; oauth_consumer "oauth" and saml_consumer
+# "saml", the providers the user is linked through.
+ReauthenticationSource = Callable[[str, Any], Any]
+_reauthentication_sources: ExtensionSlots[[str, Any], Any] = ExtensionSlots(
+    "sign_in_methods"
+)
+_SIGN_IN_METHOD_DEFAULTS: Dict[str, Any] = {
+    "password": False,
+    "passkey": False,
+    "oauth": [],
+    "saml": [],
+}
+
+
+def register_reauthentication_source(name: str, source: ReauthenticationSource) -> None:
+    """Add a source of step-up's sign_in_methods, answering key ``name``.
+
+    ``source(user_id, model_registry)`` answers a bool, or a list of
+    ``{"id", "name"}``, about the requester's own account. A source of the
+    same name is replaced (a module reload)."""
+    _reauthentication_sources.register(name, source)
+
+
+def sign_in_methods(user_id: str, model_registry: Any) -> Dict[str, Any]:
+    """The ways ``user_id`` can prove themselves again, for step-up's
+    refusal: every key always present, false or empty where no loaded
+    extension answers. Only ever asked about the requester's own account.
+    A source that fails is logged and answers its default."""
+    methods = {
+        name: (list(value) if isinstance(value, list) else value)
+        for name, value in _SIGN_IN_METHOD_DEFAULTS.items()
+    }
+    for name, answer in _reauthentication_sources.each(user_id, model_registry):
+        methods[name] = answer
+    return methods
+
+
 _mfa_sources: Dict[str, MFAMethodSource] = {}
 
 

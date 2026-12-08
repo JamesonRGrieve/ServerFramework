@@ -28,10 +28,12 @@ from zephyrex.extensions.ai_agents.BLL_AI_Agents import (
     InvocationInstanceManager,
 )
 from zephyrex.extensions.ai_agents.EXT_AI_Agents import EXT_AI_Agents
+from zephyrex.extensions.ai_agents.UntrustedText import UNTRUSTED_NOTICE, untrusted
 from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptManager
 from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Extensions import AbilityManager, ExtensionManager
 
+THOUGHT_IS_DATA = "[previous thought: in the turn's message, as untrusted data]"
 HISTORY_TEMPLATE = (
     "N={{ITERATIONS}}|PT={{PREVIOUS_THOUGHT}}|RA={RECENT_ACTIVITY}"
     "|PTS={{PREVIOUS_THOUGHTS}}|IC={INVOCATION_CONTEXT}"
@@ -69,9 +71,12 @@ class TestTurnPromptCost(ExtensionServerMixin):
         ).run(instance.id)
 
     def _prompt(self, agent, instance, user, model_registry):
-        return AgentTurnExecutor(
+        """The system prompt less its untrusted-data notice, and the turn's
+        user message, where the previous thought is fenced."""
+        system, context = AgentTurnExecutor(
             model_registry=model_registry, requester_id=user.id
-        )._build_system_prompt(agent, instance, user.id)
+        )._turn_prompts(agent, instance, user.id)
+        return system.removesuffix(f"\n\n{UNTRUSTED_NOTICE}"), context
 
     async def test_history_placeholders_keep_their_values(
         self, admin_a, model_registry
@@ -82,21 +87,25 @@ class TestTurnPromptCost(ExtensionServerMixin):
         current = self._instances(admin_a, model_registry).create(
             agent_id=agent.id, payload="now"
         )
-        prompt = self._prompt(agent, current, admin_a, model_registry)
+        prompt, context = self._prompt(agent, current, admin_a, model_registry)
         recent = "; ".join(["pending turn"] + ["succeeded turn"] * (RECENT_TURNS - 1))
         assert prompt == (
-            f"N=8|PT=thought 6|RA={recent}|PTS={recent}|IC=an ad-hoc invocation"
+            f"N=8|PT={THOUGHT_IS_DATA}|RA={recent}|PTS={recent}"
+            "|IC=an ad-hoc invocation"
         )
+        assert untrusted("previous thought", "thought 6") in context
 
     async def test_a_first_turn_has_no_history(self, admin_a, model_registry):
         agent = self._agent(admin_a, model_registry)
         current = self._instances(admin_a, model_registry).create(
             agent_id=agent.id, payload="now"
         )
-        prompt = self._prompt(agent, current, admin_a, model_registry)
+        prompt, context = self._prompt(agent, current, admin_a, model_registry)
         assert prompt == (
-            "N=1|PT=|RA=pending turn|PTS=pending turn|IC=an ad-hoc invocation"
+            f"N=1|PT={THOUGHT_IS_DATA}|RA=pending turn|PTS=pending turn"
+            "|IC=an ad-hoc invocation"
         )
+        assert "previous thought" not in context
 
     async def test_a_later_turn_is_not_the_previous_one(self, admin_a, model_registry):
         """The previous thought is the turn's own predecessor's, even when
@@ -107,8 +116,8 @@ class TestTurnPromptCost(ExtensionServerMixin):
             agent_id=agent.id, payload="earlier"
         )
         await self._take_turn(agent, admin_a, model_registry, "later")
-        prompt = self._prompt(agent, earlier, admin_a, model_registry)
-        assert "|PT=first|" in prompt
+        _, context = self._prompt(agent, earlier, admin_a, model_registry)
+        assert untrusted("previous thought", "first") in context
 
     def test_the_prompt_reads_a_bounded_number_of_turns(
         self, admin_a, model_registry, monkeypatch
@@ -128,7 +137,7 @@ class TestTurnPromptCost(ExtensionServerMixin):
             return rows
 
         monkeypatch.setattr(InvocationInstanceManager, "list", counted)
-        prompt = self._prompt(agent, current, admin_a, model_registry)
+        prompt, _ = self._prompt(agent, current, admin_a, model_registry)
         assert f"N={RECENT_TURNS * 3 + 1}|" in prompt
         assert read and max(read) <= RECENT_TURNS
 

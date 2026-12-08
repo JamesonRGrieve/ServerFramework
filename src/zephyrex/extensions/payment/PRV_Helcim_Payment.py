@@ -30,11 +30,9 @@ from zephyrex.extensions.payment.EXT_Payment import (
     AbstractPaymentProvider,
     MoneyAction,
     PaymentRequest,
-    fresh,
-    hmac_sha256,
-    one_matches,
 )
 from zephyrex.lib.ProviderHTTPClient import path_segment
+from zephyrex.lib.SignedRequests import fresh, hmac_sha256, one_matches
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 _KINDS = {"purchase": "succeeded", "capture": "succeeded", "preauth": "authorized"}
@@ -58,14 +56,13 @@ class PRV_Helcim_Payment(AbstractPaymentProvider):
         "webhook_process",
     }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key", "API token", env="HELCIM_API_TOKEN", secret=True, field="api_key"
-        ),
+        InstanceSetting.api_key("API token", env="HELCIM_API_TOKEN"),
         InstanceSetting(
             "verifier_token",
             "The webhook verifier token",
             env="HELCIM_VERIFIER_TOKEN",
             secret=True,
+            optional=True,
         ),
         InstanceSetting("api_base", "API address", default="https://api.helcim.com"),
     )

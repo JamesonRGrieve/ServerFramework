@@ -9,6 +9,12 @@ first ``.gguf`` among them is loaded with the instance's
 ``context_length``, ``threads`` and ``gpu_layers``. Chat answers in the
 ``ai`` extension's neutral shape; a local model takes neither images nor
 tools.
+
+The extension sets up no llama.cpp prompt cache. If one is added, a
+``LlamaDiskCache`` keeps its entries in ``diskcache``, which unpickles
+what it reads (CVE-2025-69872, no fixed release): its directory must be
+writable only by the service user, or anyone who can write there runs
+code as the server.
 """
 
 from typing import Any, ClassVar, Dict, Set

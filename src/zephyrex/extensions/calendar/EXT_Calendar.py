@@ -27,14 +27,12 @@ from typing import Any, ClassVar, Dict, Iterator, List, Mapping, Optional, Set, 
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
 )
 from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
-    TransientExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
@@ -170,10 +168,6 @@ class AbstractCalendarProvider(AbstractStaticProvider):
     http_timeout_seconds: ClassVar[float] = CALENDAR_REQUEST_TIMEOUT_SECONDS
 
     @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
-
-    @classmethod
     def setting(
         cls, instance: Optional[ProviderInstanceModel], key: str
     ) -> Optional[str]:
@@ -184,15 +178,6 @@ class AbstractCalendarProvider(AbstractStaticProvider):
             declared = cls.instance_setting(key)
             return connected.get(declared.key) or declared.default
         return super().setting(instance, key)
-
-    @classmethod
-    def token(cls, instance: ProviderInstanceModel) -> str:
-        token = cls.setting(instance, "api_key")
-        if not token:
-            raise TransientExternalError(
-                f"{cls.friendly_name} access token not configured", provider=cls.name
-            )
-        return str(token)
 
     @classmethod
     def event(

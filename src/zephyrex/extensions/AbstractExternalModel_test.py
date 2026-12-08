@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """End-to-end tests for the new pieces added to AbstractExternalModel:
 typed-error wiring, idempotency key helper, BatchResult, navigation
 include plumbing, and field-mapping pipeline integration.
@@ -58,23 +59,23 @@ class _Stub_Model(AbstractExternalModel):
 
     @staticmethod
     def create_via_provider(provider_instance, **kwargs):
-        return {"success": True, "data": kwargs}
+        return kwargs
 
     @staticmethod
     def get_via_provider(provider_instance, external_id):
-        return {"success": True, "data": {"id": external_id}}
+        return {"id": external_id}
 
     @staticmethod
     def list_via_provider(provider_instance, **kwargs):
-        return {"success": True, "data": []}
+        return []
 
     @staticmethod
     def update_via_provider(provider_instance, external_id, **kwargs):
-        return {"success": True, "data": {"id": external_id, **kwargs}}
+        return {"id": external_id, **kwargs}
 
     @staticmethod
     def delete_via_provider(provider_instance, external_id):
-        return {"success": True, "data": None}
+        return None
 
 
 class TestFieldMappingPipelineIntegration:
@@ -100,23 +101,23 @@ class TestFieldMappingPipelineIntegration:
 
             @staticmethod
             def create_via_provider(provider_instance, **kwargs):
-                return {"success": True, "data": kwargs}
+                return kwargs
 
             @staticmethod
             def get_via_provider(provider_instance, external_id):
-                return {"success": True, "data": {}}
+                return {}
 
             @staticmethod
             def list_via_provider(provider_instance, **kwargs):
-                return {"success": True, "data": []}
+                return []
 
             @staticmethod
             def update_via_provider(provider_instance, external_id, **kwargs):
-                return {"success": True, "data": {}}
+                return {}
 
             @staticmethod
             def delete_via_provider(provider_instance, external_id):
-                return {"success": True, "data": None}
+                return None
 
         out = _LegacyModel.to_external_format({"a": 1, "b": 2})
         assert out == {"A": 1, "B": 2}
@@ -284,37 +285,16 @@ class TestBatchResultDeriveKey:
 
 
 class TestUnwrapProviderCall:
-    """Item 1: AbstractExternalAPIClient translates dict envelopes to typed
-    exceptions, while accepting raise-style callees as a back-compat shim."""
+    """Item 1: AbstractExternalAPIClient returns a provider's payload and
+    lets its typed errors through; the `{success, data, error}` envelope is
+    no longer unwrapped (no provider returns it)."""
 
-    def test_legacy_envelope_success_is_unwrapped(self):
+    def test_an_envelope_shaped_dict_is_a_payload_not_unwrapped(self):
         def fake_provider(provider_instance, **kwargs):
-            return {"success": True, "data": {"x": 1}, "error": None}
+            return {"success": False, "error": "boom", "data": {"x": 1}}
 
-        out = _unwrap_provider_call(_Stub_Model, "create", fake_provider, None, x=1)
-        assert out == {"x": 1}
-
-    def test_legacy_envelope_no_error_key_is_unwrapped(self):
-        def fake_provider(provider_instance, **kwargs):
-            return {"success": True, "data": {"x": 1}}
-
-        out = _unwrap_provider_call(_Stub_Model, "create", fake_provider, None, x=1)
-        assert out == {"x": 1}
-
-    def test_legacy_envelope_not_found_translates_to_invalid_input(self):
-        def fake_provider(provider_instance, external_id):
-            return {"success": False, "error": "Not found"}
-
-        with pytest.raises(InvalidInputExternalError) as ei:
-            _unwrap_provider_call(_Stub_Model, "get", fake_provider, None, "x")
-        assert ei.value.upstream_status == 404
-
-    def test_legacy_envelope_other_error_becomes_permanent(self):
-        def fake_provider(provider_instance, **kwargs):
-            return {"success": False, "error": "boom"}
-
-        with pytest.raises(PermanentExternalError):
-            _unwrap_provider_call(_Stub_Model, "create", fake_provider, None)
+        out = _unwrap_provider_call(_Stub_Model, "create", fake_provider, None)
+        assert out == {"success": False, "error": "boom", "data": {"x": 1}}
 
     def test_typed_raise_passes_through(self):
         def fake_provider(provider_instance, **kwargs):
@@ -348,10 +328,13 @@ class TestUnwrapProviderCall:
                 return None
 
         def fake_provider(provider_instance, **kwargs):
-            raise RuntimeError("kaboom")
+            raise RuntimeError("kaboom: token=sk-secret")
 
-        with pytest.raises(PermanentExternalError):
+        with pytest.raises(PermanentExternalError) as raised:
             _unwrap_provider_call(_Opt, "create", fake_provider, None)
+        # The kind, never the text: it can carry the request or a credential.
+        assert "RuntimeError" in str(raised.value)
+        assert "sk-secret" not in str(raised.value)
 
     def test_unknown_exception_not_wrapped_when_not_opted_in(self):
         def fake_provider(provider_instance, **kwargs):
@@ -411,23 +394,23 @@ class TestBatchOperations:
         class _BulkModel(AbstractExternalModel):
             @staticmethod
             def create_via_provider(p, **kw):
-                return {"success": True, "data": kw}
+                return kw
 
             @staticmethod
             def get_via_provider(p, eid):
-                return {"success": True, "data": {}}
+                return {}
 
             @staticmethod
             def list_via_provider(p, **kw):
-                return {"success": True, "data": []}
+                return []
 
             @staticmethod
             def update_via_provider(p, eid, **kw):
-                return {"success": True, "data": {}}
+                return {}
 
             @staticmethod
             def delete_via_provider(p, eid):
-                return {"success": True, "data": None}
+                return None
 
             @staticmethod
             def batch_create_via_provider(p, items):
@@ -451,23 +434,23 @@ class TestBatchOperations:
         class _BulkModel(AbstractExternalModel):
             @staticmethod
             def create_via_provider(p, **kw):
-                return {"success": True, "data": kw}
+                return kw
 
             @staticmethod
             def get_via_provider(p, eid):
-                return {"success": True, "data": {}}
+                return {}
 
             @staticmethod
             def list_via_provider(p, **kw):
-                return {"success": True, "data": []}
+                return []
 
             @staticmethod
             def update_via_provider(p, eid, **kw):
-                return {"success": True, "data": {}}
+                return {}
 
             @staticmethod
             def delete_via_provider(p, eid):
-                return {"success": True, "data": None}
+                return None
 
             @staticmethod
             def batch_create_via_provider(p, items):
@@ -496,23 +479,23 @@ class TestBatchOperations:
         class _BulkModel(AbstractExternalModel):
             @staticmethod
             def create_via_provider(p, **kw):
-                return {"success": True, "data": kw}
+                return kw
 
             @staticmethod
             def get_via_provider(p, eid):
-                return {"success": True, "data": {}}
+                return {}
 
             @staticmethod
             def list_via_provider(p, **kw):
-                return {"success": True, "data": []}
+                return []
 
             @staticmethod
             def update_via_provider(p, eid, **kw):
-                return {"success": True, "data": {}}
+                return {}
 
             @staticmethod
             def delete_via_provider(p, eid):
-                return {"success": True, "data": None}
+                return None
 
             @staticmethod
             def batch_create_via_provider(p, items):
@@ -612,23 +595,23 @@ class TestInitSubclassWarning:
             class _LegacyOK(AbstractExternalModel):
                 @staticmethod
                 def create_via_provider(provider_instance, **kwargs) -> dict:
-                    return {"success": True, "data": {}}
+                    return {}
 
                 @staticmethod
                 def get_via_provider(provider_instance, external_id):
-                    return {"success": True, "data": {}}
+                    return {}
 
                 @staticmethod
                 def list_via_provider(provider_instance, **kwargs):
-                    return {"success": True, "data": []}
+                    return []
 
                 @staticmethod
                 def update_via_provider(provider_instance, external_id, **kwargs):
-                    return {"success": True, "data": {}}
+                    return {}
 
                 @staticmethod
                 def delete_via_provider(provider_instance, external_id):
-                    return {"success": True, "data": None}
+                    return None
 
             assert not any(
                 "dict" in str(w.message) and issubclass(w.category, UserWarning)

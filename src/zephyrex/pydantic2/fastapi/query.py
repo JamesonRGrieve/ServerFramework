@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import json
 from typing import (
     Annotated,
@@ -14,7 +15,7 @@ from typing import (
     get_origin,
 )
 
-import stringcase
+from zephyrex.lib import Naming
 from fastapi import HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
@@ -320,7 +321,7 @@ def _valid_includes_for_model(
                 if attr is not None and hasattr(attr, "__name__"):
                     if attr.__name__.endswith("Model"):
                         # Convert ModelName to snake_case
-                        include_name = stringcase.snakecase(
+                        include_name = Naming.snakecase(
                             attr.__name__.replace("Model", "")
                         )
                         valid_includes.add(include_name)
@@ -364,14 +365,14 @@ def inverse_relations(
 def _inverse_relations(
     model_class: Type[BaseModel], model_registry: Any
 ) -> Dict[str, Tuple[Type[BaseModel], str, bool]]:
-    fk_field = f"{stringcase.snakecase(model_class.__name__.removesuffix('Model'))}_id"
+    fk_field = f"{Naming.snakecase(model_class.__name__.removesuffix('Model'))}_id"
     relations: Dict[str, Tuple[Type[BaseModel], str, bool]] = {}
     for bound_model in model_registry.bound_models:
         if bound_model is model_class or fk_field not in getattr(
             bound_model, "model_fields", {}
         ):
             continue
-        child_name = stringcase.snakecase(bound_model.__name__.removesuffix("Model"))
+        child_name = Naming.snakecase(bound_model.__name__.removesuffix("Model"))
         relations[inflection.plural(child_name)] = (bound_model, fk_field, True)
         relations[child_name] = (bound_model, fk_field, False)
     return relations

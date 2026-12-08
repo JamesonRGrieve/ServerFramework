@@ -24,7 +24,7 @@ Two execution modes:
   canonical CI path.
 * Live upstreams. If the fixture's ``requires_credentials`` is True and
   ``credentials_present()`` returns True, the matrix runs against the real
-  upstream URL; otherwise pytest auto-xfails the suite (per
+  upstream URL; otherwise the suite is skipped, never run (per
   ``EXT.Test.External.md``).
 """
 

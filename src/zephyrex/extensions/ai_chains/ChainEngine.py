@@ -40,6 +40,7 @@ from zephyrex.extensions.ai_agents.AbilityInvoker import (
     AbilityInvoker,
     ToolInvocationError,
 )
+from zephyrex.extensions.ai_agents.ManagerAccess import ManagerAccess
 from zephyrex.extensions.ai_agents.BLL_AI_Agents import AbilityGrant
 from zephyrex.extensions.ai_chains.BLL_AI_Chains import (
     CANCELLED,
@@ -65,7 +66,6 @@ from zephyrex.extensions.ai_chains.BLL_AI_Chains import (
 )
 from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptManager, variables_in
 from zephyrex.extensions.ExternalErrors import BaseExternalError
-from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.SafeExpression import ExpressionError, evaluate
@@ -135,7 +135,7 @@ class RunState:
     produced: bool = False
 
 
-class ChainEngine:
+class ChainEngine(ManagerAccess):
     """Runs chains as ``requester_id``, who must see the run."""
 
     def __init__(
@@ -147,14 +147,6 @@ class ChainEngine:
         self.model_registry = model_registry
         self.requester_id = requester_id
         self.chat = chat or ai_chat
-
-    def _as(self, manager_class: Any, requester_id: str) -> Any:
-        return manager_class(
-            requester_id=requester_id, model_registry=self.model_registry
-        )
-
-    def _bookkeeping(self, manager_class: Any) -> Any:
-        return self._as(manager_class, env("ROOT_ID"))
 
     async def run(self, run_id: str) -> Dict[str, Any]:
         """Execute the run and return a summary. A run that fails or is

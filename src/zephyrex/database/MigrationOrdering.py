@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """FK-aware cross-extension migration ordering (Item 49).
 
 Migration ordering is computed as a topological sort over the union of three

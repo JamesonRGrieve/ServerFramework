@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """federation extension package."""
 
 from zephyrex.extensions.federation.BLL_Federation_Bootstrap import *  # noqa: F401,F403

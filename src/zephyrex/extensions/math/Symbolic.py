@@ -12,7 +12,9 @@ SymPy can still spend unbounded time or memory on a short, valid input
 (``integrate(exp(x**x))``), so the work runs in a separate worker
 process with an address-space ceiling, and a call that outlives
 ``SYMBOLIC_TIMEOUT_SECONDS`` kills the worker; the next call starts
-another.
+another. That timeout covers the computation only: a worker first says
+it is ready (its interpreter started and SymPy imported, which a busy host
+can stretch past the timeout), within its own start budget.
 """
 
 import ast
@@ -33,6 +35,14 @@ MAX_DIGITS = 10_000
 MAX_VARIABLES = 10
 DECIMAL_DIGITS = 15
 SYMBOLIC_TIMEOUT_SECONDS = 10.0
+# How long a new worker may take to start (an interpreter and SymPy's
+# import) before it is killed and the call answered with an error; set on
+# the math extension.
+SYMBOLIC_START_SECONDS_SETTING = "MATH_SYMBOLIC_START_SECONDS"
+DEFAULT_SYMBOLIC_START_SECONDS = 120
+# The worker's first line, once it can answer; anything else is a protocol
+# error and the worker is killed.
+WORKER_READY = b'"zephyrex-symbolic-ready"\n'
 # How long a call waits for the worker while another call holds it, before it
 # is answered busy: callers never queue behind slow computations unbounded.
 SYMBOLIC_BUSY_WAIT_SECONDS = 2.0
@@ -232,8 +242,10 @@ def answer(operation: str, args: List[Any]) -> Tuple[str, Any]:
 
 
 def serve(requests: BinaryIO, replies: BinaryIO) -> None:
-    """The worker: one JSON request per line in, one reply per line out,
-    until its input closes."""
+    """The worker: the ready line, then one JSON request per line in and one
+    reply per line out, until its input closes."""
+    replies.write(WORKER_READY)
+    replies.flush()
     for line in requests:
         request = json.loads(line)
         status, value = answer(request["operation"], request["args"])
@@ -249,6 +261,20 @@ class SymbolicBusy(Exception):
     """Another call held the worker past ``busy_wait_seconds``."""
 
 
+class SymbolicStartFailed(Exception):
+    """A new worker did not say it was ready, in time or at all."""
+
+
+def symbolic_start_seconds() -> int:
+    """The start budget from the math extension's setting. Read in the
+    calling process only: the worker never imports the framework."""
+    from zephyrex.lib.Environment import env_int
+
+    return max(
+        1, env_int(SYMBOLIC_START_SECONDS_SETTING, DEFAULT_SYMBOLIC_START_SECONDS)
+    )
+
+
 class SymbolicWorker:
     """One worker process (a fresh interpreter, so nothing of this
     process's ``__main__`` runs in it), serving one request at a time."""
@@ -257,9 +283,12 @@ class SymbolicWorker:
         self,
         timeout_seconds: float = SYMBOLIC_TIMEOUT_SECONDS,
         busy_wait_seconds: float = SYMBOLIC_BUSY_WAIT_SECONDS,
+        start_seconds: Optional[float] = None,
     ) -> None:
         self.timeout_seconds = timeout_seconds
         self.busy_wait_seconds = busy_wait_seconds
+        # None: the math extension's setting, read at each start.
+        self.start_seconds = start_seconds
         self._lock = threading.Lock()
         self._process: Optional[subprocess.Popen[bytes]] = None
 
@@ -272,6 +301,25 @@ class SymbolicWorker:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
+        budget = (
+            self.start_seconds
+            if self.start_seconds is not None
+            else symbolic_start_seconds()
+        )
+        first = None
+        try:
+            if self._process.stdout is not None:
+                ready, _, _ = select.select([self._process.stdout], [], [], budget)
+                first = self._process.stdout.readline() if ready else None
+        except OSError:
+            first = None
+        if first != WORKER_READY:
+            # Late, exited, or a first line that is not the token: kill and
+            # reap it, and let the next call start a fresh one.
+            self.stop()
+            raise SymbolicStartFailed(
+                "no ready line" if first is None else f"first line {first[:40]!r}"
+            )
         return self._process
 
     def stop(self) -> None:
@@ -295,7 +343,10 @@ class SymbolicWorker:
             self._lock.release()
 
     def _run_locked(self, operation: str, args: Tuple[Any, ...]) -> Tuple[str, Any]:
-        process = self._started()
+        try:
+            process = self._started()
+        except SymbolicStartFailed:
+            return ("error", "the worker did not start")
         if process.stdin is None or process.stdout is None:
             raise RuntimeError("the worker was started without pipes")
         request = json.dumps({"operation": operation, "args": list(args)})

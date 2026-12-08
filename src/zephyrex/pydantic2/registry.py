@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import inspect
 import time
 from datetime import date
@@ -23,7 +24,7 @@ from zephyrex.pydantic2.fastapi import (
     generate_routers_from_model_registry,
 )
 
-from ordered_set import OrderedSet
+from zephyrex.lib.OrderedSet import OrderedSet
 from pydantic import BaseModel, ConfigDict
 from pydantic import create_model as create_pydantic_model
 from sqlalchemy.orm import configure_mappers
@@ -979,6 +980,9 @@ class ModelRegistry:
         # just created (they are not in the metadata while migrations run).
         if migration_manager is not None:
             migration_manager.create_unmigrated_extension_tables()
+            # A table made after an extension that adds columns to it was
+            # migrated gets those columns now.
+            migration_manager.ensure_extension_columns()
             # A database migrated before reference columns were indexed gets
             # the indexes now.
             migration_manager.ensure_reference_indexes()
@@ -1664,9 +1668,13 @@ class ModelRegistry:
         """Stop being the process's attached registry, if this is it. A
         process that disposes an app and goes on (a test worker, a reload)
         must not resolve request-less APIs to the disposed app: they reopen
-        its database and keep the app alive."""
+        its database and keep the app alive. Its GraphQL manager also leaves
+        the process-wide contribution registry, which would hold it."""
         if ModelRegistry._attached is self:
             ModelRegistry._attached = None
+        graphql_manager = getattr(self, "graphql_manager", None)
+        if graphql_manager is not None:
+            graphql_manager.close()
 
     @classmethod
     def attached(cls) -> Optional["ModelRegistry"]:

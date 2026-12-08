@@ -6,6 +6,11 @@ The instance's ``directory`` setting (else ``CLOUD_LOCAL_DIRECTORY``) is
 the store's root; it is created on first write. Every path is normalised by
 ``object_path`` and then must still resolve inside the root, so neither
 ``..`` nor a symlink planted in the store can reach outside it.
+
+The disk is the operator's: only a root- or system-scoped instance may use
+it (``operator_scopes_only``). A user or team naming a directory would
+otherwise read and write anywhere the server can, and a user- or
+team-scoped row made before that is refused where it is used.
 """
 
 import asyncio
@@ -16,18 +21,20 @@ from typing import Any, ClassVar
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.cloud.EXT_Cloud import AbstractCloudProvider
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     InvalidInputExternalError,
     PermanentExternalError,
-    TransientExternalError,
 )
-from zephyrex.logic.BLL_Providers import ProviderInstanceModel
+from zephyrex.logic.BLL_Providers import OPERATOR_SCOPES, ProviderInstanceModel
 
 
 class PRV_LocalDisk_Cloud(AbstractCloudProvider):
     name: ClassVar[str] = "local_disk"
     friendly_name: ClassVar[str] = "Local disk"
     description: ClassVar[str] = "A directory on the server's own disk"
-    _env: ClassVar[dict[str, Any]] = {"CLOUD_LOCAL_DIRECTORY": ""}
+    # Its instances read and write the server's own disk: no user or team
+    # holds one.
+    operator_scopes_only: ClassVar[bool] = True
     instance_settings: ClassVar[tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "directory",
@@ -38,9 +45,14 @@ class PRV_LocalDisk_Cloud(AbstractCloudProvider):
 
     @classmethod
     def _root(cls, instance: ProviderInstanceModel) -> Path:
+        if instance.scope not in OPERATOR_SCOPES:
+            raise PermanentExternalError(
+                "The server's disk is used only by the operator's instances",
+                provider=cls.name,
+            )
         directory = cls.setting(instance, "directory")
         if not directory:
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "Local disk directory not configured", provider=cls.name
             )
         return Path(str(directory)).resolve()

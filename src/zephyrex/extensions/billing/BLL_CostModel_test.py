@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Unit tests for the CostModel contract surface (Item 84)."""
 
 from __future__ import annotations

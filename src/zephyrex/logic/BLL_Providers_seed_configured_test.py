@@ -4,10 +4,9 @@ every provider that declares a default.
 
 A provider counts as configured when any variable it names is set. Since
 ``env()`` also answers with the default a provider declares in ``_env``
-(an email provider's port, an external provider's ``_CURRENCY`` of
-``USD``), every provider with such a default counted as configured, and a
-fresh root email rotation was seeded with every email provider, Google
-first, ahead of the one the operator set up. A declared default is not the
+(an email provider's port, for one), every provider with such a default
+counted as configured, and a fresh root email rotation was seeded with
+every email provider, Google first, ahead of the one the operator set up. A declared default is not the
 operator's setting."""
 
 import uuid

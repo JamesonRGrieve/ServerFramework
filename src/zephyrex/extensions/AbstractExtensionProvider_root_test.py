@@ -83,7 +83,8 @@ def configured_email_registry(isolated_extension_server, monkeypatch):
             importlib.import_module(f"zephyrex.extensions.email.{module.name}")
 
     def providers(cls: type) -> list:
-        found = []
+        found: list[type] = []
+        sub: type
         for sub in cls.__subclasses__():
             found.append(sub)
             found.extend(providers(sub))

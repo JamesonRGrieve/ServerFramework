@@ -17,7 +17,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, List, Tuple, cast
 
-import stringcase
+from zephyrex.lib import Naming
 
 from zephyrex.lib.Logging import logger
 from zephyrex.sdk.SDKModel import (
@@ -26,6 +26,7 @@ from zephyrex.sdk.SDKModel import (
     TYPE_QUERY,
     TYPE_STRING,
     TYPE_STRING_LIST,
+    TYPE_VERSION,
     Operation,
     ResourceDescriptor,
     extract_resources,
@@ -46,6 +47,7 @@ _RS_TYPES = {
     TYPE_OBJECT_LIST: "Vec<Value>",
     TYPE_STRING_LIST: "Vec<String>",
     TYPE_QUERY: "Option<Value>",
+    TYPE_VERSION: "Option<&str>",
 }
 
 _CLIENT_RS = f"""{_GENERATED_HEADER}
@@ -65,9 +67,14 @@ impl From<reqwest::Error> for SdkError {{
 }}
 
 /// Minimal typed transport shared by every generated resource client.
+///
+/// Signed-in routes need a token (`with_bearer_token`). A write names the
+/// version it was based on (`if_match`, the ETag a GET answered with): the
+/// server requires one (428 without it) and refuses a stale one (412).
 pub struct HttpClient {{
     base_url: String,
     client: reqwest::Client,
+    bearer_token: Option<String>,
 }}
 
 impl HttpClient {{
@@ -75,7 +82,14 @@ impl HttpClient {{
         Self {{
             base_url: base_url.into().trim_end_matches('/').to_string(),
             client: reqwest::Client::new(),
+            bearer_token: None,
         }}
+    }}
+
+    /// The same client, sending `Authorization: Bearer <token>`.
+    pub fn with_bearer_token(mut self, token: impl Into<String>) -> Self {{
+        self.bearer_token = Some(token.into());
+        self
     }}
 
     pub async fn request(
@@ -84,11 +98,18 @@ impl HttpClient {{
         path: &str,
         body: Option<Value>,
         query: Option<Value>,
+        if_match: Option<&str>,
     ) -> Result<Value, SdkError> {{
         let url = format!("{{}}{{}}", self.base_url, path);
         let method = reqwest::Method::from_bytes(method.as_bytes())
             .unwrap_or(reqwest::Method::GET);
         let mut builder = self.client.request(method, &url);
+        if let Some(token) = &self.bearer_token {{
+            builder = builder.bearer_auth(token);
+        }}
+        if let Some(version) = if_match {{
+            builder = builder.header("If-Match", version);
+        }}
         if let Some(Value::Object(map)) = query {{
             let params: Vec<(String, String)> = map
                 .iter()
@@ -118,7 +139,7 @@ FORMATTER_TIMEOUT_SECONDS = 120
 
 
 def _struct_name(resource: ResourceDescriptor) -> str:
-    return f"{stringcase.pascalcase(resource.name)}Sdk"
+    return f"{Naming.pascalcase(resource.name)}Sdk"
 
 
 def _module_name(resource: ResourceDescriptor) -> str:
@@ -135,10 +156,12 @@ def _arg_list(operation: Operation) -> str:
 
 def _path_expr(resource: ResourceDescriptor, operation: Operation) -> str:
     path = resource.endpoint + operation.path_suffix
-    if "{id}" in path:
-        fmt = path.replace("{id}", "{}")
-        return f'&format!("{fmt}", id)'
-    return f'"{path}"'
+    names = operation.placeholders()
+    if not names:
+        return f'"{path}"'
+    for name in names:
+        path = path.replace(f"{{{name}}}", "{}")
+    return f'&format!("{path}", {", ".join(names)})'
 
 
 def _body(resource: ResourceDescriptor, operation: Operation) -> Tuple[str, str]:
@@ -163,9 +186,14 @@ def _render_method(resource: ResourceDescriptor, operation: Operation) -> str:
     signature_args = f", {args}" if args else ""
     body_expr, prelude = _body(resource, operation)
     query_expr = "query" if operation.has_query else "None"
+    version_expr = next(
+        (arg.name for arg in operation.args if arg.type_token == TYPE_VERSION),
+        "None",
+    )
     call = (
         f'self.http.request("{operation.http_method}", '
-        f"{_path_expr(resource, operation)}, {body_expr}, {query_expr}).await"
+        f"{_path_expr(resource, operation)}, {body_expr}, {query_expr}, "
+        f"{version_expr}).await"
     )
     prelude_line = f"        {prelude}\n" if prelude else ""
     return (

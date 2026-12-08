@@ -11,9 +11,12 @@ one from ``SENTRY_DSN`` / ``ROLLBAR_TOKEN`` at ``on_initialize``.
 from __future__ import annotations
 
 from types import ModuleType
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
 from zephyrex.lib.Logging import ErrorReporter, logger
+
+if TYPE_CHECKING:
+    from sentry_sdk._types import DataCollectionUserOptions
 
 
 def _sentry_before_send(event: Any, hint: Any) -> Any:
@@ -45,6 +48,19 @@ def _sentry_before_send(event: Any, hint: Any) -> Any:
     return event
 
 
+# What Sentry may collect (sentry-sdk 3's ``data_collection``, which replaced
+# 2.x's ``send_default_pii`` and ``include_local_variables``; 3.x collects user
+# identity unless told not to). Headers and query parameters keep the SDK's
+# denylist, which masks auth, token, secret, password, session and the like.
+SENTRY_DATA_COLLECTION: "DataCollectionUserOptions" = {
+    "user_info": False,
+    "cookies": {"mode": "off"},
+    "http_bodies": [],
+    "gen_ai": {"inputs": False, "outputs": False},
+    "stack_frame_variables": False,
+}
+
+
 def sentry_release() -> str:
     """The release Sentry tags events with: ``SENTRY_RELEASE`` when set (what
     the SDK would read first), else this framework's version. Naming it here
@@ -62,9 +78,9 @@ class SentryErrorReporter(ErrorReporter):
     dependency: if it is not installed the reporter degrades to a no-op (with a
     single ``debug`` log line on construction) rather than crashing at import.
 
-    M-5 — initialises the SDK with ``send_default_pii=False`` and
-    ``include_local_variables=False`` so request-handler local vars
-    (``password``, ``authorization``, …) do not exit the process. A
+    M-5 — initialises the SDK with ``SENTRY_DATA_COLLECTION``, so user
+    identity, cookies, request bodies, AI inputs/outputs and stack-frame local
+    variables (``password``, ``authorization``, …) do not exit the process. A
     ``before_send`` hook applies the ``privacy`` extension's PII filter when
     loaded.
     """
@@ -78,13 +94,16 @@ class SentryErrorReporter(ErrorReporter):
             try:
                 if not sentry_sdk.get_client().is_active():
                     sentry_sdk.init(
-                        send_default_pii=False,
-                        include_local_variables=False,
+                        data_collection=SENTRY_DATA_COLLECTION,
                         before_send=_sentry_before_send,
                         release=sentry_release(),
                     )
-            except Exception:
-                pass
+            except Exception as e:
+                # A refused init leaves Sentry off: say so, never silently.
+                logger.warning(
+                    f"SentryErrorReporter: sentry_sdk.init failed; errors will "
+                    f"not reach Sentry ({type(e).__name__}: {e})"
+                )
         except ImportError:
             self._sentry_sdk = None
             logger.debug(

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Shared outbound HTTP client for providers (Item 31).
 
@@ -158,6 +159,17 @@ def _allowed_hosts() -> List[str]:
     return [p.strip().lower() for p in raw.split(",") if p.strip()]
 
 
+def is_egress_allow_listed(host: Optional[str], port: Optional[int] = None) -> bool:
+    """Whether the operator listed ``host`` (or ``host:port``) in
+    EGRESS_ALLOWED_HOSTS: the one reading of that list for a caller that
+    must decide something else by it (a plain-HTTP fetch it would
+    otherwise refuse)."""
+    if not host:
+        return False
+    names = {host.lower()} | ({f"{host.lower()}:{port}"} if port else set())
+    return bool(names & set(_allowed_hosts()))
+
+
 def _ip_is_blocked(addr: str) -> bool:
     try:
         ip = ipaddress.ip_address(addr)
@@ -256,6 +268,16 @@ def _refuse_blocked_addresses(url: str, host: str, infos: Any) -> None:
             )
 
 
+def validate_outbound_url_unresolved(url: str) -> None:
+    """Every refusal :func:`validate_outbound_url` makes without a DNS
+    lookup: a scheme other than http(s), credentials in the URL, a missing
+    host, a loopback name, a literal address in a blocked range. For a URL
+    stored now and fetched later (a webhook subscription's target), where
+    what a name resolves to is decided at fetch time, and a lookup now
+    would only be a guess (and network traffic in a write path)."""
+    _outbound_host_to_resolve(url)
+
+
 def validate_outbound_url(url: str) -> None:
     """Refuse outbound requests to internal / disallowed destinations.
 
@@ -279,8 +301,11 @@ def validate_outbound_url(url: str) -> None:
         return
     host, port = target
     # Best-effort: if resolution fails, fall through and let httpx raise.
+    # Safe only because every client after this check connects through the
+    # pinned backend, which resolves again and refuses what it cannot check
+    # (or through the operator's proxy, which resolves for itself).
     try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        infos = _resolve(host, port)
     except socket.gaierror:
         return
     _refuse_blocked_addresses(url, host, infos)
@@ -295,9 +320,7 @@ async def validate_outbound_url_async(url: str) -> None:
         return
     host, port = target
     try:
-        infos = await asyncio.get_running_loop().getaddrinfo(
-            host, port, type=socket.SOCK_STREAM
-        )
+        infos = await _resolve_async(host, port)
     except socket.gaierror:
         return
     _refuse_blocked_addresses(url, host, infos)
@@ -526,6 +549,21 @@ def pinned_async_transport(verify: bool = True) -> httpx.AsyncHTTPTransport:
     transport._pool = httpcore.AsyncConnectionPool(
         ssl_context=httpx.create_ssl_context(verify=verify),
         network_backend=_CheckedAsyncBackend(),
+        **_pool_limits(),
+    )
+    return transport
+
+
+def pinned_async_transport2(client: Any, core: Any) -> Any:
+    """:func:`pinned_async_transport` on an httpx fork and its httpcore
+    (``httpx2`` and ``httpcore2``), for a library that takes an httpx2
+    client (the MCP SDK, solana-py). The caller passes the two modules, as
+    :func:`checked_async_backend` takes its ``core``: only the extensions
+    that use the forks install them, so core never imports them."""
+    transport = client.AsyncHTTPTransport()
+    transport._pool = core.AsyncConnectionPool(
+        ssl_context=client.create_ssl_context(),
+        network_backend=checked_async_backend(core),
         **_pool_limits(),
     )
     return transport
@@ -1276,6 +1314,7 @@ __all__ = [
     "get_async_client",
     "get_sync_client",
     "validate_outbound_url",
+    "validate_outbound_url_unresolved",
     "checked_addresses",
     "checked_addresses_async",
     "checked_async_backend",
