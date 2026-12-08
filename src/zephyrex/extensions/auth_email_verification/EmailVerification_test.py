@@ -98,6 +98,32 @@ class TestEmailVerification(ExtensionServerMixin):
         assert redeemed.status_code == 200, redeemed.text
         assert _verified(server, user.jwt)
 
+    def test_a_redeem_by_link_logs_no_token(self, server, inbox, caplog) -> None:
+        """Nothing the framework or stdlib logging writes while a link is
+        redeemed carries its token (uvicorn's access log, which the test
+        client does not run, is Logging_url_secrets_test's)."""
+        import io
+        import logging
+
+        from zephyrex.lib.Logging import route_logs_to
+
+        user = _user(server)
+        server.post(SEND, headers=_bearer(user.jwt))
+        token = inbox[0]["token"]
+        captured = io.StringIO()
+        previous = route_logs_to(captured)
+        try:
+            with caplog.at_level(logging.DEBUG):
+                redeemed = server.get(REDEEM, params={"token": token})
+                replayed = server.get(REDEEM, params={"token": token})
+        finally:
+            route_logs_to(previous)
+        assert redeemed.status_code == 200, redeemed.text
+        assert replayed.status_code == 401, replayed.text
+        assert token not in replayed.text
+        assert token not in captured.getvalue()
+        assert token not in caplog.text
+
     def test_a_token_works_once(self, server, inbox) -> None:
         user = _user(server)
         server.post(SEND, headers=_bearer(user.jwt))
