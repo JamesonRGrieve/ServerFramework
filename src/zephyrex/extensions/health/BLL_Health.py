@@ -13,6 +13,7 @@ from typing import Any, ClassVar, Dict, List, Literal, Optional, Type
 from fastapi import HTTPException
 from pydantic import Field
 
+from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.extensions.privacy.Export import register_exporter
 from zephyrex.logic.RootAccess import live_rows
@@ -64,6 +65,15 @@ class HealthActivityModel(
     notes: Optional[str] = Field(None, description="Free-form notes")
 
     table_comment: ClassVar[str] = "A user's logged physical activities"
+    # The list reads this table serves, matched to their filter (SF Data,
+    # created_at index plan); its migration builds them CONCURRENTLY.
+    table_indexes: ClassVar[tuple[TableIndex, ...]] = (
+        TableIndex(
+            name="ix_health_activities_user_created_live",
+            columns=("user_id", "created_at", "id"),
+            where="deleted_at IS NULL",
+        ),
+    )
 
     class Create(BaseModel):
         performed_at: datetime
