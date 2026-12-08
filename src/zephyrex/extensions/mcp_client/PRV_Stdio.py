@@ -11,7 +11,10 @@ names, in the shape MCP clients share::
                               "env": {"LOG_LEVEL": "warn"}}}}
 
 An instance only picks one of them by name (its ``server`` setting); no
-setting or ability argument can name a command. The command gets the
+setting or ability argument can name a command. Only the operator holds
+such an instance: one is made in the root or system scope only
+(``operator_scopes_only``), and one in any other scope, made before that
+rule, never starts its command. The command gets the
 SDK's minimal environment plus the entry's own ``env``, not the server's
 secrets."""
 
@@ -23,10 +26,13 @@ from typing import Any, ClassVar, Dict, List, Mapping, Tuple
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
-from zephyrex.extensions.ExternalErrors import TransientExternalError
+from zephyrex.extensions.ExternalErrors import (
+    PermanentExternalError,
+    TransientExternalError,
+)
 from zephyrex.extensions.mcp_client.EXT_MCPClient import AbstractMCPServerProvider
 from zephyrex.lib.Environment import env
-from zephyrex.logic.BLL_Providers import ProviderInstanceModel
+from zephyrex.logic.BLL_Providers import OPERATOR_SCOPES, ProviderInstanceModel
 
 SERVERS_FILE_ENV = "MCP_STDIO_SERVERS_FILE"
 
@@ -65,6 +71,8 @@ class PRV_Stdio_MCPClient(AbstractMCPServerProvider):
         "A local MCP server the operator has declared, run over stdio"
     )
     _env: ClassVar[Dict[str, Any]] = {SERVERS_FILE_ENV: ""}
+    # Its instances start the operator's commands: no user or team holds one.
+    operator_scopes_only: ClassVar[bool] = True
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "server", "The server's name in the operator's MCP servers file"
@@ -73,6 +81,12 @@ class PRV_Stdio_MCPClient(AbstractMCPServerProvider):
 
     @classmethod
     def parameters(cls, instance: ProviderInstanceModel) -> StdioServerParameters:
+        if instance.scope not in OPERATOR_SCOPES:
+            raise PermanentExternalError(
+                "A local MCP server is started only by the operator's "
+                "(root- or system-scoped) instances",
+                provider=cls.name,
+            )
         name = str(cls.setting(instance, "server") or "").strip()
         path = env(SERVERS_FILE_ENV).strip()
         if not name or not path:
