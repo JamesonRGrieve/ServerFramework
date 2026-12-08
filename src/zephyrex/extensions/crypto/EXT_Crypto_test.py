@@ -23,7 +23,7 @@ from zephyrex.extensions.crypto.PRV_Bitcoin import (
 )
 from zephyrex.extensions.crypto.PRV_Ethereum import PRV_Ethereum_Crypto
 from zephyrex.extensions.crypto.PRV_Solana import PRV_Solana_Crypto
-from zephyrex.extensions.email.MailAPITestServers import (
+from zephyrex.testing.mail_api_servers import (
     LOOPBACK,
     Answer,
     LoopbackAPIServer,

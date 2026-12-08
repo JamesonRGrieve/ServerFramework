@@ -3,7 +3,7 @@
 
 No mocks. Metadata, settings, config validation, bonding and input
 validation run on real code; sending runs against an SMTP2go account served
-in process (MailAPITestServers), from real provider instances. Send tests
+in process (zephyrex.testing.mail_api_servers), from real provider instances. Send tests
 that hit the real API are gated on SMTP2GO_API_KEY.
 """
 
@@ -24,7 +24,7 @@ from zephyrex.extensions.email.EXT_EMail import (
     EXT_EMail,
 )
 from zephyrex.extensions.email.EmailTestSupport import email_instance
-from zephyrex.extensions.email.MailAPITestServers import SMTP2goTestServer
+from zephyrex.testing.mail_api_servers import SMTP2goTestServer
 from zephyrex.extensions.email.PRV_SMTP2Go_EMail import Smtp2goProvider
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,

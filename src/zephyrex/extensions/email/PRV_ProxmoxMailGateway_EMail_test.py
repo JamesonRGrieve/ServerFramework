@@ -16,7 +16,7 @@ from zephyrex.extensions.email.EXT_EMail import (
     subscribe_email_delivery,
     unsubscribe_email_delivery,
 )
-from zephyrex.extensions.email.MailAPITestServers import PMGTestServer
+from zephyrex.testing.mail_api_servers import PMGTestServer
 from zephyrex.extensions.email.PRV_ProxmoxMailGateway_EMail import (
     ProxmoxMailGatewayProvider as PMG,
 )

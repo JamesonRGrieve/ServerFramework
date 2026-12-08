@@ -13,7 +13,7 @@ from zephyrex.extensions.email.EXT_EMail import (
     EmailAddress,
     EmailMessage,
 )
-from zephyrex.extensions.email.MailAPITestServers import SendGridTestServer
+from zephyrex.testing.mail_api_servers import SendGridTestServer
 from zephyrex.extensions.email.PRV_SendGrid_EMail import SendgridProvider
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
