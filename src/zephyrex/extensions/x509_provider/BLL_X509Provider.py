@@ -66,6 +66,7 @@ from zephyrex.extensions.x509_provider.PRV_X509CertificateAuthority import (
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.DateTimeUtils import ensure_utc
+from zephyrex.extensions.IdentityLink import register_certificate_issuer
 from zephyrex.lib.Environment import env
 from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractLogicManager import (
@@ -487,9 +488,7 @@ class X509IssuedCertificateManager(AbstractBLLManager, RouterMixin):
         now = _now()
         self._within_rate(str(user.id), now)
         authority = Authorities(self.model_registry).active()
-        identity = Identity(
-            user_id=str(user.id), username=user.username, email=user.email
-        )
+        identity = Identity(user_id=str(user.id), email=user.email)
         try:
             certificate = authority.issue(
                 csr.public_key(), identity, lifetime, now, publication(authority)
@@ -723,3 +722,25 @@ class X509AuthorityManager(AbstractBLLManager, RouterMixin):
         except CertificateRefused as exc:
             _refused(exc)
         return Authorities(self.model_registry).store(body.name, authority)
+
+
+def issued_to(fingerprint_sha256: str, model_registry: Any) -> Optional[str]:
+    """The account this CA issued the certificate with this fingerprint to,
+    or None when it issued no such certificate. Records are never deleted,
+    so a certificate keeps its owner after revocation or account deletion
+    (the sign-in refuses both on its own)."""
+    RecordDB = X509IssuedCertificateModel.DB(model_registry.DB.manager.Base)
+    records: List[X509IssuedCertificateModel] = RecordDB.list(
+        requester_id=_root(),
+        model_registry=model_registry,
+        filters=[RecordDB.fingerprint_sha256 == fingerprint_sha256],
+        return_type="dto",
+        override_dto=X509IssuedCertificateModel,
+        include_deleted=True,
+    )
+    return str(records[0].user_id) if records else None
+
+
+# A certificate sign-in (x509_consumer) signs a certificate this CA issued
+# in as the account it was issued to, never another.
+register_certificate_issuer("x509_provider", issued_to)

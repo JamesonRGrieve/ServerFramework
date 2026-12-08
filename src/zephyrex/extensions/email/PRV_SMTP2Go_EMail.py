@@ -330,7 +330,7 @@ class Smtp2goProvider(AbstractEmailProvider):
             if 200 <= response.status_code < 300:
                 logger.debug(f"SMTP2go: email sent successfully to {recipient}")
                 return f"Email sent successfully to {recipient}"
-            return f"Failed to send email: {response.status_code}: {response.text}"
+            return f"Failed to send email: status {response.status_code}"
         except Exception as e:
             logger.error(f"Error sending SMTP2go email: {e}")
             return f"Failed to send email: {e}"

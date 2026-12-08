@@ -124,7 +124,7 @@ crypto = ["bitcoinlib>=0.7.9", "eth-account>=0.13", "solana>=0.40", "solders>=0.
 database = ["gql>=3.4.0", "influxdb-client>=1.36.0", "influxdb>=5.3.0", "mysql-connector-python>=9.1.0", "psycopg2-binary>=2.9.12", "pymongo>=4.18.3", "pyodbc>=5.0.0", "requests-toolbelt>=1.0.0", "requests>=2.33.0"]
 database-memory = ["redis>=4.5.4"]
 ecommerce = []
-email = ["aiosmtplib>=3.0.0", "google-api-python-client>=2.0.0", "google-auth>=2.0.0", "httpx>=0.27.0", "requests>=2.33.0", "sendgrid>=6.10.0"]
+email = ["aiosmtplib>=3.0.0", "google-api-python-client>=2.0.0", "google-auth>=2.0.0", "httpx>=0.27.0", "sendgrid>=6.10.0"]
 entitlements = []
 erp = []
 external-vtt = []
