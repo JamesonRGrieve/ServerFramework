@@ -259,3 +259,38 @@ def test_a_long_unit_warns(model_registry, monkeypatch):
     with model_registry.database_manager.unit_of_work():
         pass
     assert any("DATABASE_UNIT_OF_WORK_WARN_SECONDS" in line for line in warnings)
+
+
+class _FailingMetadata:
+    def list(self, **kwargs: Any) -> list:
+        return []
+
+    def create(self, **kwargs: Any) -> Any:
+        raise RuntimeError("metadata write failed")
+
+
+def test_a_team_is_never_left_without_its_first_admin(model_registry, monkeypatch):
+    from zephyrex.logic.BLL_Auth.user_team import UserTeamManager
+
+    def fail(self: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("membership write failed")
+
+    name = _name()
+    monkeypatch.setattr(UserTeamManager, "create", fail)
+    with pytest.raises(Exception, match="membership write failed"):
+        _teams(model_registry).create(name=name)
+    monkeypatch.undo()
+    assert _named(model_registry, name) == []
+
+
+def test_a_team_and_its_metadata_change_together(model_registry, monkeypatch):
+    name, renamed = _name(), _name()
+    team = _teams(model_registry).create(name=name)
+    monkeypatch.setattr(
+        TeamManager, "team_metadata", property(lambda self: _FailingMetadata())
+    )
+    with pytest.raises(Exception, match="metadata write failed"):
+        _teams(model_registry).update(team.id, name=renamed, colour="teal")
+    monkeypatch.undo()
+    assert _named(model_registry, renamed) == []
+    assert len(_named(model_registry, name)) == 1
