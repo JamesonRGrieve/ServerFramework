@@ -40,6 +40,7 @@ def _validate_name_min_length(instance, entity_label: str = "Name"):
     return instance
 
 
+from zephyrex.logic.AbstractLogicManager import child_manager
 from zephyrex.database.DatabaseManager import DatabaseManager
 from zephyrex.lib.CustomRoute import custom_route
 from zephyrex.lib.Environment import env, env_is_set
@@ -728,9 +729,6 @@ class ProviderManager(AbstractBLLManager, RouterMixin):
             target_team_id=target_team_id,
             model_registry=model_registry,
         )
-        self._extensions = None
-        self._instances = None
-        self._rotations = None
 
     @custom_route(
         method="GET",
@@ -794,44 +792,11 @@ class ProviderManager(AbstractBLLManager, RouterMixin):
             ],
         )
 
-    @property
-    def extensions(self) -> "ProviderExtensionManager":
-        """Get the provider extension manager."""
-        if self._extensions is None:
-            # Import locally to avoid circular imports
-            self._extensions = ProviderExtensionManager(  # type: ignore[assignment]
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._extensions  # type: ignore[return-value]
+    extensions = child_manager(lambda: ProviderExtensionManager)
 
-    @property
-    def instances(self) -> "ProviderInstanceManager":
-        """Get the provider instance manager."""
-        if self._instances is None:
-            # Import locally to avoid circular imports
-            self._instances = ProviderInstanceManager(  # type: ignore[assignment]
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._instances  # type: ignore[return-value]
+    instances = child_manager(lambda: ProviderInstanceManager)
 
-    @property
-    def rotations(self) -> "RotationManager":
-        """Get the rotation manager."""
-        if self._rotations is None:
-            # Import locally to avoid circular imports
-            self._rotations = RotationManager(  # type: ignore[assignment]
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._rotations  # type: ignore[return-value]
+    rotations = child_manager(lambda: RotationManager)
 
     @staticmethod
     def list_runtime_providers():
@@ -972,20 +937,8 @@ class ProviderExtensionManager(AbstractBLLManager, RouterMixin):
             target_team_id=target_team_id,
             model_registry=model_registry,
         )
-        self._ability = None
 
-    @property
-    def ability(self) -> "ProviderExtensionAbilityManager":
-        """Get the provider extension ability manager."""
-        if self._ability is None:
-            # Import locally to avoid circular imports
-            self._ability = ProviderExtensionAbilityManager(  # type: ignore[assignment]
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._ability  # type: ignore[return-value]
+    ability = child_manager(lambda: ProviderExtensionAbilityManager)
 
     def create_validation(self, entity):
         """Validate provider extension creation - check that provider and extension exist."""
@@ -1410,48 +1363,12 @@ class ProviderInstanceManager(AbstractBLLManager, RouterMixin):
             target_team_id=target_team_id,
             model_registry=model_registry,
         )
-        self._usage = None
-        self._setting = None
-        self._ability = None
 
-    @property
-    def usage(self) -> "ProviderInstanceUsageManager":
-        """Get the provider instance usage manager."""
-        if self._usage is None:
-            # Import locally to avoid circular imports
-            self._usage = ProviderInstanceUsageManager(  # type: ignore[assignment]
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._usage  # type: ignore[return-value]
+    usage = child_manager(lambda: ProviderInstanceUsageManager)
 
-    @property
-    def setting(self) -> "ProviderInstanceSettingManager":
-        """Get the provider instance setting manager."""
-        if self._setting is None:
-            # Import locally to avoid circular imports
-            self._setting = ProviderInstanceSettingManager(  # type: ignore[assignment]
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._setting  # type: ignore[return-value]
+    setting = child_manager(lambda: ProviderInstanceSettingManager)
 
-    @property
-    def ability(self) -> "ProviderInstanceExtensionAbilityManager":
-        """Get the provider instance extension ability manager."""
-        if self._ability is None:
-            # Import locally to avoid circular imports
-            self._ability = ProviderInstanceExtensionAbilityManager(  # type: ignore[assignment]
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._ability  # type: ignore[return-value]
+    ability = child_manager(lambda: ProviderInstanceExtensionAbilityManager)
 
     # Only the caller's own id may be claimed as an instance's user.
     _CALLER_OWNED_FIELDS: ClassVar[tuple] = ("user_id",)
@@ -2042,7 +1959,6 @@ class RotationManager(AbstractBLLManager, RouterMixin):
             target_team_id=target_team_id,
             parent=parent,
         )
-        self._provider_instances = None
         self._rotation = None
 
     @property
@@ -2052,17 +1968,7 @@ class RotationManager(AbstractBLLManager, RouterMixin):
             self._rotation = self
         return self._rotation
 
-    @property
-    def provider_instances(self):
-        if self._provider_instances is None:
-            # Import locally to avoid circular imports
-            self._provider_instances = RotationProviderInstanceManager(
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._provider_instances
+    provider_instances = child_manager(lambda: RotationProviderInstanceManager)
 
     def _load_rotation_policy_module(self):
         """Lazy import the rotation-policy types from `extensions.ExternalErrors`.
@@ -3299,20 +3205,8 @@ class RotationProviderInstanceManager(AbstractBLLManager, RouterMixin):
             target_team_id=target_team_id,
             model_registry=model_registry,
         )
-        self._rotation = None
 
-    @property
-    def rotation(self) -> "RotationManager":
-        """Get the rotation manager instance."""
-        if self._rotation is None:
-            # Import locally to avoid circular imports
-            self._rotation = RotationManager(  # type: ignore[assignment]
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._rotation  # type: ignore[return-value]
+    rotation = child_manager(lambda: RotationManager)
 
     def _require_visible_references(
         self, rotation_id: Optional[str], provider_instance_id: Optional[str]

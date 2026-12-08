@@ -10,6 +10,7 @@ import bcrypt
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, model_validator
 
+from zephyrex.logic.AbstractLogicManager import child_manager
 from zephyrex.extensions.IdentityLink import register_authenticator
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import LockoutPolicy, LockoutTracker
@@ -503,19 +504,8 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
             target_team_id=target_team_id,
             model_registry=model_registry,
         )
-        self._recovery_codes = None
 
-    @property
-    def recovery_codes(self) -> "MultifactorRecoveryCodeManager":
-        """Get the recovery codes manager for this MFA method manager."""
-        if self._recovery_codes is None:
-            self._recovery_codes = MultifactorRecoveryCodeManager(  # type: ignore[assignment]
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._recovery_codes  # type: ignore[return-value]
+    recovery_codes = child_manager(lambda: MultifactorRecoveryCodeManager)
 
     def create_validation(self, entity):
         """Validate MFA method creation"""

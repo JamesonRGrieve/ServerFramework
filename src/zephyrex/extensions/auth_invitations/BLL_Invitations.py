@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from typing import Any, ClassVar, Dict, List, Optional, Type, Union
 from urllib.parse import urlencode
 
+from zephyrex.logic.AbstractLogicManager import child_manager
 from zephyrex.lib.DateTimeUtils import ensure_utc
 
 from fastapi import HTTPException, status
@@ -383,18 +384,8 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
             model_registry=model_registry,
             parent=parent,
         )
-        self._invitees = None
 
-    @property
-    def invitees(self):
-        if self._invitees is None:
-            self._invitees = InviteeManager(
-                requester_id=self.requester.id,
-                target_team_id=self.target_team_id,
-                parent=self,
-                model_registry=self.model_registry,
-            )
-        return self._invitees
+    invitees = child_manager(lambda: InviteeManager, target_id=None, parent=True)
 
     def create_validation(self, entity):
         if entity.team_id and not entity.role_id:

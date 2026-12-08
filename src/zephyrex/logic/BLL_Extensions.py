@@ -5,6 +5,7 @@ import stringcase
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
+from zephyrex.logic.AbstractLogicManager import child_manager
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.pydantic2.registry import BaseModel
@@ -163,24 +164,8 @@ class ExtensionManager(AbstractBLLManager, RouterMixin):
             target_team_id=target_team_id,
             model_registry=model_registry,
         )
-        self._abilities: Optional["AbilityManager"] = None
 
-    @property
-    def abilities(self) -> "AbilityManager":
-        """
-        Get the ability manager for this extension manager.
-
-        Returns:
-            AbilityManager instance
-        """
-        if self._abilities is None:
-            self._abilities = AbilityManager(
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._abilities
+    abilities = child_manager(lambda: AbilityManager)
 
 
 class AbilityModel(

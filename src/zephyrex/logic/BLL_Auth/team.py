@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-from typing import Any, ClassVar, Dict, List, Optional, Type
+from typing import TYPE_CHECKING, Any, ClassVar, Dict, List, Optional, Type
 
 from fastapi import HTTPException
 
 from pydantic import Field, field_validator
 
+from zephyrex.logic.AbstractLogicManager import child_manager
 from zephyrex.lib.Environment import env
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.logic.AbstractLogicManager import (
@@ -129,6 +130,25 @@ class TeamModel(
         description: Optional[StringSearchModel] | None = None
 
 
+if TYPE_CHECKING:
+    from zephyrex.logic.BLL_Auth.role import RoleManager
+    from zephyrex.logic.BLL_Auth.user_team import UserTeamManager
+
+
+def _user_team_manager() -> Type["UserTeamManager"]:
+    # Imported when first used: user_team imports this module.
+    from zephyrex.logic.BLL_Auth.user_team import UserTeamManager
+
+    return UserTeamManager
+
+
+def _role_manager() -> Type["RoleManager"]:
+    # Imported when first used: role imports this module.
+    from zephyrex.logic.BLL_Auth.role import RoleManager
+
+    return RoleManager
+
+
 class TeamManager(AbstractBLLManager, RouterMixin):
     _model = TeamModel
     _entity_label: ClassVar[Optional[str]] = "Team"
@@ -247,8 +267,6 @@ class TeamManager(AbstractBLLManager, RouterMixin):
             model_registry=model_registry,
         )
         self._team_metadata = None
-        self._user_teams = None
-        self._roles = None
         self._invitations = None
 
     @property
@@ -273,32 +291,11 @@ class TeamManager(AbstractBLLManager, RouterMixin):
                 )
         return self._team_metadata
 
-    @property
-    def user_teams(self):
-        if self._user_teams is None:
-            from zephyrex.logic.BLL_Auth.user_team import UserTeamManager
+    user_teams = child_manager(
+        _user_team_manager, target_id="target_user_id", parent=True
+    )
 
-            self._user_teams = UserTeamManager(
-                requester_id=self.requester.id,
-                target_id=self.target_user_id,
-                target_team_id=self.target_team_id,
-                parent=self,
-                model_registry=self.model_registry,
-            )
-        return self._user_teams
-
-    @property
-    def roles(self):
-        if self._roles is None:
-            from zephyrex.logic.BLL_Auth.role import RoleManager
-
-            self._roles = RoleManager(
-                requester_id=self.requester.id,
-                target_team_id=self.target_team_id,
-                parent=self,
-                model_registry=self.model_registry,
-            )
-        return self._roles
+    roles = child_manager(_role_manager, target_id=None, parent=True)
 
     @property
     def invitations(self):
