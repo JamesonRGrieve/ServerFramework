@@ -4,12 +4,14 @@
 ``request_headers`` and the default ``bond_instance``, and how rotation
 treats an account that is not configured."""
 
+import logging
 import uuid
 from typing import Any, ClassVar, Dict, List, Optional, Tuple
 from unittest.mock import MagicMock
 
 import pytest
 
+import zephyrex.extensions.AbstractExtensionProvider as provider_module
 from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractProviderInstance,
     AbstractStaticProvider,
@@ -22,6 +24,7 @@ from zephyrex.extensions.ExternalErrors import (
     RotationPolicy,
 )
 from zephyrex.lib.Dependencies import Dependencies
+from zephyrex.lib.TokenCache import fingerprint
 from zephyrex.logic.BLL_Providers import reset_auth_cooldowns, reset_sticky_sessions
 from zephyrex.logic.RotationTestDoubles import fake_rotation_manager
 
@@ -278,3 +281,49 @@ class TestAccessToken:
             await OAuthProvider.api(self.instance(), "GET", "/a")
         assert raised.value.upstream_status == 400
         assert http.seen == []
+
+    async def test_the_cache_holds_a_digest_of_the_credentials_never_them(self, http):
+        """The cache's key names the provider and the instance; what it
+        keeps of the credentials is their sha256 fingerprint."""
+        secret = f"sk-live-{uuid.uuid4().hex}"
+        instance = StubInstance(api_key=secret)
+        await OAuthProvider.api(instance, "GET", "/a")
+        key = OAuthProvider.token_key(instance)
+        held, token, _ = provider_module._ACCESS_TOKENS._tokens[key]
+        assert held == fingerprint(secret)
+        assert token == "access-1"
+        assert all(
+            secret not in cached_key and secret not in credentials
+            for cached_key, (credentials, _t, _e) in (
+                provider_module._ACCESS_TOKENS._tokens.items()
+            )
+        )
+
+    async def test_no_error_or_log_line_carries_a_credential_or_token(
+        self, http, monkeypatch, caplog
+    ):
+        """An upstream answer that echoes the credential, a refused
+        exchange and a refused call: neither the secret nor an access token
+        reaches an error's text or a log line."""
+        secret = f"sk-live-{uuid.uuid4().hex}"
+        instance = StubInstance(api_key=secret)
+        caplog.set_level(logging.DEBUG)
+        await OAuthProvider.api(instance, "GET", "/a")
+        http.refuse = True
+        with pytest.raises(AuthExternalError) as refused_call:
+            await OAuthProvider.api(instance, "GET", "/a")
+        http.refuse = False
+
+        async def echoing_refusal() -> Tuple[str, float]:
+            raise InvalidInputExternalError(
+                "400", upstream_status=400, upstream_payload=f"bad client {secret}"
+            )
+
+        with pytest.raises(AuthExternalError) as refused_exchange:
+            await OAuthProvider.access_token(instance, echoing_refusal, secret)
+        for raised in (refused_call.value, refused_exchange.value):
+            assert secret not in str(raised) and "access-1" not in str(raised)
+        assert all(
+            secret not in record.getMessage() and "access-1" not in record.getMessage()
+            for record in caplog.records
+        )
