@@ -81,7 +81,7 @@ class _Shadowing:
         return _Probe(value="x")
 
     @custom_route(
-        method="POST",
+        method="GET",
         path="/gql-only",
         output_model=_Probe,
         expose_in=(ExposeIn.GRAPHQL,),
@@ -124,8 +124,14 @@ def test_the_python_client_calls_the_route() -> None:
         if name.endswith("SDK") and isinstance(value, type)
     ]
     calls: List[Tuple[Any, ...]] = []
-    client = handler.__new__(handler)
-    client._request = lambda *args, **kwargs: calls.append((args, kwargs)) or {}
+
+    def request(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        calls.append((args, kwargs))
+        return {}
+
+    # Only the generated methods are under test: no client or session.
+    client: Any = object.__new__(handler)
+    client._request = request
     client.add_participant("c-1", {"user_id": "u-2"}, if_match='"v1"')
     client.remove_participant("c-1", "u-2")
     (added_args, added), (removed_args, removed) = calls
