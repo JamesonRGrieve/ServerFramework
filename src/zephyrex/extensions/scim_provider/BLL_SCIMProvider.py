@@ -26,6 +26,7 @@ from typing import Any, Callable, ClassVar, Dict, Iterable, List, Optional, Type
 from pydantic import BaseModel as RouteModel
 from pydantic import Field
 
+from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
@@ -129,6 +130,15 @@ class ScimSyncLogModel(
     error_detail: Optional[str] = Field(None, description="Why it failed")
 
     table_comment: ClassVar[str] = "Every write made to a SCIM target"
+    # The list reads this table serves, matched to their filter (SF Data,
+    # created_at index plan); its migration builds them CONCURRENTLY.
+    table_indexes: ClassVar[tuple[TableIndex, ...]] = (
+        TableIndex(
+            name="ix_scim_sync_logs_instance_created_live",
+            columns=("provider_instance_id", "created_at", "id"),
+            where="deleted_at IS NULL",
+        ),
+    )
     permission_references: ClassVar[List[str]] = ["provider_instance"]
 
     class Create(BaseModel):
