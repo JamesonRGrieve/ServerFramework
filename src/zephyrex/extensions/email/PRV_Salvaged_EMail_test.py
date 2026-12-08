@@ -17,6 +17,7 @@ from zephyrex.extensions.email.EXT_EMail import (
     Capability,
     EXT_EMail,
 )
+from zephyrex.extensions.ExternalErrors import TransientExternalError
 from zephyrex.extensions.email.PRV_Google_EMail import GoogleProvider
 from zephyrex.extensions.email.PRV_IMAP_EMail import IMAPProvider
 from zephyrex.extensions.email.PRV_Mailgun_EMail import MailgunProvider
@@ -91,10 +92,12 @@ class TestSalvagedEmailProviderConformance:
     def test_bond_instance_returns_none_without_credentials(self, cls, unset):
         assert cls.bond_instance(None) is None
 
-    async def test_send_email_graceful_without_credentials(self, cls, unset):
-        result = await cls.send_email(None, "user@example.com", "Subject", "Body text")
-        assert isinstance(result, str)
-        assert result.lower().startswith("failed")
+    async def test_send_email_without_credentials_is_transient(self, cls, unset):
+        """Unbonded, the send raises a transient error before any call, so the
+        rotation moves on to the next provider."""
+        with pytest.raises(TransientExternalError, match="could not bond") as raised:
+            await cls.send_email(None, "user@example.com", "Subject", "Body text")
+        assert raised.value.provider == cls.name
 
     async def test_send_email_rejects_crlf_injection(self, cls):
         result = await cls.send_email(
