@@ -20,8 +20,9 @@ this server, which sends the answer to the host that asked.
 
 The account is the identity (``RadiusIdentityModel``) for the server and
 the username. A first sign-in with no identity creates the account and its
-identity when ``REGISTRATION_MODE`` is ``open`` and the server allows it;
-under ``invite`` or ``closed`` only identities root has linked sign in.
+identity when ``REGISTRATION_MODE`` admits it (``open`` or ``sso``: the one
+rule of logic/BLL_Auth/admission.py) and the server allows it; under
+``invite`` or ``closed`` only identities root has linked sign in.
 
 Failures of the RADIUS servers (none answers, replies fail verification)
 are 502 with a generic message; the reason goes to the log.
@@ -55,6 +56,7 @@ from zephyrex.extensions.radius_consumer.RADIUSClient import (
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
+from zephyrex.logic.BLL_Auth.admission import admit_new_account
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
 from zephyrex.extensions.IdentityLink import register_identity_link, sign_in_answer
 from zephyrex.lib.Logging import logger
@@ -691,8 +693,6 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
     def _account(self, server: RadiusServerModel, username: str) -> Dict[str, Any]:
         """The active account ``username`` on ``server`` signs in to,
         created on a first sign-in when registration allows."""
-        from zephyrex.lib.Environment import settings
-
         root_id = env("ROOT_ID")
         base = self.model_registry.DB.manager.Base
         IdentityDB = RadiusIdentityModel.DB(base)
@@ -732,12 +732,15 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
             )
             user: Dict[str, Any] = users[0]
             return user
-        mode = settings.REGISTRATION_MODE
-        if mode != "open" or not server.jit_create_users:
+        # The server's jit_create_users is a stricter rule on top of the
+        # shared one; a RADIUS identity vouches for no email, so open and sso
+        # admit it and invite and closed refuse (logic/BLL_Auth/admission.py).
+        if not server.jit_create_users:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="No account is linked to this RADIUS identity",
             )
+        admit_new_account("radius", None, self.model_registry)
         created = UserDB.create(
             requester_id=root_id,
             model_registry=self.model_registry,

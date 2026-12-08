@@ -59,6 +59,7 @@ from pydantic import Field
 from zephyrex.lib import Environment
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env, env_bool
+from zephyrex.logic.BLL_Auth.admission import admit_new_account, apply_admission
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_AUTH_RATE_LIMIT,
     _parse_trusted_proxies,
@@ -388,18 +389,10 @@ class UserProxyAuthLinkManager(AbstractBLLManager, RouterMixin):
     def _registered(self, asserted: AssertedIdentity) -> Dict[str, Any]:
         """A new account for the asserted identity, as REGISTRATION_MODE
         allows. Its email is set only when the proxy is trusted for it."""
-        # Read through the module: the settings snapshot is replaced when
-        # the environment is reloaded, so an imported name goes stale.
-        mode = Environment.settings.REGISTRATION_MODE
-        invitations: List[Dict[str, Any]] = []
-        if mode == "closed":
-            raise _forbidden("No account is linked to this identity")
-        if mode == "invite":
-            pending_for = _invitation_hooks["pending_invitations_for_user"]
-            if asserted.email and pending_for is not None:
-                invitations = pending_for("", asserted.email, self.model_registry)
-            if not invitations:
-                raise _forbidden("User registration requires an invitation")
+        # The email is set only when the proxy is trusted for it: vouched.
+        invitations = admit_new_account(
+            "proxy_auth", asserted.email, self.model_registry
+        )
         created = UserModel.DB(self.model_registry.DB.manager.Base).create(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
@@ -408,10 +401,7 @@ class UserProxyAuthLinkManager(AbstractBLLManager, RouterMixin):
             email=asserted.email,
             display_name=asserted.name or asserted.identity,
         )
-        apply_invitation = _invitation_hooks["apply_to_user"]
-        for invitation in invitations:
-            if apply_invitation is not None:
-                apply_invitation(invitation, str(created.id), self.model_registry)
+        apply_admission(invitations, str(created.id), self.model_registry)
         logger.info(
             "proxy_auth_consumer: created user %s for %s", created.id, asserted.identity
         )

@@ -10,15 +10,16 @@ Walks through the door opened by the framework primitives in ``BLL_Auth.py``:
 """
 
 from datetime import datetime, timezone
-from typing import Callable, ClassVar, Dict, List, Optional
+from typing import Any, Callable, ClassVar, Dict, List, Optional
 
-from fastapi import Response
+from fastapi import HTTPException, Response
 from pydantic import BaseModel, Field
 
 from zephyrex.extensions.IdentityLink import register_authenticator
 from zephyrex.lib.CustomRoute import custom_route
 from zephyrex.lib import Environment
 from zephyrex.lib.Environment import env
+from zephyrex.logic.BLL_Auth.admission import admit_new_account, apply_admission
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
 from zephyrex.lib.Logging import logger
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
@@ -195,20 +196,24 @@ class MagicLinkManager(AbstractBLLManager, RouterMixin):
             return None
         return users[0]
 
+    def _admission(self, email: str) -> Optional[List[Dict[str, Any]]]:
+        """The invitations a sign-up link for ``email`` is admitted on, as
+        REGISTRATION_MODE's one rule decides (logic/BLL_Auth/admission.py):
+        the clicked link proves the address, so it is vouched for. None when
+        sign-up is refused: closed, invite with no invitation for it, and
+        sso, where accounts are made only through single sign-on (the
+        magic link's stricter rule)."""
+        if Environment.settings.REGISTRATION_MODE == "sso":
+            return None
+        try:
+            return admit_new_account("magic_link", email, self.model_registry)
+        except HTTPException:
+            return None
+
     def _signup_allowed(self, email: str) -> bool:
-        """Whether a sign-up link may create an account for ``email``:
-        ``REGISTRATION_MODE`` open, or invite with an invitation pending for
-        that address. sso (accounts only through a provider) and closed refuse,
-        silently, so the response still says nothing about the address."""
-        mode = Environment.settings.REGISTRATION_MODE
-        if mode == "open":
-            return True
-        if mode == "invite":
-            pending_for = _invitation_hooks["pending_invitations_for_user"]
-            return pending_for is not None and bool(
-                pending_for("", email, self.model_registry)
-            )
-        return False
+        """Whether a sign-up link may be sent for ``email``. A refusal is
+        silent, so the response still says nothing about the address."""
+        return self._admission(email) is not None
 
     def _create_account(self, email: str) -> str:
         """A passwordless account for an email whose owner just proved it by
@@ -217,7 +222,8 @@ class MagicLinkManager(AbstractBLLManager, RouterMixin):
         existing = UserManager.user_id_for_verified_email(email, self.model_registry)
         if existing is not None:
             return existing
-        if not self._signup_allowed(email):
+        invitations = self._admission(email)
+        if invitations is None:
             raise InvalidGrantError(detail="Sign-up is not open")
         UserDB = UserModel.DB(self.model_registry.DB.manager.Base)
         user: UserModel = UserDB.create(
@@ -227,6 +233,7 @@ class MagicLinkManager(AbstractBLLManager, RouterMixin):
             return_type="dto",
             email=email,
         )
+        apply_admission(invitations, str(user.id), self.model_registry)
         return str(user.id)
 
     def _send_magic_link(

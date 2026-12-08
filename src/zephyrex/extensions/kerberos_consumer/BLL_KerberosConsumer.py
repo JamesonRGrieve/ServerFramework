@@ -16,7 +16,8 @@ password login issues: the token in the body and the session cookies.
 The client principal, realm-qualified, must be in the instance's allowed
 realms. It maps to a local user through a :class:`KerberosPrincipalModel`
 link, keyed by the principal. An unknown principal gets a new account
-when ``REGISTRATION_MODE`` is ``open`` and is refused otherwise; a user's
+when ``REGISTRATION_MODE`` is ``open`` or ``sso`` (the one rule of
+logic/BLL_Auth/admission.py) and is refused otherwise; a user's
 links are made only by a proven sign-in or by ROOT/SYSTEM, never claimed
 by a user, which would let them take over another's principal.
 """
@@ -44,6 +45,7 @@ from zephyrex.extensions.kerberos_consumer.PRV_KerberosKeytab import (
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib import Environment
 from zephyrex.lib.Environment import env
+from zephyrex.logic.BLL_Auth.admission import admit_new_account
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
 from zephyrex.extensions.IdentityLink import register_identity_link, sign_in_answer
 from zephyrex.lib.Logging import logger
@@ -317,16 +319,12 @@ class KerberosPrincipalManager(AbstractBLLManager, RouterMixin):
 
     def resolve_user(self, accepted: AcceptedPrincipal) -> Dict[str, Any]:
         """The local user ``accepted`` signs in as, created on first sign-in
-        when registration is open."""
+        as REGISTRATION_MODE admits it."""
         link = self.linked(accepted.principal)
         if link is None:
-            # Read at call time: the settings object is rebuilt when the
-            # environment is reloaded.
-            if Environment.settings.REGISTRATION_MODE != "open":
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="No account is linked to this Kerberos principal",
-                )
+            # A principal vouches for no email: open and sso admit it,
+            # invite and closed refuse (logic/BLL_Auth/admission.py).
+            admit_new_account("kerberos", None, self.model_registry)
             user = UserModel.DB(self.model_registry.DB.manager.Base).create(
                 requester_id=env("ROOT_ID"),
                 model_registry=self.model_registry,
