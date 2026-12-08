@@ -24,10 +24,7 @@ from zephyrex.extensions.email.MailAPITestServers import (
     RecordedRequest,
 )
 from zephyrex.extensions.email.PRV_Mailgun_EMail import MailgunProvider
-from zephyrex.extensions.email.PRV_Microsoft_EMail import (
-    MicrosoftProvider,
-    search_phrase,
-)
+from zephyrex.extensions.email.PRV_Microsoft_EMail import MicrosoftProvider
 from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
     TransientExternalError,
@@ -141,6 +138,8 @@ class TestThroughAnAllowedHost(ExtensionServerMixin):
         return allow
 
     async def test_a_graph_search_is_one_quoted_phrase(self, model_registry, allowed):
+        from zephyrex.extensions.email.PRV_Microsoft_EMail import search_phrase
+
         query = 'invoice" OR from:"boss&$top=999'
         with Recorder() as server:
             allowed(server)
@@ -152,6 +151,8 @@ class TestThroughAnAllowedHost(ExtensionServerMixin):
         assert sent.headers["authorization"] == "Bearer key-1"
 
     def test_a_quote_or_backslash_cannot_end_the_phrase(self):
+        from zephyrex.extensions.email.PRV_Microsoft_EMail import search_phrase
+
         assert search_phrase('a "b" c\\') == '"a \\"b\\" c\\\\"'
 
     async def test_a_folder_name_is_one_path_segment(self, model_registry, allowed):
