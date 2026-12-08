@@ -62,7 +62,6 @@ _CORE_IMPORTS = frozenset(
         "loguru",
         "networkx",
         "numpy",
-        "ordered_set",
         "pydantic",
         "pytest",
         "resolvelib",
