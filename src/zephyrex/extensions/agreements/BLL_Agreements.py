@@ -19,6 +19,7 @@ one); ``POST /{id}/details``; ``POST /{id}/remove``; ``POST /{id}/parties`` and
 /{id}/confirm``.
 """
 
+from collections import defaultdict
 from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Any, ClassVar, Dict, List, Optional, Type
@@ -360,9 +361,27 @@ class AgreementManager(AbstractBLLManager, RouterMixin):
             if ids
             else []
         )
+        # Every agreement's parties and terms in one read each, not one per
+        # agreement.
+        shown = [a.id for a in found]
+        parties: Dict[str, List[Any]] = defaultdict(list)
+        terms: Dict[str, List[Any]] = defaultdict(list)
+        if shown:
+            for p in live_rows(
+                AgreementPartyModel,
+                self.model_registry,
+                where=lambda db: [db.agreement_id.in_(shown)],
+            ):
+                parties[p.agreement_id].append(p)
+            for t in live_rows(
+                AgreementTermModel,
+                self.model_registry,
+                where=lambda db: [db.agreement_id.in_(shown)],
+            ):
+                terms[t.agreement_id].append(t)
         return AgreementList(
             agreements=[
-                _entry(a, self._parties(a.id), self._terms(a.id))
+                _entry(a, parties[a.id], terms[a.id])
                 for a in sorted(found, key=lambda a: a.title.lower())
             ]
         )

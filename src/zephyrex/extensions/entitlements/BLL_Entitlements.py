@@ -26,7 +26,7 @@ pay for: a partial refund withdraws its share of the units.
 
 from datetime import datetime
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
-from typing import Any, ClassVar, Dict, List, Optional, Type
+from typing import Any, ClassVar, Dict, List, Optional, Sequence, Type
 
 from fastapi import HTTPException
 from pydantic import BaseModel as ResponseModel
@@ -201,19 +201,23 @@ def _root() -> str:
     return str(env("ROOT_ID"))
 
 
-def _subscription_plans(user_id: str, model_registry: Any) -> List[Plan]:
-    """The plans ``user_id``'s active subscriptions buy (none without payment)."""
+def _subscription_plans_of(
+    user_ids: Sequence[str], model_registry: Any
+) -> Dict[str, List[Plan]]:
+    """The plans each of ``user_ids``' active subscriptions buy (none without
+    payment), in one read."""
+    plans: Dict[str, List[Plan]] = {str(u): [] for u in user_ids}
     try:
         from zephyrex.extensions.payment.BLL_Payment import PaymentSubscriptionModel
     except ImportError:
-        return []
+        return plans
     db = PaymentSubscriptionModel.DB(model_registry.DB.manager.Base)
     found = (
         db.list(
             requester_id=_root(),
             model_registry=model_registry,
             filters=[
-                db.user_id == user_id,
+                db.user_id.in_(list(plans)),
                 db.active.is_(True),
                 db.deleted_at.is_(None),
             ],
@@ -222,9 +226,11 @@ def _subscription_plans(user_id: str, model_registry: Any) -> List[Plan]:
         )
         or []
     )
-    return [
-        plan for plan in (plan_bought_by(s.plan_id) for s in found) if plan is not None
-    ]
+    for subscription in found:
+        plan = plan_bought_by(subscription.plan_id)
+        if plan is not None:
+            plans[str(subscription.user_id)].append(plan)
+    return plans
 
 
 def _not_fully_refunded(payment: Any) -> bool:
@@ -234,19 +240,23 @@ def _not_fully_refunded(payment: Any) -> bool:
         return False
 
 
-def _purchase_plans(user_id: str, model_registry: Any) -> List[Plan]:
-    """The plans ``user_id``'s succeeded, not fully refunded product payments buy."""
+def _purchase_plans_of(
+    user_ids: Sequence[str], model_registry: Any
+) -> Dict[str, List[Plan]]:
+    """The plans each of ``user_ids``' succeeded, not fully refunded product
+    payments buy, in one read."""
+    plans: Dict[str, List[Plan]] = {str(u): [] for u in user_ids}
     try:
         from zephyrex.extensions.payment.BLL_Payment import PaymentModel
     except ImportError:
-        return []
+        return plans
     db = PaymentModel.DB(model_registry.DB.manager.Base)
     found = (
         db.list(
             requester_id=_root(),
             model_registry=model_registry,
             filters=[
-                db.user_id == user_id,
+                db.user_id.in_(list(plans)),
                 db.status == SUCCEEDED,
                 db.product_id.isnot(None),
                 db.deleted_at.is_(None),
@@ -256,13 +266,13 @@ def _purchase_plans(user_id: str, model_registry: Any) -> List[Plan]:
         )
         or []
     )
-    return [
-        plan
-        for plan in (
-            plan_bought_with(p.product_id) for p in found if _not_fully_refunded(p)
-        )
-        if plan is not None
-    ]
+    for payment in found:
+        if not _not_fully_refunded(payment):
+            continue
+        plan = plan_bought_with(payment.product_id)
+        if plan is not None:
+            plans[str(payment.user_id)].append(plan)
+    return plans
 
 
 def _units_paid(quantity: int, payment: Any) -> int:
@@ -336,19 +346,29 @@ def units_bought(
     )
 
 
-def _seats_given(user_id: str, model_registry: Any) -> List[Any]:
+def _seats_given_of(
+    user_ids: Sequence[str], model_registry: Any
+) -> Dict[str, List[Any]]:
+    """The seats each of ``user_ids`` gives, oldest first, in one read."""
+    given: Dict[str, List[Any]] = {str(u): [] for u in user_ids}
     db = EntitlementSeatModel.DB(model_registry.DB.manager.Base)
     found = (
         db.list(
             requester_id=_root(),
             model_registry=model_registry,
-            filters=[db.user_id == user_id, db.deleted_at.is_(None)],
+            filters=[db.user_id.in_(list(given)), db.deleted_at.is_(None)],
             return_type="dto",
             override_dto=EntitlementSeatModel,
         )
         or []
     )
-    return sorted(found, key=lambda seat: (seat.created_at, seat.id))
+    for seat in sorted(found, key=lambda seat: (seat.created_at, seat.id)):
+        given[str(seat.user_id)].append(seat)
+    return given
+
+
+def _seats_given(user_id: str, model_registry: Any) -> List[Any]:
+    return _seats_given_of([user_id], model_registry)[str(user_id)]
 
 
 def _seats_held(user_id: str, model_registry: Any) -> List[Any]:
@@ -373,27 +393,37 @@ def _default_plans() -> List[Plan]:
     return [] if plan is None else [plan]
 
 
+def own_plans(user_ids: Sequence[str], model_registry: Any) -> Dict[str, Plan]:
+    """The plan each of ``user_ids`` pays for, or has by default (the free
+    plan when none): a read of subscriptions and one of payments for all."""
+    subscribed = _subscription_plans_of(user_ids, model_registry)
+    bought = _purchase_plans_of(user_ids, model_registry)
+    defaults = _default_plans()
+    return {
+        user: best([*subscribed[user], *bought[user], *defaults]) for user in subscribed
+    }
+
+
 def own_plan(user_id: str, model_registry: Any) -> Plan:
     """The plan ``user_id`` pays for, or has by default (the free plan when none)."""
-    return best(
-        [
-            *_subscription_plans(user_id, model_registry),
-            *_purchase_plans(user_id, model_registry),
-            *_default_plans(),
-        ]
-    )
+    return own_plans([user_id], model_registry)[str(user_id)]
 
 
 def entitlement(user_id: str, model_registry: Any) -> EntitlementResponse:
-    """``user_id``'s plan, and where it comes from."""
-    plan = own_plan(user_id, model_registry)
+    """``user_id``'s plan, and where it comes from. The same few reads however
+    many seats they hold: their seats, then every giver's plan and seats at
+    once."""
+    me = str(user_id)
+    held = _seats_held(me, model_registry)
+    everyone = list(dict.fromkeys([me, *(str(seat.user_id) for seat in held)]))
+    plans = own_plans(everyone, model_registry)
+    given = _seats_given_of(everyone, model_registry)
+    plan = plans[me]
     via: Optional[str] = None
-    for seat in _seats_held(user_id, model_registry):
+    for seat in held:
         giver = str(seat.user_id)
-        giver_plan = own_plan(giver, model_registry)
-        honoured = [s.id for s in _seats_given(giver, model_registry)][
-            : giver_plan.seats
-        ]
+        giver_plan = plans[giver]
+        honoured = [s.id for s in given[giver]][: giver_plan.seats]
         if seat.id in honoured and giver_plan.rank > plan.rank:
             plan, via = giver_plan, giver
     return EntitlementResponse(
@@ -401,7 +431,7 @@ def entitlement(user_id: str, model_registry: Any) -> EntitlementResponse:
         features=sorted(plan.features),
         limits=dict(plan.limits),
         seats=plan.seats if via is None else 0,
-        seats_given=len(_seats_given(user_id, model_registry)) if via is None else 0,
+        seats_given=len(given[me]) if via is None else 0,
         via_seat_from=via,
     )
 
