@@ -1292,3 +1292,637 @@ SENDGRID_WEBHOOKS = DeliveryWebhooks(
     _coerce_sendgrid_event,
 )
 SENDGRID_WEBHOOKS.register()
+
+
+# ============================================================================
+# SendGrid Contact External Model
+# ============================================================================
+
+
+class SendGrid_ContactModel(AbstractExternalModel):
+    """External model for SendGrid Contact API resource."""
+
+    # SendGrid API configuration
+    external_resource: ClassVar[str] = "marketing/contacts"
+
+    # Model fields matching SendGrid API
+    id: str = Field(..., description="SendGrid contact ID")
+    email: str = Field(..., description="Contact email address")
+    first_name: Optional[str] = Field(None, description="Contact first name")
+    last_name: Optional[str] = Field(None, description="Contact last name")
+    phone_number: Optional[str] = Field(None, description="Contact phone number")
+    country: Optional[str] = Field(None, description="Contact country")
+    city: Optional[str] = Field(None, description="Contact city")
+    state_province_region: Optional[str] = Field(
+        None, description="Contact state/province/region"
+    )
+    postal_code: Optional[str] = Field(None, description="Contact postal code")
+    custom_fields: Dict[str, Any] = Field(
+        default_factory=dict, description="Custom contact fields"
+    )
+    created_at: str = Field(..., description="Creation timestamp")
+    updated_at: str = Field(..., description="Last update timestamp")
+    list_ids: List[str] = Field(
+        default_factory=list, description="List IDs the contact belongs to"
+    )
+
+    # Mark as an extension model for the framework introspection
+    _is_extension_model: ClassVar[bool] = True
+
+    class Create(BaseModel):
+        """Create model for SendGrid Contact."""
+
+        email: str = Field(..., description="Contact email address")
+        first_name: Optional[str] = Field(None, description="Contact first name")
+        last_name: Optional[str] = Field(None, description="Contact last name")
+        phone_number: Optional[str] = Field(None, description="Contact phone number")
+        country: Optional[str] = Field(None, description="Contact country")
+        city: Optional[str] = Field(None, description="Contact city")
+        state_province_region: Optional[str] = Field(
+            None, description="Contact state/province/region"
+        )
+        postal_code: Optional[str] = Field(None, description="Contact postal code")
+        custom_fields: Optional[Dict[str, Any]] = Field(
+            None, description="Custom contact fields"
+        )
+        list_ids: Optional[List[str]] = Field(
+            None, description="List IDs to add contact to"
+        )
+
+    class Update(BaseModel):
+        """Update model for SendGrid Contact."""
+
+        email: Optional[str] = Field(None, description="Contact email address")
+        first_name: Optional[str] = Field(None, description="Contact first name")
+        last_name: Optional[str] = Field(None, description="Contact last name")
+        phone_number: Optional[str] = Field(None, description="Contact phone number")
+        country: Optional[str] = Field(None, description="Contact country")
+        city: Optional[str] = Field(None, description="Contact city")
+        state_province_region: Optional[str] = Field(
+            None, description="Contact state/province/region"
+        )
+        postal_code: Optional[str] = Field(None, description="Contact postal code")
+        custom_fields: Optional[Dict[str, Any]] = Field(
+            None, description="Custom contact fields"
+        )
+        list_ids: Optional[List[str]] = Field(
+            None, description="List IDs to add contact to"
+        )
+
+    class Search(BaseModel):
+        """Search model for SendGrid Contact."""
+
+        email: Optional[str] = Field(None, description="Search by email")
+        first_name: Optional[str] = Field(None, description="Search by first name")
+        last_name: Optional[str] = Field(None, description="Search by last name")
+
+    @classmethod
+    def create_via_provider(cls, provider_instance, **kwargs) -> Dict[str, Any]:
+        """Create contact via provider instance."""
+        try:
+            # Get bonded instance from provider
+            bonded = SendgridProvider.bond_instance(provider_instance)
+            if not bonded or not bonded.sdk:
+                return {"success": False, "error": "Failed to bond provider instance"}
+
+            client = bonded.sdk
+            actual_client = getattr(client, "_client", client)
+
+            # Prepare contact data
+            contacts = [kwargs]  # SendGrid expects array of contacts
+
+            # Create contact via SendGrid
+            response = actual_client.marketing.contacts.put(
+                request_body={"contacts": contacts}
+            )
+
+            if response.status_code >= 200 and response.status_code < 300:
+                return {
+                    "success": True,
+                    "data": {
+                        "id": response.job_id,  # SendGrid returns job ID for async processing
+                        "email": kwargs.get("email"),
+                        **kwargs,
+                    },
+                }
+            else:
+                return {"success": False, "error": f"API error: {response.status_code}"}
+
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def get_via_provider(provider_instance, external_id: str) -> Dict[str, Any]:
+        """Get contact via provider instance."""
+        try:
+            # Get bonded instance from provider
+            bonded = SendgridProvider.bond_instance(provider_instance)
+            if not bonded or not bonded.sdk:
+                return {"success": False, "error": "Failed to bond provider instance"}
+
+            client = bonded.sdk
+            actual_client = getattr(client, "_client", client)
+
+            # Search for contact by ID
+            response = actual_client.marketing.contacts.search.post(
+                request_body={"query": f"contact_id = '{external_id}'"}
+            )
+
+            if response.status_code >= 200 and response.status_code < 300:
+                result = response.body
+                if result.get("result", []):
+                    contact = result["result"][0]
+                    return {"success": True, "data": contact}
+                else:
+                    return {"success": False, "error": "Not found"}
+            else:
+                return {"success": False, "error": f"API error: {response.status_code}"}
+
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def list_via_provider(provider_instance, **kwargs) -> Dict[str, Any]:
+        """List contacts via provider instance."""
+        try:
+            # Get bonded instance from provider
+            bonded = SendgridProvider.bond_instance(provider_instance)
+            if not bonded or not bonded.sdk:
+                return {"success": False, "error": "Failed to bond provider instance"}
+
+            client = bonded.sdk
+            actual_client = getattr(client, "_client", client)
+
+            # List contacts via SendGrid
+            response = actual_client.marketing.contacts.get()
+
+            if response.status_code >= 200 and response.status_code < 300:
+                result = response.body
+                return {
+                    "success": True,
+                    "data": result.get("result", []),
+                }
+            else:
+                return {"success": False, "error": f"API error: {response.status_code}"}
+
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def update_via_provider(
+        provider_instance, external_id: str, **kwargs
+    ) -> Dict[str, Any]:
+        """Update contact via provider instance."""
+        try:
+            # Get bonded instance from provider
+            bonded = SendgridProvider.bond_instance(provider_instance)
+            if not bonded or not bonded.sdk:
+                return {"success": False, "error": "Failed to bond provider instance"}
+
+            client = bonded.sdk
+            actual_client = getattr(client, "_client", client)
+
+            # Update contact via SendGrid
+            contacts = [{**kwargs, "id": external_id}]
+            response = actual_client.marketing.contacts.put(
+                request_body={"contacts": contacts}
+            )
+
+            if response.status_code >= 200 and response.status_code < 300:
+                return {
+                    "success": True,
+                    "data": {
+                        "id": external_id,
+                        **kwargs,
+                    },
+                }
+            else:
+                return {"success": False, "error": f"API error: {response.status_code}"}
+
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def delete_via_provider(provider_instance, external_id: str) -> Dict[str, Any]:
+        """Delete contact via provider instance."""
+        try:
+            # Get bonded instance from provider
+            bonded = SendgridProvider.bond_instance(provider_instance)
+            if not bonded or not bonded.sdk:
+                return {"success": False, "error": "Failed to bond provider instance"}
+
+            client = bonded.sdk
+            actual_client = getattr(client, "_client", client)
+
+            # Delete contact via SendGrid
+            response = actual_client.marketing.contacts.delete(
+                query_params={"ids": external_id}
+            )
+
+            if response.status_code >= 200 and response.status_code < 300:
+                return {"success": True}
+            else:
+                return {"success": False, "error": f"API error: {response.status_code}"}
+
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+
+# ============================================================================
+# SendGrid Template External Model
+# ============================================================================
+
+
+class SendGrid_TemplateModel(AbstractExternalModel):
+    """External model for SendGrid Template API resource."""
+
+    # SendGrid API configuration
+    external_resource: ClassVar[str] = "templates"
+
+    # Model fields matching SendGrid API
+    id: str = Field(..., description="SendGrid template ID")
+    name: str = Field(..., description="Template name")
+    generation: str = Field("dynamic", description="Template generation type")
+    updated_at: str = Field(..., description="Last update timestamp")
+    versions: List[Dict[str, Any]] = Field(
+        default_factory=list, description="Template versions"
+    )
+
+    # Mark as an extension model for the framework introspection
+    _is_extension_model: ClassVar[bool] = True
+
+    class Create(BaseModel):
+        """Create model for SendGrid Template."""
+
+        name: str = Field(..., description="Template name")
+        generation: str = Field("dynamic", description="Template generation type")
+
+    class Update(BaseModel):
+        """Update model for SendGrid Template."""
+
+        name: Optional[str] = Field(None, description="Template name")
+
+    class Search(BaseModel):
+        """Search model for SendGrid Template."""
+
+        name: Optional[str] = Field(None, description="Search by name")
+        generation: Optional[str] = Field(None, description="Search by generation type")
+
+    @classmethod
+    def create_via_provider(cls, provider_instance, **kwargs) -> Dict[str, Any]:
+        """Create template via provider instance."""
+        try:
+            # Get bonded instance from provider
+            bonded = SendgridProvider.bond_instance(provider_instance)
+            if not bonded or not bonded.sdk:
+                return {"success": False, "error": "Failed to bond provider instance"}
+
+            client = bonded.sdk
+            actual_client = getattr(client, "_client", client)
+
+            # Create template via SendGrid
+            response = actual_client.templates.post(request_body=kwargs)
+
+            if response.status_code >= 200 and response.status_code < 300:
+                template = response.body
+                return {"success": True, "data": template}
+            else:
+                return {"success": False, "error": f"API error: {response.status_code}"}
+
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def get_via_provider(provider_instance, external_id: str) -> Dict[str, Any]:
+        """Get template via provider instance."""
+        try:
+            # Get bonded instance from provider
+            bonded = SendgridProvider.bond_instance(provider_instance)
+            if not bonded or not bonded.sdk:
+                return {"success": False, "error": "Failed to bond provider instance"}
+
+            client = bonded.sdk
+            actual_client = getattr(client, "_client", client)
+
+            # Get template via SendGrid
+            response = actual_client.templates._(external_id).get()
+
+            if response.status_code >= 200 and response.status_code < 300:
+                template = response.body
+                return {"success": True, "data": template}
+            else:
+                return {"success": False, "error": f"API error: {response.status_code}"}
+
+        except Exception as e:
+            if "not found" in str(e).lower():
+                return {"success": False, "error": "Not found"}
+            return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def list_via_provider(provider_instance, **kwargs) -> Dict[str, Any]:
+        """List templates via provider instance."""
+        try:
+            # Get bonded instance from provider
+            bonded = SendgridProvider.bond_instance(provider_instance)
+            if not bonded or not bonded.sdk:
+                return {"success": False, "error": "Failed to bond provider instance"}
+
+            client = bonded.sdk
+            actual_client = getattr(client, "_client", client)
+
+            # List templates via SendGrid
+            response = actual_client.templates.get(**kwargs)
+
+            if response.status_code >= 200 and response.status_code < 300:
+                templates = response.body.get("templates", [])
+                return {"success": True, "data": templates}
+            else:
+                return {"success": False, "error": f"API error: {response.status_code}"}
+
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def update_via_provider(
+        provider_instance, external_id: str, **kwargs
+    ) -> Dict[str, Any]:
+        """Update template via provider instance."""
+        try:
+            # Get bonded instance from provider
+            bonded = SendgridProvider.bond_instance(provider_instance)
+            if not bonded or not bonded.sdk:
+                return {"success": False, "error": "Failed to bond provider instance"}
+
+            client = bonded.sdk
+            actual_client = getattr(client, "_client", client)
+
+            # Update template via SendGrid
+            response = actual_client.templates._(external_id).patch(request_body=kwargs)
+
+            if response.status_code >= 200 and response.status_code < 300:
+                template = response.body
+                return {"success": True, "data": template}
+            else:
+                return {"success": False, "error": f"API error: {response.status_code}"}
+
+        except Exception as e:
+            if "not found" in str(e).lower():
+                return {"success": False, "error": "Not found"}
+            return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def delete_via_provider(provider_instance, external_id: str) -> Dict[str, Any]:
+        """Delete template via provider instance."""
+        try:
+            # Get bonded instance from provider
+            bonded = SendgridProvider.bond_instance(provider_instance)
+            if not bonded or not bonded.sdk:
+                return {"success": False, "error": "Failed to bond provider instance"}
+
+            client = bonded.sdk
+            actual_client = getattr(client, "_client", client)
+
+            # Delete template via SendGrid
+            response = actual_client.templates._(external_id).delete()
+
+            if response.status_code >= 200 and response.status_code < 300:
+                return {"success": True}
+            else:
+                return {"success": False, "error": f"API error: {response.status_code}"}
+
+        except Exception as e:
+            if "not found" in str(e).lower():
+                return {"success": False, "error": "Not found"}
+            return {"success": False, "error": str(e)}
+
+
+# ============================================================================
+# SendGrid Campaign External Model
+# ============================================================================
+
+
+class SendGrid_CampaignModel(AbstractExternalModel):
+    """External model for SendGrid Campaign API resource."""
+
+    # SendGrid API configuration
+    external_resource: ClassVar[str] = "marketing/campaigns"
+
+    # Model fields matching SendGrid API
+    id: str = Field(..., description="SendGrid campaign ID")
+    name: str = Field(..., description="Campaign name")
+    subject: str = Field(..., description="Campaign subject line")
+    sender_id: int = Field(..., description="Sender ID")
+    list_ids: List[str] = Field(default_factory=list, description="Recipient list IDs")
+    segment_ids: List[str] = Field(default_factory=list, description="Segment IDs")
+    categories: List[str] = Field(
+        default_factory=list, description="Campaign categories"
+    )
+    suppression_group_id: Optional[int] = Field(
+        None, description="Suppression group ID"
+    )
+    custom_unsubscribe_url: Optional[str] = Field(
+        None, description="Custom unsubscribe URL"
+    )
+    ip_pool: Optional[str] = Field(None, description="IP pool")
+    html_content: str = Field(..., description="HTML content")
+    plain_content: Optional[str] = Field(None, description="Plain text content")
+    status: str = Field(..., description="Campaign status")
+    created_at: str = Field(..., description="Creation timestamp")
+    updated_at: str = Field(..., description="Last update timestamp")
+
+    # Mark as an extension model for the framework introspection
+    _is_extension_model: ClassVar[bool] = True
+
+    class Create(BaseModel):
+        """Create model for SendGrid Campaign."""
+
+        name: str = Field(..., description="Campaign name")
+        subject: str = Field(..., description="Campaign subject line")
+        sender_id: int = Field(..., description="Sender ID")
+        list_ids: Optional[List[str]] = Field(None, description="Recipient list IDs")
+        segment_ids: Optional[List[str]] = Field(None, description="Segment IDs")
+        categories: Optional[List[str]] = Field(None, description="Campaign categories")
+        suppression_group_id: Optional[int] = Field(
+            None, description="Suppression group ID"
+        )
+        custom_unsubscribe_url: Optional[str] = Field(
+            None, description="Custom unsubscribe URL"
+        )
+        ip_pool: Optional[str] = Field(None, description="IP pool")
+        html_content: str = Field(..., description="HTML content")
+        plain_content: Optional[str] = Field(None, description="Plain text content")
+
+    class Update(BaseModel):
+        """Update model for SendGrid Campaign."""
+
+        name: Optional[str] = Field(None, description="Campaign name")
+        subject: Optional[str] = Field(None, description="Campaign subject line")
+        sender_id: Optional[int] = Field(None, description="Sender ID")
+        list_ids: Optional[List[str]] = Field(None, description="Recipient list IDs")
+        segment_ids: Optional[List[str]] = Field(None, description="Segment IDs")
+        categories: Optional[List[str]] = Field(None, description="Campaign categories")
+        suppression_group_id: Optional[int] = Field(
+            None, description="Suppression group ID"
+        )
+        custom_unsubscribe_url: Optional[str] = Field(
+            None, description="Custom unsubscribe URL"
+        )
+        ip_pool: Optional[str] = Field(None, description="IP pool")
+        html_content: Optional[str] = Field(None, description="HTML content")
+        plain_content: Optional[str] = Field(None, description="Plain text content")
+
+    class Search(BaseModel):
+        """Search model for SendGrid Campaign."""
+
+        name: Optional[str] = Field(None, description="Search by name")
+        status: Optional[str] = Field(None, description="Search by status")
+
+    @classmethod
+    def create_via_provider(cls, provider_instance, **kwargs) -> Dict[str, Any]:
+        """Create campaign via provider instance."""
+        try:
+            # Get bonded instance from provider
+            bonded = SendgridProvider.bond_instance(provider_instance)
+            if not bonded or not bonded.sdk:
+                return {"success": False, "error": "Failed to bond provider instance"}
+
+            client = bonded.sdk
+            actual_client = getattr(client, "_client", client)
+
+            # Create campaign via SendGrid
+            response = actual_client.marketing.campaigns.post(request_body=kwargs)
+
+            if response.status_code >= 200 and response.status_code < 300:
+                campaign = response.body
+                return {"success": True, "data": campaign}
+            else:
+                return {"success": False, "error": f"API error: {response.status_code}"}
+
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def get_via_provider(provider_instance, external_id: str) -> Dict[str, Any]:
+        """Get campaign via provider instance."""
+        try:
+            # Get bonded instance from provider
+            bonded = SendgridProvider.bond_instance(provider_instance)
+            if not bonded or not bonded.sdk:
+                return {"success": False, "error": "Failed to bond provider instance"}
+
+            client = bonded.sdk
+            actual_client = getattr(client, "_client", client)
+
+            # Get campaign via SendGrid
+            response = actual_client.marketing.campaigns._(external_id).get()
+
+            if response.status_code >= 200 and response.status_code < 300:
+                campaign = response.body
+                return {"success": True, "data": campaign}
+            else:
+                return {"success": False, "error": f"API error: {response.status_code}"}
+
+        except Exception as e:
+            if "not found" in str(e).lower():
+                return {"success": False, "error": "Not found"}
+            return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def list_via_provider(provider_instance, **kwargs) -> Dict[str, Any]:
+        """List campaigns via provider instance."""
+        try:
+            # Get bonded instance from provider
+            bonded = SendgridProvider.bond_instance(provider_instance)
+            if not bonded or not bonded.sdk:
+                return {"success": False, "error": "Failed to bond provider instance"}
+
+            client = bonded.sdk
+            actual_client = getattr(client, "_client", client)
+
+            # List campaigns via SendGrid
+            response = actual_client.marketing.campaigns.get(**kwargs)
+
+            if response.status_code >= 200 and response.status_code < 300:
+                result = response.body
+                return {
+                    "success": True,
+                    "data": result.get("result", []),
+                }
+            else:
+                return {"success": False, "error": f"API error: {response.status_code}"}
+
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def update_via_provider(
+        provider_instance, external_id: str, **kwargs
+    ) -> Dict[str, Any]:
+        """Update campaign via provider instance."""
+        try:
+            # Get bonded instance from provider
+            bonded = SendgridProvider.bond_instance(provider_instance)
+            if not bonded or not bonded.sdk:
+                return {"success": False, "error": "Failed to bond provider instance"}
+
+            client = bonded.sdk
+            actual_client = getattr(client, "_client", client)
+
+            # Update campaign via SendGrid
+            response = actual_client.marketing.campaigns._(external_id).patch(
+                request_body=kwargs
+            )
+
+            if response.status_code >= 200 and response.status_code < 300:
+                campaign = response.body
+                return {"success": True, "data": campaign}
+            else:
+                return {"success": False, "error": f"API error: {response.status_code}"}
+
+        except Exception as e:
+            if "not found" in str(e).lower():
+                return {"success": False, "error": "Not found"}
+            return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def delete_via_provider(provider_instance, external_id: str) -> Dict[str, Any]:
+        """Delete campaign via provider instance."""
+        try:
+            # Get bonded instance from provider
+            bonded = SendgridProvider.bond_instance(provider_instance)
+            if not bonded or not bonded.sdk:
+                return {"success": False, "error": "Failed to bond provider instance"}
+
+            client = bonded.sdk
+            actual_client = getattr(client, "_client", client)
+
+            # Delete campaign via SendGrid
+            response = actual_client.marketing.campaigns._(external_id).delete()
+
+            if response.status_code >= 200 and response.status_code < 300:
+                return {"success": True}
+            else:
+                return {"success": False, "error": f"API error: {response.status_code}"}
+
+        except Exception as e:
+            if "not found" in str(e).lower():
+                return {"success": False, "error": "Not found"}
+            return {"success": False, "error": str(e)}
+
+
+# ============================================================================
+# SMTP2go Provider (HTTP API transport)
+# ============================================================================
+
+try:
+    import httpx as _httpx  # noqa: F401
+
+    _httpx_available = True
+except ImportError:
+    _httpx_available = False
+    import warnings
+
+    warnings.warn(
+        "httpx package missing, but in PIP_Dependencies, will likely install on run",
+        ImportWarning,
+    )
