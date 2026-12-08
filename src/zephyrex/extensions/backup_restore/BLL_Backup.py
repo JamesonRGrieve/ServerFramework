@@ -53,7 +53,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import IO, Any, Dict, Iterator, List, Literal, Optional
+from typing import IO, Any, Dict, Iterator, List, Literal, Optional, Tuple
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict
 
@@ -155,7 +156,8 @@ class LocalFilesystemBackupTarget(BackupTarget):
 
     def __init__(self, path: str) -> None:
         self.path = Path(path)
-        self.path.mkdir(parents=True, exist_ok=True)
+        # A dump holds every row of the database: only its owner reads it.
+        self.path.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     def _resolve(self, key: str) -> Path:
         # Reject path-traversal in ``key``.
@@ -168,8 +170,12 @@ class LocalFilesystemBackupTarget(BackupTarget):
 
     def upload(self, stream: IO[bytes], key: str) -> str:
         dest = self._resolve(key)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        with dest.open("wb") as fh:
+        dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Created owner-only whatever the umask, and narrowed if it already
+        # existed under a wider mode: a dump is the whole database.
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as fh:
             shutil.copyfileobj(stream, fh)
         return str(dest)
 
@@ -257,6 +263,28 @@ class BackupCommand(ABC):
         """Run a minimal post-restore query. Return True on success."""
 
 
+def libpq_connection(database_url: str) -> Tuple[str, Dict[str, str]]:
+    """``database_url`` without its password, and the environment that
+    carries the password instead (``PGPASSWORD``).
+
+    A process's argv is readable by every local user (``ps``,
+    ``/proc/<pid>/cmdline``); its environment only by the same user. So
+    ``pg_dump``/``psql`` get the URL with the password taken out, and the
+    password through their environment."""
+    parts = urlsplit(database_url)
+    if parts.password is None:
+        return database_url, dict(os.environ)
+    host = parts.hostname or ""
+    if ":" in host:  # an IPv6 literal keeps its brackets
+        host = f"[{host}]"
+    netloc = host if parts.port is None else f"{host}:{parts.port}"
+    if parts.username is not None:
+        netloc = f"{parts.username}@{netloc}"
+    environment = dict(os.environ)
+    environment["PGPASSWORD"] = unquote(parts.password)
+    return urlunsplit(parts._replace(netloc=netloc)), environment
+
+
 class PgDumpBackupCommand(BackupCommand):
     """Postgres reference implementation using ``pg_dump`` / ``pg_restore``.
 
@@ -278,18 +306,21 @@ class PgDumpBackupCommand(BackupCommand):
         self.psql_path = psql_path
 
     def dump(self) -> bytes:
+        url, environment = libpq_connection(self.database_url)
         result = subprocess.run(  # noqa: S603 - explicit args, no shell
-            [self.pg_dump_path, self.database_url],
+            [self.pg_dump_path, url],
             check=True,
             capture_output=True,
+            env=environment,
         )
         return result.stdout
 
     @contextmanager
     def dump_stream(self) -> Iterator[IO[bytes]]:
-        cmd = [self.pg_dump_path, self.database_url]
+        url, environment = libpq_connection(self.database_url)
+        cmd = [self.pg_dump_path, url]
         proc = subprocess.Popen(  # noqa: S603 - explicit args, no shell
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment
         )
         assert proc.stdout is not None
         try:
@@ -304,18 +335,22 @@ class PgDumpBackupCommand(BackupCommand):
                 raise subprocess.CalledProcessError(rc, cmd, stderr=stderr)
 
     def restore(self, artifact: bytes, target_db: str) -> None:
+        url, environment = libpq_connection(target_db)
         subprocess.run(  # noqa: S603
-            [self.psql_path, target_db],
+            [self.psql_path, url],
             input=artifact,
             check=True,
             capture_output=True,
+            env=environment,
         )
 
     def smoke_test(self, target_db: str) -> bool:
+        url, environment = libpq_connection(target_db)
         result = subprocess.run(  # noqa: S603
-            [self.psql_path, target_db, "-c", "SELECT 1"],
+            [self.psql_path, url, "-c", "SELECT 1"],
             check=False,
             capture_output=True,
+            env=environment,
         )
         return result.returncode == 0
 
@@ -597,6 +632,7 @@ __all__ = [
     "S3BackupTarget",
     "BackupCommand",
     "PgDumpBackupCommand",
+    "libpq_connection",
     "SqliteBackupCommand",
     "BackupService",
     "RestoreDrillService",

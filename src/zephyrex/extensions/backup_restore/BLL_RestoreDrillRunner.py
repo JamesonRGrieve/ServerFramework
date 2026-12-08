@@ -14,6 +14,7 @@ Postgres or any of the framework's optional dependencies.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import sqlite3
 import tempfile
@@ -69,18 +70,34 @@ def _run() -> DrillReport:
     return drill.run_drill()
 
 
+def _write_report(payload: dict) -> None:
+    """Write the report to ``REPORT_PATH`` without following what is there.
+
+    The path is fixed and in a world-writable directory (the workflow
+    uploads it), so another local user could plant a symlink there that an
+    ``open`` would follow and overwrite its target. The report goes to a
+    fresh owner-only file beside it and is renamed over the path: a rename
+    replaces a symlink, it never writes through one."""
+    target = Path(REPORT_PATH)
+    fd, staged = tempfile.mkstemp(prefix=f".{target.name}.", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        os.replace(staged, target)
+    except BaseException:
+        Path(staged).unlink(missing_ok=True)
+        raise
+
+
 def main() -> int:
     try:
         report = _run()
     except Exception as exc:  # noqa: BLE001
-        Path(REPORT_PATH).write_text(
-            json.dumps({"success": False, "error": f"{type(exc).__name__}: {exc}"}),
-            encoding="utf-8",
-        )
+        _write_report({"success": False, "error": f"{type(exc).__name__}: {exc}"})
         print(f"Drill runner crashed: {exc}", file=sys.stderr)
         return 2
 
-    Path(REPORT_PATH).write_text(json.dumps(report.to_dict()), encoding="utf-8")
+    _write_report(report.to_dict())
     if not report.success:
         print(f"Drill failed: {report.error or 'smoke test failed'}", file=sys.stderr)
         return 1
