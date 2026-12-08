@@ -47,6 +47,9 @@ host, then the higher priority.
 import ipaddress
 import json
 import re
+import threading
+import time
+import weakref
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import quote, unquote, urlencode, urlsplit
@@ -355,25 +358,74 @@ class ForwardAuthRuleManager(AbstractBLLManager, RouterMixin):
 
     def create(self, **kwargs: Any) -> Any:
         _require_server_side(self)
-        return super().create(**kwargs)
+        try:
+            return super().create(**kwargs)
+        finally:
+            forget_rules()
 
     def update(self, id: str, **kwargs: Any) -> Any:
         _require_server_side(self)
         if kwargs.get("required_team_id"):
             self._require_team(kwargs["required_team_id"])
-        return super().update(id, **kwargs)
+        try:
+            return super().update(id, **kwargs)
+        finally:
+            forget_rules()
 
     def delete(self, id: str) -> None:
         _require_server_side(self)
-        super().delete(id)
+        try:
+            super().delete(id)
+        finally:
+            forget_rules()
 
 
 ForwardAuthRuleModel.Manager = ForwardAuthRuleManager
 
 
+# Every /verify subrequest (each page, script and image a proxied app
+# loads) needs the rules; they change only when an operator edits them.
+# A process re-reads them at most every RULES_TTL_SECONDS, and at once
+# after a change made through it (``forget_rules``), so a rule edited in
+# another worker process is in force everywhere within that bound. Only
+# the rules are kept: the session, the account and its team memberships
+# are read on every request, so revoking any of them takes effect at once.
+RULES_TTL_SECONDS = 5.0
+_rules_lock = threading.Lock()
+_rules_read: (
+    "weakref.WeakKeyDictionary[Any, Tuple[float, int, List[ForwardAuthRuleModel]]]"
+) = weakref.WeakKeyDictionary()
+_rules_generation = 0
+
+
+def forget_rules() -> None:
+    """Drop every kept copy of the rules: the next request reads them."""
+    global _rules_generation
+    with _rules_lock:
+        _rules_generation += 1
+        _rules_read.clear()
+
+
 def enabled_rules(model_registry: Any) -> List[ForwardAuthRuleModel]:
-    """The rules in force: enabled, and not deleted (a ROOT read includes
-    deleted rows)."""
+    """The rules in force (enabled), as read at most ``RULES_TTL_SECONDS``
+    ago or since the last change made through this process."""
+    now = time.monotonic()
+    with _rules_lock:
+        kept = _rules_read.get(model_registry)
+        generation = _rules_generation
+    if kept is not None and kept[1] == generation and now - kept[0] < RULES_TTL_SECONDS:
+        return list(kept[2])
+    rules = read_enabled_rules(model_registry)
+    with _rules_lock:
+        # A change made while reading leaves the copy unkept.
+        if generation == _rules_generation:
+            _rules_read[model_registry] = (now, generation, rules)
+    return list(rules)
+
+
+def read_enabled_rules(model_registry: Any) -> List[ForwardAuthRuleModel]:
+    """The rules in force, read now: enabled, and not deleted (a ROOT read
+    includes deleted rows)."""
     RuleDB = ForwardAuthRuleModel.DB(model_registry.DB.manager.Base)
     rules: List[ForwardAuthRuleModel] = RuleDB.list(
         requester_id=env("ROOT_ID"),

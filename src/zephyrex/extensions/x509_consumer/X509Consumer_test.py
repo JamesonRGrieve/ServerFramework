@@ -716,6 +716,34 @@ class TestCertificateSignIn(ExtensionServerMixin):
 
     # -- revocation -------------------------------------------------------------
 
+    @pytest.fixture(autouse=True)
+    def no_kept_crls(self) -> Iterator[None]:
+        """Each test publishes its own CRLs; none is kept from another."""
+        from zephyrex.extensions.x509_consumer import X509Verification
+
+        forget = getattr(X509Verification, "forget_crls", lambda: None)
+        forget()
+        yield
+        forget()
+
+    def test_a_crl_is_fetched_once_for_many_sign_ins(self, proxied, pki, anchor):
+        """A CRL runs to megabytes and is reissued on a schedule of hours:
+        it is not fetched and parsed again for every sign-in. A revocation
+        published since is in force within the keeping bound."""
+        anchor(pki.root)
+        path = pki.crl_path(pki.issuing)
+        published = pki.routes[path]
+        fetches: List[str] = []
+
+        def counted(request: Any) -> Route:
+            fetches.append(request.path)
+            return published
+
+        pki.routes[path] = counted
+        for name in ("kept-1", "kept-2", "kept-3"):
+            assert self.login(proxied, pki.client(name), pki.issuing).status_code == 200
+        assert len(fetches) == 1
+
     def test_a_revoked_certificate_is_refused(self, server, proxied, pki, anchor):
         anchor(pki.root)
         name = self.unique("revoked")
