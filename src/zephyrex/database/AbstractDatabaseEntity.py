@@ -143,6 +143,30 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def _comparable(value: Any) -> Any:
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
+
+
+def changed_fields(record: Any, fields: Dict[str, Any]) -> Dict[str, Any]:
+    """The entries of ``fields`` that differ from ``record`` (a row, DTO or
+    dict). A sign-in that re-asserts what is stored is not an edit: writing
+    only what changed keeps the record's version, which every write moves.
+    Timestamps compare in UTC whatever their zone."""
+
+    def stored(name: str) -> Any:
+        if isinstance(record, dict):
+            return record.get(name)
+        return getattr(record, name, None)
+
+    return {
+        name: value
+        for name, value in fields.items()
+        if _comparable(stored(name)) != _comparable(value)
+    }
+
+
 def validate_fields(cls, fields):
     """
     Validate that the fields exist on the model class.
@@ -1898,6 +1922,83 @@ class UpdateMixin(SoftDeleteMixin):
 
         # Convert to requested return type
         return db_to_return_type(entity, return_type, override_dto, fields)  # type: ignore[arg-type, return-value]
+
+    @classmethod
+    @with_session
+    def touch(
+        cls,
+        requester_id: str,
+        model_registry,
+        id: str,
+        values: Dict[str, Any],
+        increasing: Optional[str] = None,
+        **kwargs,
+    ) -> bool:
+        """Write bookkeeping on one live row without making it a new version.
+
+        Bookkeeping is what the server records about a row's use (when a key
+        was last used, a session's last activity, a trigger's fire count),
+        not an edit to it. ``update`` moves ``updated_at``, the version a
+        client's If-Match names, so a stamp would make every page that read
+        the row stale by itself. ``touch`` is one ``UPDATE`` that leaves
+        ``updated_at`` and ``updated_by_user_id`` as they are, runs no hooks
+        and checks no If-Match.
+
+        Only ROOT or SYSTEM may touch, and only columns the model declares as
+        bookkeeping (``json_schema_extra={"bookkeeping": True}``): a real
+        field written this way would dodge versioning, so any other column
+        raises ``ValueError``.
+
+        ``increasing`` names a column in ``values`` the write may only raise:
+        the row is written only where its stored value is NULL or lower, in
+        the same statement, so a replayed lower value (a WebAuthn signature
+        counter) is refused even against a concurrent write.
+
+        Returns whether the row was written: False when it is missing,
+        deleted, or ``increasing`` refused the value.
+        """
+        from zephyrex.database.StaticPermissions import is_root_id, is_system_id
+
+        db = kwargs.pop("db")
+        kwargs.pop("db_manager")
+        if kwargs:
+            raise TypeError(f"touch() got unexpected arguments {sorted(kwargs)}")
+        if not (is_root_id(requester_id) or is_system_id(requester_id)):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Only the server may touch {cls.__name__}",
+            )
+        if not values:
+            raise ValueError("touch() needs at least one column to write")
+        table = cls.__table__  # type: ignore[attr-defined]
+        for name in values:
+            column = table.c.get(name)
+            if column is None or column.info.get("bookkeeping") is not True:
+                raise ValueError(
+                    f"{cls.__name__}.{name} is not declared bookkeeping; "
+                    "write it with update()"
+                )
+        if increasing is not None and increasing not in values:
+            raise ValueError(f"increasing={increasing!r} is not among the values")
+
+        statement = update(table).where(table.c.id == id)
+        if "deleted_at" in table.c:
+            statement = statement.where(table.c.deleted_at.is_(None))
+        if increasing is not None:
+            current = table.c[increasing]
+            statement = statement.where(
+                or_(current.is_(None), current < values[increasing])
+            )
+        # A column's onupdate (updated_at's) fires for any UPDATE that does
+        # not set it: setting it to itself keeps the stored value.
+        unchanged = {
+            column.name: column
+            for column in table.c
+            if column.onupdate is not None and column.name not in values
+        }
+        result = db.execute(statement.values(**values, **unchanged))
+        db.commit()
+        return bool(result.rowcount)
 
     # `deleted_at` is provided by SoftDeleteMixin (parent of UpdateMixin)
     # so the DB-layer auto-filter applies uniformly.

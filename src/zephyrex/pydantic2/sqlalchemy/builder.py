@@ -414,6 +414,10 @@ def _create_column_from_field(
         ):
             if field_info.json_schema_extra.get("unique") is True:
                 params["unique"] = True
+            # Usage the server records, written with touch() so it makes no
+            # new version (see AbstractDatabaseEntity.touch).
+            if field_info.json_schema_extra.get("bookkeeping") is True:
+                params["info"] = {"bookkeeping": True}
 
     # Create the column
     return Column(sa_type, **params)
