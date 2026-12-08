@@ -14,7 +14,14 @@ from typing import (
 
 import stringcase
 from pydantic import BaseModel
-from sqlalchemy import JSON, Column, ForeignKey, ForeignKeyConstraint, String
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Column,
+    ForeignKey,
+    ForeignKeyConstraint,
+    String,
+)
 from sqlalchemy.ext.declarative import declared_attr
 from sqlalchemy.orm import relationship
 
@@ -310,6 +317,8 @@ def _create_column_from_field(
     else:
         # Get the SQLAlchemy type for regular types
         sa_type = TYPE_MAPPING.get(actual_field_type, String)
+        if actual_field_type is int and is_big_integer(field_info):
+            sa_type = BigInteger  # type: ignore[assignment]
 
     # Extract field parameters
     params: Dict[str, Any] = {}
@@ -767,6 +776,14 @@ def _process_reference_fields(
             )
 
     return reference_configs
+
+
+def is_big_integer(field_info: Optional[Any]) -> bool:
+    """Whether an ``int`` field is stored 64-bit (BIGINT on every dialect):
+    it opts in with ``json_schema_extra={"big_integer": True}``. Without it an
+    int is ``Integer``, 32-bit on Postgres and MySQL."""
+    extra = getattr(field_info, "json_schema_extra", None)
+    return isinstance(extra, dict) and extra.get("big_integer") is True
 
 
 def reference_is_indexed(pydantic_model: Type[BaseModel], name: str) -> bool:
