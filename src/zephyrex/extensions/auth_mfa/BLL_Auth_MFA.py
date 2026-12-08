@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field, model_validator
 
 from zephyrex.extensions.IdentityLink import register_authenticator
-from zephyrex.lib.Environment import env
+from zephyrex.lib.Environment import env, env_is_set
 from zephyrex.lib.InboundSecurity import LockoutPolicy, LockoutTracker
 from zephyrex.lib.Logging import logger
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
@@ -62,11 +62,26 @@ def _totp_digest(algorithm: str) -> Callable[..., Any]:
     return digest  # type: ignore[no-any-return]
 
 
+def totp_issuer_name() -> str:
+    """The issuer an authenticator app files a TOTP seed under:
+    MFA_ISSUER_NAME where the operator set one, else the app's APP_NAME."""
+    if env_is_set("MFA_ISSUER_NAME"):
+        return str(env("MFA_ISSUER_NAME")).strip()
+    return str(env("APP_NAME"))
+
+
 # MFA method type constants
 class MultifactorMethodType:
     TOTP = "totp"
     EMAIL = "email"
     SMS = "sms"
+
+
+# Method types the model names but nothing yet delivers a code for: refused
+# at enrolment until a sender exists.
+UNDELIVERED_METHOD_TYPES = frozenset(
+    {MultifactorMethodType.EMAIL, MultifactorMethodType.SMS}
+)
 
 
 # Security and audit hooks for MFA operations
@@ -420,7 +435,7 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
             interval=method.totp_period,
         ).provisioning_uri(
             name=self.requester.email or self.requester.id,
-            issuer_name=env("APP_NAME"),
+            issuer_name=totp_issuer_name(),
         )
         return {"provisioning_uri": uri, "secret": secret}
 
@@ -581,6 +596,18 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
                 detail=(
                     "totp_secret is server-generated; client-supplied "
                     "values are refused"
+                ),
+            )
+        if kwargs.get("method_type") in UNDELIVERED_METHOD_TYPES:
+            # Nothing sends an email or SMS code yet (send_mfa_code answers
+            # 501): an enrolled method of either kind could never be
+            # verified, and would stand as a factor that proves nothing.
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"{kwargs['method_type']} second factors are not available: "
+                    "no code sender is configured. Enrol an authenticator app "
+                    f"(method_type={MultifactorMethodType.TOTP!r})"
                 ),
             )
         if not is_root_id(self.requester.id):

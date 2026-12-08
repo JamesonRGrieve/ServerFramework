@@ -159,7 +159,8 @@ class TestEXTAuthMFA(AbstractEXTTest):
         assert "MFA_ENABLED" in env_vars
         assert env_vars["MFA_ENABLED"] == "true"
         assert "MFA_ISSUER_NAME" in env_vars
-        assert env_vars["MFA_ISSUER_NAME"] == "AGInfrastructure"
+        # Unset by default: the issuer is then the app's APP_NAME.
+        assert env_vars["MFA_ISSUER_NAME"] == ""
         assert "MFA_RECOVERY_CODES_COUNT" in env_vars
         assert env_vars["MFA_RECOVERY_CODES_COUNT"] == "10"
         assert "MFA_TOTP_WINDOW" in env_vars

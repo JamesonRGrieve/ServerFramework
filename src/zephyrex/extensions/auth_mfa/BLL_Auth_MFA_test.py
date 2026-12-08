@@ -9,10 +9,12 @@ from zephyrex.AbstractTest import ParentEntity
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.auth_mfa.BLL_Auth_MFA import (
     MultifactorMethodManager,
+    MultifactorMethodModel,
     MultifactorMethodType,
     MultifactorRecoveryCodeManager,
 )
 from zephyrex.extensions.auth_mfa.EXT_Auth_MFA import EXT_Auth_MFA
+from zephyrex.lib.Environment import env
 from zephyrex.logic.AbstractBLLTest import AbstractBLLTest
 
 # Initialize faker
@@ -40,52 +42,34 @@ class TestMultifactorMethodManager(AbstractBLLTest, ExtensionServerMixin):
     # No parent user: a method always belongs to its caller (user_id
     # defaults to the requester and any other owner is refused).
 
-    def test_create_email_mfa_method(self, admin_a, model_registry):
-        """Test creating an email MFA method"""
+    @pytest.mark.parametrize(
+        "method_type, identifier",
+        [
+            (MultifactorMethodType.EMAIL, "test@example.com"),
+            (MultifactorMethodType.SMS, "+1234567890"),
+        ],
+    )
+    def test_an_undelivered_method_is_refused_at_enrolment(
+        self, admin_a, model_registry, method_type, identifier
+    ):
+        """Nothing sends an email or SMS code yet: a method of either kind
+        could never be verified, so it is not enrolled."""
         manager = self.class_under_test(
             requester_id=admin_a.id, model_registry=model_registry
         )
-        mfa_method = manager.create(
-            user_id=admin_a.id,
-            method_type=MultifactorMethodType.EMAIL,
-            identifier="test@example.com",
-            is_primary=False,
-            always_ask=False,
-        )
-
-        assert mfa_method is not None
-        assert mfa_method.method_type == MultifactorMethodType.EMAIL
-        assert mfa_method.identifier == "test@example.com"
-        assert mfa_method.user_id == admin_a.id
-
-    def test_create_sms_mfa_method(self, admin_a, model_registry):
-        """Test creating an SMS MFA method"""
-        manager = self.class_under_test(
-            requester_id=admin_a.id, model_registry=model_registry
-        )
-        mfa_method = manager.create(
-            user_id=admin_a.id,
-            method_type=MultifactorMethodType.SMS,
-            identifier="+1234567890",
-            is_primary=False,
-            always_ask=False,
-        )
-
-        assert mfa_method is not None
-        assert mfa_method.method_type == MultifactorMethodType.SMS
-        assert mfa_method.identifier == "+1234567890"
-        assert mfa_method.user_id == admin_a.id
-
-    def test_create_sms_mfa_without_identifier_fails(self, admin_a, model_registry):
-        """Test that creating SMS MFA without identifier fails"""
-        manager = self.class_under_test(
-            requester_id=admin_a.id, model_registry=model_registry
-        )
-        with pytest.raises(ValueError) as exc_info:
+        with pytest.raises(HTTPException) as refused:
             manager.create(
-                user_id=admin_a.id,
-                method_type=MultifactorMethodType.SMS,
-                identifier=None,  # Missing required identifier
+                user_id=admin_a.id, method_type=method_type, identifier=identifier
+            )
+        assert refused.value.status_code == 422
+        assert "totp" in str(refused.value.detail)
+        assert manager.list(user_id=admin_a.id, method_type=method_type) == []
+
+    def test_create_sms_mfa_without_identifier_fails(self):
+        """An SMS or email method names where its code goes."""
+        with pytest.raises(ValueError) as exc_info:
+            MultifactorMethodModel.Create(
+                method_type=MultifactorMethodType.SMS, identifier=None
             )
         assert "Identifier is required" in str(exc_info.value)
 
@@ -166,11 +150,15 @@ class TestMultifactorMethodManager(AbstractBLLTest, ExtensionServerMixin):
         manager = self.class_under_test(
             requester_id=admin_a.id, model_registry=model_registry
         )
-        # Create an email MFA method
-        mfa_method = manager.create(
+        # An email method stored before enrolment refused them.
+        mfa_method = MultifactorMethodModel.DB(model_registry.DB.manager.Base).create(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
             user_id=admin_a.id,
             method_type=MultifactorMethodType.EMAIL,
             identifier="test@example.com",
+            return_type="dto",
+            override_dto=MultifactorMethodModel,
         )
 
         # Test sending code (should raise HTTPException for not implemented)
@@ -223,6 +211,28 @@ class TestMultifactorMethodManager(AbstractBLLTest, ExtensionServerMixin):
             method.id, pyotp.TOTP(provisioning["secret"]).now()
         )
         return method, provisioning
+
+    def test_the_totp_issuer_is_the_configured_name_else_the_app_name(
+        self, admin_a, model_registry, set_env
+    ):
+        """Authenticator apps file the seed under MFA_ISSUER_NAME, or the
+        app's APP_NAME where none is set (it defaulted to a stale brand)."""
+        pytest.importorskip("pyotp")
+        from urllib.parse import parse_qs, urlsplit
+
+        manager = self.class_under_test(
+            requester_id=admin_a.id, model_registry=model_registry
+        )
+
+        def issuer() -> str:
+            uri = self._enrolled_totp(manager)[1]["provisioning_uri"]
+            return parse_qs(urlsplit(uri).query)["issuer"][0]
+
+        set_env("MFA_ISSUER_NAME", "")
+        set_env("APP_NAME", "Acme Portal")
+        assert issuer() == "Acme Portal"
+        set_env("MFA_ISSUER_NAME", "Acme SSO")
+        assert issuer() == "Acme SSO"
 
     def test_totp_enrolment_provisions_then_locks_the_seed(
         self, admin_a, model_registry
@@ -334,8 +344,7 @@ class TestMultifactorMethodManager(AbstractBLLTest, ExtensionServerMixin):
         )
         method2 = manager.create(
             user_id=admin_a.id,
-            method_type=MultifactorMethodType.EMAIL,
-            identifier="test@example.com",
+            method_type=MultifactorMethodType.TOTP,
             is_primary=True,  # This should remove primary from method1
         )
 
