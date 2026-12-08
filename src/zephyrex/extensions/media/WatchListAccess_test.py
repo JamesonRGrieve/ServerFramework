@@ -198,7 +198,15 @@ class TestAccessFollowsTheList(ExtensionServerMixin):
         ).json()
         mine = server.get("/v1/watch-lists/mine", headers=_headers(alex)).json()
 
-        assert set(entry) == {"id", "name", "keeper_id", "member_ids", "titles"}
+        # updated_at is the one addition: the version a change names (If-Match).
+        assert set(entry) == {
+            "id",
+            "name",
+            "keeper_id",
+            "member_ids",
+            "titles",
+            "updated_at",
+        }
         assert set(title) == {
             "title_id",
             "id",
@@ -211,6 +219,7 @@ class TestAccessFollowsTheList(ExtensionServerMixin):
             "added_by",
             "watched_on",
             "wanted_by",
+            "updated_at",
         }
         assert set(pick) == {"title", "everyone", "wanted_by", "of"}
         assert set(mine) == {"lists"}

@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 from zephyrex.lib.CustomRoute import custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
+from zephyrex.lib.Preconditions import check_route_record
 from zephyrex.pydantic2.fastapi import AuthType, RouteType, RouterMixin
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -322,6 +323,9 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
     )
     @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
     def rotate_route(self, body: APIKeyRotateRequest) -> APIKeyIssueResponse:
+        # The key is named in the body, not the path: an If-Match names the
+        # key as the client read it, checked before it is replaced.
+        check_route_record(self, body.key_id)
         return self.rotate_key(body.key_id)
 
     def validate_key(self, raw: str) -> Optional[APIKeyModel]:

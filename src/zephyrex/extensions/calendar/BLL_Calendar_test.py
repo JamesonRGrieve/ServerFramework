@@ -279,7 +279,9 @@ class TestCalendars(ExtensionServerMixin):
             json={"viewer_user_id": sam.id, "can_book": True},
             headers=headers,
         )
-        assert changed.json()["shares"] == [{"user_id": sam.id, "can_book": True}]
+        assert [(s["user_id"], s["can_book"]) for s in changed.json()["shares"]] == [
+            (sam.id, True)
+        ]
         assert server.get(
             "/v1/calendars/shared-with-me", headers=self._headers(sam)
         ).json()["shares"] == [{"user_id": alex.id, "can_book": True}]
