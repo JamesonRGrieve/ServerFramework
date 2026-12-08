@@ -84,6 +84,7 @@ def configured_email_registry(isolated_extension_server, monkeypatch):
 
     def providers(cls: type) -> list:
         found: list[type] = []
+        sub: type
         for sub in cls.__subclasses__():
             found.append(sub)
             found.extend(providers(sub))
