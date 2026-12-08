@@ -428,12 +428,16 @@ def _fail_on_new_sentry_workers(
     error, so they make the outside connections (2026-12-08: a reporter test
     left one, and the guard caught its sends in other tests). The worker
     starts on the first event, so a client that sent nothing yet is caught
-    by being active and new. ``close()`` stops a worker only after a
-    terminator reaches it, which on a loaded runner can take a while, so the
-    wait shows that a new worker ends, not how fast: a second, then up to
+    by being new and holding a transport. ``close()`` stops a worker only
+    after a terminator reaches it, which on a loaded runner can take a while,
+    so the wait shows that a new worker ends, not how fast: a second, then up to
     ``_SENTRY_WORKER_BOUND`` seconds before calling it leaked (SF Tests)."""
     client = _sentry_client()
-    left = client is not client_before and client is not None and client.is_active()
+    # Only a client with a transport (a DSN) can send; sentry-sdk 3 counts
+    # any real client as active, one built without a DSN included.
+    left = (
+        client is not client_before and getattr(client, "transport", None) is not None
+    )
     for thread in _sentry_workers() - before:
         thread.join(timeout=1.0)
         if thread.is_alive():
