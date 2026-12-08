@@ -4,8 +4,10 @@
 read back); the local job table (owned by the requester, read-only over
 REST, mirroring the provider); the routes and abilities, which reach
 only accounts the caller can see; refused keys typed as auth failures,
-including a real call with a bogus key (xfail when OpenAI is
-unreachable); and a read-only live call with a real key."""
+OpenAI's refusal of a bogus key answered by a stand-in. Two tests call
+OpenAI for real and run only when asked: the bogus key (with
+ZEPHYREX_TEST_LIVE=1), and a read-only call with a real key (skipped
+without sandbox credentials)."""
 
 import json
 import uuid

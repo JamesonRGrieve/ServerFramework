@@ -60,6 +60,7 @@ from zephyrex.logic.BLL_Providers import (
     ProviderManager,
 )
 from zephyrex.testing.factories import authorize_user, current_if_match
+from zephyrex.testing.tools import tool_path
 
 # Minted and verified tokens must agree on issuer and audience whichever
 # module runs first (see EP_Conversations_test).
@@ -263,6 +264,8 @@ class TestSAMLIdentityProvider(ExtensionServerMixin):
 
     @pytest.fixture(scope="module")
     def idp_metadata(self, server, signing) -> str:
+        # The IdP signs its metadata and responses through pysaml2's xmlsec1.
+        tool_path("xmlsec1", "pysaml2 signs the IdP's metadata and responses")
         response = server.get(f"{PREFIX}/metadata")
         assert response.status_code == 200, response.text
         metadata: str = response.text
