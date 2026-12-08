@@ -2076,6 +2076,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             column = getattr(self.DB, sort_by)
             ascending = (sort_order or "asc").lower() == "asc"
             order_by = [asc(column) if ascending else desc(column)]
+        order_by = self._stable_order(order_by, sort_by, sort_order, partition_by)
 
         search_filters = self.build_search_filters(complex_search_params)
         combined_filters = filters + search_filters if filters else search_filters
@@ -2113,6 +2114,30 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             partition_by=partition_by,
             **simple_kwargs,
         )
+
+    def _stable_order(
+        self,
+        order_by: Optional[List[Any]],
+        sort_by: Optional[str],
+        sort_order: Optional[str],
+        partition_by: Optional[Tuple[Any, int, int]],
+    ) -> Optional[List[Any]]:
+        """The read's order made total, so paging neither repeats nor skips a
+        row: by id when the caller named no sort, with id as the last
+        tiebreak after a sort that may not be unique (in the sort's
+        direction). Without it, ``LIMIT``/``OFFSET`` ran over no ``ORDER BY``
+        at all; Postgres and MySQL may return the rows in any order, query to
+        query (SQLite's rowid order hid it). A partitioned read with no sort
+        keeps the database's own order (the partition column, then id)."""
+        identity = getattr(self.DB, "id", None)
+        if identity is None:
+            return order_by
+        if order_by is None:
+            return None if partition_by is not None else [identity.asc()]
+        if sort_by == "id":
+            return order_by
+        ascending = (sort_order or "asc").lower() == "asc"
+        return [*order_by, identity.asc() if ascending else identity.desc()]
 
     def _normalize_filters(self, filters: Optional[List[Any]]) -> Optional[List[Any]]:
         if not filters:
