@@ -241,6 +241,7 @@ class TestForwardAuthSignIn(ExtensionServerMixin):
         verifier: not its other cookies, not its Authorization, not this
         app's own session cookie."""
         set_env("REGISTRATION_MODE", "open")
+        set_env("SERVER_URI", "https://app.example.com")
         cookie = authelia.login("carol")
         response = server.get(
             f"{LOGIN_PATH}?next=/home",
@@ -258,10 +259,30 @@ class TestForwardAuthSignIn(ExtensionServerMixin):
         assert "x-api-key" not in sent.headers
         # The URL being reached, as Authelia's access rules match it.
         assert sent.headers["x-forwarded-method"] == "GET"
-        assert sent.headers["x-forwarded-proto"] == "http"
-        assert sent.headers["x-forwarded-host"] == "testserver"
+        assert sent.headers["x-forwarded-proto"] == "https"
+        assert sent.headers["x-forwarded-host"] == "app.example.com"
         assert sent.headers["x-forwarded-uri"] == f"{LOGIN_PATH}?next=/home"
-        assert sent.headers["x-original-url"].endswith(f"{LOGIN_PATH}?next=/home")
+        assert sent.headers["x-original-url"] == (
+            f"https://app.example.com{LOGIN_PATH}?next=/home"
+        )
+
+    def test_the_client_does_not_choose_the_host_the_verifier_judges(
+        self, server, authelia, verifier, service, set_env
+    ):
+        """The verifier's access rules match the URL it is told is being
+        reached. Taken from the request's Host header, the client chose
+        it: naming a host the verifier guards with one factor rather than
+        two, it signed in here on the weaker policy."""
+        set_env("REGISTRATION_MODE", "open")
+        set_env("SERVER_URI", "https://app.example.com")
+        response = server.get(
+            LOGIN_PATH,
+            headers={**browser(authelia.login("dora")), "Host": "public.example.com"},
+        )
+        assert response.status_code == 200, response.text
+        [sent] = verifier.requests
+        assert sent.headers["x-forwarded-host"] == "app.example.com"
+        assert sent.headers["x-original-url"].startswith("https://app.example.com/")
 
     def test_named_headers_are_forwarded(
         self, server, verifier_instance, local_http_server, set_env

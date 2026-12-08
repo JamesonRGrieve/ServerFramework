@@ -1722,3 +1722,45 @@ class TestRateLimitAsyncCounter:
     async def test_a_slow_or_failing_counter_fails_open(self):
         start, _ = await self._run(TimeoutError())
         assert start["status"] == 200
+
+
+class TestTrustedPeerHelpers:
+    """The shared checks extensions use to believe a header only from their
+    own peers, and only once."""
+
+    def test_an_address_in_a_listed_network_is_trusted(self):
+        from zephyrex.lib.InboundSecurity import peer_is_trusted
+
+        assert peer_is_trusted("10.0.0.5", "10.0.0.0/24, 192.0.2.1")
+        assert peer_is_trusted("192.0.2.1", "10.0.0.0/24, 192.0.2.1")
+        assert not peer_is_trusted("10.0.1.5", "10.0.0.0/24")
+
+    def test_no_peer_an_unparseable_one_or_an_empty_list_is_untrusted(self):
+        from zephyrex.lib.InboundSecurity import peer_is_trusted
+
+        assert not peer_is_trusted(None, "10.0.0.0/24")
+        assert not peer_is_trusted("testclient", "10.0.0.0/24")
+        assert not peer_is_trusted("10.0.0.5", "  ")
+
+    def test_a_wildcard_or_malformed_list_raises(self):
+        import pytest
+
+        from zephyrex.lib.InboundSecurity import peer_is_trusted
+
+        with pytest.raises(ValueError):
+            peer_is_trusted("10.0.0.5", "*")
+        with pytest.raises(ValueError):
+            peer_is_trusted("10.0.0.5", "10.0.0.0/33")
+
+    def test_a_header_sent_twice_is_refused(self):
+        import pytest
+        from starlette.datastructures import Headers
+
+        from zephyrex.lib.InboundSecurity import RepeatedHeader, single_header
+
+        once = Headers(raw=[(b"x-user", b"alice")])
+        twice = Headers(raw=[(b"x-user", b"mallory"), (b"x-user", b"alice")])
+        assert single_header(once, "X-User") == "alice"
+        assert single_header(Headers(raw=[]), "X-User") is None
+        with pytest.raises(RepeatedHeader):
+            single_header(twice, "X-User")

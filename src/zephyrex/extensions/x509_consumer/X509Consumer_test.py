@@ -559,6 +559,29 @@ class TestCertificateSignIn(ExtensionServerMixin):
         anchor(pki.root)
         assert self.login(proxied).status_code == 401
 
+    def test_a_certificate_header_sent_twice_is_refused(
+        self, server, proxied, pki, anchor
+    ):
+        """A terminator that appends rather than replaces the header puts
+        the client's own value first. A forwarded certificate proves no
+        key (it is public), so the client's copy of someone else's would
+        sign in as them."""
+        anchor(pki.root)
+        victim = self.unique("victim")
+        known = pki.client(victim)
+        assert self.login(proxied, known, pki.issuing).status_code == 200
+        caller = pki.client(self.unique("caller"))
+        response = proxied.post(
+            LOGIN,
+            json={},
+            headers=[
+                (HEADER, forwarded(known, pki.issuing)[HEADER]),
+                (HEADER, forwarded(caller, pki.issuing)[HEADER]),
+            ],
+        )
+        assert response.status_code == 400, response.text
+        assert "token" not in response.json()
+
     def test_a_header_that_is_not_a_certificate_is_a_bad_request(
         self, proxied, pki, anchor
     ):

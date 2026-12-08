@@ -452,7 +452,36 @@ class TestProxy(ExtensionServerMixin):
         assert moved.headers["location"] == f"/v1/proxy/{name}/new?x=1"
         assert "zx_session" not in moved.headers.get("set-cookie", "")
         cookie = server.get(f"/v1/proxy/{name}/cookie", headers=auth(user_b))
-        assert cookie.headers["set-cookie"] == "app=1; Path=/"
+        # Confined to this upstream: a Path=/ cookie would reach every
+        # upstream on this origin, and this server's own routes.
+        assert cookie.headers["set-cookie"] == f"app=1; Path=/v1/proxy/{name}/"
+
+    def test_an_upstreams_cookies_stay_under_its_own_prefix(
+        self, server, declare, upstream, user_b
+    ):
+        upstream.routes["/app/set"] = plain(
+            b"",
+            **{"Set-Cookie": "sid=1; Domain=example.com; Path=/app/admin; HttpOnly"},
+        )
+        name, _ = declare(upstream.base_url + "/app/")
+        answer = server.get(f"/v1/proxy/{name}/set", headers=auth(user_b))
+        assert answer.headers["set-cookie"] == (
+            f"sid=1; HttpOnly; Path=/v1/proxy/{name}/admin"
+        )
+
+    def test_a_sandboxed_upstreams_pages_get_an_opaque_origin(
+        self, server, declare, upstream, user_b
+    ):
+        upstream.routes["/app/page"] = plain(
+            b"<p>hi</p>", **{"Content-Type": "text/html"}
+        )
+        open_name, _ = declare(upstream.base_url + "/app/")
+        boxed_name, _ = declare(upstream.base_url + "/app/", sandbox="true")
+        opened = server.get(f"/v1/proxy/{open_name}/page", headers=auth(user_b))
+        assert "content-security-policy" not in opened.headers
+        boxed = server.get(f"/v1/proxy/{boxed_name}/page", headers=auth(user_b))
+        policy = boxed.headers["content-security-policy"]
+        assert policy.startswith("sandbox ") and "allow-same-origin" not in policy
 
     # Bounds.
 

@@ -4,8 +4,11 @@ Authentik): the browser's own session there vouches for it here.
 
 ``GET /v1/auth/forward-auth/login`` asks a ``forward_auth_verifier``
 instance (see ``PRV_ForwardAuthVerifier``) who the browser is, sending it
-only the cookies and headers the instance names. Only instances an
-operator created (ROOT or SYSTEM, owned by no user or team) are used,
+only the cookies and headers the instance names, and the URL being
+reached: the instance's ``original_url``, else ``SERVER_URI``'s scheme and
+host with this request's path (never the client's ``Host`` header).
+Only instances an operator created (ROOT or SYSTEM, owned by no user or
+team) are used,
 since whoever controls the verifier decides whose identity is believed.
 With several, ``?instance=<name>`` picks one; each verifier only ever sees
 its own credentials. The identity comes from the verifier's answer, never
@@ -25,6 +28,7 @@ success issues the session password login issues (or its MFA challenge).
 
 from datetime import datetime, timezone
 from typing import Any, ClassVar, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import HTTPException, Request, Response, status
 from pydantic import BaseModel as RouteModel
@@ -84,6 +88,26 @@ def _not_signed_in() -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Not signed in at the forward-auth service",
+    )
+
+
+def reached_url(request: Request) -> str:
+    """The URL the verifier is told the browser is reaching (its access
+    rules match it) when the instance names no ``original_url``: this
+    server's public scheme and host from ``SERVER_URI``, never the
+    request's ``Host`` header, which the client chooses (it could name a
+    host the verifier guards more weakly, e.g. one factor instead of two),
+    with the request's own path and query. 503 when ``SERVER_URI`` is not
+    an absolute HTTP URL."""
+    base = urlsplit((env("SERVER_URI") or "").strip())
+    if base.scheme not in ("http", "https") or not base.netloc:
+        logger.error("forward_auth_consumer: SERVER_URI is not an HTTP URL")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Forward-auth sign-in is misconfigured",
+        )
+    return urlunsplit(
+        (base.scheme, base.netloc, request.url.path, request.url.query, "")
     )
 
 
@@ -445,7 +469,7 @@ class ForwardAuthIdentityManager(AbstractBLLManager, RouterMixin):
             cookie_header=request.headers.get("cookie"),
             headers=dict(request.headers),
             client_host=request.client.host if request.client else None,
-            url=str(request.url),
+            url=reached_url(request),
             method=request.method,
         )
         verified = await self.verified(verifier, original)

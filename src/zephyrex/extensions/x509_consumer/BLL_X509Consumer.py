@@ -43,7 +43,6 @@ after them) are otherwise only as stable as the CA's naming: this server's
 CA puts the user id in both CN and UID.
 """
 
-import ipaddress
 from datetime import datetime, timezone
 from typing import Any, ClassVar, Dict, List, Optional, Tuple
 
@@ -81,8 +80,10 @@ from zephyrex.lib import Environment
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_AUTH_RATE_LIMIT,
-    _parse_trusted_proxies,
+    RepeatedHeader,
+    peer_is_trusted,
     rate_limit,
+    single_header,
 )
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
@@ -301,10 +302,10 @@ class X509LoginResponse(RouteModel):
 def _from_trusted_proxy(request: Request) -> bool:
     """The connection's peer is a configured TLS terminator. A malformed
     allow-list is a misconfiguration that trusts no one (503)."""
-    peer = request.client.host if request.client else None
     try:
-        networks = _parse_trusted_proxies(
-            (env("X509_CONSUMER_TRUSTED_PROXIES") or "").strip()
+        return peer_is_trusted(
+            request.client.host if request.client else None,
+            env("X509_CONSUMER_TRUSTED_PROXIES") or "",
         )
     except ValueError as exc:
         logger.error("x509_consumer: X509_CONSUMER_TRUSTED_PROXIES: %s", exc)
@@ -312,13 +313,6 @@ def _from_trusted_proxy(request: Request) -> bool:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Certificate sign-in is misconfigured",
         ) from None
-    if not peer or not networks:
-        return False
-    try:
-        address = ipaddress.ip_address(peer)
-    except ValueError:
-        return False
-    return any(address in network for network in networks)
 
 
 def presented_chain(request: Request) -> List[x509.Certificate]:
@@ -326,19 +320,25 @@ def presented_chain(request: Request) -> List[x509.Certificate]:
     header when a trusted proxy forwarded the request, else from the ASGI
     TLS extension. 401 when there is none; 400 when it is not one."""
     header = env("X509_CONSUMER_CERT_HEADER") or DEFAULT_CERT_HEADER
-    forwarded = request.headers.get(header)
     tls: Dict[str, Any] = (request.scope.get("extensions") or {}).get(
         _ASGI_TLS_EXTENSION
     ) or {}
     try:
         if _from_trusted_proxy(request):
+            # One value only: a forwarded certificate proves nothing by
+            # itself (it is public), so a terminator that appends instead of
+            # replacing the header would let the client name anyone's.
+            try:
+                forwarded = single_header(request.headers, header)
+            except RepeatedHeader as exc:
+                raise _bad_request(str(exc)) from None
             if not forwarded:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="No client certificate was presented",
                 )
             return parse_forwarded_chain(forwarded)
-        if forwarded:
+        if header in request.headers:
             logger.warning(
                 "x509_consumer: ignored %s from %s, not a trusted proxy",
                 header,

@@ -18,6 +18,13 @@ under the upstream's byte caps (a declared length over a cap is refused
 before anything is sent; a stream that runs over is cut off), and its
 timeout bounds connecting and every wait for bytes.
 
+Every upstream is served on this server's origin, so a script in its
+pages can call this server's API with the user's session. Its cookies are
+confined to its own prefix (``ProxyHeaders.scoped_set_cookie``), and an
+upstream may be ``sandbox``ed (served in an opaque origin), but one not
+trusted as much as this server is best given its own origin: a host name
+of its own in front of this server.
+
 Only methods without a request body are proxied: the route layer reads
 the body of a ``POST``/``PUT``/``PATCH`` as JSON before a route runs, and
 the app's content negotiation transcodes or refuses non-JSON bodies, so
@@ -67,6 +74,12 @@ from zephyrex.pydantic2.fastapi.types import RouteType
 
 PROXY_PREFIX = "/v1/proxy"
 _TAG = "Proxy Auth"
+
+
+# Every sandbox freedom but allow-same-origin, which would undo it.
+SANDBOX_POLICY = (
+    "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
+)
 
 
 class RequestTooLarge(Exception):
@@ -288,6 +301,12 @@ class ProxyAuthManager(AbstractBLLManager, RouterMixin):
         relay.raw_headers = client_response_headers(
             answered, upstream.base_url, public_prefix
         )
+        if upstream.sandbox:
+            # An opaque origin: the page's scripts run, but not as this
+            # server's origin (no session, no other upstream's cookies).
+            relay.raw_headers.append(
+                (b"content-security-policy", SANDBOX_POLICY.encode("latin-1"))
+            )
         return relay
 
     @custom_route(

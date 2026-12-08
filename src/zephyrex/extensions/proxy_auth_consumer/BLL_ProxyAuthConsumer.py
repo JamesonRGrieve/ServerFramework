@@ -46,7 +46,6 @@ is the proxy's unless ``TRUSTED_PROXIES`` also names it, so that
 ``X-Forwarded-For`` gives each user their own allowance.
 """
 
-import ipaddress
 import re
 import unicodedata
 from datetime import datetime, timezone
@@ -61,8 +60,10 @@ from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env, env_bool
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_AUTH_RATE_LIMIT,
-    _parse_trusted_proxies,
+    RepeatedHeader,
+    peer_is_trusted,
     rate_limit,
+    single_header,
 )
 from zephyrex.extensions.IdentityLink import register_identity_link, sign_in_answer
 from zephyrex.lib.Logging import logger
@@ -204,36 +205,30 @@ def _header_name(key: str, default: str) -> str:
 def _from_trusted_proxy(request: Request) -> bool:
     """The connection's peer is a configured authenticating proxy. A
     malformed allow-list is a misconfiguration that trusts no one (503)."""
-    peer = request.client.host if request.client else None
     try:
-        networks = _parse_trusted_proxies(
-            (env("PROXY_AUTH_CONSUMER_TRUSTED_PROXIES") or "").strip()
+        return peer_is_trusted(
+            request.client.host if request.client else None,
+            env("PROXY_AUTH_CONSUMER_TRUSTED_PROXIES") or "",
         )
     except ValueError as exc:
         logger.error(
             "proxy_auth_consumer: PROXY_AUTH_CONSUMER_TRUSTED_PROXIES: %s", exc
         )
         raise _misconfigured() from None
-    if not peer or not networks:
-        return False
-    try:
-        address = ipaddress.ip_address(peer)
-    except ValueError:
-        return False
-    return any(address in network for network in networks)
 
 
 def _single_value(request: Request, header: str, limit: int) -> Optional[str]:
     """The header's one value, as UTF-8, stripped; None when absent or
     blank. 400 when it is sent twice, is not UTF-8, is longer than
     ``limit`` or holds a control character."""
-    values = request.headers.getlist(header)
-    if not values:
-        return None
-    if len(values) > 1:
-        raise _bad_request(f"{header} was sent more than once")
     try:
-        value = values[0].encode("latin-1").decode("utf-8").strip()
+        raw = single_header(request.headers, header)
+    except RepeatedHeader as exc:
+        raise _bad_request(str(exc)) from None
+    if raw is None:
+        return None
+    try:
+        value = raw.encode("latin-1").decode("utf-8").strip()
     except UnicodeError:
         raise _bad_request(f"{header} is not UTF-8") from None
     if len(value) > limit:

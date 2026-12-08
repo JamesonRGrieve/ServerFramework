@@ -61,8 +61,11 @@ from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_READ_RATE_LIMIT,
-    _parse_trusted_proxies,
+    address_in,
     rate_limit,
+)
+from zephyrex.lib.InboundSecurity import (
+    parse_trusted_proxies as parse_proxy_networks,
 )
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.AbstractLogicManager import (
@@ -510,7 +513,7 @@ def parse_return_hosts(raw: str) -> Tuple[str, ...]:
 
 def parse_trusted_proxies(raw: str) -> Tuple[ipaddress._BaseNetwork, ...]:
     try:
-        return _parse_trusted_proxies(raw.strip())
+        return parse_proxy_networks(raw.strip())
     except ValueError as exc:
         raise ForwardAuthMisconfigured(f"{TRUSTED_PROXIES_SETTING}: {exc}") from None
 
@@ -560,13 +563,7 @@ class ForwardAuthConfig:
         return found
 
     def trusts(self, peer: Optional[str]) -> bool:
-        if not peer:
-            return False
-        try:
-            address = ipaddress.ip_address(peer)
-        except ValueError:
-            return False
-        return any(address in network for network in self.trusted_proxies)
+        return address_in(peer, self.trusted_proxies)
 
     def may_return_to(self, host: str) -> bool:
         return any(
