@@ -16,8 +16,11 @@ Policy, all of it enforced here:
   a certificate, so an Ed25519 CA's certificates would be refused.
 - An issued certificate names the identity the server verified, never what
   the CSR claims: the CSR contributes its public key and nothing else. The
-  subject is CN (username, else email, else the user id) and UID (the user
-  id); the subjectAltName carries the email and, for a UUID user id, the
+  subject is CN and UID, both the user id: never the username or email,
+  which the user can change and another user can then take, so a relying
+  party keying on the CN (x509_consumer's default) would sign the new
+  holder in to the old one's account. The subjectAltName carries the email
+  (for linking by a vouched-for email) and, for a UUID user id, the
   ``urn:uuid:`` URI.
 - It is an end-entity certificate for TLS client authentication only
   (basicConstraints CA:false, keyUsage digitalSignature, extendedKeyUsage
@@ -206,14 +209,11 @@ class Identity:
     """Who a certificate is issued to, as the server knows them."""
 
     user_id: str
-    username: Optional[str] = None
     email: Optional[str] = None
 
     @property
     def common_name(self) -> str:
-        for candidate in (self.username, self.email):
-            if candidate and len(candidate) <= MAX_COMMON_NAME:
-                return candidate
+        """The user id: the one name that never passes to another user."""
         return self.user_id[:MAX_COMMON_NAME]
 
     def subject(self) -> x509.Name:
