@@ -72,7 +72,7 @@ class MicrosoftProvider(AbstractEmailProvider):
             PIP_Dependency(
                 name="requests",
                 friendly_name="Requests",
-                semver=">=2.28.0",
+                semver=">=2.33.0",
                 reason="HTTP client for Microsoft Graph API",
             )
         ]
