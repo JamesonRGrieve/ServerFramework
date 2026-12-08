@@ -322,6 +322,8 @@ class FreeRADIUS:
         self.udp_port = free_port(socket.SOCK_DGRAM)
         self.radsec_port = free_port(socket.SOCK_STREAM) if certificates else None
         self.log: List[str] = []
+        # Signalled on each line read, so a test can wait for one.
+        self._logged = threading.Condition()
         self._ready = threading.Event()
         self._process: Optional[subprocess.Popen[str]] = None
         self._reader: Optional[threading.Thread] = None
@@ -362,7 +364,9 @@ class FreeRADIUS:
     def _read_output(self) -> None:
         assert self._process is not None and self._process.stdout is not None
         for line in self._process.stdout:
-            self.log.append(line)
+            with self._logged:
+                self.log.append(line)
+                self._logged.notify_all()
             if READY_MARKER in line:
                 self._ready.set()
         self._ready.set()
@@ -406,9 +410,14 @@ class FreeRADIUS:
             self._reader.join(SHUTDOWN_TIMEOUT_SECONDS)
         self._process = None
 
-    def received(self, text: str) -> bool:
-        """Whether the server's debug log mentions ``text``."""
-        return any(text in line for line in self.log)
+    def received(self, text: str, within: float = 5.0) -> bool:
+        """Whether the server's debug log mentions ``text``, waiting up to
+        ``within`` seconds for it: a thread reads the log from a pipe, so a
+        line can arrive after the reply the client already has."""
+        with self._logged:
+            return self._logged.wait_for(
+                lambda: any(text in line for line in self.log), timeout=within
+            )
 
 
 ReplyBuilder = Callable[[bytes, bytes], bytes]
