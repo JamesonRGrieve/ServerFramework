@@ -33,6 +33,7 @@ from zephyrex.extensions.email.EXT_EMail import (
 from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
     DegradationPolicy,
+    TransientExternalError,
     fail_fast,
 )
 from zephyrex.extensions.RateLimit import RateLimit
@@ -184,7 +185,10 @@ class MicrosoftProvider(AbstractEmailProvider):
             return validation_error
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
-            return "Failed to send email: could not bond Microsoft instance"
+            raise TransientExternalError(
+                "Failed to send email: could not bond Microsoft instance",
+                provider=cls.name,
+            )
         cfg = bonded.sdk
         content_type = "HTML" if "<html" in body.lower() else "Text"
         importance_map = {"high": "High", "low": "Low", "normal": "Normal"}

@@ -33,6 +33,7 @@ from zephyrex.extensions.email.EXT_EMail import (
 from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
     DegradationPolicy,
+    TransientExternalError,
     fail_fast,
 )
 from zephyrex.extensions.RateLimit import RateLimit
@@ -194,10 +195,15 @@ class GoogleProvider(AbstractEmailProvider):
             logger.error(validation_error)
             return validation_error
         if not _google_available():
-            return "Failed to send email: google client not installed"
+            raise TransientExternalError(
+                "Failed to send email: google client not installed", provider=cls.name
+            )
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
-            return "Failed to send email: could not bond Google instance"
+            raise TransientExternalError(
+                "Failed to send email: could not bond Google instance",
+                provider=cls.name,
+            )
         cfg = bonded.sdk
         from_email = cfg.get("from_email")
         try:
@@ -221,7 +227,9 @@ class GoogleProvider(AbstractEmailProvider):
             logger.error(f"Error sending Gmail email: {e}")
             # The reason is logged; the answer names only the kind of
             # failure, never a server's or library's text.
-            return f"Failed to send email: {type(e).__name__}"
+            raise TransientExternalError(
+                f"Failed to send email: {type(e).__name__}", provider=cls.name
+            ) from e
 
     @classmethod
     def _list_messages(

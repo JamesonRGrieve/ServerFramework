@@ -57,12 +57,7 @@ from zephyrex.extensions.email.InboundEndpoint import (
 )
 from zephyrex.extensions.email.EmailErrors import (
     EmailValidationError,
-    extract_status_code,
     map_validation_error,
-)
-from zephyrex.extensions.ExternalErrors import (
-    TransientExternalError,
-    map_upstream_status,
 )
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
 from zephyrex.lib.Environment import env
@@ -899,12 +894,10 @@ class AbstractEmailProvider(AbstractStaticProvider):
     ) -> Dict[str, Any]:
         """Send a single typed ``EmailMessage`` via this provider.
 
-        Validates the message, delegates to ``cls.send``, then maps a failure
-        onto the typed error hierarchy: a status code fished out of the legacy
-        envelope routes through ``map_upstream_status`` (attributed to
-        ``cls.name``). The message was already validated, so a failure without
-        a status is the provider's (not configured, cannot bond, transport
-        down) and is transient: the rotation moves on to the next provider.
+        Validates the message and delegates to ``cls.send``. A provider
+        raises a typed error for a failure (an upstream status through
+        ``map_upstream_status``; not configured, cannot bond or transport down
+        as transient, so the rotation moves on to the next provider).
         Returns a ``SentMessage``-shaped dict on success.
         """
         validation_error = cls._validate_message(message)
@@ -912,16 +905,14 @@ class AbstractEmailProvider(AbstractStaticProvider):
             raise map_validation_error(validation_error)
 
         legacy_result = await cls.send(provider_instance, message)
-        # ``send`` returns the legacy string envelope. Failures look like
-        # ``"Failed to send email: <reason>"``; map them to typed errors so the
-        # rotation manager can decide whether to retry.
+        # A provider raises a typed error for every failure but its input
+        # check, which answers ``"Failed to send email: <reason>"`` (the
+        # validator's contract); the message was checked above, so one here
+        # is a check this message failed only at the provider.
         if isinstance(legacy_result, str) and legacy_result.lower().startswith(
             "failed"
         ):
-            status = extract_status_code(legacy_result)
-            if status is not None:
-                raise map_upstream_status(status, legacy_result, provider=cls.name)
-            raise TransientExternalError(legacy_result, provider=cls.name)
+            raise map_validation_error(legacy_result)
 
         recipient = message.to[0].format() if message.to else ""
         return {

@@ -38,6 +38,7 @@ from zephyrex.extensions.email.PinnedMail import GUARDED, imap_class, smtp_class
 from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
     DegradationPolicy,
+    TransientExternalError,
     fail_fast,
 )
 from zephyrex.extensions.RateLimit import RateLimit
@@ -272,13 +273,20 @@ class IMAPProvider(AbstractEmailProvider):
 
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
-            return f"Failed to send email: could not bond {cls.get_platform_name()}"
+            raise TransientExternalError(
+                f"Failed to send email: could not bond {cls.get_platform_name()}",
+                provider=cls.name,
+            )
         cfg = bonded.sdk
         from_email = cfg.get("from_email")
         if not from_email:
-            return "Failed to send email: from_email not configured"
+            raise TransientExternalError(
+                "Failed to send email: from_email not configured", provider=cls.name
+            )
         if not cfg.get("smtp_host"):
-            return "Failed to send email: SMTP host not configured"
+            raise TransientExternalError(
+                "Failed to send email: SMTP host not configured", provider=cls.name
+            )
 
         try:
             message = MIMEMultipart()
@@ -312,7 +320,9 @@ class IMAPProvider(AbstractEmailProvider):
             logger.error(f"Error sending {cls.get_platform_name()} email: {e}")
             # The reason is logged; the answer names only the kind of
             # failure, never a server's or library's text.
-            return f"Failed to send email: {type(e).__name__}"
+            raise TransientExternalError(
+                f"Failed to send email: {type(e).__name__}", provider=cls.name
+            ) from e
 
     @classmethod
     def _read_messages(

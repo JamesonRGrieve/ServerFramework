@@ -12,7 +12,10 @@ from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractProviderInstance_SDK,
 )
 from zephyrex.extensions.email.PRV_SMTP2Go_EMail import Smtp2goProvider
-from zephyrex.extensions.ExternalErrors import AuthExternalError
+from zephyrex.extensions.ExternalErrors import (
+    AuthExternalError,
+    TransientExternalError,
+)
 
 DETAIL = "upstream said: key sk-live-123 is not valid for 10.0.0.5"
 
@@ -47,10 +50,14 @@ def failing(monkeypatch) -> Any:
     return fail_with
 
 
-async def test_a_failure_answers_with_its_kind_not_its_text(failing):
+async def test_a_failure_raises_its_kind_not_its_text(failing):
+    """Transient, so the rotation moves on; named by its kind, never the
+    library's text."""
     failing(RuntimeError(DETAIL))
-    answer = await Smtp2goProvider.send_email(None, "b@example.org", "Hi", "Hello")
-    assert answer == "Failed to send email: RuntimeError"
+    with pytest.raises(TransientExternalError) as raised:
+        await Smtp2goProvider.send_email(None, "b@example.org", "Hi", "Hello")
+    assert str(raised.value.message) == "Failed to send email: RuntimeError"
+    assert DETAIL not in str(raised.value)
 
 
 async def test_a_typed_error_reaches_the_caller(failing):

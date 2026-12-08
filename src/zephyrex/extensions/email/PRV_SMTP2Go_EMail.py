@@ -36,7 +36,9 @@ from zephyrex.extensions.email.DeliveryWebhooks import (
 from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
     DegradationPolicy,
+    TransientExternalError,
     fail_fast,
+    map_upstream_status,
 )
 from zephyrex.extensions.FieldMappings import (
     Compose,
@@ -269,12 +271,18 @@ class Smtp2goProvider(AbstractEmailProvider):
 
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
-            return "Failed to send email: could not bond SMTP2go instance"
+            raise TransientExternalError(
+                "Failed to send email: could not bond SMTP2go instance",
+                provider=cls.name,
+            )
 
         config = bonded.sdk
         from_email = config.get("from_email")
         if not from_email:
-            return "Failed to send email: SMTP2go from_email not configured"
+            raise TransientExternalError(
+                "Failed to send email: SMTP2go from_email not configured",
+                provider=cls.name,
+            )
 
         is_html = "<html" in body.lower()
         payload: Dict[str, Any] = {
@@ -315,14 +323,20 @@ class Smtp2goProvider(AbstractEmailProvider):
             if 200 <= response.status_code < 300:
                 logger.debug(f"SMTP2go: email sent successfully to {recipient}")
                 return f"Email sent successfully to {recipient}"
-            return f"Failed to send email: status {response.status_code}"
+            raise map_upstream_status(
+                response.status_code,
+                f"Failed to send email: status {response.status_code}",
+                provider=cls.name,
+            )
         except BaseExternalError:
             raise
         except Exception as e:  # noqa: BLE001
             logger.error(f"Error sending SMTP2go email: {e}")
             # The reason is logged; the answer names only the kind of
             # failure, never a server's or library's text.
-            return f"Failed to send email: {type(e).__name__}"
+            raise TransientExternalError(
+                f"Failed to send email: {type(e).__name__}", provider=cls.name
+            ) from e
 
     @staticmethod
     @ability(name="email_get")

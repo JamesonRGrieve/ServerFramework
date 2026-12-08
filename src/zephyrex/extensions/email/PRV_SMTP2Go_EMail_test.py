@@ -163,18 +163,14 @@ class TestSmtp2goOperatorEnvironment:
 
     @pytest.mark.asyncio
     async def test_send_no_bond_returns_failure(self):
-        result = await Smtp2goProvider.send_email(
-            None, "to@example.com", "Subject", "Body"
-        )
-        assert result == "Failed to send email: could not bond SMTP2go instance"
+        with pytest.raises(TransientExternalError, match="could not bond"):
+            await Smtp2goProvider.send_email(None, "to@example.com", "Subject", "Body")
 
     @pytest.mark.asyncio
     async def test_send_no_from_email(self, set_env):
         set_env("SMTP2GO_API_KEY", "key")
-        result = await Smtp2goProvider.send_email(
-            None, "to@example.com", "Subject", "Body"
-        )
-        assert result == "Failed to send email: SMTP2go from_email not configured"
+        with pytest.raises(TransientExternalError, match="from_email not configured"):
+            await Smtp2goProvider.send_email(None, "to@example.com", "Subject", "Body")
 
 
 # ---------------------------------------------------------------------------
@@ -275,10 +271,10 @@ class TestSmtp2goAccount(ExtensionServerMixin):
         instance = self._instance(
             model_registry, account, requester_id=admin_a.id, scope="user"
         )
-        result = await Smtp2goProvider.send_email(
-            instance, "to@example.com", "Hello", "The body."
-        )
-        assert result == "Failed to send email: could not bond SMTP2go instance"
+        with pytest.raises(TransientExternalError, match="could not bond"):
+            await Smtp2goProvider.send_email(
+                instance, "to@example.com", "Hello", "The body."
+            )
         assert account.requests == []
 
     async def test_send_via_provider_answers_what_was_sent(
@@ -341,8 +337,7 @@ class TestSmtp2goLiveSend:
             "Zephyrex SMTP2Go Test",
             "This is a test email from the zephyrex test suite.",
         )
-        # send_email returns "Failed to send email: ..." on failure -- also a
-        # str -- so pin the success outcome.
+        # A failure raises; pin the success outcome too.
         assert "sent successfully" in result.lower(), result
 
     def test_health_check_live(self):

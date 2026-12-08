@@ -44,6 +44,7 @@ from zephyrex.extensions.email.EmailErrors import (
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
+    TransientExternalError,
     map_upstream_status,
 )
 from zephyrex.extensions.email.EXT_EMail import (
@@ -579,9 +580,9 @@ class SendgridProvider(AbstractEmailProvider):
         # Get bonded instance
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
-            error_msg = "Failed to bond SendGrid instance"
-            logger.error(error_msg)
-            return error_msg
+            raise TransientExternalError(
+                "Failed to bond SendGrid instance", provider=cls.name
+            )
 
         client = bonded.sdk
 
@@ -589,9 +590,9 @@ class SendgridProvider(AbstractEmailProvider):
         from_email = getattr(client, "from_email", None)
 
         if not from_email:
-            error_msg = "SendGrid from_email not configured."
-            logger.error(error_msg)
-            return error_msg
+            raise TransientExternalError(
+                "SendGrid from_email not configured", provider=cls.name
+            )
 
         try:
             message = Mail(
@@ -648,14 +649,20 @@ class SendgridProvider(AbstractEmailProvider):
                 logger.debug(f"Email sent successfully to {recipient}")
                 return f"Email sent successfully to {recipient}"
             else:
-                return f"Failed to send email: status {response.status_code}"
+                raise map_upstream_status(
+                    response.status_code,
+                    f"Failed to send email: status {response.status_code}",
+                    provider=cls.name,
+                )
         except BaseExternalError:
             raise
         except Exception as e:  # noqa: BLE001
             logger.error(f"Error sending SendGrid email: {str(e)}")
             # The reason is logged; the answer names only the kind of
             # failure, never a server's or library's text.
-            return f"Failed to send email: {type(e).__name__}"
+            raise TransientExternalError(
+                f"Failed to send email: {type(e).__name__}", provider=cls.name
+            ) from e
 
     @staticmethod
     @ability(name="email_draft")

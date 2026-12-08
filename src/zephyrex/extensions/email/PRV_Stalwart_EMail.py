@@ -44,6 +44,7 @@ from zephyrex.extensions.email.PinnedMail import GUARDED, smtp_target
 from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
     DegradationPolicy,
+    TransientExternalError,
     fail_fast,
 )
 from zephyrex.extensions.FieldMappings import (
@@ -337,16 +338,24 @@ class StalwartProvider(AbstractEmailProvider):
             return validation_error
 
         if not _aiosmtplib_available:
-            return "Failed to send email: aiosmtplib not installed"
+            raise TransientExternalError(
+                "Failed to send email: aiosmtplib not installed", provider=cls.name
+            )
 
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
-            return "Failed to send email: could not bond Stalwart instance"
+            raise TransientExternalError(
+                "Failed to send email: could not bond Stalwart instance",
+                provider=cls.name,
+            )
 
         config = bonded.sdk
         from_email = config.get("from_email")
         if not from_email:
-            return "Failed to send email: Stalwart from_email not configured"
+            raise TransientExternalError(
+                "Failed to send email: Stalwart from_email not configured",
+                provider=cls.name,
+            )
 
         try:
             message = _StalwartEmailMessage()
@@ -393,7 +402,9 @@ class StalwartProvider(AbstractEmailProvider):
             logger.error(f"Error sending Stalwart email: {e}")
             # The reason is logged; the answer names only the kind of
             # failure, never a server's or library's text.
-            return f"Failed to send email: {type(e).__name__}"
+            raise TransientExternalError(
+                f"Failed to send email: {type(e).__name__}", provider=cls.name
+            ) from e
 
     @staticmethod
     @ability(name="email_get")

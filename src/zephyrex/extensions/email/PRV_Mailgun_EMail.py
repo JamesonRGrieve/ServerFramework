@@ -29,7 +29,11 @@ from zephyrex.extensions.email.EXT_EMail import (
     FROM_EMAIL_SETTING,
     from_email_setting,
 )
-from zephyrex.extensions.ExternalErrors import DegradationPolicy, fail_fast
+from zephyrex.extensions.ExternalErrors import (
+    DegradationPolicy,
+    TransientExternalError,
+    fail_fast,
+)
 from zephyrex.extensions.RateLimit import RateLimit
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
@@ -170,14 +174,22 @@ class MailgunProvider(AbstractEmailProvider):
 
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
-            return "Failed to send email: could not bond Mailgun instance"
+            raise TransientExternalError(
+                "Failed to send email: could not bond Mailgun instance",
+                provider=cls.name,
+            )
         config = bonded.sdk
         from_email = config.get("from_email")
         domain = config.get("domain")
         if not from_email:
-            return "Failed to send email: Mailgun from_email not configured"
+            raise TransientExternalError(
+                "Failed to send email: Mailgun from_email not configured",
+                provider=cls.name,
+            )
         if not domain:
-            return "Failed to send email: Mailgun domain not configured"
+            raise TransientExternalError(
+                "Failed to send email: Mailgun domain not configured", provider=cls.name
+            )
 
         data: Dict[str, Any] = {"from": from_email, "to": recipient, "subject": subject}
         if "<html" in body.lower():
