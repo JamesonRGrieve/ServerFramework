@@ -13,7 +13,7 @@ any future caller can resolve the SA model lazily.
 """
 
 from datetime import datetime
-from typing import ClassVar, Optional, Self, Type
+from typing import Any, ClassVar, Optional, Self, Type
 
 from fastapi import HTTPException
 from pydantic import Field, model_validator
@@ -171,6 +171,98 @@ class PermissionManager(AbstractBLLManager, RouterMixin):
         if role and not entity.team_id and not entity.user_id:
             if not role.team_id:
                 raise ValueError("Role must be team-specific when used without team_id")
+
+    # What a grant is on and who it is for: changing these moves the grant.
+    _PLACEMENT = ("resource_type", "resource_id", "role_id")
+
+    def update(self, id: str, **kwargs: Any) -> Any:
+        """Changing a grant is managing the record's grants, held to what
+        creating one is (``can_manage_permissions``): SHARE on the record,
+        and every flag the change sets held by the changer. Updates once
+        went through no such check, so the SHARE holder who made a grant
+        (its row's owner) could raise it to EDIT or DELETE afterwards. A
+        grant cannot be moved to another record or role either: revoke it
+        and grant anew, which checks the new place. ROOT and SYSTEM
+        manage anything."""
+        from zephyrex.database.StaticPermissions import (
+            can_manage_permissions,
+            granted_flags,
+            is_root_id,
+            is_system_id,
+        )
+
+        requester_id = self.requester.id
+        if not (is_root_id(requester_id) or is_system_id(requester_id)):
+            grant = self.get(id=id)
+            for field in self._PLACEMENT:
+                if field in kwargs and str(kwargs[field]) != str(
+                    getattr(grant, field, None)
+                ):
+                    raise HTTPException(
+                        status_code=403,
+                        detail=(
+                            f"A grant's {field} cannot change: revoke it and "
+                            "grant anew"
+                        ),
+                    )
+            with self.read_session() as session:
+                allowed, reason = can_manage_permissions(
+                    requester_id,
+                    grant.resource_type,
+                    grant.resource_id,
+                    session,
+                    "update",
+                    flags=granted_flags(kwargs),
+                )
+            if not allowed:
+                raise HTTPException(status_code=403, detail=reason)
+        return super().update(id, **kwargs)
+
+    def delete(self, id: str) -> None:
+        """Revoking a grant is managing the record's grants: it takes SHARE on
+        the record (an owner's, ROOT's and SYSTEM's included), or it is the
+        grantee giving up their own access. Revocation was once only
+        row-level DELETE on the grant row, so its creator could revoke it
+        after losing SHARE, while another SHARE holder, or the grantee, could
+        not. Once allowed, the row is removed with ROOT's authority, since the
+        requester may not own it, and stamped as deleted by the requester. Someone who may not revoke learns nothing about a
+        grant they cannot see (404). ``batch_delete`` comes through here."""
+        from zephyrex.database.AbstractDatabaseEntity import deleted_on_behalf_of
+        from zephyrex.database.StaticPermissions import (
+            can_manage_permissions,
+            is_root_id,
+            is_system_id,
+        )
+
+        requester_id = self.requester.id
+        if is_root_id(requester_id) or is_system_id(requester_id):
+            super().delete(id)
+            return
+        root_id = env("ROOT_ID")
+        grant = PermissionModel.DB(self.model_registry.DB.manager.Base).get(
+            requester_id=root_id,
+            model_registry=self.model_registry,
+            id=id,
+            allow_nonexistent=True,
+        )
+        if not grant:
+            raise HTTPException(status_code=404, detail="Permission not found")
+        if str(grant.user_id or "") != str(requester_id):
+            with self.read_session() as session:
+                allowed, reason = can_manage_permissions(
+                    requester_id,
+                    grant.resource_type,
+                    grant.resource_id,
+                    session,
+                    "delete",
+                )
+            if not allowed:
+                self.get(id=id)  # 404 when the requester cannot see the grant
+                raise HTTPException(status_code=403, detail=reason)
+        with deleted_on_behalf_of(requester_id):
+            PermissionManager(
+                requester_id=root_id, model_registry=self.model_registry
+            ).delete(id)
 
 
 PermissionModel.Manager = PermissionManager

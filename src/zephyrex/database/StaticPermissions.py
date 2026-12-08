@@ -4,7 +4,7 @@ import threading
 import weakref
 from collections import OrderedDict
 from enum import Enum as PyEnum  # Import Python Enum
-from typing import Any, Optional, Type, TypeVar
+from typing import Any, Dict, List, Optional, Sequence, Type, TypeVar
 
 import stringcase
 from sqlalchemy import (  # Import inspect and Integer
@@ -377,6 +377,26 @@ def find_create_permission_reference_chain(cls, db, visited=None):
         )
 
 
+def _is_permission_class(cls: Any) -> bool:
+    """Whether ``cls`` is the Permission table's mapped class (acl_rbac's,
+    through its hook), by identity, not by name: the checks below once
+    keyed on ``cls.__name__ == "Permission"``, which a renamed generated
+    class would have skipped without a sound."""
+    hook = _acl_hooks["permission_db_class"]
+    if hook is None or not isinstance(cls, type):
+        return False
+    try:
+        permission_db_cls = hook(declarative_base_of(cls))
+    except ValueError:  # not a mapped class
+        return False
+    return issubclass(cls, permission_db_cls)
+
+
+def granted_flags(kwargs: Dict[str, Any]) -> List["PermissionType"]:
+    """The permission levels a Permission's fields set (``can_view`` ...)."""
+    return [level for level in PermissionType if kwargs.get(level.value)]
+
+
 def check_permission_table_access(user_id, cls, db, operation=None, **kwargs):
     """
     Special permission check for the Permission table.
@@ -393,7 +413,7 @@ def check_permission_table_access(user_id, cls, db, operation=None, **kwargs):
         tuple: (True/False, error_message) indicating if access is granted and why not if denied
     """
     # If not dealing with a Permission record, don't do special checks
-    if cls.__name__ != "Permission":
+    if not _is_permission_class(cls):
         return (True, None)
 
     # For Permission entities, ensure user can manage permissions on the target resource
@@ -410,8 +430,16 @@ def check_permission_table_access(user_id, cls, db, operation=None, **kwargs):
     if is_system_id(user_id):
         return (True, None)  # SYSTEM_ID can also manage all permissions
 
-    # Check if the user can manage permissions for this resource
-    return can_manage_permissions(user_id, resource_type, resource_id, db, operation)
+    # Check if the user can manage permissions for this resource, and holds
+    # every flag the grant carries
+    return can_manage_permissions(
+        user_id,
+        resource_type,
+        resource_id,
+        db,
+        operation,
+        flags=granted_flags(kwargs),
+    )
 
 
 def check_access_to_all_referenced_entities(
@@ -433,7 +461,7 @@ def check_access_to_all_referenced_entities(
                and which entity is missing if access is denied
     """
     # Special handling for Permission table
-    if cls.__name__ == "Permission":  # Use name check
+    if _is_permission_class(cls):
         can_access, error_msg = check_permission_table_access(
             user_id, cls, db, **kwargs
         )
@@ -554,11 +582,19 @@ def _resource_type_model_map(bll_modules: tuple[str, ...]) -> dict[str, Any]:
 
 
 def can_manage_permissions(
-    user_id, resource_type, resource_id, db, operation_type=None
+    user_id,
+    resource_type,
+    resource_id,
+    db,
+    operation_type=None,
+    flags: Sequence["PermissionType"] = (),
 ):
     """
-    Check if a user can manage permissions for a resource.
-    Users need SHARE permission or admin access to manage permissions.
+    Check if a user can manage permissions for a resource: SHARE on it, and
+    every one of ``flags`` (the levels the grant being made or changed
+    sets), so a grant carries only what its granter holds. EDIT alone once
+    sufficed, and nothing capped the flags, so an EDIT holder could grant
+    DELETE and SHARE (SF Identity's audit). ROOT and SYSTEM manage anything.
 
     Args:
         user_id: The ID of the user to check
@@ -625,45 +661,31 @@ def can_manage_permissions(
     if hasattr(record, "deleted_at") and record.deleted_at is not None:
         return (False, f"Cannot manage permissions for deleted records")
 
-    # Check for explicit SHARE permission using check_permission. The
-    # PermissionType goes to ``required_level``, not the ``declarative_base`` slot.
+    # SHARE on the record, then each flag the grant sets. The PermissionType
+    # goes to ``required_level``, not the ``declarative_base`` slot.
     base = declarative_base_of(model_class)
-    result, _ = check_permission(
-        user_id,
-        model_class,
-        resource_id,
-        db,
-        declarative_base=base,
-        required_level=PermissionType.SHARE,
-    )
-    if result == PermissionResult.GRANTED:
-        return (True, None)
-
-    # Check if the user has EDIT permission to the resource
-    if user_can_edit(user_id, model_class, resource_id, db, declarative_base=base):
-        # For deletion, check if they have DELETE permission as well
-        if (
-            operation_type == "delete"
-            and not check_permission(
-                user_id,
-                model_class,
-                resource_id,
-                db,
-                declarative_base=base,
-                required_level=PermissionType.DELETE,
-            )[0]
-            == PermissionResult.GRANTED
-        ):
+    for level in [PermissionType.SHARE, *flags]:
+        result, _ = check_permission(
+            user_id,
+            model_class,
+            resource_id,
+            db,
+            declarative_base=base,
+            required_level=level,
+        )
+        if result != PermissionResult.GRANTED:
+            if level is PermissionType.SHARE:
+                return (
+                    False,
+                    f"User {user_id} does not have SHARE permission to manage "
+                    f"permissions for {resource_type} {resource_id}",
+                )
             return (
                 False,
-                f"User {user_id} does not have DELETE permission for {resource_type} {resource_id}",
+                f"User {user_id} cannot grant {level.value} on {resource_type} "
+                f"{resource_id}: a grant carries only what its granter holds",
             )
-        return (True, None)
-
-    return (
-        False,
-        f"User {user_id} does not have permission to manage permissions for {resource_type} {resource_id}",
-    )
+    return (True, None)
 
 
 def user_can_create_referenced_entity(cls, user_id, db, minimum_role=None, **kwargs):
@@ -705,19 +727,9 @@ def user_can_create_referenced_entity(cls, user_id, db, minimum_role=None, **kwa
         # No create_permission_reference and no permission_references
         return (True, None)
 
-    # Special handling for Permission table
-    if cls.__name__ == "Permission":  # Use name check
-        resource_type = kwargs.get("resource_type")
-        resource_id = kwargs.get("resource_id")
-
-        if not resource_type or not resource_id:
-            return (False, "Missing resource_type or resource_id for permission")
-
-        # Check if the user can manage permissions for this resource
-        can_manage_result, error_msg = can_manage_permissions(
-            user_id, resource_type, resource_id, db
-        )
-        return (can_manage_result, error_msg)
+    # (The Permission table is checked in check_access_to_all_referenced_
+    # entities, before this: it has no permission references, so a branch
+    # for it here was never reached.)
 
     try:
         # Find the class that determines create permissions
