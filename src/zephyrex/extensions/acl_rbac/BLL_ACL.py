@@ -245,6 +245,7 @@ class PermissionManager(AbstractBLLManager, RouterMixin):
             model_registry=self.model_registry,
             id=id,
             allow_nonexistent=True,
+            return_type="db",
         )
         if not grant:
             raise HTTPException(status_code=404, detail="Permission not found")
