@@ -90,9 +90,12 @@ class TestABodySignedDeliveryIsTakenOnce:
             headers={**sign(body), "content-type": "application/json"},
         )
 
-    def test_a_replayed_delivery_is_refused_and_not_repeated(
+    def test_a_replayed_delivery_is_acknowledged_and_not_repeated(
         self, monkeypatch, client, delivered, provider, variable, event, sign
     ):
+        """A replay of a delivery already taken is answered 200, so the
+        provider stops retrying, and is never processed again (the inbound
+        webhook route acknowledges duplicates: f0bbc78b)."""
         monkeypatch.setenv(variable, SECRET)
         # A fresh id, so no other test has sent this body already.
         body = json.dumps(
@@ -101,7 +104,7 @@ class TestABodySignedDeliveryIsTakenOnce:
         assert self._post(client, provider, event, body, sign).status_code == 200
         assert len(delivered) == 1
         replay = self._post(client, provider, event, body, sign)
-        assert replay.status_code == 401
+        assert replay.status_code == 200
         assert len(delivered) == 1
 
     def test_a_different_delivery_is_still_taken(
