@@ -80,13 +80,13 @@ def test_a_slow_database_step_does_not_stall_the_app_loop(worker):
     app_ran = threading.Event()
 
     async def blocking() -> bool:
-        return app_ran.wait(WAIT)
+        return bool(app_ran.wait(WAIT))
 
     async def app() -> bool:
         pushed = asyncio.wrap_future(worker.submit("target-a", lambda: blocking()))
         await asyncio.sleep(0)  # another request's turn on the app's loop
         app_ran.set()
-        return await pushed
+        return bool(await pushed)
 
     assert asyncio.run(app()) is True, "the job stalled the app's loop"
 
