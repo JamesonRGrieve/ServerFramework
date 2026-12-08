@@ -73,6 +73,18 @@ class PRV_Solana_Crypto(AbstractCryptoProvider):
                 semver=">=0.29",
                 reason="Solana keys, messages and signing",
             ),
+            PIP_Dependency(
+                name="httpcore2",
+                friendly_name="HTTPCore2",
+                semver=">=2.13",
+                reason="The connection pool, connecting only to guard-checked addresses",
+            ),
+            PIP_Dependency(
+                name="httpx2",
+                friendly_name="HTTPX2",
+                semver=">=2.13",
+                reason="The HTTP client solana-py's provider takes (solana requires it)",
+            ),
         ]
     )
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
