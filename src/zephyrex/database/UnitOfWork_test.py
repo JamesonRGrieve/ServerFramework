@@ -250,6 +250,28 @@ def test_a_unit_inside_a_rollback_scope_rolls_back_with_it(model_registry):
     assert scope.state == "rolled_back"
 
 
+def test_a_nested_unit_keeps_its_writes_until_a_non_committing_outer_ends(
+    model_registry,
+):
+    """A nested unit's clean exit releases its savepoint even when the
+    outer unit does not commit: its writes stay visible inside the outer
+    unit, and go only when the outer rolls back. (It rolled the savepoint
+    back, so the writes vanished as soon as the nested unit ended.)"""
+    name = _name()
+    db_manager = model_registry.database_manager
+    # The non-committing outer unit the rollback scope is built on, without
+    # the scope's manager-wide binding (the dry-run case is tested above).
+    with db_manager._unit(commit=False) as outer:
+        assert outer.commits is False
+        with db_manager.unit_of_work() as nested:
+            assert nested.commits is False
+            _teams(model_registry).create(name=name)
+        assert nested.state == "committed"
+        assert _teams(model_registry).list(name=name)[0].name == name
+    assert outer.state == "rolled_back"
+    assert _named(model_registry, name) == []
+
+
 def test_a_unit_left_open_at_request_end_is_rolled_back(model_registry, monkeypatch):
     errors = _recorded(monkeypatch, "error")
     name = _name()
