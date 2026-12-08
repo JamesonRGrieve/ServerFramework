@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import copy
 import json
+import random
 import re
 import uuid
 from datetime import date, datetime
@@ -57,6 +58,17 @@ class _LazyFaker:
         return getattr(_LazyFaker._made, name)
 
 
+# Example dates are drawn from a fixed range, not one ending today, so the
+# same field gives the same date on every boot.
+_EARLIEST = datetime(2020, 1, 1)
+_LATEST = datetime(2025, 12, 31, 23, 59, 59)
+
+
+def _example_uuid(rng: Any) -> str:
+    """A version-4 UUID drawn from ``rng``, so a seeded draw repeats."""
+    return str(uuid.UUID(int=rng.getrandbits(128), version=4))
+
+
 class ExampleGenerator:
     """
     Utility class to generate example data for Pydantic models for OpenAPI documentation.
@@ -76,8 +88,8 @@ class ExampleGenerator:
     # Patterns are checked in order, so more specific patterns should come first
     _field_generators: Dict[str, Callable[[], Any]] = {
         # ID patterns
-        r"^.*_?id$": lambda: str(uuid.uuid4()),
-        r"^id$": lambda: str(uuid.uuid4()),
+        r"^.*_?id$": lambda: _example_uuid(ExampleGenerator._faker.random),
+        r"^id$": lambda: _example_uuid(ExampleGenerator._faker.random),
         # Name patterns
         r"^.*first_?name.*$": lambda: ExampleGenerator._faker.first_name(),
         r"^.*last_?name.*$": lambda: ExampleGenerator._faker.last_name(),
@@ -107,13 +119,19 @@ class ExampleGenerator:
         r"^.*relative.*path.*$": lambda: "path/to/file.txt",
         r"^.*path.*$": lambda: "/path/to/file.txt",
         # Date and time patterns
-        r"^.*birth.*date.*$": lambda: ExampleGenerator._faker.date_of_birth().isoformat(),
-        r"^.*created.*date.*$": lambda: ExampleGenerator._faker.date_this_decade().isoformat(),
-        r"^.*updated.*date.*$": lambda: ExampleGenerator._faker.date_this_decade().isoformat(),
-        r"^.*date.*$": lambda: ExampleGenerator._faker.date_this_decade().isoformat(),
-        r"^.*created.*at.*$": lambda: ExampleGenerator._faker.date_time_this_decade().isoformat(),
-        r"^.*updated.*at.*$": lambda: ExampleGenerator._faker.date_time_this_decade().isoformat(),
-        r"^.*timestamp.*$": lambda: ExampleGenerator._faker.date_time_this_decade().isoformat(),
+        r"^.*birth.*date.*$": lambda: ExampleGenerator._faker.date_between(
+            start_date=date(1950, 1, 1), end_date=date(2005, 12, 31)
+        ).isoformat(),
+        r"^.*created.*date.*$": lambda: ExampleGenerator._example_datetime()
+        .date()
+        .isoformat(),
+        r"^.*updated.*date.*$": lambda: ExampleGenerator._example_datetime()
+        .date()
+        .isoformat(),
+        r"^.*date.*$": lambda: ExampleGenerator._example_datetime().date().isoformat(),
+        r"^.*created.*at.*$": lambda: ExampleGenerator._example_datetime().isoformat(),
+        r"^.*updated.*at.*$": lambda: ExampleGenerator._example_datetime().isoformat(),
+        r"^.*timestamp.*$": lambda: ExampleGenerator._example_datetime().isoformat(),
         # Description and content patterns
         r"^.*description.*$": lambda: ExampleGenerator._faker.paragraph(nb_sentences=2),
         r"^.*content.*$": lambda: ExampleGenerator._faker.paragraph(nb_sentences=3),
@@ -126,7 +144,7 @@ class ExampleGenerator:
         r"^.*api.*key.*$": lambda: f"ak-{ExampleGenerator._faker.lexify('????????????????')}",
         r"^.*secret.*$": lambda: ExampleGenerator._faker.password(length=32),
         r"^.*code.*$": lambda: ExampleGenerator._faker.lexify("???###"),
-        r"^.*uuid.*$": lambda: str(uuid.uuid4()),
+        r"^.*uuid.*$": lambda: _example_uuid(ExampleGenerator._faker.random),
         # Status and type patterns
         r"^.*status.*$": lambda: ExampleGenerator._faker.random_element(
             ["active", "inactive", "pending", "completed"]
@@ -204,9 +222,26 @@ class ExampleGenerator:
     }
 
     @staticmethod
-    def generate_uuid() -> str:
-        """Generate a random UUID string."""
-        return str(uuid.uuid4())
+    def _seed(key: str) -> None:
+        """Seed the faker by ``key`` (a field name): every draw for that key
+        gives the same value on every boot, whatever was drawn before it,
+        so the OpenAPI document is the same at a commit. A string seed is
+        hashed with SHA-512, not ``hash()``, so PYTHONHASHSEED doesn't
+        change it."""
+        ExampleGenerator._faker.seed_instance(f"example:{key}")
+
+    @staticmethod
+    def _example_datetime() -> datetime:
+        """A date and time in the fixed example range, from the seeded faker."""
+        moment: datetime = ExampleGenerator._faker.date_time_between(
+            start_date=_EARLIEST, end_date=_LATEST
+        )
+        return moment
+
+    @staticmethod
+    def generate_uuid(key: str = "uuid") -> str:
+        """An example UUID, the same for the same ``key`` on every boot."""
+        return _example_uuid(random.Random(f"example-uuid:{key}"))
 
     @staticmethod
     def get_example_value(field_type: Type, field_name: str) -> Any:
@@ -220,6 +255,7 @@ class ExampleGenerator:
         Returns:
             An appropriate example value
         """
+        ExampleGenerator._seed(field_name)
         # Check for Optional types
         if is_optional(field_type):
             field_type = non_none_args(field_type)[0]
@@ -264,9 +300,9 @@ class ExampleGenerator:
         elif field_type is bool:
             return ExampleGenerator._generate_bool_example(field_name)
         elif field_type is datetime:
-            return faker.date_time_this_decade().isoformat()
+            return ExampleGenerator._example_datetime().isoformat()
         elif field_type is date:
-            return faker.date_this_decade().isoformat()
+            return ExampleGenerator._example_datetime().date().isoformat()
         else:
             return None
 
@@ -293,6 +329,7 @@ class ExampleGenerator:
     @staticmethod
     def _generate_string_example(field_name: str) -> str:
         """Generate string examples using pattern matching with Faker callables."""
+        ExampleGenerator._seed(field_name)
         field_lower = field_name.lower()
 
         # Check patterns in the field generators dictionary
@@ -337,6 +374,7 @@ class ExampleGenerator:
     @staticmethod
     def _generate_bool_example(field_name: str) -> bool:
         """Generate boolean examples using pattern matching."""
+        ExampleGenerator._seed(field_name)
         field_lower = field_name.lower()
 
         # Check patterns in the boolean generators dictionary
@@ -496,8 +534,8 @@ class ExampleGenerator:
                 examples["batch_update"] = {
                     resource_name: update_example,
                     "target_ids": [  # type: ignore[dict-item]
-                        ExampleGenerator.generate_uuid(),
-                        ExampleGenerator.generate_uuid(),
+                        ExampleGenerator.generate_uuid(f"{resource_name}.update.1"),
+                        ExampleGenerator.generate_uuid(f"{resource_name}.update.2"),
                     ],
                 }
 
@@ -539,8 +577,8 @@ class ExampleGenerator:
         # Generate batch delete example
         examples["batch_delete"] = {
             "target_ids": [  # type: ignore[dict-item]
-                ExampleGenerator.generate_uuid(),
-                ExampleGenerator.generate_uuid(),
+                ExampleGenerator.generate_uuid(f"{resource_name}.delete.1"),
+                ExampleGenerator.generate_uuid(f"{resource_name}.delete.2"),
             ]
         }
 
