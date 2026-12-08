@@ -59,6 +59,7 @@ from pydantic import Field
 from zephyrex.lib import Environment
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env, env_bool
+from zephyrex.logic.BLL_Auth.email_verified import mark_email_verified
 from zephyrex.logic.BLL_Auth.admission import admit_new_account, apply_admission
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_AUTH_RATE_LIMIT,
@@ -424,6 +425,11 @@ class UserProxyAuthLinkManager(AbstractBLLManager, RouterMixin):
         (or created) on first sign-in."""
         link = self.linked(asserted.identity) or self._first_link(asserted)
         user = self._account(str(link.user_id))
+        # The email is asserted only when the proxy is trusted for it: a proof.
+        if asserted.email and mark_email_verified(
+            str(link.user_id), asserted.email, self.model_registry
+        ):
+            user = self._account(str(link.user_id))
         self.DB.update(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,

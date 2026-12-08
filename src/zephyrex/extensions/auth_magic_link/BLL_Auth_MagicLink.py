@@ -19,6 +19,7 @@ from zephyrex.extensions.IdentityLink import register_authenticator
 from zephyrex.lib.CustomRoute import custom_route
 from zephyrex.lib import Environment
 from zephyrex.lib.Environment import env
+from zephyrex.logic.BLL_Auth.email_verified import mark_email_verified
 from zephyrex.logic.BLL_Auth.admission import admit_new_account, apply_admission
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
 from zephyrex.lib.Logging import logger
@@ -351,6 +352,8 @@ class MagicLinkManager(AbstractBLLManager, RouterMixin):
         )
 
         self._invalidate_other_tokens(user_id, matched.id)
+        # The clicked link proves the address it was sent to.
+        mark_email_verified(user_id, matched.requested_email, self.model_registry)
 
         # The link proves the email only; a second factor still stands.
         challenge = UserManager.mfa_challenge(user_id, self.model_registry)

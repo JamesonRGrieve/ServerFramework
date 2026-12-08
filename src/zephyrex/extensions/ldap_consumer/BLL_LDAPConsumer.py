@@ -61,6 +61,7 @@ from zephyrex.extensions.ldap_consumer.LDAPClient import (
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
+from zephyrex.logic.BLL_Auth.email_verified import mark_email_verified
 from zephyrex.logic.BLL_Auth.admission import admit_new_account, apply_admission
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_AUTH_RATE_LIMIT,
@@ -720,6 +721,9 @@ class LdapLoginManager(AbstractBLLManager, RouterMixin):
         tracker.clear(actor, LOCKOUT_FLOW)
 
         user = self._local_user(directory, account)
+        # A directory declared emails_verified proves the account's address.
+        if directory.emails_verified:
+            mark_email_verified(str(user["id"]), account.email, self.model_registry)
         return sign_in_answer(user, self.model_registry, response)
 
     def _local_user(

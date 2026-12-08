@@ -76,6 +76,7 @@ from zephyrex.extensions.saml_consumer.SAMLProtocol import (
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib import Environment
 from zephyrex.lib.Environment import env
+from zephyrex.logic.BLL_Auth.email_verified import mark_email_verified
 from zephyrex.logic.BLL_Auth.admission import admit_new_account, apply_admission
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_READ_RATE_LIMIT,
@@ -1110,9 +1111,12 @@ class SamlAccounts:
         if linked is not None:
             user = self._sign_in_user(linked.user_id)
             self._touch(linked, email)
-            return user
-        user = self._by_verified_email(email) or self._registered(identity, email)
-        self._link(user, identity, subject, subject_format, email)
+        else:
+            user = self._by_verified_email(email) or self._registered(identity, email)
+            self._link(user, identity, subject, subject_format, email)
+        # An IdP declared emails_verified proves the address it sends.
+        if self.idp.emails_verified:
+            mark_email_verified(str(user.id), email, self.model_registry)
         return user
 
     def _linked(self, issuer: str, subject: str) -> Optional[SamlIdentityModel]:

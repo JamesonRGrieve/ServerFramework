@@ -61,3 +61,34 @@ def clear_email_verified(user_id: str, model_registry: Any) -> None:
         id=user_id,
         new_properties={"email_verified_at": None},
     )
+
+
+def is_email_verified(user: Any, address: Optional[str]) -> bool:
+    """Whether ``user`` (a users row or a UserModel) has proved ``address``:
+    its email is verified, and is that address as registration stores it.
+    The one comparison everything that trusts a verified email reads."""
+    from zephyrex.logic.BLL_Auth.user import UserManager
+
+    if user is None or not address:
+        return False
+
+    def field(name: str) -> Any:
+        # A row is a mapping; a model has attributes.
+        return user.get(name) if hasattr(user, "keys") else getattr(user, name, None)
+
+    return field("email_verified_at") is not None and field(
+        "email"
+    ) == UserManager._normalize_identifier(address)
+
+
+def email_is_verified_for(
+    user_id: str, address: Optional[str], model_registry: Any
+) -> bool:
+    """``is_email_verified`` for the live account ``user_id``."""
+    row = _users(model_registry).get(
+        requester_id=env("ROOT_ID"),
+        model_registry=model_registry,
+        id=user_id,
+        allow_nonexistent=True,
+    )
+    return is_email_verified(row, address)

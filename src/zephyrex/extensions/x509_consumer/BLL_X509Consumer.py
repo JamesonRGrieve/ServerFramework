@@ -79,6 +79,7 @@ from zephyrex.extensions.x509_consumer.X509Verification import (
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib import Environment
 from zephyrex.lib.Environment import env
+from zephyrex.logic.BLL_Auth.email_verified import mark_email_verified
 from zephyrex.logic.BLL_Auth.admission import admit_new_account, apply_admission
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_AUTH_RATE_LIMIT,
@@ -678,6 +679,9 @@ class UserX509LinkManager(AbstractBLLManager, RouterMixin):
             status.HTTP_403_FORBIDDEN,
             "The account is disabled",
         )
+        # An anchor trusted for email proves the address the certificate names.
+        if anchor.trusted_for_email:
+            mark_email_verified(str(link.user_id), email_of(leaf), self.model_registry)
         user = self._user(str(link.user_id))
         self.DB.update(
             requester_id=env("ROOT_ID"),
