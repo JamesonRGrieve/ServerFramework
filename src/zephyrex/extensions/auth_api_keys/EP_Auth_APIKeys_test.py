@@ -20,6 +20,7 @@ from fastapi import HTTPException
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.auth_api_keys.BLL_Auth_APIKeys import (
+    LAST_USED_RESOLUTION,
     APIKeyIssueResponse,
     APIKeyManager,
     APIKeyModel,
@@ -134,6 +135,41 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
         assert not self._stamped_last_used(model_registry, issued.id)
         assert self._is_valid(model_registry, issued.key)
         assert self._stamped_last_used(model_registry, issued.id)
+
+    def test_a_key_used_again_soon_is_not_stamped_again(
+        self, model_registry, admin_a, monkeypatch
+    ):
+        """Every request a key authenticates was a write; the stamp is now
+        refreshed only once LAST_USED_RESOLUTION has passed."""
+        issued = self._issue(model_registry, admin_a.id)
+        KeyDB = APIKeyModel.DB(model_registry.DB.manager.Base)
+        stamps = []
+        real_update = KeyDB.update.__func__
+
+        def counting_update(cls: Any, *args: Any, **kwargs: Any) -> Any:
+            if "last_used_at" in (kwargs.get("new_properties") or {}):
+                stamps.append(kwargs["id"])
+            return real_update(cls, *args, **kwargs)
+
+        monkeypatch.setattr(KeyDB, "update", classmethod(counting_update))
+        for _ in range(3):
+            assert self._is_valid(model_registry, issued.key)
+        assert stamps == [issued.id]
+
+        # Once the stamp is older than the resolution, a use refreshes it.
+        real_update(
+            KeyDB,
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            id=issued.id,
+            new_properties={
+                "last_used_at": datetime.now(timezone.utc)
+                - LAST_USED_RESOLUTION
+                - timedelta(seconds=1)
+            },
+        )
+        assert self._is_valid(model_registry, issued.key)
+        assert stamps == [issued.id, issued.id]
 
     def test_validate_rejects_unknown_key(self, model_registry):
         assert not self._is_valid(model_registry, "not-an-issued-key")

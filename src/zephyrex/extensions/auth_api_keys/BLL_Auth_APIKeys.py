@@ -21,7 +21,7 @@ user through core's ``_api_key_hooks["resolve_principal"]``.
 import hashlib
 import hmac
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, ClassVar, List, Optional, Type
 
 from zephyrex.lib.DateTimeUtils import ensure_utc
@@ -424,6 +424,17 @@ def _owners_are_live(record: APIKeyModel, model_registry: Any) -> bool:
     return True
 
 
+# How fine ``last_used_at`` is: a use within this long of the last stamp
+# writes nothing.
+LAST_USED_RESOLUTION = timedelta(minutes=5)
+
+
+def _stamp_due(last_used_at: Optional[datetime], now: datetime) -> bool:
+    return (
+        last_used_at is None or now - ensure_utc(last_used_at) >= LAST_USED_RESOLUTION
+    )
+
+
 def validate_api_key(raw: str, model_registry: Any) -> Optional[APIKeyModel]:
     """Resolve ``raw`` to a live key record, or None: unrevoked, undeleted,
     unexpired, and speaking for a user and team that still stand (see
@@ -431,7 +442,10 @@ def validate_api_key(raw: str, model_registry: Any) -> Optional[APIKeyModel]:
     this, so a deleted or disabled account's key must not pass here even
     though core's request auth re-checks the user itself.
 
-    Stamps ``last_used_at`` on a match. Constant-time comparison after a
+    Stamps ``last_used_at`` on a match, at most once per
+    ``LAST_USED_RESOLUTION``: the stamp says when a key was last used, to
+    the minutes, and a write on every authenticated request was the price
+    of a finer one. Constant-time comparison after a
     hash-indexed lookup defeats timing attacks even though the hash is the
     canonical lookup key.
     """
@@ -462,12 +476,13 @@ def validate_api_key(raw: str, model_registry: Any) -> Optional[APIKeyModel]:
         if record.key_hash is not None and hmac.compare_digest(
             record.key_hash, candidate_hash
         ):
-            KeyDB.update(
-                requester_id=env("ROOT_ID"),
-                model_registry=model_registry,
-                id=record.id,
-                new_properties={"last_used_at": now},
-            )
+            if _stamp_due(record.last_used_at, now):
+                KeyDB.update(
+                    requester_id=env("ROOT_ID"),
+                    model_registry=model_registry,
+                    id=record.id,
+                    new_properties={"last_used_at": now},
+                )
             return record
     return None
 
