@@ -13,8 +13,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "003_auth_invitations_uses"
-down_revision: Union[str, None] = "002_auth_invitations_direct_invitees"
+revision: str = "004_auth_invitations_uses"
+down_revision: Union[str, None] = "003_auth_invitations_unique_live_codes"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
