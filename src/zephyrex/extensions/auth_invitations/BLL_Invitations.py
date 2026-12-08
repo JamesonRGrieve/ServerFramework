@@ -22,6 +22,7 @@ from zephyrex.lib.DateTimeUtils import ensure_utc
 from fastapi import HTTPException, status
 from pydantic import Field, model_validator
 from sqlalchemy import or_
+from sqlalchemy import update as sa_update
 
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
@@ -45,7 +46,9 @@ from zephyrex.logic.BLL_Auth import (
     UserModel,
     UserTeamManager,
 )
+from zephyrex.database.AbstractDatabaseEntity import current_reader
 from zephyrex.logic.AbstractLogicManager.ownership import server_side
+from zephyrex.pydantic2.registry_utils import register_row_redactor
 from zephyrex.logic.BLL_Auth.team_authority import TeamAuthority
 
 
@@ -60,24 +63,72 @@ def _assert_unexpired(invitation: Any) -> None:
         raise HTTPException(status_code=410, detail="Invitation has expired")
 
 
+_USES_SPENT = "Invitation has reached maximum usage limit"
+
+
 def _assert_redeemable(invitation: Any, model_registry: Any) -> None:
-    """410 when the invitation expired or its uses are spent."""
+    """410 when the invitation expired or its uses are spent. A check only:
+    an acceptance takes its use with ``_take_use``, which is atomic."""
     _assert_unexpired(invitation)
-    if invitation.max_uses is None:
-        return
-    InviteeDB = InviteeModel.DB(model_registry.DB.manager.Base)
-    used_count = InviteeDB.count(
-        requester_id=env("ROOT_ID"),
-        model_registry=model_registry,
-        invitation_id=invitation.id,
-        # Read as ROOT, which sees soft-deleted rows: a deleted acceptance
-        # no longer uses up the invitation.
-        filters=[InviteeDB.accepted_at.isnot(None), InviteeDB.deleted_at.is_(None)],
-    )
-    if used_count >= invitation.max_uses:
-        raise HTTPException(
-            status_code=410, detail="Invitation has reached maximum usage limit"
+    if (
+        invitation.max_uses is not None
+        and (invitation.uses or 0) >= invitation.max_uses
+    ):
+        raise HTTPException(status_code=410, detail=_USES_SPENT)
+
+
+def _change_uses(
+    invitation_id: str, model_registry: Any, step: int, *where: Any
+) -> int:
+    """``uses += step`` on the live invitation, in one conditional UPDATE
+    committed at once; the rows it changed (0 or 1)."""
+    InvitationDB = InvitationModel.DB(model_registry.DB.manager.Base)
+    statement = (
+        sa_update(InvitationDB)
+        .where(
+            InvitationDB.id == invitation_id, InvitationDB.deleted_at.is_(None), *where
         )
+        .values(uses=InvitationDB.uses + step)
+    )
+    session = model_registry.DB.session()
+    try:
+        changed = session.execute(statement).rowcount
+        session.commit()
+    finally:
+        session.close()
+    return int(changed or 0)
+
+
+def _take_use(invitation_id: str, model_registry: Any, *, limited: bool) -> None:
+    """Count one acceptance of the invitation. ``limited`` (a redemption by
+    code): only while ``uses < max_uses``, as one conditional UPDATE, so two
+    redemptions of a last use cannot both pass a count and both win; 410
+    when none is left. An acceptance addressed to the user counts without
+    the limit, as it always has. Give it back with ``_give_back_use`` when
+    the acceptance then fails.
+
+    The use is committed before the membership is written: the two are not
+    one transaction until the manager unit of work lands (SF Data), so a
+    failed acceptance returns its use instead."""
+    InvitationDB = InvitationModel.DB(model_registry.DB.manager.Base)
+    where = (
+        [
+            or_(
+                InvitationDB.max_uses.is_(None),
+                InvitationDB.uses < InvitationDB.max_uses,
+            )
+        ]
+        if limited
+        else []
+    )
+    if _change_uses(invitation_id, model_registry, 1, *where) != 1:
+        raise HTTPException(status_code=410, detail=_USES_SPENT)
+
+
+def _give_back_use(invitation_id: str, model_registry: Any) -> None:
+    """Undo ``_take_use`` for an acceptance that failed after taking it."""
+    InvitationDB = InvitationModel.DB(model_registry.DB.manager.Base)
+    _change_uses(invitation_id, model_registry, -1, InvitationDB.uses > 0)
 
 
 def _live(model: Any, model_registry: Any, not_found: str, **match: Any) -> Any:
@@ -150,6 +201,10 @@ class InvitationModel(
     code: Optional[str] = Field(None, description="Invitation code")
     max_uses: Optional[int] = Field(None, description="Maximum number of uses allowed")
     expires_at: Optional[datetime] = Field(None, description="Expiration date/time")
+    uses: int = Field(
+        0,
+        description="Set by the server: how many times it was accepted",
+    )
 
     table_comment: ClassVar[str] = (
         "Invitations to join teams, can be direct or via invitation code"
@@ -274,6 +329,9 @@ class InvitationAcceptanceResponse(BaseModel):
 
 
 class InvitationManager(AbstractBLLManager, RouterMixin):
+    # A cached invitation would be served to every reader alike, but its
+    # code is per reader (_invitation_code_for_reader).
+    _cache_disabled: ClassVar[bool] = True
     _model = InvitationModel
 
     prefix: ClassVar[Optional[str]] = "/v1/invitation"
@@ -554,78 +612,7 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Invitation with ID '{invitation_id}' not found",
             )
-        return self._without_codes([invitation])[0]
-
-    def list(self, *args: Any, **kwargs: Any) -> Any:
-        return self._without_codes(super().list(*args, **kwargs))
-
-    def search(self, *args: Any, **kwargs: Any) -> Any:
-        return self._without_codes(super().search(*args, **kwargs))
-
-    def _without_codes(self, invitations: Any) -> Any:
-        """``invitations`` with the code blanked on each one the requester
-        may not hand out. A team invitation's code admits whoever presents
-        it at the invitation's role, so it goes only to those who may
-        change the invitation (its team's admins, its creator) and to the
-        user it is addressed to. A member, a sub-team member or a stranger
-        named by nothing sees the row without it. ROOT and SYSTEM see all.
-        A record read without the fields to decide by is blanked."""
-        if not invitations or server_side(self.requester.id):
-            return invitations
-        me = str(self.requester.id)
-
-        def value(invitation: Any, name: str) -> Any:
-            if isinstance(invitation, dict):
-                return invitation.get(name)
-            return getattr(invitation, name, None)
-
-        ids = [str(value(i, "id")) for i in invitations if value(i, "id")]
-        addressed = (
-            {
-                str(row["invitation_id"])
-                for row in InviteeModel.DB(self.model_registry.DB.manager.Base).list(
-                    requester_id=env("ROOT_ID"),
-                    model_registry=self.model_registry,
-                    filters=[
-                        InviteeModel.DB(
-                            self.model_registry.DB.manager.Base
-                        ).invitation_id.in_(ids),
-                        InviteeModel.DB(self.model_registry.DB.manager.Base).user_id
-                        == me,
-                    ],
-                )
-            }
-            if ids
-            else set()
-        )
-        administers: Dict[str, bool] = {}
-
-        def holds(invitation: Any) -> bool:
-            if str(value(invitation, "created_by_user_id") or "") == me:
-                return True
-            if str(value(invitation, "user_id") or "") == me:
-                return True
-            if str(value(invitation, "id") or "") in addressed:
-                return True
-            team_id = value(invitation, "team_id")
-            if not team_id:
-                return False
-            team_id = str(team_id)
-            if team_id not in administers:
-                administers[team_id] = TeamAuthority(
-                    me, team_id, self.model_registry
-                ).administers()
-            return administers[team_id]
-
-        shown = []
-        for invitation in invitations:
-            if value(invitation, "code") is None or holds(invitation):
-                shown.append(invitation)
-            elif isinstance(invitation, dict):
-                shown.append({**invitation, "code": None})
-            else:
-                shown.append(invitation.model_copy(update={"code": None}))
-        return shown
+        return invitation
 
     def accept_invitation_unified(
         self, accept_data: "InvitationModel.Accept", user_id: str
@@ -713,6 +700,7 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
                         "role_id": invitation.role_id,
                     }
 
+                _take_use(invitation.id, self.model_registry, limited=False)
                 answer.update(
                     id=invitee.id,
                     accepted_at=datetime.now(timezone.utc),
@@ -902,12 +890,21 @@ class InviteeManager(AbstractBLLManager):
 
     def accept_invitation(self, code: str, user_id: str) -> Dict[str, Any]:
         invitation = _invitation_by_code(code, self.model_registry)
-        _assert_redeemable(invitation, self.model_registry)
+        _assert_unexpired(invitation)
         # Only team invitations carry a code (see InvitationManager.create).
         if not (invitation.team_id and invitation.role_id):
             raise HTTPException(
                 status_code=409, detail="Invitation grants no team membership"
             )
+        _take_use(invitation.id, self.model_registry, limited=True)
+        try:
+            return self._accept_with_use(invitation, user_id)
+        except BaseException:
+            _give_back_use(invitation.id, self.model_registry)
+            raise
+
+    def _accept_with_use(self, invitation: Any, user_id: str) -> Dict[str, Any]:
+        """``accept_invitation`` once its use is taken."""
         user = UserModel.DB(self.model_registry.DB.manager.Base).get(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
@@ -962,6 +959,53 @@ class InviteeManager(AbstractBLLManager):
         }
 
 
+def _invitation_code_for_reader(row: Dict[str, Any]) -> Dict[str, Any]:
+    """``row`` (an ``invitations`` row being output) with ``code`` blank unless
+    the reader may hand the invitation out. A team invitation's code admits
+    whoever presents it at its role, so it goes to the team's admins
+    (TeamAuthority), the invitation's creator and the user it is addressed to
+    (its ``user_id``, or an invitee row with theirs); ROOT and SYSTEM see
+    every code. A row converted with no reader known is blanked. Runs on every
+    read path: a record, an include through an invitee, GraphQL."""
+    if row.get("code") is None:
+        return row
+    reader = current_reader()
+    if reader is None:
+        return {**row, "code": None}
+    me = reader.requester_id
+    if server_side(me):
+        return row
+    if me in (str(row.get("created_by_user_id") or ""), str(row.get("user_id") or "")):
+        return row
+    invitation_id = str(row.get("id") or "")
+    if invitation_id:
+        key = ("invitee", invitation_id)
+        if key not in reader.memo:
+            InviteeDB = InviteeModel.DB(reader.model_registry.DB.manager.Base)
+            reader.memo[key] = InviteeDB.exists(
+                requester_id=env("ROOT_ID"),
+                model_registry=reader.model_registry,
+                filters=[
+                    InviteeDB.invitation_id == invitation_id,
+                    InviteeDB.user_id == me,
+                ],
+            )
+        if reader.memo[key]:
+            return row
+    team_id = row.get("team_id")
+    if team_id:
+        key = ("administers", str(team_id))
+        if key not in reader.memo:
+            reader.memo[key] = TeamAuthority(
+                me, str(team_id), reader.model_registry
+            ).administers()
+        if reader.memo[key]:
+            return row
+    return {**row, "code": None}
+
+
+register_row_redactor("invitations", _invitation_code_for_reader)
+
 InvitationModel.Manager = InvitationManager
 InviteeModel.Manager = InviteeManager
 
@@ -1015,20 +1059,45 @@ def _lookup_by_code(invitation_code: str, model_registry):
 
 
 def _apply_to_user(invitation, user_id, model_registry):
+    """Apply ``invitation`` (a lookup's dict) to the user just registered or
+    signed in: their invitee row accepted, their membership granted.
+
+    An invitation is applied to the user it is addressed to (an invitee row
+    with their email or id), or, named by its code (``public_code``), to
+    whoever holds the code, within its uses. Its id alone admits no one: the
+    id is no secret (every member of the team reads it), so a registration
+    naming an invitation by id that is not addressed to the registering
+    email applies nothing. Raises 410 for a code whose uses are spent."""
     user_manager = UserManager.as_root(model_registry)
     user = user_manager.get(id=user_id)
-    user_email = user.email.lower() if hasattr(user, "email") else None
+    user_email = (user.email or "").lower().strip() if hasattr(user, "email") else ""
 
     invitee_manager = InviteeManager.as_root(model_registry)
-
+    InviteeDB = InviteeModel.DB(model_registry.DB.manager.Base)
+    addressed = [InviteeDB.user_id == user_id]
     if user_email:
-        existing_invitees = invitee_manager.list(
-            invitation_id=invitation["id"], email=user_email
+        addressed.append(InviteeDB.email == user_email)
+    existing_invitees = invitee_manager.list(
+        invitation_id=invitation["id"], filters=[or_(*addressed)]
+    )
+    by_code = invitation.get("acceptance_type") == "public_code"
+    if not existing_invitees and not by_code:
+        logger.warning(
+            "Invitation %s is not addressed to user %s; not applied",
+            invitation["id"],
+            user_id,
         )
+        return
+    _assert_unexpired(
+        _live(
+            InvitationModel, model_registry, "Invitation not found", id=invitation["id"]
+        )
+    )
+    _take_use(invitation["id"], model_registry, limited=not existing_invitees)
+    try:
         if existing_invitees:
-            invitee = existing_invitees[0]
             invitee_manager.update(
-                id=invitee.id,
+                id=existing_invitees[0].id,
                 accepted_at=datetime.now(timezone.utc),
                 user_id=user_id,
             )
@@ -1039,14 +1108,17 @@ def _apply_to_user(invitation, user_id, model_registry):
                 accepted_at=datetime.now(timezone.utc),
                 user_id=user_id,
             )
-
-    if invitation.get("team_id") and invitation.get("role_id"):
-        _grant_membership(
-            user_id=user_id,
-            team_id=invitation["team_id"],
-            role_id=invitation["role_id"],
-            model_registry=model_registry,
-        )
+        if invitation.get("team_id") and invitation.get("role_id"):
+            _grant_membership(
+                user_id=user_id,
+                team_id=invitation["team_id"],
+                role_id=invitation["role_id"],
+                model_registry=model_registry,
+                direct=bool(existing_invitees),
+            )
+    except BaseException:
+        _give_back_use(invitation["id"], model_registry)
+        raise
 
 
 def _invitation_manager_factory(requester_id, target_team_id, model_registry, **kw):

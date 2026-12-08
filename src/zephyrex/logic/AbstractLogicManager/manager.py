@@ -1966,7 +1966,9 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         more = len(rows) > limit
         rows = rows[:limit]
         dto_class = get_dto_class(self.DB, self.model_registry.apply(self.Model))
-        records = db_to_return_type(rows, "dto", dto_class)
+        records = db_to_return_type(
+            rows, "dto", dto_class, reader=(self.requester.id, self.model_registry)
+        )
         changes = []
         for row, record in zip(rows, records):
             deleted_at = getattr(row, "deleted_at", None)

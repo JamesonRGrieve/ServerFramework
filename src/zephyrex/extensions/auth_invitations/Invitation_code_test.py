@@ -18,7 +18,10 @@ import uuid
 from typing import Any
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
-from zephyrex.extensions.auth_invitations.BLL_Invitations import InvitationManager
+from zephyrex.extensions.auth_invitations.BLL_Invitations import (
+    InvitationManager,
+    InviteeManager,
+)
 from zephyrex.extensions.auth_invitations.EXT_Invitations import (
     AuthInvitationsExtension,
 )
@@ -132,3 +135,56 @@ class TestInvitationCode(ExtensionServerMixin):
         _invitations(model_registry, newcomer.id).accept_invitation(code, newcomer.id)
 
         assert _role(model_registry, newcomer.id, team.id) == env("ADMIN_ROLE_ID")
+
+    def test_an_invitation_included_through_an_invitee_carries_no_code(
+        self, server, model_registry
+    ):
+        owner, team, invitation = self._admin_invitation(server, model_registry)
+        _invitations(model_registry, owner.id).add_invitee(
+            invitation.id, email=f"inc_{uuid.uuid4().hex[:8]}@example.com"
+        )
+        member = create_user(server)
+        add_user_to_team(server, member.id, team.id, env("USER_ROLE_ID"))
+
+        rows = InviteeManager(
+            requester_id=member.id, model_registry=model_registry
+        ).list(invitation_id=invitation.id, include=["invitation"])
+
+        assert rows, "the member reads the invitee row"
+        assert all(row.invitation is not None for row in rows)
+        assert all(row.invitation.code is None for row in rows)
+
+    def test_graphql_gives_a_member_no_code(self, server, model_registry):
+        _, team, invitation = self._admin_invitation(server, model_registry)
+        member = create_user(server)
+        add_user_to_team(server, member.id, team.id, env("USER_ROLE_ID"))
+
+        answer = server.post(
+            "/graphql",
+            json={"query": "{ invitations(limit: 500) { id code } }"},
+            headers={"Authorization": f"Bearer {member.jwt}"},
+        )
+
+        assert answer.status_code == 200, answer.text
+        body = answer.json()
+        assert not body.get("errors"), body
+        mine = [i for i in body["data"]["invitations"] if i["id"] == str(invitation.id)]
+        assert len(mine) == 1
+        assert mine[0]["code"] is None
+
+    def test_the_user_an_invitation_is_addressed_to_reads_its_code(
+        self, server, model_registry
+    ):
+        owner = create_user(server)
+        invitee = create_user(server)
+        team = create_team(server, owner.id, name=f"to {uuid.uuid4().hex[:8]}")
+        shared = create_team(server, owner.id, name=f"shared {uuid.uuid4().hex[:8]}")
+        add_user_to_team(server, invitee.id, shared.id, env("USER_ROLE_ID"))
+        invitation = _invitations(model_registry, owner.id).create(
+            team_id=team.id, role_id=env("USER_ROLE_ID"), user_id=invitee.id
+        )
+        code = _root_code(model_registry, invitation.id)
+
+        seen = _invitations(model_registry, invitee.id).get(id=invitation.id)
+
+        assert code and seen.code == code
