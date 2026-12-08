@@ -53,9 +53,10 @@ from zephyrex.extensions.federation.BLL_Federation_Typed import (
     Operation,
     StaleRecord,
 )
+from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Preconditions import IfMatch, PreconditionFailed
-from zephyrex.logic.BLL_Providers import ProviderManager
+from zephyrex.logic.BLL_Providers import ProviderModel
 from zephyrex.logic.BLL_Providers import operator_instances as shared_operator_instances
 
 NAMESPACE_ID_DIGITS = 8
@@ -287,22 +288,31 @@ class ERPFederatedSource(AbstractFederatedSource):
 
 def operator_instances(model_registry: Any) -> List[ERPInstance]:
     """The enabled, live operator's instances (``BLL_Providers.
-    operator_instances``) of the extension's providers, oldest first."""
+    operator_instances``) of the extension's providers, oldest first.
+
+    Read at boot, before the registry is committed: table reads only, no
+    manager."""
     from zephyrex.extensions.erp.EXT_ERP import EXT_ERP
 
-    by_id: Dict[str, str] = {}
+    names = [provider.name for provider in EXT_ERP.providers]
+    provider_db = ProviderModel.DB(model_registry.DB.manager.Base)
+    by_id = {
+        str(row.id): str(row.name)
+        for row in provider_db.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            return_type="dto",
+            override_dto=ProviderModel,
+            filters=[provider_db.name.in_(names), provider_db.deleted_at.is_(None)],
+        )
+        or []
+    }
     found: List[ERPInstance] = []
-    for instance in shared_operator_instances(
-        model_registry, [provider.name for provider in EXT_ERP.providers]
-    ):
+    for instance in shared_operator_instances(model_registry, names):
         if instance.enabled is False:
             continue
-        provider_id = str(instance.provider_id)
-        if provider_id not in by_id:
-            by_id[provider_id] = str(
-                ProviderManager.trusted(model_registry).get(id=provider_id).name
-            )
-        provider = _erp_provider_named(by_id[provider_id])
+        name = by_id.get(str(instance.provider_id))
+        provider = _erp_provider_named(name) if name is not None else None
         if provider is not None:
             found.append(ERPInstance(model=instance, provider=provider))
     return found
