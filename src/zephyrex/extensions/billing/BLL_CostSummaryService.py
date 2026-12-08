@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Nightly cost roll-up scheduled service (Item 84).
 
 Reads the per-process cost counter on ``RotationManager``, aggregates by

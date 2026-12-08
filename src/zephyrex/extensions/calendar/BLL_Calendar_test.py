@@ -5,6 +5,7 @@ call; here each account's answer stands in for its service (``on_account``),
 so what is tested is whose calendars are read and written, and the time
 worked out from them."""
 
+import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Dict, List
 
@@ -17,7 +18,8 @@ from zephyrex.extensions.calendar.EXT_Calendar import EXT_Calendar, connected_ac
 from zephyrex.extensions.calendar.PRV_CalDAV import PRV_CalDAV_Calendar
 from zephyrex.extensions.calendar.PRV_Google import PRV_Google_Calendar
 from zephyrex.extensions.ExternalErrors import AuthExternalError, TransientExternalError
-from zephyrex.testing.factories import create_user
+from zephyrex.lib.Environment import env
+from zephyrex.testing.factories import add_user_to_team, create_team, create_user
 
 TOMORROW = date.today() + timedelta(days=1)
 EVENING = {
@@ -100,6 +102,13 @@ class TestCalendars(ExtensionServerMixin):
         monkeypatch.setattr(BLL_Calendar, "on_account", answer)
         return state
 
+    @staticmethod
+    def _teammates(server, first, *others) -> None:
+        """Put them in one team, so each may share with the others."""
+        team = create_team(server, first.id, name=f"Friends of {first.id[:8]}")
+        for user in others:
+            add_user_to_team(server, user.id, team.id, env("USER_ROLE_ID"))
+
     def _connect(self, server, user, label: str) -> Any:
         return server.post(
             "/v1/calendars/accounts",
@@ -168,6 +177,7 @@ class TestCalendars(ExtensionServerMixin):
         self, server, services
     ):
         sam, alex, stranger = (create_user(server) for _ in range(3))
+        self._teammates(server, sam, alex)
         self._connect(server, sam, "Sam's")
         self._connect(server, alex, "Alex's")
         services["busy"] = {"Sam's": [(at(18), at(19))], "Alex's": [(at(20), at(21))]}
@@ -226,6 +236,7 @@ class TestCalendars(ExtensionServerMixin):
 
     def test_booking_goes_where_it_is_allowed(self, server, services):
         sam, alex, jo = (create_user(server) for _ in range(3))
+        self._teammates(server, sam, alex, jo)
         for user, label in ((sam, "Sam's"), (alex, "Alex's"), (jo, "Jo's")):
             self._connect(server, user, label)
         server.post(
@@ -258,6 +269,7 @@ class TestCalendars(ExtensionServerMixin):
 
     def test_sharing_changes_and_stops(self, server, services):
         sam, alex = create_user(server), create_user(server)
+        self._teammates(server, sam, alex)
         headers = self._headers(alex)
         server.post(
             "/v1/calendars/shares", json={"viewer_user_id": sam.id}, headers=headers
@@ -267,14 +279,42 @@ class TestCalendars(ExtensionServerMixin):
             json={"viewer_user_id": sam.id, "can_book": True},
             headers=headers,
         )
-        assert changed.json()["shares"] == [{"user_id": sam.id, "can_book": True}]
-        assert server.get(
-            "/v1/calendars/shared-with-me", headers=self._headers(sam)
-        ).json()["shares"] == [{"user_id": alex.id, "can_book": True}]
+        assert [(s["user_id"], s["can_book"]) for s in changed.json()["shares"]] == [
+            (sam.id, True)
+        ]
+        assert [
+            (s["user_id"], s["can_book"])
+            for s in server.get(
+                "/v1/calendars/shared-with-me", headers=self._headers(sam)
+            ).json()["shares"]
+        ] == [(alex.id, True)]
         stopped = server.post(
             f"/v1/calendars/shares/{sam.id}/remove", json={}, headers=headers
         )
         assert stopped.json()["shares"] == []
+
+    def test_availability_is_shared_only_with_someone_you_can_see(
+        self, server, services
+    ):
+        alex, stranger = create_user(server), create_user(server)
+        headers = self._headers(alex)
+        for unseen in (stranger.id, str(uuid.uuid4())):
+            for can_book in (False, True):
+                shared = server.post(
+                    "/v1/calendars/shares",
+                    json={"viewer_user_id": unseen, "can_book": can_book},
+                    headers=headers,
+                )
+                assert shared.status_code == 404, shared.text
+        assert server.get("/v1/calendars/shares", headers=headers).json() == {
+            "shares": []
+        }
+        assert (
+            server.get(
+                "/v1/calendars/shared-with-me", headers=self._headers(stranger)
+            ).json()["shares"]
+            == []
+        )
 
     def test_a_calendar_disconnects(self, server, services):
         sam = create_user(server)

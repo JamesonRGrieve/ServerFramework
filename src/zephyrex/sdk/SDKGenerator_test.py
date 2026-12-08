@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for ``sdk.SDKGenerator`` (Item 25).
 
 Covers the deterministic, overwrite-safe contract: byte-identical regeneration,

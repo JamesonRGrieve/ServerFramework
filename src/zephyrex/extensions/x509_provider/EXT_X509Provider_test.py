@@ -310,7 +310,7 @@ class TestX509Provider(ExtensionServerMixin):
             issued["chain_pem"].encode()
         )
         cn = leaf.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value
-        assert cn == (admin_a.username or admin_a.email)
+        assert cn == admin_a.id  # never the username or email: both change hands
         uid = leaf.subject.get_attributes_for_oid(NameOID.USER_ID)[0].value
         assert uid == admin_a.id
         san = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value

@@ -8,7 +8,7 @@ the servers that refuse one with a 400."""
 import base64
 import json
 from collections.abc import AsyncIterator, Mapping
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Optional
 
 from zephyrex.extensions.ai.EXT_AI import (
     AbstractAIProvider,
@@ -144,7 +144,7 @@ class OpenAICompatibleProvider(AbstractAIProvider):
         return url
 
     @classmethod
-    def auth_headers(cls, instance: ProviderInstanceModel) -> dict[str, str]:
+    def auth_headers(cls, instance: Optional[ProviderInstanceModel]) -> dict[str, str]:
         key = cls.setting(instance, "api_key")
         return {"Authorization": f"Bearer {key}"} if key else {}
 

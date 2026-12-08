@@ -86,7 +86,7 @@ class PRV_Bitcoin_Crypto(AbstractCryptoProvider):
         ]
     )
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting("api_key", "Private key (WIF)", secret=True, field="api_key"),
+        InstanceSetting.api_key("Private key (WIF)"),
         InstanceSetting("address", "Address, for a watch-only wallet"),
         InstanceSetting(
             "network",

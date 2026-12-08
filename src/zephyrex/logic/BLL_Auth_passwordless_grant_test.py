@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Framework-level tests for the passwordless-grant primitives in
 ``BLL_Auth``. These cover the door (mixin, registry, session fields,
 dispatch); the magic-link and device-pairing extensions arrive separately."""

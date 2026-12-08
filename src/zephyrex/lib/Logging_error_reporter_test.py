@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Item 85 — ErrorReporter ABC tests.
 
 Covers the public surface added for the structured-logging contract:
@@ -49,12 +50,29 @@ class RecordingReporter(ErrorReporter):
 def _restore_default_reporter():
     """Every test starts with the default NoopErrorReporter and a clean
     request context, and restores both on teardown so test ordering can
-    never leak state."""
+    never leak state. A ``SentryErrorReporter`` starts a Sentry client: a
+    new one is closed and the previous one restored, or a later test would
+    find it already started (2026-12-08)."""
+    sentry_sdk = _sentry_sdk()
+    saved_sentry_client = sentry_sdk.get_client() if sentry_sdk else None
     clear_request_context()
     set_error_reporter(NoopErrorReporter())
     yield
     set_error_reporter(NoopErrorReporter())
     clear_request_context()
+    if sentry_sdk and sentry_sdk.get_client() is not saved_sentry_client:
+        sentry_sdk.get_client().close(timeout=0)
+        sentry_sdk.get_global_scope().set_client(saved_sentry_client)
+
+
+def _sentry_sdk() -> Any:
+    """sentry_sdk, or None where it is not installed (these tests run both
+    ways)."""
+    try:
+        import sentry_sdk
+    except ImportError:
+        return None
+    return sentry_sdk
 
 
 # ----- NoopErrorReporter ----------------------------------------------------

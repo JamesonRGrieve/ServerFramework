@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Object-storage archive callback adapter for Item 56."""
 
 from __future__ import annotations

@@ -167,6 +167,9 @@ class TestWorker:
     def test_a_long_computation_is_killed_and_the_worker_recovers(self):
         worker = SymbolicWorker(timeout_seconds=2.0)
         try:
+            # Started first: the kill is timed from the computation, not
+            # from a cold start a loaded host stretches.
+            assert worker.run("calculate", "1")[0] == "ok"
             started = time.monotonic()
             with pytest.raises(SymbolicTimeout):
                 worker.run("integrate", SLOW_INTEGRAND, "x", None, None)
@@ -274,3 +277,79 @@ class TestBusyWorker:
     def test_callers_in_turn_are_all_answered(self, worker):
         results = [worker.run("calculate", f"{n}+1") for n in range(3)]
         assert [status for status, _ in results] == ["ok", "ok", "ok"]
+
+
+def _starting_late(monkeypatch, seconds: float, first_line: str = "") -> list:
+    """Make each new worker start ``seconds`` late (a loaded host), or print
+    ``first_line`` instead of serving; returns the processes started."""
+    import subprocess
+
+    real_popen = subprocess.Popen
+    started: list = []
+
+    def popen(args, **kwargs):
+        script = args[-1]
+        if first_line:
+            code = f"print({first_line!r}, flush=True); import sys; sys.stdin.read()"
+        else:
+            code = (
+                f"import time, runpy, sys; time.sleep({seconds}); "
+                f"sys.argv = [{script!r}]; runpy.run_path({script!r}, run_name='__main__')"
+            )
+        process = real_popen([sys.executable, "-c", code], **kwargs)
+        started.append(process)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    return started
+
+
+class TestWorkerStart:
+    """The answer timeout covers the computation only: a new worker's start
+    (an interpreter and SymPy's import, which a busy host stretches past the
+    timeout) has its own budget. sf-tests: the first request after a start
+    timed out on a loaded runner, as it would on a busy server."""
+
+    def test_a_slow_start_does_not_count_against_the_answer_timeout(self, monkeypatch):
+        _starting_late(monkeypatch, 2.0)
+        worker = SymbolicWorker(timeout_seconds=1.0)
+        try:
+            assert worker.run("calculate", "1+1")[0] == "ok"
+        finally:
+            worker.stop()
+
+    def test_a_worker_that_misses_its_start_budget_is_killed_and_replaced(
+        self, monkeypatch
+    ):
+        started = _starting_late(monkeypatch, 30.0)
+        worker = SymbolicWorker(start_seconds=1.0)
+        try:
+            assert worker.run("calculate", "1") == ("error", "the worker did not start")
+            assert worker._process is None
+            assert started[0].returncode is not None, "the late worker was not reaped"
+            monkeypatch.undo()
+            # A real start now, on a host as loaded as it may be.
+            worker.start_seconds = RECOVERY_TIMEOUT_SECONDS
+            assert worker.run("calculate", "2")[0] == "ok"
+        finally:
+            worker.stop()
+
+    def test_any_other_first_line_is_a_protocol_error(self, monkeypatch):
+        started = _starting_late(monkeypatch, 0.0, first_line="hello")
+        worker = SymbolicWorker(start_seconds=30.0)
+        try:
+            assert worker.run("calculate", "1") == ("error", "the worker did not start")
+            assert started[0].returncode is not None, "the worker was not killed"
+        finally:
+            worker.stop()
+
+    def test_the_start_budget_is_the_math_extensions_setting(self, monkeypatch):
+        from zephyrex.extensions.math.EXT_Math import EXT_Math
+        from zephyrex.extensions.math.Symbolic import (
+            SYMBOLIC_START_SECONDS_SETTING,
+            symbolic_start_seconds,
+        )
+
+        assert SYMBOLIC_START_SECONDS_SETTING in EXT_Math._env
+        monkeypatch.setenv(SYMBOLIC_START_SECONDS_SETTING, "7")
+        assert symbolic_start_seconds() == 7

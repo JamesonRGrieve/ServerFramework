@@ -411,7 +411,8 @@ class PersonManager(AbstractBLLManager, RouterMixin):
                 filters=[
                     db.linked_user_id == user_id,
                     db.created_by_user_id == user_id,
-                    # ROOT sees deleted rows; a deleted self person is gone.
+                    # A deleted self person is gone (ROOT's reads are live;
+                    # kept as a guard).
                     db.deleted_at.is_(None),
                 ],
                 return_type="dto",

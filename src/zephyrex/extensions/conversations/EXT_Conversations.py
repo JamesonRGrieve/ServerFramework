@@ -4,7 +4,8 @@ chats, threads, feedback and artifacts (see BLL_Conversations).
 
 Abilities act for the user named by ``requester_id`` under that user's
 permissions, seeing and posting in the conversations the REST routes
-show them."""
+show them. Each runs its synchronous manager calls on a worker thread
+(``@off_loop``), so an agent awaiting one never holds the event loop."""
 
 from typing import Any, ClassVar, Dict, List, Optional, Set
 
@@ -13,11 +14,14 @@ from zephyrex.extensions.AbstractExtensionProvider import (
     ability,
 )
 from zephyrex.extensions.conversations.BLL_Conversations import (
+    DEFAULT_FEED_STREAMS_PER_USER,
+    FEED_STREAMS_SETTING,
     ConversationManager,
     MessageManager,
 )
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
+from zephyrex.lib.OffLoop import off_loop
 
 MAX_RECENT_MESSAGES = 200
 
@@ -34,7 +38,10 @@ class EXT_Conversations(AbstractStaticExtension):
         "Direct messages and group chats between users and their agents"
     )
 
-    _env: ClassVar[Dict[str, Any]] = {}
+    _env: ClassVar[Dict[str, Any]] = {
+        # Live feeds one user may hold open in a process at once.
+        FEED_STREAMS_SETTING: str(DEFAULT_FEED_STREAMS_PER_USER),
+    }
     dependencies: ClassVar[Dependencies] = Dependencies(
         [
             EXT_Dependency(
@@ -73,13 +80,15 @@ class EXT_Conversations(AbstractStaticExtension):
 
     @classmethod
     @ability("list_conversations")
-    async def list_conversations(cls, requester_id: str) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_conversations(cls, requester_id: str) -> List[Dict[str, Any]]:
         """The conversations the user owns or takes part in."""
         return [_row(c) for c in cls.conversations(requester_id).list()]
 
     @classmethod
     @ability("read_messages")
-    async def read_messages(
+    @off_loop
+    def read_messages(
         cls, requester_id: str, conversation_id: str, limit: int = 50
     ) -> List[Dict[str, Any]]:
         """A conversation's last ``limit`` messages, oldest first."""
@@ -91,7 +100,8 @@ class EXT_Conversations(AbstractStaticExtension):
 
     @classmethod
     @ability("post_message")
-    async def post_message(
+    @off_loop
+    def post_message(
         cls,
         requester_id: str,
         conversation_id: str,
@@ -109,7 +119,8 @@ class EXT_Conversations(AbstractStaticExtension):
 
     @classmethod
     @ability("start_direct_message")
-    async def start_direct_message(
+    @off_loop
+    def start_direct_message(
         cls,
         requester_id: str,
         other_user_id: str,
@@ -127,7 +138,8 @@ class EXT_Conversations(AbstractStaticExtension):
 
     @classmethod
     @ability("add_participant")
-    async def add_participant(
+    @off_loop
+    def add_participant(
         cls, requester_id: str, conversation_id: str, user_id: str
     ) -> Dict[str, Any]:
         return _row(
@@ -136,7 +148,8 @@ class EXT_Conversations(AbstractStaticExtension):
 
     @classmethod
     @ability("remove_participant")
-    async def remove_participant(
+    @off_loop
+    def remove_participant(
         cls, requester_id: str, conversation_id: str, user_id: str
     ) -> Dict[str, Any]:
         """Remove someone (the owner may), or leave (anyone may)."""

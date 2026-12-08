@@ -3,13 +3,17 @@
 
 Ported from the pre-zephyrex AGInfrastructure Microsoft provider into the
 current static ``AbstractEmailProvider`` format. Authenticates with a
-pre-obtained OAuth2 access token against Microsoft Graph.
+pre-obtained OAuth2 access token against Microsoft Graph. Every call goes
+through the provider's ``ProviderHTTPClient`` (:meth:`_send_http_client`),
+so a user's ``api_url`` is held to the SSRF guard where it is connected to,
+not only where it is configured.
 """
 
 from __future__ import annotations
 
 from decimal import Decimal
 from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple
+from urllib.parse import quote
 
 from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractProviderInstance_SDK,
@@ -20,24 +24,28 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.extensions.billing.BLL_CostModel import ConstantCostModel
 from zephyrex.extensions.email.EXT_EMail import (
-    FROM_EMAIL_SETTING,
     AbstractEmailProvider,
+    Attachment,
     Capability,
+    FROM_EMAIL_SETTING,
     from_email_setting,
 )
-from zephyrex.extensions.ExternalErrors import DegradationPolicy, fail_fast
+from zephyrex.extensions.ExternalErrors import (
+    BaseExternalError,
+    DegradationPolicy,
+    TransientExternalError,
+    fail_fast,
+)
 from zephyrex.extensions.RateLimit import RateLimit
-from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
-try:
-    import requests as _requests
 
-    _requests_available = True
-except ImportError:  # pragma: no cover - optional driver
-    _requests = None  # type: ignore[assignment]
-    _requests_available = False
+def search_phrase(query: str) -> str:
+    """``query`` as one quoted Graph ``$search`` phrase: a quote or a
+    backslash in it is escaped, so it cannot end the phrase early."""
+    escaped = query.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
 
 
 class MicrosoftProvider(AbstractEmailProvider):
@@ -65,17 +73,6 @@ class MicrosoftProvider(AbstractEmailProvider):
     degradation_policy: ClassVar[DegradationPolicy] = fail_fast()
     cost_model: ClassVar[ConstantCostModel] = ConstantCostModel(
         per_call_usd=Decimal("0.0")
-    )
-
-    dependencies: ClassVar[Dependencies] = Dependencies(
-        [
-            PIP_Dependency(
-                name="requests",
-                friendly_name="Requests",
-                semver=">=2.28.0",
-                reason="HTTP client for Microsoft Graph API",
-            )
-        ]
     )
 
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
@@ -114,11 +111,12 @@ class MicrosoftProvider(AbstractEmailProvider):
             instance, (cls.setting(instance, "api_url") or "").rstrip("/")
         )
 
+    @staticmethod
+    def _authorization(token: str) -> Dict[str, str]:
+        return {"Authorization": f"Bearer {token}"}
+
     @classmethod
     def validate_config(cls, instance: Optional[ProviderInstanceModel] = None) -> bool:
-        if not _requests_available:
-            logger.error("requests package not available")
-            return False
         if not cls._access_token(instance):
             logger.error("Microsoft access token not configured")
             return False
@@ -128,14 +126,14 @@ class MicrosoftProvider(AbstractEmailProvider):
     def health_check(cls) -> HealthReport:
         token = cls._access_token()
         if not token:
-            return HealthReport(HealthStatus.DOWN, detail="access token not configured")
-        if not _requests_available:
-            return HealthReport(HealthStatus.DOWN, detail="requests not installed")
+            return HealthReport(
+                HealthStatus.NOT_CONFIGURED, detail="access token not configured"
+            )
         try:
-            response = _requests.get(
-                f"{cls._api_url()}/me",
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=5.0,
+            from zephyrex.lib.ProviderHTTPClient import ClientPolicy, get_sync_client
+
+            response = get_sync_client(ClientPolicy(timeout=5.0)).get(
+                f"{cls._api_url()}/me", headers=cls._authorization(token)
             )
             status = response.status_code
             if 200 <= status < 300:
@@ -146,15 +144,14 @@ class MicrosoftProvider(AbstractEmailProvider):
                 )
             return HealthReport(HealthStatus.DOWN, detail=f"/me status {status}")
         except Exception as exc:  # noqa: BLE001 — defensive
-            return HealthReport(HealthStatus.DOWN, detail=f"network error: {exc}")
+            return HealthReport(
+                HealthStatus.DOWN, detail=f"network error: {type(exc).__name__}"
+            )
 
     @classmethod
     def bond_instance(
         cls, instance: Optional[ProviderInstanceModel]
     ) -> Optional[AbstractProviderInstance_SDK]:
-        if not _requests_available:
-            logger.error("requests package not available")
-            return None
         token = cls._access_token(instance)
         if not token:
             logger.error("Microsoft access token missing")
@@ -180,7 +177,7 @@ class MicrosoftProvider(AbstractEmailProvider):
         recipient: str,
         subject: str,
         body: str,
-        attachments: Optional[List[str]] = None,
+        attachments: Optional[List[Attachment]] = None,
         importance: str = "normal",
     ) -> str:
         """Send an email via the Microsoft Graph /me/sendMail endpoint."""
@@ -190,11 +187,12 @@ class MicrosoftProvider(AbstractEmailProvider):
         if validation_error:
             logger.error(validation_error)
             return validation_error
-        if not _requests_available:
-            return "Failed to send email: requests not installed"
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
-            return "Failed to send email: could not bond Microsoft instance"
+            raise TransientExternalError(
+                "Failed to send email: could not bond Microsoft instance",
+                provider=cls.name,
+            )
         cfg = bonded.sdk
         content_type = "HTML" if "<html" in body.lower() else "Text"
         importance_map = {"high": "High", "low": "Low", "normal": "Normal"}
@@ -207,22 +205,15 @@ class MicrosoftProvider(AbstractEmailProvider):
             },
             "saveToSentItems": True,
         }
-        try:
-            response = _requests.post(
-                f"{cfg['api_url']}/me/sendMail",
-                headers={
-                    "Authorization": f"Bearer {cfg['access_token']}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-                timeout=30.0,
-            )
-            if 200 <= response.status_code < 300:
-                return f"Email sent successfully to {recipient}"
-            return f"Failed to send email: {response.status_code}: {response.text}"
-        except Exception as e:  # noqa: BLE001
-            logger.error(f"Error sending Microsoft email: {e}")
-            return f"Failed to send email: {e}"
+        # A refusal or an upstream error raises a typed error (its status
+        # drives the rotation); the upstream body is never part of the answer.
+        await cls._send_http_client().post(
+            f"{cfg['api_url']}/me/sendMail",
+            headers=cls._authorization(cfg["access_token"]),
+            json=payload,
+            raw=True,
+        )
+        return f"Email sent successfully to {recipient}"
 
     @classmethod
     @ability(name="email_get")
@@ -234,24 +225,19 @@ class MicrosoftProvider(AbstractEmailProvider):
         page_size: int = 10,
     ) -> List[Dict[str, Any]]:
         """List recent messages from a mail folder via Graph."""
-        if not _requests_available:
-            return []
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
             return []
         cfg = bonded.sdk
-        headers = {"Authorization": f"Bearer {cfg['access_token']}"}
         try:
-            url = (
-                f"{cfg['api_url']}/me/mailFolders/{folder_name}/messages"
-                f"?$top={max_emails}&$orderby=receivedDateTime desc"
+            answer = await cls._send_http_client().get(
+                f"{cfg['api_url']}/me/mailFolders/{quote(folder_name, safe='')}"
+                "/messages",
+                headers=cls._authorization(cfg["access_token"]),
+                params={"$top": max_emails, "$orderby": "receivedDateTime desc"},
             )
-            response = _requests.get(url, headers=headers, timeout=15.0)
-            if not (200 <= response.status_code < 300):
-                logger.error(f"Graph list failed: {response.status_code}")
-                return []
             out: List[Dict[str, Any]] = []
-            for msg in response.json().get("value", []):
+            for msg in (answer or {}).get("value", []):
                 out.append(
                     {
                         "id": msg.get("id"),
@@ -264,7 +250,7 @@ class MicrosoftProvider(AbstractEmailProvider):
                     }
                 )
             return out
-        except Exception as e:  # noqa: BLE001
+        except BaseExternalError as e:
             logger.error(f"Error fetching Microsoft emails: {e}")
             return []
 
@@ -279,23 +265,21 @@ class MicrosoftProvider(AbstractEmailProvider):
         date_range=None,
     ) -> List[Dict[str, Any]]:
         """Search messages via Graph ``$search``."""
-        if not _requests_available:
-            return []
         bonded = cls.bond_instance(provider_instance)
         if not bonded or not bonded.sdk:
             return []
         cfg = bonded.sdk
-        headers = {
-            "Authorization": f"Bearer {cfg['access_token']}",
-            "ConsistencyLevel": "eventual",
-        }
         try:
-            url = f'{cfg["api_url"]}/me/messages?$search="{query}"&$top={max_emails}'
-            response = _requests.get(url, headers=headers, timeout=15.0)
-            if not (200 <= response.status_code < 300):
-                return []
+            answer = await cls._send_http_client().get(
+                f"{cfg['api_url']}/me/messages",
+                headers={
+                    **cls._authorization(cfg["access_token"]),
+                    "ConsistencyLevel": "eventual",
+                },
+                params={"$search": search_phrase(query), "$top": max_emails},
+            )
             out: List[Dict[str, Any]] = []
-            for msg in response.json().get("value", []):
+            for msg in (answer or {}).get("value", []):
                 out.append(
                     {
                         "id": msg.get("id"),
@@ -307,7 +291,7 @@ class MicrosoftProvider(AbstractEmailProvider):
                     }
                 )
             return out
-        except Exception as e:  # noqa: BLE001
+        except BaseExternalError as e:
             logger.error(f"Error searching Microsoft emails: {e}")
             return []
 

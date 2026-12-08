@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 from zephyrex.AbstractTest import ParentEntity
 from zephyrex.database.AbstractDBTest import AbstractDBTest
 from zephyrex.logic.BLL_Extensions import AbilityModel, ExtensionModel

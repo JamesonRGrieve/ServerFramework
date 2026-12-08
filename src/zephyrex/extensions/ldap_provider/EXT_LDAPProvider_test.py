@@ -16,7 +16,6 @@ app; and a user with a second factor unable to bind."""
 
 import datetime
 import ipaddress
-import shutil
 import socket
 import ssl
 import subprocess
@@ -79,6 +78,7 @@ from zephyrex.testing.factories import (
     create_team,
     create_user,
 )
+from zephyrex.testing.tools import tool_path
 
 BASE_DN = "dc=example,dc=org"
 PEOPLE = f"ou=people,{BASE_DN}"
@@ -355,8 +355,9 @@ def ldapsearch(
     test CA."""
     password_file = tmp_path / f"password-{suffix()}"
     password_file.write_text(password)
-    executable = shutil.which("ldapsearch")
-    assert executable, "ldapsearch (ldap-utils) is not installed"
+    executable = tool_path(
+        "ldapsearch", "ldap-utils, the stock client to check against"
+    )
     return subprocess.run(
         [executable, "-LLL", "-x", "-H", uri, "-D", bind_dn, "-y", str(password_file)]
         + list(arguments),

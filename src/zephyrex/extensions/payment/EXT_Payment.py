@@ -28,8 +28,6 @@ reached the first: an unclear outcome is reported, not retried
 elsewhere, so a payment cannot be taken twice.
 """
 
-import hashlib
-import hmac
 import json
 import re
 import uuid
@@ -40,7 +38,6 @@ from typing import (
     Any,
     ClassVar,
     Dict,
-    Iterable,
     List,
     Literal,
     Mapping,
@@ -53,7 +50,6 @@ from typing import (
 from fastapi import HTTPException
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
@@ -65,12 +61,12 @@ from zephyrex.extensions.ExternalErrors import (
     TransientExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies
+from zephyrex.lib.SignedRequests import lower_case_headers
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 PAYMENT_REQUEST_TIMEOUT_SECONDS = 30.0
 # A notification older (or newer) than this is refused: a captured one
 # cannot be replayed later.
-WEBHOOK_TOLERANCE_SECONDS = 300
 MAX_AMOUNT = Decimal("1000000")
 MAX_TEXT = 500
 MAX_TRIAL_DAYS = 730
@@ -208,32 +204,6 @@ def quoted_values(text: str, name: str) -> List[str]:
     return values
 
 
-def lowered(headers: Mapping[str, str]) -> Dict[str, str]:
-    return {str(name).lower(): str(value) for name, value in headers.items()}
-
-
-def one_matches(expected: str, candidates: Iterable[str]) -> bool:
-    """Whether any candidate equals ``expected``, each compared in constant
-    time (every candidate is compared)."""
-    found = False
-    for candidate in candidates:
-        found |= hmac.compare_digest(expected.encode(), candidate.encode())
-    return found
-
-
-def hmac_sha256(key: bytes, message: bytes) -> bytes:
-    return hmac.new(key, message, hashlib.sha256).digest()
-
-
-def fresh(timestamp: Any, now: float) -> bool:
-    """Whether a signed timestamp (Unix seconds) is within the tolerance."""
-    try:
-        moment = int(str(timestamp))
-    except ValueError:
-        return False
-    return abs(now - moment) <= WEBHOOK_TOLERANCE_SECONDS
-
-
 class AbstractPaymentProvider(AbstractStaticProvider):
     """A payment platform; each instance is one merchant account. What a
     platform's API cannot do keeps the refusing defaults below, and is left
@@ -313,21 +283,6 @@ class AbstractPaymentProvider(AbstractStaticProvider):
         quantum = Decimal(1).scaleb(-exp)  # 10**-exp, e.g. Decimal("0.01")
         quantized = Decimal(str(amount)).quantize(quantum, rounding=ROUND_HALF_UP)
         return f"{quantized:.{exp}f}"
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
-
-    @classmethod
-    def required(cls, instance: ProviderInstanceModel, key: str) -> str:
-        """A setting the call cannot go without: an account missing it is
-        unconfigured, so the rotation moves on to the next one."""
-        value = cls.setting(instance, key)
-        if not value:
-            raise TransientExternalError(
-                f"{cls.friendly_name} {key} not configured", provider=cls.name
-            )
-        return str(value)
 
     @classmethod
     def endpoint(cls, instance: ProviderInstanceModel, path: str) -> str:
@@ -956,7 +911,7 @@ class EXT_Payment(AbstractStaticExtension):
 
         body = payload.encode() if isinstance(payload, str) else bytes(payload)
         event: Dict[str, Any] = await cls.rotate_on_instance(
-            instance, "verify_webhook", body, lowered(headers)
+            instance, "verify_webhook", body, lower_case_headers(headers.items())
         )
         return {**event, "refreshed": await refresh_named(cls, event)}
 

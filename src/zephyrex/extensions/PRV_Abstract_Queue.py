@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Abstract provider template for queue / job scheduler (Item 43).
 
 Reference targets: Celery, RQ, AWS SQS + EventBridge Scheduler,

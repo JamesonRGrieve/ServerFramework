@@ -67,12 +67,14 @@ def _create(registry: Any, model: Any, **fields: Any) -> Any:
 
 
 def _deleted_row(registry: Any, model: Any, row_id: Any) -> Any:
-    """The row ``row_id`` when it is soft-deleted (a ROOT read includes
-    tombstones; not every DTO carries ``deleted_at``), else None."""
+    """The row ``row_id`` when it is soft-deleted, else None. Asked for
+    with ``include_deleted``: a ROOT read is live like anyone's (not every
+    DTO carries ``deleted_at``, hence the filter)."""
     DB = model.DB(registry.DB.manager.Base)
     rows = DB.list(
         requester_id=env("ROOT_ID"),
         model_registry=registry,
+        include_deleted=True,
         filters=[DB.id == str(row_id), DB.deleted_at.isnot(None)],
         return_type="dto",
         override_dto=model,

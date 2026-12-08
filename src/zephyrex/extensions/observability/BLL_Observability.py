@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 
 from zephyrex.lib.CustomRoute import custom_route
-from zephyrex.lib.Environment import env
+from zephyrex.lib.Environment import env, env_is_set
 from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 
@@ -64,15 +64,17 @@ def error_reporter_status() -> ErrorReporterStatus:
     reporter = installed_error_reporter()
     if isinstance(reporter, SentryErrorReporter):
         return ErrorReporterStatus(
-            backend="sentry", active=True, dsn_set=bool(env("SENTRY_DSN"))
+            backend="sentry", active=True, dsn_set=env_is_set("SENTRY_DSN")
         )
     if isinstance(reporter, RollbarErrorReporter):
         return ErrorReporterStatus(
-            backend="rollbar", active=True, dsn_set=bool(env("ROLLBAR_TOKEN"))
+            backend="rollbar", active=True, dsn_set=env_is_set("ROLLBAR_TOKEN")
         )
     # Nothing wired; a credential set anyway means the wiring did not take.
+    # "Set" is the operator's configuration, never a declared default.
     return ErrorReporterStatus(
-        active=False, dsn_set=bool(env("SENTRY_DSN") or env("ROLLBAR_TOKEN"))
+        active=False,
+        dsn_set=env_is_set("SENTRY_DSN") or env_is_set("ROLLBAR_TOKEN"),
     )
 
 

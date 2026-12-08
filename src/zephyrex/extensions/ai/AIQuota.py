@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Token-budget quota guard for AI inference.
 
 Implements the pre-estimate -> reserve -> call -> true-up flow that the
@@ -9,22 +10,25 @@ pre-estimate would exceed EITHER the overall or the model budget; after the
 call the ledger reconciles against actual usage, crediting back an
 over-estimate and debiting an under-estimate.
 
-Budgets are supplied by the caller (``None`` = unlimited), so the ledger is
-self-contained and makes no assumption about where budgets are stored. A
-durable / cross-process ledger and integration with the rotation-based
-selection in ``zephyrex.extensions.quota.BLL_Quota`` are follow-ons; this
-delivers the token-accounting core those systems consume.
+``TokenQuotaLedger`` keeps budgets the caller supplies (``None`` =
+unlimited) in this process's memory. ``PersistedTokenQuotaLedger`` keeps them
+in the quota extension's ``QuotaModel`` rows (ability ``ai_tokens`` overall,
+``ai_tokens:<model>`` per model), reserved by one conditional UPDATE each, so
+processes with no memory in common share one budget and cannot overspend it.
+Both answer the same calls, so ``guarded_inference`` takes either.
 """
 
 from __future__ import annotations
 
 import threading
-from typing import Any, Awaitable, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from zephyrex.extensions.quota.BLL_Quota import QuotaExhaustedError
 
 __all__ = [
     "TokenQuotaLedger",
+    "PersistedTokenQuotaLedger",
+    "TOKENS_ABILITY",
     "estimate_tokens",
     "true_up_tokens",
     "guarded_inference",
@@ -99,6 +103,85 @@ class TokenQuotaLedger:
         with self._lock:
             self._overall_spent = max(0, self._overall_spent + delta)
             self._model_spent[model] = max(0, self._model_spent.get(model, 0) + delta)
+
+
+TOKENS_ABILITY = "ai_tokens"
+
+
+class PersistedTokenQuotaLedger(TokenQuotaLedger):
+    """A :class:`TokenQuotaLedger` whose budgets are ``QuotaModel`` rows: the
+    owner's ``ai_tokens`` rows cap every model, their ``ai_tokens:<model>``
+    rows one model. With no row a scope is unlimited, as an unset budget is.
+    A reservation takes from the overall and the model rows in one
+    transaction, all or none; a budget that cannot be read or written
+    raises, so the call does not run."""
+
+    def __init__(
+        self,
+        model_registry: Any,
+        user_id: Optional[str],
+        team_id: Optional[str] = None,
+        ability: str = TOKENS_ABILITY,
+    ) -> None:
+        super().__init__()
+        self.model_registry = model_registry
+        self.user_id = user_id
+        self.team_id = team_id
+        self.ability = ability
+
+    def _rows(self, ability: str) -> List[Any]:
+        from zephyrex.extensions.quota.BLL_QuotaLedger import quotas_for
+
+        return [
+            row
+            for row in quotas_for(
+                self.model_registry, self.user_id, self.team_id, ability
+            )
+            if row.unit_limit is not None
+        ]
+
+    def _model_ability(self, model: str) -> str:
+        return f"{self.ability}:{model}"
+
+    @staticmethod
+    def _left(rows: List[Any]) -> Optional[int]:
+        if not rows:
+            return None
+        return int(min(row.unit_limit - row.consumed for row in rows))
+
+    def overall_remaining(self) -> Optional[int]:
+        return self._left(self._rows(self.ability))
+
+    def model_remaining(self, model: str) -> Optional[int]:
+        return self._left(self._rows(self._model_ability(model)))
+
+    def reserve(self, model: str, estimate: int) -> None:
+        if estimate < 0:
+            raise ValueError("estimate must be non-negative")
+        from zephyrex.extensions.quota.BLL_QuotaLedger import consume
+
+        overall = self._rows(self.ability)
+        per_model = self._rows(self._model_ability(model))
+        overall_ids = {row.id for row in overall}
+        # Overall first, as the in-memory ledger checks it first.
+        consume(
+            self.model_registry,
+            [*overall, *per_model],
+            amount=estimate,
+            scope_of=lambda row: (
+                "overall" if row.id in overall_ids else f"model:{model}"
+            ),
+        )
+
+    def reconcile(self, model: str, estimate: int, actual: int) -> None:
+        from zephyrex.extensions.quota.BLL_QuotaLedger import adjust
+
+        delta = max(0, actual) - estimate
+        adjust(
+            self.model_registry,
+            [*self._rows(self.ability), *self._rows(self._model_ability(model))],
+            amount=delta,
+        )
 
 
 def estimate_tokens(

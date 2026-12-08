@@ -4,42 +4,55 @@ API key is the account key; its ``account_name`` and ``container``
 settings name the account and container.
 """
 
-import asyncio
-from typing import Any, Callable, ClassVar, Dict, List, Tuple
+from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
-from zephyrex.extensions.cloud.EXT_Cloud import AbstractCloudProvider
+from zephyrex.extensions.cloud.EXT_Cloud import AbstractCloudProvider, run_sdk_call
 from zephyrex.extensions.ExternalErrors import (
-    AuthExternalError,
+    NotConfiguredExternalError,
     InvalidInputExternalError,
     TransientExternalError,
 )
+from zephyrex.extensions.RateLimit import parse_retry_after
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency, importable
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 CONNECT_TIMEOUT_SECONDS = 10
 
 
+def _status(exc: BaseException) -> Optional[int]:
+    """The HTTP status of Azure's answer; None when it never answered (a
+    ``ServiceRequestError``: no such account, no connection). A refused key
+    or a missing blob without one is still that."""
+    from azure.core.exceptions import (
+        ClientAuthenticationError,
+        ResourceNotFoundError,
+    )
+
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status
+    if isinstance(exc, ClientAuthenticationError):
+        return 401
+    if isinstance(exc, ResourceNotFoundError):
+        return 404
+    return None
+
+
+def _retry_after(exc: BaseException) -> Optional[float]:
+    headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+    return parse_retry_after(headers.get("Retry-After"))
+
+
 class PRV_Azure_Cloud(AbstractCloudProvider):
     name: ClassVar[str] = "azure_blob"
     friendly_name: ClassVar[str] = "Azure Blob Storage"
     description: ClassVar[str] = "A container in an Azure storage account"
-    _env: ClassVar[Dict[str, Any]] = {
-        "AZURE_STORAGE_ACCOUNT": "",
-        "AZURE_STORAGE_KEY": "",
-        "AZURE_STORAGE_CONTAINER": "",
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "account_name", "Storage account name", env="AZURE_STORAGE_ACCOUNT"
         ),
-        InstanceSetting(
-            "api_key",
-            "Storage account key",
-            env="AZURE_STORAGE_KEY",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("Storage account key", env="AZURE_STORAGE_KEY"),
         InstanceSetting("container", "Container name", env="AZURE_STORAGE_CONTAINER"),
     )
     dependencies: ClassVar[Dependencies] = Dependencies(
@@ -70,7 +83,7 @@ class PRV_Azure_Cloud(AbstractCloudProvider):
         )
         container = cls.setting(instance, "container")
         if not (account and key and container):
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "Azure account, key and container not configured", provider=cls.name
             )
         if not account.isalnum():
@@ -91,28 +104,15 @@ class PRV_Azure_Cloud(AbstractCloudProvider):
 
     @classmethod
     async def _call(cls, call: Callable[[], Any]) -> Any:
-        from azure.core.exceptions import (
-            AzureError,
-            ClientAuthenticationError,
-            ResourceNotFoundError,
-        )
+        from azure.core.exceptions import AzureError
 
-        try:
-            return await asyncio.to_thread(call)
-        except ClientAuthenticationError as exc:
-            raise AuthExternalError(
-                "Azure refused the account key", provider=cls.name
-            ) from exc
-        except ResourceNotFoundError as exc:
-            raise InvalidInputExternalError(
-                "Azure: no such blob or container",
-                provider=cls.name,
-                upstream_status=404,
-            ) from exc
-        except AzureError as exc:
-            raise TransientExternalError(
-                f"Azure: {type(exc).__name__}", provider=cls.name
-            ) from exc
+        return await run_sdk_call(
+            call,
+            provider=cls.name,
+            errors=(AzureError,),
+            status_of=_status,
+            retry_after_of=_retry_after,
+        )
 
     @classmethod
     async def upload(

@@ -26,6 +26,7 @@ from zephyrex.logic.AbstractLogicManager import (
     StringSearchModel,
     UpdateMixinModel,
 )
+from zephyrex.logic.BLL_Auth.team_authority import TeamAuthority
 from zephyrex.logic.BLL_Auth import (
     TeamModel,
     UserModel,
@@ -83,12 +84,12 @@ class UserNotificationModel(
     ApplicationModel,
     UpdateMixinModel,
     UserModel.Reference,
+    NotificationModel.Reference,
     metaclass=ModelMeta,
 ):
     """Per-user delivery state for a notification."""
 
     Manager: ClassVar[Type["UserNotificationManager"]] = None  # type: ignore[assignment]
-    notification_id: str = Field(..., description="Reference to NotificationModel")
     read: bool = Field(False, description="Whether the user has read it")
     read_at: Optional[datetime] = Field(None, description="When read")
     acknowledged: bool = Field(False, description="Whether the user dismissed it")
@@ -96,8 +97,7 @@ class UserNotificationModel(
 
     table_comment: ClassVar[str] = "Per-user notification delivery state"
 
-    class Create(BaseModel, UserModel.Reference.ID):
-        notification_id: str
+    class Create(BaseModel, UserModel.Reference.ID, NotificationModel.Reference.ID):
         read: bool = False
         read_at: Optional[datetime] = None
         acknowledged: bool = False
@@ -113,8 +113,8 @@ class UserNotificationModel(
         ApplicationModel.Search,
         UpdateMixinModel.Search,
         UserModel.Reference.ID.Search,
+        NotificationModel.Reference.ID.Search,
     ):
-        notification_id: Optional[StringSearchModel] = None
         read: Optional[bool] = None
         acknowledged: Optional[bool] = None
         read_at: Optional[DateSearchModel] = None
@@ -150,14 +150,23 @@ class NotificationManager(AbstractBLLManager, RouterMixin):
     _CALLER_OWNED_FIELDS: ClassVar[tuple] = ("user_id",)
 
     def create_validation(self, entity: NotificationModel.Create) -> None:
-        """A team-scoped notification is broadcast to that team's members, so
-        only a member may address one; ROOT/SYSTEM bypass for system-issued
-        broadcasts, matching ``_CALLER_OWNED_FIELDS``."""
+        """A team-scoped notification is broadcast to every member of that
+        team, in the app's own voice: only a team admin may address one (a
+        member could otherwise message the whole team as the app, a ready
+        phishing channel). ROOT/SYSTEM bypass for system-issued broadcasts,
+        matching ``_CALLER_OWNED_FIELDS``."""
         from zephyrex.database.StaticPermissions import is_system_id
 
         if entity.team_id is None or is_system_id(self.requester.id):
             return
         require_team_membership(self.requester.id, entity.team_id, self.model_registry)
+        if not TeamAuthority(
+            self.requester.id, entity.team_id, self.model_registry
+        ).administers():
+            raise HTTPException(
+                status_code=403,
+                detail="Only a team admin can send a notification to the team",
+            )
 
 
 class UserNotificationManager(AbstractBLLManager, RouterMixin):
@@ -191,6 +200,9 @@ class UserNotificationManager(AbstractBLLManager, RouterMixin):
         existing = self._assert_owns(notification_id)
         UNDB = UserNotificationModel.DB(self.model_registry.DB.manager.Base)
         now = datetime.now(timezone.utc)
+        # Direct write (no manager hooks): the read and
+        # acknowledged stamps are server-owned, not in the Update body;
+        # _assert_owns checked the caller.
         return UNDB.update(  # type: ignore[no-any-return]
             requester_id=self.requester.id,
             model_registry=self.model_registry,
@@ -204,6 +216,9 @@ class UserNotificationManager(AbstractBLLManager, RouterMixin):
         existing = self._assert_owns(notification_id)
         UNDB = UserNotificationModel.DB(self.model_registry.DB.manager.Base)
         now = datetime.now(timezone.utc)
+        # Direct write (no manager hooks): the read and
+        # acknowledged stamps are server-owned, not in the Update body;
+        # _assert_owns checked the caller.
         return UNDB.update(  # type: ignore[no-any-return]
             requester_id=self.requester.id,
             model_registry=self.model_registry,
@@ -263,6 +278,9 @@ def notify(
     delivery to them. Answers the notification's id."""
     root = env("ROOT_ID")
     base = model_registry.DB.manager.Base
+    # Direct write (no manager hooks): a system send for another
+    # extension, with no requester; the notification and its delivery row
+    # are the system's own.
     made = NotificationModel.DB(base).create(
         requester_id=root,
         model_registry=model_registry,
@@ -310,6 +328,8 @@ def _merge_handler(ctx) -> None:
         or []
     )
     for row in target_rows:
+        # Direct write (no manager hooks): re-homing inside an
+        # account merge, run as ROOT; the merge itself is the audited act.
         UNDB.update(
             requester_id=_env("ROOT_ID"),
             model_registry=ctx.model_registry,

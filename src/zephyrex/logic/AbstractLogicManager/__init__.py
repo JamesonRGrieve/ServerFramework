@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 from zephyrex.logic.AbstractLogicManager.hooks import (
     HookContext as HookContext,
     HookOrderingError as HookOrderingError,
@@ -38,6 +39,9 @@ from zephyrex.logic.AbstractLogicManager.models import (
     TemplateReferenceModel as TemplateReferenceModel,
     UpdateMixinModel as UpdateMixinModel,
     gen_not_found_msg as gen_not_found_msg,
+)
+from zephyrex.logic.AbstractLogicManager.children import (
+    child_manager as child_manager,
 )
 from zephyrex.logic.AbstractLogicManager import manager as _manager
 from zephyrex.logic.AbstractLogicManager.manager import (

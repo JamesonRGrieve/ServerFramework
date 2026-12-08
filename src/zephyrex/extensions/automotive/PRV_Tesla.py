@@ -39,17 +39,9 @@ class PRV_Tesla_Automotive(AbstractAutomotiveProvider):
     name: ClassVar[str] = "tesla"
     friendly_name: ClassVar[str] = "Tesla"
     description: ClassVar[str] = "Tesla vehicles, through the Fleet API"
-    _env: ClassVar[Dict[str, Any]] = {
-        "TESLA_ACCESS_TOKEN": "",
-        "TESLA_API_URL": TESLA_FLEET_API,
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Tesla Fleet API OAuth access token",
-            env="TESLA_ACCESS_TOKEN",
-            secret=True,
-            field="api_key",
+        InstanceSetting.api_key(
+            "Tesla Fleet API OAuth access token", env="TESLA_ACCESS_TOKEN"
         ),
         InstanceSetting(
             "api_url",
@@ -68,11 +60,7 @@ class PRV_Tesla_Automotive(AbstractAutomotiveProvider):
             raise InvalidInputExternalError(
                 f"{vehicle_id!r} is not a Tesla vehicle id", provider=cls.name
             )
-        token = cls.setting(instance, "api_key")
-        if not token:
-            raise TransientExternalError(
-                "Tesla access token not configured", provider=cls.name
-            )
+        token = cls.token(instance)
         base = cls.setting(instance, "api_url")
         return (
             f"{(base or TESLA_FLEET_API).rstrip('/')}/api/1/vehicles/{vehicle_id}",

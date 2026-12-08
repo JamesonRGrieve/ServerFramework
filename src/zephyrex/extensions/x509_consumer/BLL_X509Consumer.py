@@ -34,6 +34,13 @@ made as ``REGISTRATION_MODE`` allows (``invite`` needs a pending invitation
 for an email the anchor vouches for). Links are made only by a verified
 sign-in or by ROOT/SYSTEM, never claimed by a user. A success issues the
 session password login issues (or its MFA challenge).
+
+A certificate this server issued itself (``x509_provider``, when loaded)
+signs in only as the account it was issued to: its first sign-in links it
+there, and a link of its identity to any other account refuses it (403).
+Identity attributes a user can change (a CN or email another user can take
+after them) are otherwise only as stable as the CA's naming: this server's
+CA puts the user id in both CN and UID.
 """
 
 import ipaddress
@@ -46,6 +53,7 @@ from pydantic import BaseModel as RouteModel
 from pydantic import Field
 
 from zephyrex.extensions.IdentityLink import (
+    issued_certificate_owner,
     register_identity_link,
     sign_in_answer,
     sign_in_user,
@@ -69,7 +77,6 @@ from zephyrex.extensions.x509_consumer.X509Verification import (
     verify_chain,
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib import Environment
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_AUTH_RATE_LIMIT,
@@ -90,7 +97,6 @@ from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.logic.BLL_Auth import (
     UserManager,
     UserModel,
-    _invitation_hooks,
     refuse_internal_account,
 )
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
@@ -610,36 +616,12 @@ class UserX509LinkManager(AbstractBLLManager, RouterMixin):
     def _registered(self, identity: str, email: Optional[str]) -> Dict[str, Any]:
         """A new account for ``identity``, as REGISTRATION_MODE allows.
         ``email`` is one the anchor vouches for, or None."""
-        # Read through the module: the settings snapshot is replaced when
-        # the environment is reloaded, so an imported name goes stale.
-        mode = Environment.settings.REGISTRATION_MODE
-        invitations: List[Dict[str, Any]] = []
-        if mode == "closed":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No account is linked to this certificate",
-            )
-        if mode == "invite":
-            pending_for = _invitation_hooks["pending_invitations_for_user"]
-            if email and pending_for is not None:
-                invitations = pending_for("", email, self.model_registry)
-            if not invitations:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="User registration requires an invitation",
-                )
-        created = UserModel.DB(self.model_registry.DB.manager.Base).create(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            return_type="dto",
-            override_dto=self.model_registry.apply(UserModel),
+        created = UserManager.provision_external(
+            self.model_registry,
             email=email,
+            closed_detail="No account is linked to this certificate",
             display_name=identity,
         )
-        apply_invitation = _invitation_hooks["apply_to_user"]
-        for invitation in invitations:
-            if apply_invitation is not None:
-                apply_invitation(invitation, str(created.id), self.model_registry)
         logger.info("x509_consumer: created user %s for %s", created.id, identity)
         return self._user(str(created.id))
 
@@ -653,7 +635,27 @@ class UserX509LinkManager(AbstractBLLManager, RouterMixin):
         except CertificateRefusedError as exc:
             raise _refused(exc) from exc
         link = self.linked(anchor.id, identity)
-        if link is None:
+        # A certificate this server issued (x509_provider) belongs to the
+        # account it was issued to, whatever its names say: a name the user
+        # changed and another took must not reach the first one's account.
+        owner = issued_certificate_owner(fingerprint_sha256(leaf), self.model_registry)
+        if owner is not None and link is not None and str(link.user_id) != owner:
+            logger.warning(
+                "x509_consumer: SECURITY: refused certificate %s: issued to %s, "
+                "but %s under anchor %s is linked to %s",
+                fingerprint_sha256(leaf),
+                owner,
+                identity,
+                anchor.id,
+                link.user_id,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This certificate was issued to another account",
+            )
+        if link is None and owner is not None:
+            link = self._link(anchor.id, identity, owner)
+        elif link is None:
             vouched = email_of(leaf) if anchor.trusted_for_email else None
             # Stored emails are normalized at registration; match the same.
             email = UserManager._normalize_identifier(vouched) if vouched else None

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Item 48 — degradation sentinel HTTP wire-shape tests."""
 
 from __future__ import annotations

@@ -38,13 +38,7 @@ class PRV_AGInYourPC_AI(OpenAICompatibleProvider):
         InstanceSetting(
             "base_url", "API address, ending /v1", env="AGINYOURPC_API_URI"
         ),
-        InstanceSetting(
-            "api_key",
-            "API key",
-            env="AGINYOURPC_API_KEY",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("API key", env="AGINYOURPC_API_KEY"),
         InstanceSetting("model", "Chat model", field="model_name"),
         InstanceSetting("embedding_model", "Embedding model"),
         InstanceSetting("image_model", "Image model"),

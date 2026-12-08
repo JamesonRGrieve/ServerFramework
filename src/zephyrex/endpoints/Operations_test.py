@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for ``endpoints.Operations`` (Item 81).
 
 Exercises the operator-facing router via a real :class:`fastapi.FastAPI`
@@ -115,6 +116,40 @@ def test_healthz_returns_503_after_shutdown_signal():
 # ---------------------------------------------------------------------------
 
 
+READINESS = "/v1/health/readiness"
+
+
+@pytest.mark.unit
+def test_readyz_names_no_failing_provider():
+    """Unauthenticated readiness says ready or not, never why: its
+    reasons name internal providers. The admin route has them, with the
+    same status code."""
+    os.environ["READYZ_HYSTERESIS_SECONDS"] = "0.01"
+    prv = _FakeProvider("critical-secret-name", ok=False)
+    client = _build_client(db_check=lambda: False, critical_providers=lambda: [prv])
+    client.get("/readyz")  # record DOWN
+    time.sleep(0.05)
+    public = client.get("/readyz")
+    assert public.status_code == 503
+    assert public.json() == {"detail": {"status": "not_ready"}}
+    assert "critical-secret-name" not in public.text
+    assert "db_unreachable" not in public.text
+    admin = client.get(READINESS)
+    assert admin.status_code == 503
+    problems = admin.json()["detail"]["problems"]
+    assert "db_unreachable" in problems
+    assert any(p.startswith("provider_down:critical-secret-name") for p in problems)
+
+
+@pytest.mark.unit
+def test_admin_readiness_is_200_with_no_problems_when_ready():
+    client = _build_client(db_check=lambda: True)
+    assert client.get("/readyz").json() == {"status": "ready"}
+    resp = client.get(READINESS)
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ready", "problems": []}
+
+
 @pytest.mark.unit
 def test_readyz_200_when_no_checks_wired():
     client = _build_client()
@@ -125,7 +160,8 @@ def test_readyz_200_when_no_checks_wired():
 @pytest.mark.unit
 def test_readyz_503_when_db_check_fails():
     client = _build_client(db_check=lambda: False)
-    resp = client.get("/readyz")
+    assert client.get("/readyz").status_code == 503
+    resp = client.get(READINESS)
     assert resp.status_code == 503
     assert "db_unreachable" in resp.json()["detail"]["problems"]
 
@@ -133,7 +169,8 @@ def test_readyz_503_when_db_check_fails():
 @pytest.mark.unit
 def test_readyz_503_when_credential_check_fails():
     client = _build_client(credential_check=lambda: False)
-    resp = client.get("/readyz")
+    assert client.get("/readyz").status_code == 503
+    resp = client.get(READINESS)
     assert resp.status_code == 503
     assert "credentials_unreachable" in resp.json()["detail"]["problems"]
 
@@ -158,7 +195,8 @@ def test_readyz_critical_provider_fails_after_hysteresis_window():
     # Wait past the window.
     time.sleep(0.05)
     # Now it should flip to 503.
-    resp = client.get("/readyz")
+    assert client.get("/readyz").status_code == 503
+    resp = client.get(READINESS)
     assert resp.status_code == 503
     assert any(
         p.startswith("provider_down:critical-x")

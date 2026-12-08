@@ -17,15 +17,8 @@ class PRV_ElevenLabs_AI(AbstractAIProvider):
     friendly_name: ClassVar[str] = "ElevenLabs"
     description: ClassVar[str] = "ElevenLabs speech and transcription"
     _abilities: ClassVar[Set[str]] = {SPEECH, TRANSCRIPTION}
-    _env: ClassVar[Dict[str, Any]] = {"ELEVENLABS_API_KEY": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "API key",
-            env="ELEVENLABS_API_KEY",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("API key", env="ELEVENLABS_API_KEY"),
         InstanceSetting(
             "model",
             "Speech model",

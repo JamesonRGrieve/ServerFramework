@@ -259,8 +259,16 @@ def test_wiring_installs_the_framework_client() -> None:
         EXT_DatabaseMemory,
     )
 
+    import zephyrex.lib.InboundSecurity as inbound
+
     client = AsyncMock()
-    with patch("zephyrex.logic.EventBus.set_event_bus"):
+    # The wiring also installs the rate-limit counter and lockout backend
+    # over this mock client: neither may outlive the test.
+    with (
+        patch("zephyrex.logic.EventBus.set_event_bus"),
+        patch.object(inbound, "_rate_limit_counter", inbound._rate_limit_counter),
+        patch.object(inbound, "_lockout_backend", inbound._lockout_backend),
+    ):
         EXT_DatabaseMemory.wire_framework_backends(client)
     assert detached.get_detached_streams_client() is client
 

@@ -277,6 +277,132 @@ class TestRooms(ExtensionServerMixin):
         assert any(hook.endswith("rooms_updated") for hook in scope.skipped_hooks)
         assert self._cursor(model_registry, admin_a, team_a.id) == cursor
 
+    @staticmethod
+    def _events(model_registry: Any, team_id: str) -> list:
+        from zephyrex.extensions.rooms.BLL_Rooms import RoomEventModel
+
+        DB = RoomEventModel.DB(model_registry.DB.manager.Base)
+        session = model_registry.DB.session()
+        try:
+            rows: list = (
+                session.query(DB.id, DB.created_at)
+                .filter(DB.room_type == "team", DB.room_id == team_id)
+                .all()
+            )
+            return rows
+        finally:
+            session.close()
+
+    @staticmethod
+    def _age(model_registry: Any, event_id: str, by: Any) -> None:
+        """Move a change back in time, past what the room keeps."""
+        from zephyrex.extensions.rooms.BLL_Rooms import RoomEventModel
+
+        DB = RoomEventModel.DB(model_registry.DB.manager.Base)
+        session = model_registry.DB.session()
+        try:
+            row = session.query(DB).filter(DB.id == event_id).one()
+            row.created_at = row.created_at - by
+            session.commit()
+        finally:
+            session.close()
+
+    def test_writes_prune_a_room_at_most_once_a_while(
+        self, model_registry, admin_a, team_a, monkeypatch
+    ) -> None:
+        """A burst of writes to a room deletes its expired changes once, not
+        once per write."""
+        import re
+
+        from sqlalchemy import event
+        from sqlalchemy.engine import Engine
+
+        from zephyrex.extensions.rooms.BLL_Rooms import RoomEventModel
+
+        monkeypatch.setattr(BLL_Rooms, "_LAST_PRUNE", {})
+        table = RoomEventModel.DB(model_registry.DB.manager.Base).__tablename__
+        pattern = re.compile(rf"^delete\s+from\s+\"?{table}\"?\b")
+        deletes = [0]
+
+        def before(conn, cursor, statement, parameters, context, many):
+            if pattern.search(statement.lower().strip()):
+                deletes[0] += 1
+
+        event.listen(Engine, "before_cursor_execute", before)
+        try:
+            for _ in range(6):
+                self._rename(model_registry, admin_a, team_a.id)
+        finally:
+            event.remove(Engine, "before_cursor_execute", before)
+        assert deletes[0] == 1, deletes[0]
+
+    def test_expired_changes_still_go_once_the_interval_passes(
+        self, model_registry, admin_a, team_a, monkeypatch
+    ) -> None:
+        from datetime import timedelta
+
+        monkeypatch.setattr(BLL_Rooms, "_LAST_PRUNE", {})
+        self._rename(model_registry, admin_a, team_a.id)  # prunes, starts the clock
+        old = max(self._events(model_registry, team_a.id), key=lambda e: e.created_at)
+        self._age(model_registry, old.id, BLL_Rooms.RETENTION + timedelta(minutes=1))
+        # Within the interval the expired change is left for the next prune...
+        self._rename(model_registry, admin_a, team_a.id)
+        assert old.id in {e.id for e in self._events(model_registry, team_a.id)}
+        # ...and once it has passed, the next write removes it.
+        room = ("team", team_a.id)
+        BLL_Rooms._LAST_PRUNE[room] = BLL_Rooms._LAST_PRUNE[room] - (
+            BLL_Rooms.PRUNE_EVERY + timedelta(seconds=1)
+        )
+        self._rename(model_registry, admin_a, team_a.id)
+        left = {e.id for e in self._events(model_registry, team_a.id)}
+        assert old.id not in left and len(left) >= 2
+
+    def test_the_prune_clock_forgets_rooms_it_need_not_hold(self) -> None:
+        """The per-room clock stays bounded: stale rooms are dropped once it
+        passes its size."""
+        from datetime import datetime, timedelta
+
+        now = datetime(2026, 12, 8, 12, 0)
+        clock = {
+            ("team", str(i)): now - BLL_Rooms.PRUNE_EVERY - timedelta(seconds=1)
+            for i in range(BLL_Rooms.PRUNE_CLOCK_SIZE)
+        }
+        clock[("team", "fresh")] = now
+        BLL_Rooms._forget_stale(clock, now)
+        assert clock == {("team", "fresh"): now}
+
+    async def test_a_change_logged_by_system_is_not_everyones(
+        self, model_registry, admin_a, team_a, admin_b
+    ) -> None:
+        """S3: the log is written as SYSTEM, and SYSTEM's rows are shared only
+        on models that opt in (shared_when_system); room events do not, so
+        someone outside the room reads none of them, directly or by route."""
+        from zephyrex.extensions.rooms.BLL_Rooms import RoomEventModel
+
+        DB = RoomEventModel.DB(model_registry.DB.manager.Base)
+        assert getattr(DB, "shared_when_system", False) is not True
+        self._rename(model_registry, admin_a, team_a.id)
+        mine = DB.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            room_type="team",
+            room_id=team_a.id,
+        )
+        assert mine, "the rename was logged"
+        assert all(str(row["created_by_user_id"]) == env("SYSTEM_ID") for row in mine)
+        theirs = DB.list(
+            requester_id=admin_b.id,
+            model_registry=model_registry,
+            room_type="team",
+            room_id=team_a.id,
+        )
+        assert theirs == []
+        with pytest.raises(HTTPException) as refused:
+            self._rooms(model_registry, admin_b).changes_route(
+                room_type="team", room_id=team_a.id
+            )
+        assert refused.value.status_code == 404
+
     def test_the_room_events_schema_matches_its_model(self, server: Any) -> None:
         """The migrations build exactly the table the model declares, indexes
         included, so ``zephyrex migrate verify rooms`` finds nothing."""

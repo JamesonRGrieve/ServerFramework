@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Single canonical mechanism for migration ownership detection.
 
 Item 24. The framework historically documented three different ways of

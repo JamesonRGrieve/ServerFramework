@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """CostSummary model + roll-up aggregator (Item 84).
 
 The audit log is the source of truth for per-request cost; this module
@@ -195,9 +196,7 @@ class CostSummaryManager(AbstractBLLManager, RouterMixin):
         return scope
 
     def _root(self) -> "CostSummaryManager":
-        return CostSummaryManager(
-            model_registry=self.model_registry, requester_id=env("ROOT_ID")
-        )
+        return CostSummaryManager.as_root(self.model_registry)
 
     def list(self, *args: Any, **kwargs: Any) -> Any:
         kwargs["filters"] = [*(kwargs.get("filters") or []), *self._scope()]

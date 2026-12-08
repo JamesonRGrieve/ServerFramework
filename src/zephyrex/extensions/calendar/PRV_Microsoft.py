@@ -8,7 +8,7 @@ Busy time is the calendar's events not shown as free.
 """
 
 from datetime import datetime
-from typing import Any, ClassVar, Dict, List, Mapping, Tuple
+from typing import Any, ClassVar, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import quote
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
@@ -37,30 +37,16 @@ class PRV_Microsoft_Calendar(AbstractCalendarProvider):
     name: ClassVar[str] = "microsoft_calendar"
     friendly_name: ClassVar[str] = "Microsoft 365 Calendar"
     description: ClassVar[str] = "Microsoft 365 / Outlook calendar"
-    _env: ClassVar[Dict[str, Any]] = {"MICROSOFT_GRAPH_TOKEN": ""}
+    api_url: ClassVar[str] = API_URL
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Delegated access token (Calendars.ReadWrite)",
-            env="MICROSOFT_GRAPH_TOKEN",
-            secret=True,
-            field="api_key",
+        InstanceSetting.api_key(
+            "Delegated access token (Calendars.ReadWrite)", env="MICROSOFT_GRAPH_TOKEN"
         ),
     )
 
     @classmethod
-    async def _call(
-        cls, instance: ProviderInstanceModel, method: str, path: str, **kwargs: Any
-    ) -> Any:
-        return await cls.http().request(
-            method,
-            f"{API_URL}{path}",
-            headers={
-                "Authorization": f"Bearer {cls.token(instance)}",
-                "Prefer": PREFER_UTC,
-            },
-            **kwargs,
-        )
+    def auth_headers(cls, instance: Optional[ProviderInstanceModel]) -> Dict[str, str]:
+        return {**super().auth_headers(instance), "Prefer": PREFER_UTC}
 
     @classmethod
     def _event(cls, found: Mapping[str, Any]) -> Dict[str, Any]:
@@ -106,7 +92,7 @@ class PRV_Microsoft_Calendar(AbstractCalendarProvider):
     async def _view(
         cls, instance: ProviderInstanceModel, start: datetime, end: datetime, limit: int
     ) -> List[Dict[str, Any]]:
-        found = await cls._call(
+        found = await cls.api(
             instance,
             "GET",
             "/me/calendarView",
@@ -133,7 +119,7 @@ class PRV_Microsoft_Calendar(AbstractCalendarProvider):
         cls, instance: ProviderInstanceModel, fields: Dict[str, Any]
     ) -> Dict[str, Any]:
         return cls._event(
-            await cls._call(instance, "POST", "/me/events", json=cls._body(fields))
+            await cls.api(instance, "POST", "/me/events", json=cls._body(fields))
         )
 
     @classmethod
@@ -141,7 +127,7 @@ class PRV_Microsoft_Calendar(AbstractCalendarProvider):
         cls, instance: ProviderInstanceModel, event_id: str, changes: Dict[str, Any]
     ) -> Dict[str, Any]:
         return cls._event(
-            await cls._call(
+            await cls.api(
                 instance,
                 "PATCH",
                 f"/me/events/{quote(event_id, safe='')}",
@@ -153,7 +139,7 @@ class PRV_Microsoft_Calendar(AbstractCalendarProvider):
     async def delete_event(
         cls, instance: ProviderInstanceModel, event_id: str
     ) -> Dict[str, Any]:
-        await cls._call(instance, "DELETE", f"/me/events/{quote(event_id, safe='')}")
+        await cls.api(instance, "DELETE", f"/me/events/{quote(event_id, safe='')}")
         return {"id": event_id, "deleted": True, "provider": cls.name}
 
     @classmethod

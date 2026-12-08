@@ -8,6 +8,7 @@ import dataclasses
 from types import SimpleNamespace
 
 import pytest
+from fastapi import APIRouter, Response
 from pydantic import BaseModel
 
 from zephyrex.lib.CustomRoute import (
@@ -1154,8 +1155,35 @@ def test_the_route_cap_is_found_under_a_root_path(path):
 
     router = APIRouter()
     register_custom_routes(router, _UploadManager)
-    app = FastAPI(root_path="/api")
+    app = FastAPI()
     app.include_router(router)
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=_GLOBAL_CAP)
-    taken = TestClient(app).put(path, content=b"x" * 500)
+    # The proxy's prefix, as the server is given it (FastAPI 0.16x deprecates
+    # FastAPI(root_path=...)).
+    taken = TestClient(app, root_path="/api").put(path, content=b"x" * 500)
     assert taken.status_code == 200, taken.text
+
+
+def test_a_bodiless_response_class_route_registers():
+    """A route that builds its own 204 Response mounts: FastAPI refuses a
+    response model on a bodiless status at boot, and the REST endpoint's
+    ``-> Any`` must not be taken for one (sf-identity-47h: every app with
+    auth_mfa or auth_session failed to boot)."""
+
+    class Gone:
+        @custom_route(
+            method="DELETE",
+            path="/{id}",
+            response_class=Response,
+            status_code=204,
+            authentication_type="none",
+            expose_in=(ExposeIn.REST,),
+        )
+        def remove_route(self, id: str) -> Response:
+            return Response(status_code=204)
+
+    router = APIRouter()
+    assert register_custom_routes(router, Gone) == 1
+    [route] = router.routes
+    assert getattr(route, "status_code", None) == 204
+    assert getattr(route, "response_model", None) is None

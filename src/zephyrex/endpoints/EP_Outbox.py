@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Outbox tracking-id lookup endpoint (Item 48).
 
 Clients that receive a ``202 Accepted`` response with a ``tracking_id``

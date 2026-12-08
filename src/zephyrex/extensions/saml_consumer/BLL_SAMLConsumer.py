@@ -20,16 +20,26 @@ its JWT, the session cookies), unless the user has a second factor, which
 still stands.
 
 The user is the one linked to the asserted identity, keyed by the IdP's
-entity ID and the NameID (or a configured attribute). Failing that, an
-asserted email finds an existing account only when the IdP vouches for its
-emails (``emails_verified``). Failing that, a new account follows
+entity ID and the NameID (or a configured attribute). That key must be one
+the IdP never reassigns: a persistent NameID or a stable-id attribute
+(``lib/StableSubject``). An email or username can pass to someone else, who
+would then sign in as the linked account, so an IdP keyed on one (an
+emailAddress or unspecified NameID, ``mail``, ``uid``) is refused when it
+is saved and refuses each sign-in (401 ``mutable_subject``, with the change
+to make as ``fix``), unless its administrator declares it
+``subject_is_stable``.
+
+Failing a link, an asserted email finds an existing account only when the
+IdP vouches for its emails (``emails_verified``). That is an
+administrator's statement that the IdP controls every address it asserts:
+set it only for an IdP that owns its users' mail domains, since otherwise
+whoever the IdP lets claim an address takes over the local account with
+it. Failing that, a new account follows
 REGISTRATION_MODE: ``open`` makes one, ``invite`` makes one only for an
 email with a pending invitation, ``closed`` makes none. An account made
 for an IdP whose emails are not vouched for carries no email.
 """
 
-import hashlib
-import os
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -42,6 +52,8 @@ from pydantic import BaseModel as RouteModel
 from pydantic import Field
 from sqlalchemy.exc import IntegrityError
 
+from zephyrex.lib.DateTimeUtils import utc_now
+from zephyrex.lib.SecretDigest import secret_digest
 from zephyrex.extensions.IdentityLink import register_identity_link, sign_in_user
 from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
@@ -54,6 +66,7 @@ from zephyrex.extensions.saml_consumer.SAMLProtocol import (
     LAST_NAME_ATTRIBUTES,
     MAX_METADATA_BYTES,
     MAX_RESPONSE_BYTES,
+    NAMEID_FORMAT_TRANSIENT,
     AssertedIdentity,
     SAMLResponseRefused,
     ServiceProvider,
@@ -61,7 +74,6 @@ from zephyrex.extensions.saml_consumer.SAMLProtocol import (
     parse_idp_metadata,
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib import Environment
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_READ_RATE_LIMIT,
@@ -70,8 +82,17 @@ from zephyrex.lib.InboundSecurity import (
 )
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
-from zephyrex.lib.ProviderHTTPClient import ClientPolicy, ProviderHTTPClient
+from zephyrex.lib.ProviderHTTPClient import (
+    ClientPolicy,
+    ProviderHTTPClient,
+    is_egress_allow_listed,
+)
 from zephyrex.lib.SecretEncryption import decrypt_secret, encrypt_secret
+from zephyrex.lib.StableSubject import (
+    NAMEID_FORMAT_PERSISTENT,
+    is_stable_attribute,
+    is_stable_name_id_format,
+)
 from zephyrex.lib.ContentNegotiation import accept_form_bodies
 from zephyrex.lib.SessionCookies import accept_cross_site_writes
 from zephyrex.logic.AbstractLogicManager import (
@@ -93,8 +114,8 @@ from zephyrex.logic.BLL_Auth import (
     UserIdGrantPayload,
     UserManager,
     UserModel,
-    _invitation_hooks,
     make_user_id_grant_validator,
+    register_reauthentication_source,
 )
 from zephyrex.logic.BLL_Auth.user import issue_browser_session
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
@@ -115,14 +136,6 @@ _REDIRECT_STATUS = 303
 # same IdP at nine o'clock, and a forged response gets nowhere however
 # often it is tried, so the cap only bounds the signature-checking work.
 SIGN_IN_RATE_LIMIT = DEFAULT_READ_RATE_LIMIT
-
-
-def _sha256(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _bad_request(exc: BaseExternalError) -> HTTPException:
@@ -232,6 +245,16 @@ class SamlIdentityProviderModel(
     email_attribute: Optional[str] = Field(
         None, description="The attribute carrying the email"
     )
+    subject_is_stable: bool = Field(
+        False,
+        description=(
+            "The IdP never reassigns the identifier users are linked by. "
+            "Needed only for a key that is neither a persistent NameID nor a "
+            "known stable-id attribute (lib/StableSubject.py): an email or "
+            "username that is reassigned signs its new holder into the old "
+            "account"
+        ),
+    )
     emails_verified: bool = Field(
         False, description="The IdP vouches for its users' emails"
     )
@@ -262,6 +285,7 @@ class SamlIdentityProviderModel(
         name_id_format: Optional[str] = None
         identity_attribute: Optional[str] = None
         email_attribute: Optional[str] = None
+        subject_is_stable: bool = False
         emails_verified: bool = False
         allow_unsolicited: bool = False
         want_assertions_signed: bool = True
@@ -279,6 +303,7 @@ class SamlIdentityProviderModel(
         name_id_format: Optional[str] = None
         identity_attribute: Optional[str] = None
         email_attribute: Optional[str] = None
+        subject_is_stable: Optional[bool] = None
         emails_verified: Optional[bool] = None
         allow_unsolicited: Optional[bool] = None
         want_assertions_signed: Optional[bool] = None
@@ -407,6 +432,59 @@ class IdentityProviderList(RouteModel):
     identity_providers: List[IdentityProviderListing]
 
 
+LINK_KEY_FIELDS = frozenset(
+    {"identity_attribute", "name_id_format", "subject_is_stable"}
+)
+NAMEID_UNSPECIFIED = "urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified"
+
+
+def _effective(fields: Dict[str, Any], existing: Optional[Any], name: str) -> Any:
+    """``name`` as it will be stored: the new value, else the stored one."""
+    if name in fields:
+        return fields[name]
+    return getattr(existing, name, None) if existing is not None else None
+
+
+def mutable_link_key(
+    identity_attribute: Optional[str],
+    name_id_format: Optional[str],
+    subject_is_stable: bool,
+) -> Optional[str]:
+    """What to change when users would be linked by an identifier the IdP
+    may reassign, else None (see lib/StableSubject.py).
+
+    The key is ``identity_attribute`` when set, else the NameID. A NameID
+    format left unset (None) is the IdP's choice and is checked on each
+    response instead; a transient one is refused there on its own terms."""
+    if subject_is_stable:
+        return None
+    if identity_attribute:
+        if is_stable_attribute(identity_attribute):
+            return None
+        return (
+            f"identity_attribute {identity_attribute!r} can be reassigned to "
+            "another person (an email or username), who would then sign in "
+            "as the account linked to it. Use an attribute that is a stable "
+            "id (objectGUID, the SAML subject-id or pairwise-id, "
+            "eduPersonUniqueId, Entra's objectidentifier, employeeNumber), or "
+            "clear identity_attribute and have the IdP send a persistent "
+            "NameID; or, if the IdP never reassigns this value, set "
+            "subject_is_stable"
+        )
+    if name_id_format is None or name_id_format == NAMEID_FORMAT_TRANSIENT:
+        return None
+    if is_stable_name_id_format(name_id_format):
+        return None
+    return (
+        f"the NameID format {name_id_format} can be reassigned to another "
+        "person (an email or username), who would then sign in as the account "
+        f"linked to it. Request a persistent NameID ({NAMEID_FORMAT_PERSISTENT}) "
+        "from the IdP and set name_id_format to it, or set identity_attribute "
+        "to a stable-id attribute; or, if the IdP never reassigns this value, "
+        "set subject_is_stable"
+    )
+
+
 class IdentityProviderImport(RouteModel):
     """A new IdP from its metadata: fetched from ``metadata_url`` or given
     as ``metadata_xml``. The other fields are as on the IdP itself."""
@@ -420,6 +498,7 @@ class IdentityProviderImport(RouteModel):
     name_id_format: Optional[str] = None
     identity_attribute: Optional[str] = None
     email_attribute: Optional[str] = None
+    subject_is_stable: bool = False
     emails_verified: bool = False
     allow_unsolicited: bool = False
     want_assertions_signed: bool = True
@@ -501,6 +580,14 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
             if not metadata_xml:
                 raise InvalidInputExternalError("metadata_xml is required")
             fields["entity_id"] = parse_idp_metadata(metadata_xml).entity_id
+            if existing is None or LINK_KEY_FIELDS & set(fields):
+                problem = mutable_link_key(
+                    _effective(fields, existing, "identity_attribute"),
+                    _effective(fields, existing, "name_id_format"),
+                    bool(_effective(fields, existing, "subject_is_stable")),
+                )
+                if problem:
+                    raise InvalidInputExternalError(problem)
             key = fields.get("sp_private_key")
             certificate = fields.get("sp_certificate")
             if existing is not None:
@@ -598,14 +685,8 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
         parts = urlsplit(url)
         if parts.scheme == "https":
             return True
-        allowed = [
-            h.strip().lower()
-            for h in (os.environ.get("EGRESS_ALLOWED_HOSTS") or "").split(",")
-            if h.strip()
-        ]
-        host = (parts.hostname or "").lower()
-        return parts.scheme == "http" and (
-            host in allowed or parts.netloc.lower() in allowed
+        return parts.scheme == "http" and is_egress_allow_listed(
+            parts.hostname, parts.port
         )
 
     # -- the SP for an IdP ---------------------------------------------------
@@ -657,8 +738,8 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
             request_id=request.request_id,
             identity_provider_id=str(idp.id),
             return_to=destination,
-            browser_key_hash=_sha256(browser_key),
-            expires_at=_now() + timedelta(seconds=REQUEST_TTL_SECONDS),
+            browser_key_hash=secret_digest(browser_key),
+            expires_at=utc_now() + timedelta(seconds=REQUEST_TTL_SECONDS),
         )
         redirect = RedirectResponse(request.location, status_code=_REDIRECT_STATUS)
         # The IdP's POST back is cross-site: only SameSite=None reaches it.
@@ -685,13 +766,13 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
             model_registry=self.model_registry,
             filters=[
                 RequestDB.identity_provider_id == idp_id,
-                RequestDB.browser_key_hash == _sha256(browser_key),
+                RequestDB.browser_key_hash == secret_digest(browser_key),
                 RequestDB.deleted_at.is_(None),
             ],
             return_type="dto",
             override_dto=SamlAuthnRequestModel,
         )
-        live = [row for row in rows if _aware(row.expires_at) > _now()]
+        live = [row for row in rows if _aware(row.expires_at) > utc_now()]
         return live[0] if live else None
 
     def _spend(self, spent_key: str, expires_at: datetime) -> None:
@@ -977,7 +1058,11 @@ class SamlAccounts:
         return model.DB(self.model_registry.DB.manager.Base)
 
     def subject(self, identity: AssertedIdentity) -> Tuple[str, Optional[str]]:
+        stable = bool(self.idp.subject_is_stable)
         if self.idp.identity_attribute:
+            self._refuse_mutable(
+                mutable_link_key(self.idp.identity_attribute, None, stable)
+            )
             value = identity.attribute([self.idp.identity_attribute])
             if not value:
                 raise HTTPException(
@@ -989,7 +1074,30 @@ class SamlAccounts:
             raise HTTPException(
                 status_code=401, detail="SAML response refused: no_persistent_identity"
             )
+        self._refuse_mutable(
+            mutable_link_key(
+                None, identity.name_id_format or NAMEID_UNSPECIFIED, stable
+            )
+        )
         return identity.name_id, identity.name_id_format
+
+    def _refuse_mutable(self, problem: Optional[str]) -> None:
+        """401 when the IdP's link key can be reassigned. An IdP configured
+        before keys were checked (an emailAddress NameID, a ``mail`` or
+        ``uid`` attribute) signs no one in until its administrator changes
+        it as ``problem`` says; the reason is logged and carried as ``fix``."""
+        if problem is None:
+            return
+        logger.warning(
+            "saml_consumer: refused a sign-in through %s: %s", self.idp.id, problem
+        )
+        raise HTTPException(
+            status_code=401,
+            detail={
+                "message": "SAML response refused: mutable_subject",
+                "fix": problem,
+            },
+        )
 
     def user_for(self, identity: AssertedIdentity) -> UserModel:
         subject, subject_format = self.subject(identity)
@@ -1041,36 +1149,14 @@ class SamlAccounts:
         self, identity: AssertedIdentity, email: Optional[str]
     ) -> UserModel:
         """A new account, as REGISTRATION_MODE allows."""
-        # Read when it is needed: the settings object is replaced at boot.
-        mode = Environment.settings.REGISTRATION_MODE
-        verified_email = email if self.idp.emails_verified else None
-        invitations: List[Dict[str, Any]] = []
-        if mode == "closed":
-            raise HTTPException(
-                status_code=403, detail="User registration is currently closed"
-            )
-        if mode == "invite":
-            pending_for = _invitation_hooks["pending_invitations_for_user"]
-            if verified_email and pending_for is not None:
-                invitations = pending_for("", verified_email, self.model_registry)
-            if not invitations:
-                raise HTTPException(
-                    status_code=403, detail="User registration requires an invitation"
-                )
-        user: UserModel = self._db(UserModel).create(
-            requester_id=self.root_id,
-            model_registry=self.model_registry,
-            return_type="dto",
-            override_dto=self.model_registry.apply(UserModel),
-            email=verified_email,
+        user = UserManager.provision_external(
+            self.model_registry,
+            email=email if self.idp.emails_verified else None,
+            closed_detail="User registration is currently closed",
             first_name=identity.attribute(FIRST_NAME_ATTRIBUTES),
             last_name=identity.attribute(LAST_NAME_ATTRIBUTES),
             display_name=identity.attribute(DISPLAY_NAME_ATTRIBUTES),
         )
-        apply_invitation = _invitation_hooks["apply_to_user"]
-        for invitation in invitations:
-            if apply_invitation is not None:
-                apply_invitation(invitation, str(user.id), self.model_registry)
         logger.info(
             "saml_consumer: made user %s for a sign-in through %s", user.id, self.idp.id
         )
@@ -1093,7 +1179,7 @@ class SamlAccounts:
             subject=subject,
             subject_format=subject_format,
             asserted_email=email,
-            last_login_at=_now(),
+            last_login_at=utc_now(),
         )
 
     def _touch(self, linked: SamlIdentityModel, email: Optional[str]) -> None:
@@ -1101,7 +1187,7 @@ class SamlAccounts:
             requester_id=self.root_id,
             model_registry=self.model_registry,
             id=linked.id,
-            new_properties={"last_login_at": _now(), "asserted_email": email},
+            new_properties={"last_login_at": utc_now(), "asserted_email": email},
         )
 
 
@@ -1119,3 +1205,40 @@ accept_form_bodies(f"{re.escape(ROUTE_PREFIX)}/[^/]+/acs")
 register_identity_link(
     "saml_consumer", SamlIdentityModel, key=("identity_provider_id", "subject")
 )
+
+
+def _linked_identity_providers(
+    user_id: str, model_registry: Any
+) -> List[Dict[str, str]]:
+    """The enabled IdPs ``user_id`` has an identity at, for step-up's
+    ``sign_in_methods``."""
+    if not model_registry.is_model_bound(SamlIdentityModel):
+        return []
+    Base = model_registry.DB.manager.Base
+    IdentityDB = SamlIdentityModel.DB(Base)
+    ProviderDB = SamlIdentityProviderModel.DB(Base)
+    linked = {
+        str(row["identity_provider_id"])
+        for row in IdentityDB.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            filters=[IdentityDB.user_id == user_id, IdentityDB.deleted_at.is_(None)],
+        )
+    }
+    if not linked:
+        return []
+    return [
+        {"id": str(row["id"]), "name": str(row["name"])}
+        for row in ProviderDB.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            filters=[
+                ProviderDB.id.in_(linked),
+                ProviderDB.is_enabled.is_(True),
+                ProviderDB.deleted_at.is_(None),
+            ],
+        )
+    ]
+
+
+register_reauthentication_source("saml", _linked_identity_providers)

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Regenerate ``EXT.Contracts.md`` from ``EXT.Contracts.json``.
 
 The manifest is the source of truth for the framework's public-primitive

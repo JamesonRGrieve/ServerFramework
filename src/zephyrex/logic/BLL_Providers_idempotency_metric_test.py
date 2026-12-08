@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Item 34 — tests for the idempotency-cache hit/miss counter."""
 
 from __future__ import annotations

@@ -19,17 +19,11 @@ class PRV_Forgejo_Source(GitHubStyleProvider):
     name: ClassVar[str] = "forgejo"
     friendly_name: ClassVar[str] = "Forgejo"
     description: ClassVar[str] = "Forgejo or Gitea (Codeberg by default)"
-    _env: ClassVar[Dict[str, Any]] = {
-        "FORGEJO_TOKEN": "",
-        "FORGEJO_URL": DEFAULT_BASE_URL,
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
+        InstanceSetting.api_key(
             "Access token (empty: public repositories only)",
             env="FORGEJO_TOKEN",
-            secret=True,
-            field="api_key",
+            optional=True,
         ),
         InstanceSetting(
             "base_url",

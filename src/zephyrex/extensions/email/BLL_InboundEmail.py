@@ -28,7 +28,6 @@ from zephyrex.extensions.email.InboundEndpoint import (
 )
 from zephyrex.lib.ContentNegotiation import skip_negotiation
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import rate_limit
 from zephyrex.lib.SessionCookies import accept_cross_site_writes
 from zephyrex.lib.SignedRequests import SIGNATURE_HEADER, TIMESTAMP_HEADER
@@ -164,9 +163,7 @@ class EmailInboundMailboxManager(AbstractBLLManager):
 
 
 def root_mailboxes(model_registry: Any) -> EmailInboundMailboxManager:
-    return EmailInboundMailboxManager(
-        requester_id=env("ROOT_ID"), model_registry=model_registry
-    )
+    return EmailInboundMailboxManager.as_root(model_registry)
 
 
 class InboundEmailManager(AbstractBLLManager, RouterMixin):

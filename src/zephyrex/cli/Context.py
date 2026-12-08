@@ -256,9 +256,7 @@ def resolve_requester(app: Any, as_user: Optional[str]) -> str:
         return env("ROOT_ID")
     from zephyrex.logic.BLL_Auth import UserManager
 
-    users = UserManager(
-        model_registry=app.state.model_registry, requester_id=env("ROOT_ID")
-    )
+    users = UserManager.as_root(app.state.model_registry)
     found = users.list(id=as_user) if _is_uuid(as_user) else users.list(email=as_user)
     matches = [user for user in found if getattr(user, "deleted_at", None) is None]
     if len(matches) != 1:

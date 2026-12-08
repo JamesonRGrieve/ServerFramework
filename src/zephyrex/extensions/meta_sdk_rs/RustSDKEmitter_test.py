@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for meta_sdk_rs — opt-in Rust SDK generation (issue #217)."""
 
-import shutil
 import subprocess
 
 import pytest
@@ -13,6 +12,7 @@ from zephyrex.extensions.meta_sdk_rs.RustSDKEmitter import (
     generate_rust_sdk,
 )
 from zephyrex.pydantic2.fastapi import RouterMixin
+from zephyrex.testing.tools import tool_path
 
 
 class MetaSdkRsWidgetManager(RouterMixin):
@@ -104,7 +104,8 @@ def test_generation_emits_client_mod_and_resource(monkeypatch, tmp_path):
         resource, '"PUT", &format!("/v1/meta_sdk_rs_widget/{}", id), Some(body), None'
     )
     assert _has(
-        resource, '"GET", &format!("/v1/meta_sdk_rs_widget/{}", id), None, None'
+        resource,
+        '"GET", &format!("/v1/meta_sdk_rs_widget/{}", id), None, query, None',
     )
     assert _has(resource, 'serde_json::json!({ "meta_sdk_rs_widget": criteria })')
     assert _has(resource, '"POST", "/v1/meta_sdk_rs_widget/search", Some(body), query')
@@ -136,9 +137,7 @@ def test_generated_rust_passes_rustfmt(monkeypatch, tmp_path):
     The emitter post-formats through rustfmt, so ``rustfmt --check`` on every
     generated file must report zero diffs. Skips only when rustfmt is absent.
     """
-    rustfmt = shutil.which("rustfmt")
-    if not rustfmt:
-        pytest.skip("rustfmt not available")
+    rustfmt = tool_path("rustfmt", "checks the emitter's formatting")
 
     monkeypatch.setenv(SDK_RS_OUTPUT_DIR_ENV, str(tmp_path))
     generate_rust_sdk(model_registry=[MetaSdkRsWidgetManager])
@@ -165,9 +164,7 @@ def test_generated_rust_passes_clippy(monkeypatch, tmp_path):
     dependency graph cannot be built offline (no crate cache / no network) --
     i.e. the check activates once the Rust toolchain + deps are provisioned.
     """
-    cargo = shutil.which("cargo")
-    if not cargo:
-        pytest.skip("cargo not available")
+    cargo = tool_path("cargo", "builds the emitted crate")
 
     src = tmp_path / "src"
     src.mkdir()

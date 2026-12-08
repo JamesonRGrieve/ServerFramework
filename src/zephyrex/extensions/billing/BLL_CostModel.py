@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """CostModel contract for per-tenant cost observability (Item 84).
 
 Each provider with billable upstream calls declares a ``CostModel``: a

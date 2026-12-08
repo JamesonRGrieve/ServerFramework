@@ -49,24 +49,13 @@ class PRV_WolframAlpha_Math(AbstractMathProvider):
     name: ClassVar[str] = "wolfram_alpha"
     friendly_name: ClassVar[str] = "Wolfram|Alpha"
     description: ClassVar[str] = "Wolfram|Alpha computational knowledge engine"
-    _env: ClassVar[Dict[str, Any]] = {"WOLFRAM_ALPHA_APPID": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Wolfram|Alpha AppID",
-            env="WOLFRAM_ALPHA_APPID",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("Wolfram|Alpha AppID", env="WOLFRAM_ALPHA_APPID"),
     )
 
     @classmethod
     async def _pods(cls, instance: ProviderInstanceModel, query: str) -> List[Pod]:
-        appid = cls.setting(instance, "api_key")
-        if not appid:
-            raise TransientExternalError(
-                "Wolfram|Alpha AppID not configured", provider=cls.name
-            )
+        appid = cls.token(instance)
         answer = await cls.get_json(
             QUERY_URL, {"appid": appid, "input": query, "output": "json"}
         )

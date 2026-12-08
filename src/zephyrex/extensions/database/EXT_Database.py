@@ -468,7 +468,7 @@ class EXT_Database(AbstractStaticExtension):
                 name="requests",
                 friendly_name="HTTP Requests Library",
                 optional=False,
-                semver=">=2.28.0",
+                semver=">=2.33.0",
                 reason="HTTP-based database connections",
             ),
         ]

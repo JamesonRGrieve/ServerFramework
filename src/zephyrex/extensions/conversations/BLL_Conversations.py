@@ -33,15 +33,18 @@ import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, ClassVar, Dict, List, Optional, Set
+from typing import Any, Callable, ClassVar, Coroutine, Dict, List, Optional, Set
+
+import anyio
 
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel as RouteModel
 from pydantic import Field, model_validator
+from sqlalchemy import select
 
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.Environment import env
+from zephyrex.lib.Environment import env_int
 from zephyrex.lib.EventStream import event_stream
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Preconditions import expect_route_record
@@ -64,6 +67,7 @@ from zephyrex.logic.AbstractLogicManager.ownership import (
 )
 from zephyrex.logic.BLL_Auth import TeamModel, UserModel
 from zephyrex.logic.EventBus import follow, get_event_bus
+from zephyrex.logic.UserVisibility import require_visible_user
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
 
@@ -86,6 +90,12 @@ FEED_QUEUE_SIZE = 256
 # updates then pause after the bus failed or timed out.
 FEED_PUBLISH_TIMEOUT = 2.0
 FEED_PUBLISH_BACKOFF = 30.0
+# How many live feeds one user may hold open in a process at once, over all
+# their conversations (declared in EXT_Conversations._env). Each holds a
+# stream and a queue, so an unbounded number is a way to exhaust memory; one
+# past the limit is a 429 until another closes.
+FEED_STREAMS_SETTING = "CONVERSATION_FEED_MAX_STREAMS_PER_USER"
+DEFAULT_FEED_STREAMS_PER_USER = 8
 
 
 class ConversationEvent(RouteModel):
@@ -121,6 +131,17 @@ class ConversationFeed:
     def join(
         self, conversation_id: str, user_id: str
     ) -> "asyncio.Queue[Optional[str]]":
+        limit = env_int(FEED_STREAMS_SETTING, DEFAULT_FEED_STREAMS_PER_USER)
+        held = sum(
+            listener.user_id == user_id
+            for listeners in self._listeners.values()
+            for listener in listeners
+        )
+        if held >= limit:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many live feeds open; close one and try again",
+            )
         self._ensure_bus_subscription()
         queue: "asyncio.Queue[Optional[str]]" = asyncio.Queue(maxsize=FEED_QUEUE_SIZE)
         self._listeners.setdefault(conversation_id, []).append(
@@ -201,7 +222,9 @@ class _Publisher:
     framework's sync-to-async bridge (as ``rooms`` does), one at a time, so a
     caller's events reach the bus in the order it announced them. No thread
     or loop of its own: nothing to leak, nothing a forked worker inherits
-    half-alive.
+    half-alive. A write made on a request's worker thread publishes on the
+    request's own event loop (the loop its followers' streams run on), not
+    on a loop made and thrown away for that one event.
 
     A missed event costs a live update, never the write. A bus that fails or
     times out is not tried again for ``FEED_PUBLISH_BACKOFF`` seconds (one
@@ -222,8 +245,10 @@ class _Publisher:
             if bus is self._paused_bus and self._clock() < self._paused_until:
                 return
         try:
-            _cache_sync_run(
-                asyncio.wait_for(bus.publish(event), timeout=FEED_PUBLISH_TIMEOUT),
+            _on_the_loop(
+                lambda: asyncio.wait_for(
+                    bus.publish(event), timeout=FEED_PUBLISH_TIMEOUT
+                ),
                 timeout=FEED_PUBLISH_TIMEOUT + 1,
             )
         except Exception as error:
@@ -235,6 +260,27 @@ class _Publisher:
                 f"({type(error).__name__}: {error}); live updates pause for "
                 f"{FEED_PUBLISH_BACKOFF:g}s"
             )
+
+
+# What ``anyio.from_thread.run`` raises before it runs anything, when this
+# thread has no event loop to hand the call to.
+_NO_LOOP_TO_BORROW = (anyio.NoEventLoopError, anyio.RunFinishedError)
+
+
+def _on_the_loop(
+    coroutine_of: Callable[[], Coroutine[Any, Any, Any]], timeout: float
+) -> Any:
+    """Await ``coroutine_of()`` from synchronous code: on the event loop whose
+    worker thread this is (a request's sync route or manager call, run
+    through the threadpool), else through the framework's bridge (a script,
+    or a sync call made on the loop's own thread)."""
+    try:
+        return anyio.from_thread.run(coroutine_of)
+    except _NO_LOOP_TO_BORROW:
+        # Not an AnyIO worker thread (or its loop has finished): no loop of
+        # the caller's to borrow. Only these: an error from the publish
+        # itself is the caller's, and must not publish a second time.
+        return _cache_sync_run(coroutine_of(), timeout=timeout)
 
 
 _PUBLISHER = _Publisher()
@@ -379,6 +425,20 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
     prefix: ClassVar[Optional[str]] = "/v1/conversation"
     tags: ClassVar[Optional[List[str]]] = ["Conversations"]
     auth_type: ClassVar[AuthType] = AuthType.JWT
+    # A conversation's participants are read as its own nested resource:
+    # GET /v1/conversation/{conversation_id}/participants[/{id}], scoped to
+    # the conversation and seen as the requester sees memberships. Adding
+    # and removing stay the custom routes below, whose rules live in
+    # ConversationUserManager (create checks every user named is visible;
+    # delete is remove_participant's owner-removes, anyone-leaves).
+    nested_resources: ClassVar[Dict[str, Any]] = {
+        "participants": {
+            "child_resource_name": "participants",
+            "manager_property": "conversation_users",
+            "child_manager_class": lambda: ConversationUserManager,
+            "routes_to_register": ["get", "list"],
+        }
+    }
 
     @property
     def messages(self) -> "MessageManager":
@@ -400,7 +460,9 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
 
     def create_validation(self, entity: Any) -> None:
         if entity.user_id:
-            _visible_user(self.model_registry, self.requester.id, entity.user_id)
+            require_visible_user(
+                self.model_registry, self.requester.id, str(entity.user_id)
+            )
 
     def create(self, **kwargs: Any) -> Any:
         """A conversation owned by its creator, who is its first participant.
@@ -465,9 +527,7 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
                 status_code=404,
                 detail="User is not a participant in this conversation",
             )
-        root = ConversationUserManager(
-            requester_id=env("ROOT_ID"), model_registry=self.model_registry
-        )
+        root = ConversationUserManager.as_root(self.model_registry)
         for membership in memberships:
             # The route names the membership by two ids; it is held to the
             # membership row's version, answered as the requester sees it.
@@ -491,12 +551,20 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=400, detail="A direct message needs another user"
             )
-        _visible_user(self.model_registry, requester_id, other_user_id)
-        candidates = self.list(is_group_chat=False)
+        require_visible_user(self.model_registry, requester_id, str(other_user_id))
+        # Only the direct conversations the other user is in are candidates:
+        # one filtered read, not every direct conversation the requester has.
+        memberships = self.conversation_users
+        theirs = select(memberships.DB.conversation_id).where(
+            memberships.DB.user_id == other_user_id
+        )
+        deleted_at = getattr(memberships.DB, "deleted_at", None)
+        if deleted_at is not None:
+            theirs = theirs.where(deleted_at.is_(None))
+        candidates = self.list(is_group_chat=False, filters=[self.DB.id.in_(theirs)])
         # Every candidate's members in one read, not one read per conversation.
         members: Dict[str, Set[str]] = {str(c.id): set() for c in candidates}
         if members:
-            memberships = self.conversation_users
             for member in memberships.list(
                 filters=[memberships.DB.conversation_id.in_(list(members))]
             ):
@@ -527,7 +595,7 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Conversations",),
         summary="Add a participant to a conversation",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def add_participant_route(
         self, conversation_id: str, body: ParticipantRequest
@@ -541,7 +609,7 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("Conversations",),
         summary="Remove a participant from a conversation, or leave it",
         output_model=ParticipantRemoved,
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def remove_participant_route(
         self, conversation_id: str, user_id: str
@@ -557,7 +625,7 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Conversations",),
         summary="Open (or find) a direct conversation with another user",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def direct_message_route(self, body: DirectMessageRequest) -> DirectMessageResponse:
         return DirectMessageResponse(
@@ -608,11 +676,11 @@ class ConversationUserManager(AbstractBLLManager, RouterMixin):
             # and must be a 404 rather than reach the foreign key.
             user_id = dict(fields).get("user_id")
             if user_id is not None:
-                _visible_user(self.model_registry, self.requester.id, user_id)
+                require_visible_user(
+                    self.model_registry, self.requester.id, str(user_id)
+                )
         result = super().create(**kwargs)
-        conversations = ConversationManager(
-            requester_id=env("ROOT_ID"), model_registry=self.model_registry
-        )
+        conversations = ConversationManager.as_root(self.model_registry)
         for membership in created_records(result):
             owner = conversations.get(id=membership.conversation_id).user_id
             if owner != membership.user_id:
@@ -764,9 +832,7 @@ class MessageManager(AbstractBLLManager, RouterMixin):
             )
         # The database lets only a row's creator delete it; the owner's
         # moderation is authorized here, so the row goes as ROOT.
-        MessageManager(
-            requester_id=env("ROOT_ID"), model_registry=self.model_registry
-        ).delete(id)
+        MessageManager.as_root(self.model_registry).delete(id)
 
     def get_thread(
         self, message_id: str, depth: int = MAX_THREAD_DEPTH
@@ -813,7 +879,7 @@ class MessageManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Messages",),
         summary="A message and its replies",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def thread_route(
         self, message_id: str, depth: int = MAX_THREAD_DEPTH
@@ -828,7 +894,7 @@ class MessageManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Messages",),
         summary="Post a recording as a message, transcribed by the AI extension",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     async def voice_route(self, body: VoiceMessageRequest) -> MessageModel:
         # The caller must be able to post before any audio leaves the server.
@@ -1032,29 +1098,11 @@ class ArtifactManager(AbstractBLLManager, RouterMixin):
         return super().create(**each_created(kwargs, placed))
 
 
-def _visible_user(model_registry: Any, requester_id: str, user_id: str) -> None:
-    """A user named as a participant must be one the requester can see
-    (the users rule: a shared live team hierarchy, either direction; ROOT
-    and SYSTEM see everyone, which is how the server seats participants on
-    its own account). An invisible user is a 404, as a missing one is, so
-    a known id never reaches a stranger."""
-    from zephyrex.logic.BLL_Auth import UserManager
-
-    try:
-        UserManager(requester_id=requester_id, model_registry=model_registry).get(
-            id=user_id
-        )
-    except HTTPException:
-        raise HTTPException(status_code=404, detail="User not found") from None
-
-
 def _grant(model_registry: Any, conversation_id: str, user_id: str) -> None:
     """Give a participant view and edit on the conversation."""
     from zephyrex.extensions.acl_rbac.BLL_ACL import PermissionManager
 
-    PermissionManager(
-        requester_id=env("ROOT_ID"), model_registry=model_registry
-    ).create(
+    PermissionManager.as_root(model_registry).create(
         resource_type="conversations",
         resource_id=conversation_id,
         user_id=user_id,
@@ -1066,9 +1114,7 @@ def _grant(model_registry: Any, conversation_id: str, user_id: str) -> None:
 def _revoke(model_registry: Any, conversation_id: str, user_id: str) -> None:
     from zephyrex.extensions.acl_rbac.BLL_ACL import PermissionManager
 
-    permissions = PermissionManager(
-        requester_id=env("ROOT_ID"), model_registry=model_registry
-    )
+    permissions = PermissionManager.as_root(model_registry)
     for grant in permissions.list(
         resource_type="conversations", resource_id=conversation_id, user_id=user_id
     ):

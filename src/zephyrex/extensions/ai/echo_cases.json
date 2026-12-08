@@ -1,0 +1,118 @@
+{
+  "about": "Cases for the echo guard (zephyrex.extensions.ai.Echo), shared by the server and client editions. ratio: the highest echo_ratio(text, source) over the case's sources, rounded to 4 places. echoes: echoes(text, sources, overlap).",
+  "overlap": 0.6,
+  "cases": [
+    {
+      "name": "verbatim",
+      "text": "The fire bolt sizzles past his shoulder",
+      "sources": ["The fire bolt sizzles past his shoulder"],
+      "ratio": 1.0,
+      "echoes": true
+    },
+    {
+      "name": "unrelated",
+      "text": "The fire bolt sizzles past his shoulder and splashes against the wall beside him.",
+      "sources": ["Open your narration with exactly that outcome as it fell."],
+      "ratio": 0.0,
+      "echoes": false
+    },
+    {
+      "name": "under three words",
+      "text": "Two words",
+      "sources": ["two words and more"],
+      "ratio": 0.0,
+      "echoes": false
+    },
+    {
+      "name": "empty source",
+      "text": "the cat sat down",
+      "sources": [""],
+      "ratio": 0.0,
+      "echoes": false
+    },
+    {
+      "name": "a source of placeholders alone",
+      "text": "the cat sat down",
+      "sources": ["{{a}} {{b}} {{c}}"],
+      "ratio": 0.0,
+      "echoes": false
+    },
+    {
+      "name": "curly quotes, curly apostrophe and a dash",
+      "text": "She said “don’t go” — and left.",
+      "sources": ["she said don't go and left"],
+      "ratio": 1.0,
+      "echoes": true
+    },
+    {
+      "name": "repeated trigrams count once",
+      "text": "the cat sat the cat sat the cat sat",
+      "sources": ["the cat sat on the mat"],
+      "ratio": 0.3333,
+      "echoes": false
+    },
+    {
+      "name": "placeholders are left out of the source",
+      "text": "Write Corin a short poem about the sea",
+      "sources": ["Write {{name}} a short poem about the sea"],
+      "ratio": 0.6667,
+      "echoes": true
+    },
+    {
+      "name": "a placeholder's own words are not wording",
+      "text": "the story of the night",
+      "sources": ["Tell {{the story of the night}} now."],
+      "ratio": 0.0,
+      "echoes": false
+    },
+    {
+      "name": "snake_case is two words",
+      "text": "use snake_case names here",
+      "sources": ["use snake case names here"],
+      "ratio": 1.0,
+      "echoes": true
+    },
+    {
+      "name": "_emphasis_ is its word",
+      "text": "she _whispers_ the old words",
+      "sources": ["she whispers the old words"],
+      "ratio": 1.0,
+      "echoes": true
+    },
+    {
+      "name": "a decomposed accent is the letter",
+      "text": "cafe\u0301 cre\u0300me au lait",
+      "sources": ["Café Crème au lait"],
+      "ratio": 1.0,
+      "echoes": true
+    },
+    {
+      "name": "digits are words",
+      "text": "roll 2d6 for damage now",
+      "sources": ["Roll 2d6 for damage then"],
+      "ratio": 0.6667,
+      "echoes": true
+    },
+    {
+      "name": "quote marks around a word are not part of it",
+      "text": "'quoted' words here",
+      "sources": ["quoted words here"],
+      "ratio": 1.0,
+      "echoes": true
+    },
+    {
+      "name": "sources are compared one at a time",
+      "text": "one two three four five six seven eight nine ten eleven twelve",
+      "sources": ["one two three four five six", "seven eight nine ten eleven twelve"],
+      "ratio": 0.4,
+      "echoes": false
+    },
+    {
+      "name": "Zephyrex RPG run105e: a narration that came back as its instruction",
+      "text": "The table just rolled: «Corin Ashvale's attempt matches nothing the VTT can resolve in this fight: no blow is struck.». Open your narration with exactly that outcome as it fell: a hit lands and wounds by its damage, a miss misses, a failed check fails and a held turn is a pause. Never change, soften, skip or re-roll it, and tell no other blow than that one.",
+      "sources": ["The table just rolled: «{{roll}}». Open your narration with exactly that outcome as it fell: a hit lands and wounds by its damage, a miss misses, a failed check fails and a held turn is a pause. Never change, soften, skip or re-roll it, and tell no other blow than that one."],
+      "ratio": 0.7273,
+      "echoes": true
+    }
+  ]
+}

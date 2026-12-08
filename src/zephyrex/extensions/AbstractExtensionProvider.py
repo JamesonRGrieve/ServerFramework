@@ -18,6 +18,7 @@ from typing import (
     Callable,
     ClassVar,
     Dict,
+    FrozenSet,
     List,
     Optional,
     Sequence,
@@ -27,8 +28,7 @@ from typing import (
 )
 
 from fastapi import HTTPException, status
-from ordered_set import OrderedSet
-from pydantic import BaseModel
+from zephyrex.lib.OrderedSet import OrderedSet
 
 try:
     import pytest
@@ -39,6 +39,7 @@ from zephyrex.lib.ClassMembers import decorated_functions
 from zephyrex.lib.Dependencies import Dependencies
 from zephyrex.lib.Environment import env, env_is_set
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.TokenCache import Fetch, TokenCache, fingerprint
 from zephyrex.lib.Paths import (
     extension_roots as _extension_roots,
     extensions_dir as _resolve_extensions_dir,
@@ -106,7 +107,10 @@ class ExtensionType(Enum):
 # Whose authority an ability acts with: a user's (the caller's, named by its
 # ``requester_id``), or the server's own (a turn, a grant, maintenance).
 USER_AUTHORITY, SERVER_AUTHORITY = "user", "server"
-AUTHORITIES = (USER_AUTHORITY, SERVER_AUTHORITY)
+# Acts with the server's authority, yet only reads public data or computes:
+# anyone may grant it to an agent (see ai_agents' AbilityInvoker.may_grant).
+OPEN_AUTHORITY = "open"
+AUTHORITIES = (USER_AUTHORITY, SERVER_AUTHORITY, OPEN_AUTHORITY)
 REQUESTER_PARAMETER = "requester_id"
 
 
@@ -114,6 +118,8 @@ def ability(
     name: Optional[str] = None,
     enabled: bool = True,
     authority: str = USER_AUTHORITY,
+    server_only: Tuple[str, ...] = (),
+    agent_invocable: bool = True,
 ) -> Callable:
     """
     Decorator to mark a static method as an extension ability.
@@ -127,18 +133,38 @@ def ability(
     a grant) even though it takes a ``requester_id``. An ability that takes
     none acts as the server anyway (:func:`ability_authority`): the marker
     only tightens, never loosens, what the signature says.
+
+    What an agent may do with it, said here by the extension that owns it:
+
+    - ``authority="open"``: it acts with the server's authority (it takes no
+      ``requester_id``) but only reads public data or computes, so anyone
+      may grant it to an agent;
+    - ``server_only``: parameters only server code sets (whose instances
+      serve a call, who approved it), never shown to or taken from a model;
+    - ``agent_invocable=False``: no agent may call it, whoever granted it.
     """
     if authority not in AUTHORITIES:
         raise ValueError(f"authority is one of {AUTHORITIES}, not {authority!r}")
 
     def decorator(method: Callable) -> Callable:
         ability_name = name or method.__name__
+        try:
+            taken = set(inspect.signature(method).parameters)
+        except (TypeError, ValueError):
+            taken = set()
+        unknown = [p for p in server_only if p not in taken]
+        if unknown:
+            raise ValueError(
+                f"{ability_name}: server_only names {unknown}, which it does not take"
+            )
 
         # The ability type will be determined at runtime based on which class it's defined in
         method._ability_info = {  # type: ignore[attr-defined]
             "name": ability_name,
             "enabled": enabled,
             "authority": authority,
+            "server_only": frozenset(server_only),
+            "agent_invocable": agent_invocable,
         }
         logger.debug(
             f"Decorated static method {method.__name__} as ability '{ability_name}'"
@@ -154,6 +180,24 @@ def takes_requester(method: Callable[..., Any]) -> bool:
         return REQUESTER_PARAMETER in inspect.signature(method).parameters
     except (TypeError, ValueError):
         return False
+
+
+def is_open_ability(method: Callable[..., Any]) -> bool:
+    """Whether ``method`` is marked ``authority="open"``."""
+    info = getattr(method, "_ability_info", None) or {}
+    return info.get("authority") == OPEN_AUTHORITY
+
+
+def server_only_parameters(method: Callable[..., Any]) -> frozenset:
+    """The parameters ``method`` marks as set by server code only."""
+    info = getattr(method, "_ability_info", None) or {}
+    return frozenset(info.get("server_only", ()))
+
+
+def agent_invocable(method: Callable[..., Any]) -> bool:
+    """Whether an agent may call ``method`` (unmarked: it may)."""
+    info = getattr(method, "_ability_info", None) or {}
+    return info.get("agent_invocable", True) is not False
 
 
 def ability_authority(method: Callable[..., Any]) -> str:
@@ -1215,6 +1259,9 @@ class AbstractStaticExtensionSystemComponent(ABC):
     description: ClassVar[str] = "Abstract extension base class"
     # Environment variables that this extension needs
     _env: ClassVar[Dict[str, Any]] = {}
+    # The variables of settings declared optional: is_configured never
+    # requires them (derived from instance_settings).
+    _optional_env: ClassVar[FrozenSet[str]] = frozenset()
 
     @classmethod
     def get_env_value(cls, key: str, default: Any = None) -> Any:
@@ -1226,11 +1273,6 @@ class AbstractStaticExtensionSystemComponent(ABC):
         from zephyrex.lib.Environment import env
 
         return env(key, default)
-
-    # Item 37 — typed settings and env schema. Optional; when present the
-    # framework prefers `Settings`/`EnvSchema` over the legacy `_env` dict.
-    Settings: ClassVar[Optional[Type[BaseModel]]] = None
-    EnvSchema: ClassVar[Optional[Type[BaseModel]]] = None
 
     # Unified dependencies of this extension using the Dependencies class
     dependencies: ClassVar[Dependencies] = Dependencies([])
@@ -1284,45 +1326,23 @@ class AbstractStaticExtensionSystemComponent(ABC):
             cls._abilities = set(cls._abilities)
         if "_env" not in cls.__dict__:
             cls._env = dict(cls._env)
-
-        # Item 37: validate that Settings/EnvSchema, when declared, are BaseModel.
-        for attr_name in ("Settings", "EnvSchema"):
-            schema = cls.__dict__.get(attr_name)
-            if schema is not None and not (
-                isinstance(schema, type) and issubclass(schema, BaseModel)
-            ):
-                raise TypeError(
-                    f"{cls.__name__}.{attr_name} must inherit from pydantic.BaseModel"
-                )
+        # A provider's environment variables are the ones its settings read,
+        # plus any its _env names itself; its own entry wins on the default.
+        declared_settings = getattr(cls, "instance_settings", ()) or ()
+        for declared in declared_settings:
+            if declared.env and declared.env not in cls._env:
+                cls._env[declared.env] = declared.default or ""
+        cls._optional_env = frozenset(
+            declared.env
+            for declared in declared_settings
+            if declared.env and declared.optional
+        )
 
         # Discover and register abilities from this class with validation
         cls._discover_static_abilities_with_validation()
 
         # Register environment variables
         cls._register_env_vars()
-
-    @classmethod
-    def get_setting(cls, name: str, default: Any = None) -> Any:
-        """Item 37 — typed setting accessor.
-
-        Consults `Settings` (Pydantic) when available so callers get
-        typed values; falls back to the legacy `_env` dict otherwise.
-        """
-        if cls.Settings is not None:
-            try:
-                instance = cls.Settings()
-                if hasattr(instance, name):
-                    return getattr(instance, name)
-            except Exception as exc:
-                logger.debug(
-                    "Settings construction failed for %s: %s", cls.__name__, exc
-                )
-        return cls._env.get(name, default) if isinstance(cls._env, dict) else default
-
-    @classmethod
-    def get_env_schema(cls) -> Optional[Type[BaseModel]]:
-        """Return the declared `EnvSchema` Pydantic model, or None."""
-        return cls.EnvSchema
 
     @classmethod
     def _discover_static_abilities_with_validation(cls) -> None:
@@ -1359,24 +1379,8 @@ class AbstractStaticExtensionSystemComponent(ABC):
             # Base classes like AbstractStaticProvider don't need env var registration
             return
 
-        # Register environment variables based on type
-        if ExtensionType.EXTERNAL in ext_types:
-            # External extensions need API keys and external service configuration
-            provider_prefix = cls.name.upper()
-            cls._env[f"{provider_prefix}_API_KEY"] = ""
-            cls._env[f"{provider_prefix}_SECRET_KEY"] = ""
-            cls._env[f"{provider_prefix}_WEBHOOK_SECRET"] = ""
-            cls._env[f"{provider_prefix}_CURRENCY"] = "USD"
-            cls._env[f"{provider_prefix}_TIMEOUT"] = "30"
-            cls._env[f"{provider_prefix}_RETRY_COUNT"] = "3"
-        elif ExtensionType.DATABASE in ext_types:
-            # Database extensions may need connection strings, migration settings
-            provider_prefix = cls.name.upper()
-            cls._env[f"{provider_prefix}_DB_CONNECTION"] = ""
-            cls._env[f"{provider_prefix}_MIGRATION_ENABLED"] = "true"
-        # Internal extensions typically don't need special env vars
-
-        # Register the accumulated environment variables
+        # Its settings are the ones it declares (_env and instance_settings):
+        # nothing is added for it by type.
         if cls._env:
             try:
                 from zephyrex.lib.Environment import register_extension_env_vars
@@ -1398,7 +1402,10 @@ class InstanceSetting:
     ``field`` column, such as ``api_key``), else (for the operator's
     instances only) the ``env`` variable, else ``default``. A ``secret`` one is stored encrypted and never returned
     once written. A ``multiline`` value spans lines (a PEM key, a JSON
-    credentials file), so a form offers a text area for it."""
+    credentials file), so a form offers a text area for it. An ``optional``
+    one has no default because the provider works without it (an S3
+    endpoint empty for AWS, a webhook secret only webhooks need): it never
+    makes the provider unconfigured."""
 
     key: str
     description: str
@@ -1407,6 +1414,23 @@ class InstanceSetting:
     secret: bool = False
     field: Optional[str] = None
     multiline: bool = False
+    optional: bool = False
+
+    @classmethod
+    def api_key(
+        cls, description: str, env: Optional[str] = None, *, optional: bool = False
+    ) -> "InstanceSetting":
+        """The instance's API key or access token: its ``api_key`` column,
+        else (operator instances) ``env``. Always secret. ``optional`` when
+        the provider works without one (public repositories only)."""
+        return cls(
+            "api_key",
+            description,
+            env=env,
+            secret=True,
+            field="api_key",
+            optional=optional,
+        )
 
 
 # Settings every provider instance reads, whatever its provider: how many
@@ -1479,6 +1503,9 @@ class HealthStatus(Enum):
     OK = "ok"
     DEGRADED = "degraded"
     DOWN = "down"
+    # Nothing to check: no credentials (a declared default host is not an
+    # account), so the check never calls the upstream.
+    NOT_CONFIGURED = "not_configured"
 
 
 class HealthReport:
@@ -1507,6 +1534,11 @@ class HealthReport:
             f"HealthReport(status={self.status.value}, "
             f"timestamp={self.timestamp.isoformat()}, detail={self.detail!r})"
         )
+
+
+# Short-lived access tokens providers trade their credentials for, by
+# provider and instance.
+_ACCESS_TOKENS = TokenCache()
 
 
 class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
@@ -1582,12 +1614,14 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
     _cached_health_at: ClassVar[float] = 0.0
 
     @classmethod
-    @abstractmethod
     def bond_instance(
         cls, instance: ProviderInstanceModel
     ) -> Optional[AbstractProviderInstance]:
         """Bond a provider instance with the service SDK; ``None`` when it
-        cannot be bonded (SDK not installed, credentials missing)."""
+        cannot be bonded (SDK not installed, credentials missing). By
+        default a provider that talks to its upstream per call (through
+        ``api()`` or ``http()``) needs nothing bonded: the instance itself."""
+        return AbstractProviderInstance(instance)
 
     @classproperty
     @abstractmethod
@@ -1624,6 +1658,108 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
             field=declared.field,
             default=declared.default,
         )
+
+    @classmethod
+    def required(cls, instance: Optional[ProviderInstanceModel], key: str) -> str:
+        """The declared setting ``key``, which no call can go without. An
+        instance missing it is not configured: rotation moves on to the next
+        account at once, without retrying this one."""
+        from zephyrex.extensions.ExternalErrors import NotConfiguredExternalError
+
+        value = (cls.setting(instance, key) or "").strip()
+        if not value:
+            raise NotConfiguredExternalError(
+                f"{getattr(cls, 'friendly_name', None) or cls.name} {key} not configured",
+                provider=cls.name,
+            )
+        return value
+
+    @classmethod
+    def token(cls, instance: Optional[ProviderInstanceModel]) -> str:
+        """The instance's API key or access token (its ``api_key``
+        setting), which no call can go without."""
+        return cls.required(instance, "api_key")
+
+    # The upstream's API root: ``api()`` joins a relative path to it.
+    api_url: ClassVar[str] = ""
+    # The Authorization scheme ``auth_headers`` sends the API key under.
+    auth_scheme: ClassVar[str] = "Bearer"
+
+    @classmethod
+    def auth_headers(cls, instance: Optional[ProviderInstanceModel]) -> Dict[str, str]:
+        """The headers that authenticate a call for ``instance``: by default
+        ``Authorization: <auth_scheme> <api_key>``. Override for another
+        header, or none."""
+        return {"Authorization": f"{cls.auth_scheme} {cls.token(instance)}"}
+
+    @classmethod
+    async def api(
+        cls,
+        instance: ProviderInstanceModel,
+        method: str,
+        path: str,
+        *,
+        headers: Optional[Dict[str, str]] = None,
+        **kwargs: Any,
+    ) -> Any:
+        """One authenticated call through ``http()``: ``path`` is joined to
+        ``api_url`` unless it is already a URL, and the caller's
+        ``headers`` add to (and may override) ``request_headers``. A
+        refused credential drops the instance's cached access token, so
+        the next call exchanges a fresh one."""
+        from zephyrex.extensions.ExternalErrors import AuthExternalError
+
+        url = path if "://" in path else f"{cls.api_url}{path}"
+        sent = {**(await cls.request_headers(instance)), **(headers or {})}
+        try:
+            return await cls.http().request(method, url, headers=sent, **kwargs)
+        except AuthExternalError:
+            cls.drop_token(instance)
+            raise
+
+    @classmethod
+    async def request_headers(cls, instance: ProviderInstanceModel) -> Dict[str, str]:
+        """The headers ``api()`` authenticates a call with: ``auth_headers``
+        by default. A provider that trades its credentials for a short-lived
+        token (``access_token``) overrides this one, which may await."""
+        return cls.auth_headers(instance)
+
+    @classmethod
+    async def access_token(
+        cls, instance: ProviderInstanceModel, fetch: Fetch, *credentials: str
+    ) -> str:
+        """A short-lived token traded for ``credentials`` by ``fetch``,
+        reused until shortly before it expires. A refused exchange is
+        refused credentials, whatever status the upstream answers with
+        (Walmart: 400, Etsy: 403, eBay and Amazon: 401)."""
+        from zephyrex.extensions.ExternalErrors import (
+            AuthExternalError,
+            InvalidInputExternalError,
+        )
+
+        async def exchange() -> Tuple[str, float]:
+            try:
+                return await fetch()
+            except (InvalidInputExternalError, AuthExternalError) as exc:
+                raise AuthExternalError(
+                    f"{getattr(cls, 'friendly_name', None) or cls.name} "
+                    "refused the credentials",
+                    provider=cls.name,
+                    upstream_status=exc.upstream_status,
+                ) from exc
+
+        return await _ACCESS_TOKENS.obtain(
+            cls.token_key(instance), fingerprint(*credentials), exchange
+        )
+
+    @classmethod
+    def token_key(cls, instance: ProviderInstanceModel) -> str:
+        return f"{cls.name}:{instance.id}"
+
+    @classmethod
+    def drop_token(cls, instance: ProviderInstanceModel) -> None:
+        """Forget the instance's cached access token (a refused one)."""
+        _ACCESS_TOKENS.drop(cls.token_key(instance))
 
     @classmethod
     def http(cls) -> Any:
@@ -1693,7 +1829,12 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
 
     @classmethod
     def is_configured(cls) -> bool:
-        """All required environment variables present and non-empty.
+        """The deployment configured this provider: every environment
+        variable it declares with no default is set, and at least one it
+        declares is set. An unset variable with a default is optional, but
+        defaults alone are no configuration (a default host plus nothing
+        else names a server no one chose). A provider that declares no
+        variable is configured.
 
         Used for startup / admin readiness reporting. NOT a liveness check —
         see `health_check` for upstream-validated liveness.
@@ -1701,7 +1842,18 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
         # Set by the deployment, not answered by a declared default: since
         # declared defaults answer env(), every provider would look ready.
         env_dict = cls._env if isinstance(cls._env, dict) else {}
-        return all(env_is_set(var_name) for var_name in env_dict.keys())
+        if not env_dict:
+            return True
+        set_names = {name for name in env_dict if env_is_set(name)}
+        # getattr: a provider-shaped class built without __init_subclass__
+        # (a test's stand-in borrowing this method) declares none optional.
+        optional: FrozenSet[str] = getattr(cls, "_optional_env", frozenset())
+        required = {
+            name
+            for name, default in env_dict.items()
+            if default in ("", None) and name not in optional
+        }
+        return bool(set_names) and required <= set_names
 
     @classmethod
     def health_check(cls) -> HealthReport:
@@ -1714,7 +1866,9 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
         """
         if cls.is_configured():
             return HealthReport(HealthStatus.OK, detail="defaults: configured")
-        return HealthReport(HealthStatus.DOWN, detail="missing required env vars")
+        return HealthReport(
+            HealthStatus.NOT_CONFIGURED, detail="missing required env vars"
+        )
 
     @classmethod
     def build_auth_strategy(
@@ -2004,7 +2158,7 @@ class AbstractStaticExtension(
         if cached is not None and cached.model_registry is registry:
             return cached
 
-        manager = RotationManager(model_registry=registry, requester_id=env("ROOT_ID"))
+        manager = RotationManager.as_root(registry)
         try:
             # Looked up live: a ROOT read also returns a deleted rotation.
             rotation = RotationManager.trusted(registry).get(
@@ -2475,6 +2629,7 @@ class AbstractStaticExtension(
         those, in that order; one ``as_user`` may not use, or that is no
         instance of those providers, is a 404 (it is never skipped quietly).
         Without ``as_user`` the server's own call may use any live one."""
+        from zephyrex.logic.AbstractLogicManager.ownership import server_side
         from zephyrex.logic.BLL_Providers import (
             ProviderInstanceManager,
             ProviderManager,
@@ -2506,6 +2661,20 @@ class AbstractStaticExtension(
                 if i.scope in ("user", "team")
             ]
             system = as_root.list(filters=live, scope="system")
+            # Item 19: where the quota extension is loaded, the operator's
+            # system instances serve only a user with an allowance on this
+            # extension (quota.has_allowance); without one they are not the
+            # user's to use (404 when named). Without quota nothing meters
+            # them and they serve everyone. ROOT and SYSTEM are never gated.
+            if (
+                system
+                and not server_side(as_user)
+                and "quota" in registry.loaded_extension_names()
+            ):
+                from zephyrex.extensions.quota.BLL_QuotaLedger import has_allowance
+
+                if not has_allowance(registry, str(as_user), cls.name):
+                    system = []
             usable = {
                 str(i.id): i
                 for i in [*seen, *system]
@@ -2623,27 +2792,34 @@ class AbstractStaticExtension(
             return []
         from zephyrex.logic.BLL_Providers import ProviderManager
 
+        names = [provider.name for provider in cls.providers]
+        if not names:
+            return []
         # Live providers only: a deleted provider's instances are not listed.
+        # Two queries whatever the number of providers: their records, then
+        # every instance of any of them.
         providers = ProviderManager.trusted(root.model_registry)
+        records = providers.list(filters=[providers.DB.name.in_(names)]) or []
+        name_of = {str(record.id): record.name for record in records}
+        if not name_of:
+            return []
         instances = cls._instances_for(root, requester_id)
-        live = [instances.DB.deleted_at.is_(None)]
-        found = []
-        for provider in cls.providers:
-            try:
-                record = providers.get(name=provider.name)
-            except HTTPException as error:
-                if error.status_code != status.HTTP_404_NOT_FOUND:
-                    raise
-                continue
-            for instance in instances.list(filters=live, provider_id=record.id) or []:
-                found.append(
-                    {
-                        "id": str(instance.id),
-                        "name": instance.name,
-                        "provider": provider.name,
-                    }
-                )
-        return found
+        listed = (
+            instances.list(
+                filters=[
+                    instances.DB.deleted_at.is_(None),
+                    instances.DB.provider_id.in_(list(name_of)),
+                ]
+            )
+            or []
+        )
+        by_provider: Dict[str, List[Dict[str, Any]]] = {name: [] for name in names}
+        for instance in listed:
+            name = name_of[str(instance.provider_id)]
+            by_provider[name].append(
+                {"id": str(instance.id), "name": instance.name, "provider": name}
+            )
+        return [entry for name in names for entry in by_provider[name]]
 
     @classmethod
     def get_rotation_provider_instances_seed_data(cls) -> List[Dict[str, Any]]:

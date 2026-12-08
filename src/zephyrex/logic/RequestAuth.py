@@ -12,7 +12,9 @@ seven (SF Data's trace, 2026-12-04).
 opens it first thing). Inside it:
 
 - a session (the token's ``jti``) checked as not revoked is not checked again;
-- the requester's row, once read for a manager, is reused by the others.
+- the requester's row, once read for a manager, is reused by the others;
+- how the requester authenticated (a session token and when it was
+  issued, or an API key) is kept for ``require_recent_authentication``.
 
 Nothing outlives the request: the memo is closed when the request ends, so a
 task that runs on past it (``DetachedStreams``, a background job) verifies
@@ -27,7 +29,11 @@ import asyncio
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Dict, Iterator, Optional, Set
+from typing import Any, Dict, Iterator, Optional, Set, Tuple
+
+# How a request authenticated: ("session", the token's iat in epoch
+# seconds) or ("api_key", None).
+Authentication = Tuple[str, Optional[float]]
 
 
 class _Memo:
@@ -38,6 +44,7 @@ class _Memo:
         self.open = True
         self.sessions: Set[str] = set()
         self.requesters: Dict[str, Any] = {}
+        self.authentication: Optional[Authentication] = None
         # The request's threadpool calls share this memo.
         self.lock = threading.Lock()
 
@@ -46,6 +53,7 @@ class _Memo:
             self.open = False
             self.sessions.clear()
             self.requesters.clear()
+            self.authentication = None
 
 
 _memo: ContextVar[Optional[_Memo]] = ContextVar("zephyrex_request_auth", default=None)
@@ -99,6 +107,32 @@ def forget_session(session_key: Optional[str] = None) -> None:
                 memo.sessions.discard(session_key)
 
 
+def remember_authentication(method: str, issued_at: Optional[float]) -> None:
+    """Record how this request's requester authenticated: ``"session"``
+    with the token's ``iat`` (when the credential was last proven: each
+    sign-in mints a new token), or ``"api_key"``."""
+    memo = _live()
+    if memo is not None:
+        with memo.lock:
+            if memo.open:
+                memo.authentication = (method, issued_at)
+
+
+def in_request() -> bool:
+    """Whether this code runs for a client's request (inside
+    :func:`request_auth_scope`), not in-process."""
+    return _live() is not None
+
+
+def request_authentication() -> Optional[Authentication]:
+    """How this request's requester authenticated, if it was recorded."""
+    memo = _live()
+    if memo is None:
+        return None
+    with memo.lock:
+        return memo.authentication if memo.open else None
+
+
 def remembered_requester(user_id: str) -> Any:
     """The requester row this request already read for ``user_id``, or None."""
     memo = _live()
@@ -138,6 +172,7 @@ async def verify_request_token(token: str, model_registry: Any) -> Dict[str, Any
     from zephyrex.logic.BLL_Auth import UserManager
 
     payload = UserManager._decode_jwt(token)
+    remember_authentication("session", token_authenticated_at(payload))
     if model_registry is not None:
         # asyncio.to_thread copies this context: the worker sees the
         # request's memo, so what it verifies is remembered for the request.
@@ -145,3 +180,26 @@ async def verify_request_token(token: str, model_registry: Any) -> Dict[str, Any
             UserManager._enforce_session_not_revoked, payload, model_registry
         )
     return payload
+
+
+# The claim a session token carries for when its user last proved who they
+# are. ``iat`` is when the token was minted; they differ when a token is
+# minted without a proof (a paired device inherits its approver's).
+AUTH_TIME_CLAIM = "auth_time"
+
+
+def token_authenticated_at(payload: Dict[str, Any]) -> float:
+    """When a verified token's user last authenticated, in epoch seconds: its
+    ``auth_time``. What step-up and OIDC ``max_age`` judge.
+
+    A token without one (minted before the claim) is the epoch, never its
+    ``iat``: device pairing minted a fresh ``iat`` with no proof, so falling
+    back to it would keep that bypass until such tokens expire. Failing
+    closed costs a session from before the claim one step-up prompt."""
+    value = payload.get(AUTH_TIME_CLAIM)
+    if isinstance(value, bool):
+        return 0.0
+    try:
+        return float(value) if value is not None else 0.0
+    except (TypeError, ValueError):
+        return 0.0

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import tempfile
 
 import pytest
@@ -158,7 +159,8 @@ class TestEXTAuthMFA(AbstractEXTTest):
         assert "MFA_ENABLED" in env_vars
         assert env_vars["MFA_ENABLED"] == "true"
         assert "MFA_ISSUER_NAME" in env_vars
-        assert env_vars["MFA_ISSUER_NAME"] == "AGInfrastructure"
+        # Unset by default: the issuer is then the app's APP_NAME.
+        assert env_vars["MFA_ISSUER_NAME"] == ""
         assert "MFA_RECOVERY_CODES_COUNT" in env_vars
         assert env_vars["MFA_RECOVERY_CODES_COUNT"] == "10"
         assert "MFA_TOTP_WINDOW" in env_vars
@@ -216,13 +218,15 @@ class TestEXTAuthMFA(AbstractEXTTest):
         assert EXT_Auth_MFA.on_initialize() is True
 
     def test_action_routes_migrated_to_manager(self):
-        """The MFA action endpoints are custom_routes on the manager (migrated
-        from the dead @static_route-on-extension mechanism, #241)."""
+        """The MFA action endpoints are @custom_route methods on the manager
+        (migrated from the dead @static_route-on-extension mechanism, #241)."""
         from zephyrex.extensions.auth_mfa.BLL_Auth_MFA import (
             MultifactorMethodManager,
         )
 
-        functions = {r["function"] for r in MultifactorMethodManager.custom_routes}
+        from zephyrex.lib.CustomRoute import iter_custom_routes
+
+        functions = {name for name, _ in iter_custom_routes(MultifactorMethodManager)}
         assert {
             "generate_recovery_codes_route",
             "verify_mfa_code_route",
@@ -250,13 +254,15 @@ class TestEXTAuthMFA(AbstractEXTTest):
 
     def test_auth_mfa_integration_points(self):
         """Test that auth_mfa has proper integration points"""
-        # The MFA action verbs are custom_routes on the manager, not the ext
+        # The MFA action verbs are @custom_route methods on the manager, not the ext
         # (migrated off the dead @static_route mechanism, #241).
         from zephyrex.extensions.auth_mfa.BLL_Auth_MFA import (
             MultifactorMethodManager,
         )
 
-        functions = {r["function"] for r in MultifactorMethodManager.custom_routes}
+        from zephyrex.lib.CustomRoute import iter_custom_routes
+
+        functions = {name for name, _ in iter_custom_routes(MultifactorMethodManager)}
         assert {
             "generate_recovery_codes_route",
             "verify_mfa_code_route",
