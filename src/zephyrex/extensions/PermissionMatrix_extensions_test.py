@@ -339,11 +339,8 @@ FINDING_TEXT = {
     13: "the generic filter and check grant a server-written or admin-only "
     "record's creator EDIT, DELETE and SHARE (SF Logic's server_written "
     "attribute, with owner declarations)",
-    14: "provisional, number pending with Zephyrex Server: the manager "
-    "refuses a team admin EDIT on a conversation's messages and feedback "
-    "that the generic rule grants",
-    15: "provisional, number pending with Zephyrex Server: an admin-only "
-    "team record is created by plain members",
+    15: "an admin-only team record is created by plain members (SF "
+    "Identity, privacy)",
 }
 # Finding 6, by the paths it shows on (sf-tests-36).
 FINDING_6: Dict[Tuple[str, ...], Tuple[Tuple[str, str], ...]] = {
@@ -478,10 +475,6 @@ FINDING_13_MANAGER_DELETE: Tuple[Tuple[str, str], ...] = (
     ("webhooks", "webhook_deliveries"),
     ("x509_consumer", "user_x509_links"),
 )
-FINDING_14: Tuple[Tuple[str, str], ...] = (
-    ("conversations", "feedbacks"),
-    ("conversations", "messages"),
-)
 FINDING_15: Tuple[Tuple[str, str], ...] = (
     ("auth_privacy", "data_residency_preferences"),
 )
@@ -513,8 +506,6 @@ def _findings() -> Dict[Tuple[str, ...], str]:
                 note((extension, table, path, level), 13)
     for extension, table in FINDING_13_MANAGER_DELETE:
         note((extension, table, "manager", "DELETE"), 13)
-    for extension, table in FINDING_14:
-        note((extension, table, "manager", "EDIT"), 14)
     for extension, table in FINDING_15:
         note((extension, table, "manager", "CREATE"), 15)
     return cells
@@ -522,6 +513,20 @@ def _findings() -> Dict[Tuple[str, ...], str]:
 
 # Cells that disagree on main: (extension, table, path, level) -> reason.
 FINDINGS: Dict[Tuple[str, ...], str] = _findings()
+
+# Manager cells a table declares stricter than its generic rule, and why: the
+# generic filter and check keep the rule's set, the manager this one.
+MANAGER_STRICTER: Dict[Tuple[str, str, str], Tuple[frozenset, str]] = {
+    ("conversations", "messages", "EDIT"): (
+        frozenset({"creator", "root"}),
+        "a message is its author's: a team admin cannot rewrite what a member "
+        "said (Zephyrex Server, 2026-12-08)",
+    ),
+    ("conversations", "feedbacks", "EDIT"): (
+        frozenset({"creator", "root"}),
+        "feedback is its author's, like a message (Zephyrex Server, 2026-12-08)",
+    ),
+}
 
 # Values a table's own validators insist on that no field type says.
 HINTS: Dict[Tuple[str, str], Any] = {
@@ -1065,6 +1070,8 @@ def test_level(worlds, extension, table, path, level, want):
     held = worlds.get(extension)
     if path == "manager" and table not in held.managers:
         pytest.skip(f"{table} has no manager")
+    if path == "manager" and (extension, table, level) in MANAGER_STRICTER:
+        want = MANAGER_STRICTER[(extension, table, level)][0]
     got = granted_set(
         held.world, held.managers, table, lambda: held.record(table), path, level
     )
