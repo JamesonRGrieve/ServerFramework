@@ -149,25 +149,28 @@ class TestAStaleAgreementWritesNothing(ExtensionServerMixin):
         assert people["sam"].id in {p["user_id"] for p in now["parties"]}
 
     def test_set_22_accepts_a_confirmation_without_if_match_and_warns(
-        self, server, people, monkeypatch, caplog
+        self, server, people, monkeypatch
     ):
         """For set 22 (deployed clients send none) a confirmation without
         If-Match applies, with a deprecation warning once per process."""
         import zephyrex.extensions.agreements.BLL_Agreements as bll
 
+        warned: list[str] = []
         monkeypatch.setattr(bll, "CONFIRM_REQUIRES_IF_MATCH", False)
         monkeypatch.setattr(bll, "_warned_unnamed_confirm", False)
+        monkeypatch.setattr(
+            bll.logger, "warning", lambda message, *a, **k: warned.append(message)
+        )
         held = self._agreement(server, people)
-        with caplog.at_level("WARNING"):
-            for who in ("alex", "sam"):
-                confirmed = server.post(
-                    f"/v1/agreements/{held['id']}/confirm",
-                    json={},
-                    headers=self._headers(people[who]),
-                )
-                assert confirmed.status_code == 200, confirmed.text
-        warned = [r for r in caplog.records if "DEPRECATED" in r.getMessage()]
-        assert len(warned) == 1, caplog.records
+        for who in ("alex", "sam"):
+            confirmed = server.post(
+                f"/v1/agreements/{held['id']}/confirm",
+                json={},
+                headers=self._headers(people[who]),
+            )
+            assert confirmed.status_code == 200, confirmed.text
+        assert [m for m in warned if "DEPRECATED" in m] == [warned[0]]
+        assert len([m for m in warned if "DEPRECATED" in m]) == 1
 
     def test_a_confirmation_names_the_version_read(self, server, people, monkeypatch):
         """From set 23 confirming means only the version the party read:
