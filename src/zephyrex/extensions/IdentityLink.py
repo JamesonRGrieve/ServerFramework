@@ -8,7 +8,8 @@ a proxy vouches for to a local account, then signs that account in. Each
 used to carry its own copy of these reads; they live here:
 
 - :func:`live_users` / :func:`live_user`: accounts read as ROOT, live only
-  (a ROOT read includes deleted rows): a deleted account is never found,
+  (every read is live, ROOT's too; the filter is kept as a guard): a
+  deleted account is never found,
   so an identity linked to one signs no one in.
 - :func:`sign_in_user`: the account an identity may sign in as: not an
   internal account (ROOT, SYSTEM, the template user), not deleted, active.
@@ -200,7 +201,8 @@ class IdentityLinkKind:
         return self.extension in model_registry.loaded_extension_names()
 
     def links_of(self, model_registry: Any, user_id: str) -> List[Any]:
-        """The live links of ``user_id`` (ROOT reads include deleted rows)."""
+        """The live links of ``user_id`` (ROOT's reads are live; the
+        ``deleted_at`` filter is kept as a guard)."""
         DB = self._db(model_registry)
         rows: Optional[List[Any]] = DB.list(
             requester_id=env("ROOT_ID"),

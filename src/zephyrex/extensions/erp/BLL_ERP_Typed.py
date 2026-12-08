@@ -304,7 +304,8 @@ def operator_instances(model_registry: Any) -> List[ERPInstance]:
         override_dto=ProviderModel,
         filters=[
             provider_db.name.in_(names),
-            # ROOT sees deleted rows; a deleted provider serves nothing.
+            # A deleted provider serves nothing (ROOT's reads are live;
+            # kept as a guard).
             provider_db.deleted_at.is_(None),
         ],
     )

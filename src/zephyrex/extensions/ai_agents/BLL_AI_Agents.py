@@ -1705,7 +1705,8 @@ def _woken_seats(registry: Any, message: Any) -> List[Tuple[Any, List[Any]]]:
     """Each active seat in the message's conversation that answers it (it
     auto-responds, or has an enabled conversation-message trigger), with
     those triggers."""
-    # Root sees deleted rows too: a deleted seat or trigger must not wake.
+    # A deleted seat or trigger must not wake (ROOT's reads are live; the
+    # deleted_at filters are kept as a guard).
     root = env("ROOT_ID")
     seats = ConversationAgentManager(requester_id=root, model_registry=registry).list(
         conversation_id=message.conversation_id, active=True, deleted_at=None

@@ -340,7 +340,8 @@ def live_instance(
         override_dto=ProviderModel,
         filters=[
             provider_db.id == instances[0].provider_id,
-            # ROOT sees deleted rows; a deleted provider serves nothing.
+            # A deleted provider serves nothing (ROOT's reads are live;
+            # kept as a guard).
             provider_db.deleted_at.is_(None),
         ],
     )
