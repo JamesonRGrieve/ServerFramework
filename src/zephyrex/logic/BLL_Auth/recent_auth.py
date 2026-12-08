@@ -27,6 +27,7 @@ from typing import Optional
 from fastapi import HTTPException
 
 from zephyrex.lib.Environment import env
+from zephyrex.lib.SessionCookies import INSUFFICIENT_USER_AUTHENTICATION
 from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.logic.RequestAuth import in_request, request_authentication
 
@@ -57,7 +58,14 @@ def require_recent_authentication(requester_id: Optional[str], action: str) -> N
     max_age = step_up_max_age_seconds()
     if recently_authenticated(max_age):
         return
-    raise HTTPException(
+    raise step_up_refusal(action, max_age)
+
+
+def step_up_refusal(action: str, max_age: int) -> HTTPException:
+    """The 401 ``step_up_required`` refusal. Its WWW-Authenticate error
+    keeps a browser's session cookies (lib.SessionCookies): the session is
+    good, only this action wants a fresher sign-in."""
+    return HTTPException(
         status_code=401,
         detail={
             "code": STEP_UP_REQUIRED,
@@ -69,7 +77,7 @@ def require_recent_authentication(requester_id: Optional[str], action: str) -> N
         },
         headers={
             "WWW-Authenticate": (
-                'Bearer error="insufficient_user_authentication", '
+                f'Bearer error="{INSUFFICIENT_USER_AUTHENTICATION}", '
                 'error_description="A more recent sign-in is required", '
                 f"max_age={max_age}"
             )

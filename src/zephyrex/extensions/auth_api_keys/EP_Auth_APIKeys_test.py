@@ -154,6 +154,37 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
         )
         assert issued.status_code in (200, 201), issued.text
 
+    def test_a_browser_told_to_step_up_keeps_its_session(
+        self, server, admin_a, set_env
+    ):
+        """The step-up 401 refuses one action, not the session: a request the
+        session cookie authenticated gets no cookie-clearing Set-Cookie, while
+        a 401 for a dead token still clears them."""
+        from fastapi.testclient import TestClient
+
+        from zephyrex.lib.SessionCookies import CSRF_COOKIE, SESSION_COOKIE
+
+        browser = TestClient(server.app)
+        cookie = f"{SESSION_COOKIE}={admin_a.jwt}; {CSRF_COOKIE}=csrf-token"
+        set_env("STEP_UP_MAX_AGE_SECONDS", "-1")
+        refused = browser.post(
+            f"{API_KEYS}/issue",
+            json={"name": f"step-up-{uuid.uuid4().hex[:6]}"},
+            headers={"Cookie": cookie, "X-CSRF-Token": "csrf-token"},
+        )
+        assert refused.status_code == 401, refused.text
+        assert refused.json()["detail"]["code"] == "step_up_required"
+        assert refused.headers.get_list("set-cookie") == []
+
+        dead = browser.get(
+            "/v1/user",
+            headers={"Cookie": f"{SESSION_COOKIE}=not-a-token; {CSRF_COOKIE}=x"},
+        )
+        assert dead.status_code == 401, dead.text
+        cleared = dead.headers.get_list("set-cookie")
+        assert any(c.startswith(f"{SESSION_COOKIE}=") for c in cleared)
+        assert any(c.startswith(f"{CSRF_COOKIE}=") for c in cleared)
+
     def test_a_key_used_again_soon_is_not_stamped_again(
         self, model_registry, admin_a, monkeypatch
     ):
