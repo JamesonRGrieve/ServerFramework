@@ -343,6 +343,31 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
         assert self._is_valid(model_registry, rotated.key)
         assert not self._is_valid(model_registry, issued.key)
 
+    def test_a_rotation_whose_revoke_fails_leaves_no_second_key(
+        self, model_registry, admin_a, monkeypatch
+    ):
+        """Minting the replacement and revoking the old key are one unit of
+        work: a failed revoke leaves the old key alone and live."""
+        name = "rotate-fails"
+        issued = self._issue(model_registry, admin_a.id, name=name)
+
+        def fail(self: Any, key_id: str) -> None:
+            raise RuntimeError("revoke failed")
+
+        monkeypatch.setattr(APIKeyManager, "revoke_key", fail)
+        with pytest.raises(RuntimeError, match="revoke failed"):
+            self._manager(model_registry, admin_a.id).rotate_key(issued.id)
+        monkeypatch.undo()
+
+        KeyDB = APIKeyModel.DB(model_registry.DB.manager.Base)
+        keys = KeyDB.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            filters=[KeyDB.user_id == admin_a.id, KeyDB.name == name],
+        )
+        assert [k["id"] for k in keys] == [issued.id]
+        assert self._is_valid(model_registry, issued.key)
+
     def test_rotate_preserves_root_assigned_role(self, model_registry, admin_a):
         issued = self._issue(
             model_registry,
