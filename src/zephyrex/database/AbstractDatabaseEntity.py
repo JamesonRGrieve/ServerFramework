@@ -1956,6 +1956,13 @@ class UpdateMixin(SoftDeleteMixin):
 
         Returns whether the row was written: False when it is missing,
         deleted, or ``increasing`` refused the value.
+
+        Use it only on a row a client edits through an If-Match route; a
+        row only workers write keeps ``update``. Nothing is encrypted for
+        the caller: a secret column arrives already encrypted, as it would
+        for ``update``. The row keeps its ETag, so a GET with If-None-Match
+        may answer 304 over a newer bookkeeping value; that is accepted.
+        See ``DB.Patterns.md`` (Bookkeeping Writes).
         """
         from zephyrex.database.StaticPermissions import is_root_id, is_system_id
 
