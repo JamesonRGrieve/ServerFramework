@@ -363,6 +363,8 @@ def _is_local(family: int, address: Any) -> bool:
 
 
 _SENTRY_WORKER = "sentry-sdk.BackgroundWorker"
+# A hang bound, not a speed: a closed worker ends well inside it.
+_SENTRY_WORKER_BOUND = 30.0
 
 
 def _sentry_workers() -> Set[threading.Thread]:
@@ -385,12 +387,16 @@ def _fail_on_new_sentry_workers(
     error, so they make the outside connections (2026-12-08: a reporter test
     left one, and the guard caught its sends in other tests). The worker
     starts on the first event, so a client that sent nothing yet is caught
-    by being active and new; ``close()`` stops a worker only after a
-    terminator reaches it, so each new worker is given a second to end."""
+    by being active and new. ``close()`` stops a worker only after a
+    terminator reaches it, which on a loaded runner can take a while, so the
+    wait shows that a new worker ends, not how fast: a second, then up to
+    ``_SENTRY_WORKER_BOUND`` seconds before calling it leaked (SF Tests)."""
     client = _sentry_client()
     left = client is not client_before and client is not None and client.is_active()
     for thread in _sentry_workers() - before:
         thread.join(timeout=1.0)
+        if thread.is_alive():
+            thread.join(timeout=_SENTRY_WORKER_BOUND)
         left = left or thread.is_alive()
     if left:
         pytest.fail(
