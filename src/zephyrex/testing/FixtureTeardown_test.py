@@ -262,3 +262,69 @@ def test_an_apps_lifespan_exit_releases_fastapis_caches(tmp_path: Any) -> None:
         assert not any(left.values()), f"held after lifespan exit: {left}"
     finally:
         dispose_test_app(app)
+
+
+@pytest.fixture
+def restored_signals() -> Iterator[None]:
+    """Put back the SIGTERM and SIGHUP handlers a test replaces."""
+    import signal
+
+    sigterm = signal.getsignal(signal.SIGTERM)
+    sighup = signal.getsignal(signal.SIGHUP)
+    yield
+    signal.signal(signal.SIGTERM, sigterm)
+    signal.signal(signal.SIGHUP, sighup)
+
+
+def test_an_apps_signal_handlers_do_not_keep_it_alive(restored_signals: None) -> None:
+    """sf-tests-24f: the SIGTERM and SIGHUP handlers closed over their app,
+    and the signal table (process-wide, and out of gc's sight) kept every
+    app ever built alive."""
+    import gc
+    import weakref
+
+    from fastapi import FastAPI
+
+    from zephyrex.app import install_sighup_handler
+
+    app = FastAPI()
+    install_sighup_handler(app)
+    ref = weakref.ref(app)
+    del app
+    gc.collect()
+    assert ref() is None, "the signal handlers keep the app alive"
+
+
+def test_sigterm_skips_the_handler_of_an_app_that_is_gone(
+    restored_signals: None,
+) -> None:
+    """Each app's SIGTERM handler hands on to the one it replaced; one of an
+    app already gone is skipped, so the chain does not grow with every app
+    built, and the signal still reaches the handler before them all."""
+    import gc
+    import os
+    import signal
+    from types import FrameType
+    from typing import Optional
+
+    from fastapi import FastAPI
+
+    from zephyrex.app import install_sighup_handler
+
+    received: List[int] = []
+
+    def earlier(signum: int, frame: Optional[FrameType]) -> None:
+        received.append(signum)
+
+    signal.signal(signal.SIGTERM, earlier)
+    gone = FastAPI()
+    install_sighup_handler(gone)
+    del gone
+    gc.collect()
+    app = FastAPI()
+    install_sighup_handler(app)
+    handler = signal.getsignal(signal.SIGTERM)
+    assert getattr(handler, "_zephyrex_previous") is earlier
+    os.kill(os.getpid(), signal.SIGTERM)
+    assert received == [signal.SIGTERM]
+    assert app.state.draining is True

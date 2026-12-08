@@ -401,16 +401,25 @@ def install_sighup_handler(app: FastAPI) -> None:
     (e.g. Windows) and inside pytest runs (the env-var check below).
     """
     import signal
+    import weakref
 
     if not hasattr(signal, "SIGHUP"):
         # Windows etc. -- no SIGHUP. Operators on those platforms run a
         # blue-green deployment instead.
         return
 
+    # The handlers hold the app weakly: the signal table is process-wide
+    # and outlives the app, and gc cannot see into it, so a handler closed
+    # over the app kept every app ever built alive (sf-tests-24f).
+    app_ref = weakref.ref(app)
+
     def _handle_sighup(signum, frame):  # pragma: no cover -- signal path
         from zephyrex.extensions.HotReload import rebuild_registry
         from zephyrex.lib.Logging import logger
 
+        app = app_ref()
+        if app is None:
+            return
         logger.info(
             "SIGHUP received -- draining, then computing extension registry diff"
         )
@@ -452,19 +461,30 @@ def install_sighup_handler(app: FastAPI) -> None:
     # only marking the app draining, so the server never shut down. Ours
     # marks it draining and hands the signal on to the handler it replaced
     # (uvicorn's graceful shutdown), or to the default action if none.
+    # A handler of an earlier app that is gone is skipped, so building app
+    # after app in one process does not grow a chain of handlers.
     previous_sigterm = signal.getsignal(signal.SIGTERM)
+    while True:
+        earlier_app = getattr(previous_sigterm, "_zephyrex_app", None)
+        if earlier_app is None or earlier_app() is not None:
+            break
+        previous_sigterm = getattr(previous_sigterm, "_zephyrex_previous")
 
     def _handle_sigterm(signum, frame):
         from zephyrex.lib.Logging import logger
 
-        logger.info("SIGTERM received -- draining")
-        app.state.draining = True
+        app = app_ref()
+        if app is not None:
+            logger.info("SIGTERM received -- draining")
+            app.state.draining = True
         if callable(previous_sigterm):
             previous_sigterm(signum, frame)
         elif previous_sigterm != signal.SIG_IGN:
             signal.signal(signal.SIGTERM, signal.SIG_DFL)
             os.kill(os.getpid(), signal.SIGTERM)
 
+    setattr(_handle_sigterm, "_zephyrex_app", app_ref)
+    setattr(_handle_sigterm, "_zephyrex_previous", previous_sigterm)
     try:
         signal.signal(signal.SIGHUP, _handle_sighup)
         signal.signal(signal.SIGTERM, _handle_sigterm)
