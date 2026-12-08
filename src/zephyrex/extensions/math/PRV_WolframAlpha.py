@@ -49,7 +49,6 @@ class PRV_WolframAlpha_Math(AbstractMathProvider):
     name: ClassVar[str] = "wolfram_alpha"
     friendly_name: ClassVar[str] = "Wolfram|Alpha"
     description: ClassVar[str] = "Wolfram|Alpha computational knowledge engine"
-    _env: ClassVar[Dict[str, Any]] = {"WOLFRAM_ALPHA_APPID": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key("Wolfram|Alpha AppID", env="WOLFRAM_ALPHA_APPID"),
     )

@@ -83,7 +83,6 @@ class TestSalvagedEmailProviderConformance:
             declared.secret and declared.field == "api_key"
             for declared in cls.instance_settings
         )
-        assert cls.Settings is None
 
     def test_validate_config_false_without_credentials(self, cls, unset):
         # No credentials in the environment -> provider reports unconfigured.

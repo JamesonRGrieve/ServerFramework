@@ -192,11 +192,6 @@ class PRV_CalDAV_Calendar(AbstractCalendarProvider):
     description: ClassVar[str] = (
         "Any CalDAV calendar: iCloud, Fastmail, Nextcloud, Radicale"
     )
-    _env: ClassVar[Dict[str, Any]] = {
-        "CALDAV_CALENDAR_URL": "",
-        "CALDAV_USERNAME": "",
-        "CALDAV_PASSWORD": "",
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "calendar_url",

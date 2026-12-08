@@ -29,7 +29,6 @@ class PRV_Microsoft_Messaging(AbstractMessagingProvider):
     name: ClassVar[str] = "msteams"
     friendly_name: ClassVar[str] = "Microsoft Teams"
     description: ClassVar[str] = "Microsoft Teams, through a channel's incoming webhook"
-    _env: ClassVar[Dict[str, Any]] = {"TEAMS_WEBHOOK_URL": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "webhook_url",

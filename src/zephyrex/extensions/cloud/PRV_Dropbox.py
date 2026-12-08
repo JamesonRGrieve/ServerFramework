@@ -34,7 +34,6 @@ class PRV_Dropbox_Cloud(AbstractCloudProvider):
     name: ClassVar[str] = "dropbox"
     friendly_name: ClassVar[str] = "Dropbox"
     description: ClassVar[str] = "A Dropbox account or app folder"
-    _env: ClassVar[Dict[str, Any]] = {"DROPBOX_ACCESS_TOKEN": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key("Dropbox access token", env="DROPBOX_ACCESS_TOKEN"),
     )

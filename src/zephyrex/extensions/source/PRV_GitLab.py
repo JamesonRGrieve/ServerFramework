@@ -36,10 +36,6 @@ class PRV_GitLab_Source(AbstractSourceProvider):
     name: ClassVar[str] = "gitlab"
     friendly_name: ClassVar[str] = "GitLab"
     description: ClassVar[str] = "GitLab.com or a self-managed GitLab"
-    _env: ClassVar[Dict[str, Any]] = {
-        "GITLAB_TOKEN": "",
-        "GITLAB_URL": DEFAULT_BASE_URL,
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key(
             "Access token (empty: public projects only)", env="GITLAB_TOKEN"

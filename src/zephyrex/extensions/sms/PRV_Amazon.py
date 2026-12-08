@@ -41,12 +41,6 @@ class PRV_Amazon_SMS(AbstractSMSProvider):
     name: ClassVar[str] = "amazon_sns"
     friendly_name: ClassVar[str] = "Amazon SNS"
     description: ClassVar[str] = "Amazon Simple Notification Service SMS"
-    _env: ClassVar[Dict[str, Any]] = {
-        "AWS_ACCESS_KEY_ID": "",
-        "AWS_SECRET_ACCESS_KEY": "",
-        "AWS_REGION": DEFAULT_REGION,
-        "SNS_SMS_SENDER_ID": "",
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key("AWS access key id", env="AWS_ACCESS_KEY_ID"),
         InstanceSetting(

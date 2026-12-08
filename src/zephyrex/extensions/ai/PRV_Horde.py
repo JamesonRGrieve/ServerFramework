@@ -128,7 +128,6 @@ class PRV_Horde_AI(AbstractAIProvider):
     friendly_name: ClassVar[str] = "AI Horde"
     description: ClassVar[str] = "Text generation by the AI Horde's volunteer workers"
     _abilities: ClassVar[Set[str]] = {CHAT, IMAGES, TEXT_COMPLETION}
-    _env: ClassVar[Dict[str, Any]] = {}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting("base_url", "API address", default="https://aihorde.net/api"),
         InstanceSetting(

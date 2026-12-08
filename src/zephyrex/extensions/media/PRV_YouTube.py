@@ -27,7 +27,6 @@ class PRV_YouTube_Media(AbstractMediaProvider):
     name: ClassVar[str] = "youtube"
     friendly_name: ClassVar[str] = "YouTube"
     description: ClassVar[str] = "YouTube videos (Data API v3)"
-    _env: ClassVar[Dict[str, Any]] = {"YOUTUBE_API_KEY": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key(
             "Google API key with the YouTube Data API enabled", env="YOUTUBE_API_KEY"

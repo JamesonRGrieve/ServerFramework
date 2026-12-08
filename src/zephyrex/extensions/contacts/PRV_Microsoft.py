@@ -35,7 +35,6 @@ class PRV_Microsoft_Contacts(AbstractContactsProvider):
     name: ClassVar[str] = "microsoft_contacts"
     friendly_name: ClassVar[str] = "Microsoft 365 Contacts"
     description: ClassVar[str] = "Microsoft 365 / Outlook contacts"
-    _env: ClassVar[Dict[str, Any]] = {"MICROSOFT_GRAPH_TOKEN": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key(
             "Delegated access token (Contacts.ReadWrite)", env="MICROSOFT_GRAPH_TOKEN"

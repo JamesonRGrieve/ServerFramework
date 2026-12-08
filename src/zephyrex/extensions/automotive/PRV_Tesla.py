@@ -39,10 +39,6 @@ class PRV_Tesla_Automotive(AbstractAutomotiveProvider):
     name: ClassVar[str] = "tesla"
     friendly_name: ClassVar[str] = "Tesla"
     description: ClassVar[str] = "Tesla vehicles, through the Fleet API"
-    _env: ClassVar[Dict[str, Any]] = {
-        "TESLA_ACCESS_TOKEN": "",
-        "TESLA_API_URL": TESLA_FLEET_API,
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key(
             "Tesla Fleet API OAuth access token", env="TESLA_ACCESS_TOKEN"

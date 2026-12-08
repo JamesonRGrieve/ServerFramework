@@ -52,7 +52,6 @@ class PRV_Google_Maps(AbstractMapsProvider):
     name: ClassVar[str] = "google_maps"
     friendly_name: ClassVar[str] = "Google Maps"
     description: ClassVar[str] = "Google Maps Platform geocoding, places and routes"
-    _env: ClassVar[Dict[str, Any]] = {"GOOGLE_MAPS_API_KEY": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key(
             "Maps Platform API key (Geocoding, Places (New) and Routes enabled)",

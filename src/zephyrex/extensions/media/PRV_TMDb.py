@@ -28,7 +28,6 @@ class PRV_TMDb_Media(AbstractMediaProvider):
     name: ClassVar[str] = "tmdb"
     friendly_name: ClassVar[str] = "TMDb"
     description: ClassVar[str] = "The Movie Database: movies and TV"
-    _env: ClassVar[Dict[str, Any]] = {"TMDB_API_KEY": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key(
             "TMDb v3 API key or v4 read access token", env="TMDB_API_KEY"

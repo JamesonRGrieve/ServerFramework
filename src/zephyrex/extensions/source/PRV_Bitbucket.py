@@ -45,7 +45,6 @@ class PRV_Bitbucket_Source(AbstractSourceProvider):
     name: ClassVar[str] = "bitbucket"
     friendly_name: ClassVar[str] = "Bitbucket"
     description: ClassVar[str] = "Bitbucket Cloud"
-    _env: ClassVar[Dict[str, Any]] = {"BITBUCKET_TOKEN": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key(
             "API or access token (empty: public repositories only)",

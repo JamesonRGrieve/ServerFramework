@@ -27,7 +27,6 @@ class PRV_Signal_Messaging(AbstractMessagingProvider):
     name: ClassVar[str] = "signal"
     friendly_name: ClassVar[str] = "Signal"
     description: ClassVar[str] = "Signal, through a signal-cli REST API"
-    _env: ClassVar[Dict[str, Any]] = {"SIGNAL_API_URL": "", "SIGNAL_NUMBER": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "api_url", "signal-cli REST API base URL", env="SIGNAL_API_URL"

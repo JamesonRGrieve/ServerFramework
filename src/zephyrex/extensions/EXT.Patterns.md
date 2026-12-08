@@ -802,10 +802,9 @@ class EXT_MyExtension(AbstractStaticExtension):
 
 ### Automatic Environment Variable Registration
 ```python
-# Environment variables are registered automatically based on extension type:
-# - External extensions: {NAME}_API_KEY, {NAME}_SECRET_KEY, {NAME}_WEBHOOK_SECRET, etc.
-# - Database extensions: {NAME}_DB_CONNECTION, {NAME}_MIGRATION_ENABLED
-# - Internal/endpoint extensions: Typically don't need special env vars
+# An extension's environment variables are the ones it declares in _env
+# (a provider's also come from its instance_settings' env names). Nothing
+# is added for it by extension type.
 
 # Access configuration through class methods
 api_key = MyExtension.get_env_value("MY_EXTENSION_API_KEY")

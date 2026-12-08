@@ -29,11 +29,6 @@ class PRV_Twilio_SMS(AbstractSMSProvider):
     name: ClassVar[str] = "twilio"
     friendly_name: ClassVar[str] = "Twilio"
     description: ClassVar[str] = "Twilio Programmable Messaging"
-    _env: ClassVar[Dict[str, Any]] = {
-        "TWILIO_ACCOUNT_SID": "",
-        "TWILIO_AUTH_TOKEN": "",
-        "TWILIO_FROM_NUMBER": "",
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "account_sid", "Twilio account SID (AC…)", env="TWILIO_ACCOUNT_SID"
