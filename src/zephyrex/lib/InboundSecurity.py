@@ -17,9 +17,8 @@ This module is the inbound counterpart to outbound security primitives:
   auth flow can hand off failure events without inventing a captcha or SIEM
   integration on the spot.
 
-Production deployments that need cross-process consistency for the lockout
-tracker must wire the `DistributedCounter` from Item 69 — see the docstring
-on `LockoutTracker`.
+Multi-worker deployments share lockout state through `set_lockout_backend`
+(the database_memory extension wires Valkey's) — see `LockoutTracker`.
 """
 
 from __future__ import annotations
@@ -38,6 +37,7 @@ from threading import RLock
 from typing import (
     Any,
     Literal,
+    Protocol,
     TypeVar,
 )
 
@@ -110,6 +110,8 @@ __all__ = [
     "BodySizeLimitMiddleware",
     "CORSPolicyError",
     "LockoutPolicy",
+    "InMemoryLockoutBackend",
+    "LockoutBackend",
     "LockoutTracker",
     "NoOpAnomalyDetector",
     "RateLimitExceeded",
@@ -125,7 +127,10 @@ __all__ = [
     "reset_rate_limit_state",
     "resolve_client_ip",
     "resolve_principal_from_api_key",
+    "rate_limit_counter",
+    "set_lockout_backend",
     "set_rate_limit_counter",
+    "within_limit",
     "validate_cors_config",
 ]
 
@@ -1039,13 +1044,11 @@ class _InMemoryCounter:
 _inmemory_counter = _InMemoryCounter()
 
 
-def _get_counter() -> Any:
-    """Return the rate-limit counter backend.
-
-    The default is `_inmemory_counter` — single-process correctness with the
-    `incr(key, window_seconds) -> int` shape this middleware needs. Multi-
-    process deployments wire a Redis-backed (or equivalent) counter that
-    exposes the same shape via `set_rate_limit_counter(...)`.
+def rate_limit_counter() -> Any:
+    """The rate-limit counter in use: the backend wired with
+    :func:`set_rate_limit_counter` (Valkey, across processes), else the
+    per-process in-memory one. It exposes ``incr(key, window_seconds) ->
+    int``, the post-increment count for the sliding window.
 
     Note: Item 69's `DistributedCounter` is intentionally NOT used here —
     its API is quota-/sliding-window-consumption shaped (`try_consume`),
@@ -1053,6 +1056,27 @@ def _get_counter() -> Any:
     bridge two semantically different primitives in the hot path.
     """
     return _rate_limit_counter or _inmemory_counter
+
+
+def within_limit(
+    key: str, limit: int, window_seconds: int, *, fail_closed: bool
+) -> bool:
+    """Count one attempt under ``key`` and say whether it is within
+    ``limit`` for the window. When the counter is down, ``fail_closed``
+    decides: a caller guarding something security-relevant (log access, a
+    credential check) passes ``True`` and the attempt is refused; a traffic
+    gate (webhooks, the general middleware) passes ``False`` and it goes
+    through. Either way the outage is logged."""
+    try:
+        return int(rate_limit_counter().incr(key, window_seconds)) <= limit
+    except Exception as error:
+        logger.warning(
+            "Rate-limit counter unavailable (%s: %s); %s",
+            type(error).__name__,
+            error,
+            "refusing" if fail_closed else "allowing",
+        )
+        return not fail_closed
 
 
 _rate_limit_counter: Any | None = None
@@ -1090,25 +1114,85 @@ class LockoutPolicy:
     lockout_seconds: int = 1800
 
 
+class LockoutBackend(Protocol):
+    """Where lockout state lives: a failure counter and a lock with a time
+    to live. One shared by every worker (Valkey) gives each actor the
+    policy's budget once, not once per worker."""
+
+    def incr(self, key: str, window_seconds: int) -> int:
+        """Count one failure; the count within the sliding window."""
+
+    def lock(self, key: str, seconds: float) -> None:
+        """Hold ``key`` locked for ``seconds``."""
+
+    def locked_for(self, key: str) -> float | None:
+        """Seconds left on ``key``'s lock, or None when it isn't locked."""
+
+    def clear(self, *keys: str) -> None:
+        """Forget ``keys``' counts and locks."""
+
+
+class InMemoryLockoutBackend:
+    """Per-process lockout state: the default, and what a tracker falls
+    back to while a shared backend is unreachable."""
+
+    def __init__(self) -> None:
+        self._counter = _InMemoryCounter()
+        self._until: dict[str, float] = {}
+        self._lock = RLock()
+
+    def incr(self, key: str, window_seconds: int) -> int:
+        return self._counter.incr(key, window_seconds)
+
+    def lock(self, key: str, seconds: float) -> None:
+        with self._lock:
+            self._until[key] = time.monotonic() + seconds
+
+    def locked_for(self, key: str) -> float | None:
+        now = time.monotonic()
+        with self._lock:
+            until = self._until.get(key)
+            if until is None:
+                return None
+            if until <= now:
+                del self._until[key]
+                return None
+            return until - now
+
+    def clear(self, *keys: str) -> None:
+        with self._lock:
+            for key in keys:
+                self._counter.reset(key)
+                self._until.pop(key, None)
+
+
+_lockout_backend: LockoutBackend | None = None
+
+
+def set_lockout_backend(backend: LockoutBackend | None) -> None:
+    """Share lockout state across processes (the database_memory extension
+    wires Valkey's). Every tracker uses it from then on; ``None`` reverts
+    each to its own in-memory state."""
+    global _lockout_backend
+    _lockout_backend = backend
+
+
 class LockoutTracker:
     """Tracks failure counts and lockout state per `(actor_key, flow)`.
 
-    In-memory implementation backed by a deque of timestamps per actor.
-    A failed call to `record_failure` appends the current timestamp,
-    prunes entries older than `window_seconds`, and (if the count
-    crosses `failures_per_window`) sets a `_locked_until` timestamp.
-
-    Production deployments that need cross-process consistency should
-    swap this for a backing store driven by Item 69's distributed
-    counter — the call surface (`record_failure` / `is_locked` / `clear`)
-    is intentionally minimal so the swap is mechanical.
+    A failure is counted in a sliding window of `window_seconds`; when the
+    count reaches `failures_per_window` the actor is locked for
+    `lockout_seconds`, and the count starts again. The state lives in the
+    shared backend when one is wired (:func:`set_lockout_backend`), so
+    N workers give an actor the policy's budget once, not N times; without
+    one, each tracker keeps its own in-memory state. A shared backend that
+    fails is logged and the tracker carries on with its own state for that
+    call: never no lockout at all.
     """
 
     def __init__(self, policy: LockoutPolicy | None = None) -> None:
         self.policy = policy or LockoutPolicy()
-        self._failures: dict[tuple[str, str], deque[float]] = defaultdict(deque)
-        self._locked_until: dict[tuple[str, str], float] = {}
-        self._lock = RLock()
+        self._local = InMemoryLockoutBackend()
         self._warn_if_multi_worker()
 
     @staticmethod
@@ -1119,6 +1203,8 @@ class LockoutTracker:
         emits so operators see the failure mode at boot rather than
         after a brute-force incident.
         """
+        if _lockout_backend is not None:
+            return
         try:
             from zephyrex.lib.Environment import env as _env
         except Exception:
@@ -1132,67 +1218,70 @@ class LockoutTracker:
             logger.warning(
                 "LockoutTracker is in-memory and per-process; UVICORN_WORKERS=%s "
                 "multiplies the effective brute-force budget. Install a shared "
-                "backend before serving production traffic.",
+                "backend (set_lockout_backend) before serving production traffic.",
                 workers,
             )
+
+    @staticmethod
+    def _keys(actor_key: str, flow: str) -> tuple[str, str]:
+        return f"lockout:fail:{flow}:{actor_key}", f"lockout:lock:{flow}:{actor_key}"
+
+    def _call(self, use: Callable[[LockoutBackend], Any]) -> Any:
+        shared = _lockout_backend
+        if shared is not None:
+            try:
+                return use(shared)
+            except Exception as error:
+                logger.warning(
+                    "Shared lockout backend unavailable (%s: %s); using this "
+                    "process's own state",
+                    type(error).__name__,
+                    error,
+                )
+        return use(self._local)
 
     def record_failure(self, actor_key: str, flow: str) -> None:
         """Record a single failed attempt.
 
         Trips the lockout when the count of failures within the policy's
-        sliding window crosses `failures_per_window`. The lockout remains
+        sliding window reaches `failures_per_window`. The lockout remains
         in effect for `lockout_seconds` from the trip moment.
         """
         if not actor_key or not flow:
             # Defensive: refuse to silently accept missing keys; an empty
             # actor would coalesce every actor's failures into one bucket.
             raise ValueError("actor_key and flow must be non-empty strings")
+        failures, locked = self._keys(actor_key, flow)
+        policy = self.policy
 
-        now = time.monotonic()
-        cutoff = now - self.policy.window_seconds
-        key = (actor_key, flow)
-        with self._lock:
-            bucket = self._failures[key]
-            while bucket and bucket[0] < cutoff:
-                bucket.popleft()
-            bucket.append(now)
-            if len(bucket) >= self.policy.failures_per_window:
-                self._locked_until[key] = now + self.policy.lockout_seconds
-                logger.warning(
-                    "Lockout tripped",
-                    extra={
-                        "actor_key": actor_key,
-                        "flow": flow,
-                        "failures": len(bucket),
-                        "lockout_seconds": self.policy.lockout_seconds,
-                    },
-                )
+        def record(backend: LockoutBackend) -> int:
+            count = backend.incr(failures, policy.window_seconds)
+            if count >= policy.failures_per_window:
+                backend.lock(locked, policy.lockout_seconds)
+                backend.clear(failures)
+            return count
 
-    def is_locked(self, actor_key: str, flow: str) -> bool:
-        """Return True if `(actor_key, flow)` is currently locked out."""
-        key = (actor_key, flow)
-        now = time.monotonic()
-        with self._lock:
-            until = self._locked_until.get(key)
-            if until is None:
-                return False
-            if until <= now:
-                # Lockout window passed. Eagerly evict so subsequent
-                # calls do not see stale state.
-                self._locked_until.pop(key, None)
-                self._failures.pop(key, None)
-                return False
-            return True
+        count = self._call(record)
+        if count >= policy.failures_per_window:
+            logger.warning(
+                "Lockout tripped",
+                extra={
+                    "actor_key": actor_key,
+                    "flow": flow,
+                    "failures": count,
+                    "lockout_seconds": policy.lockout_seconds,
+                },
+            )
 
     def remaining_lockout_seconds(self, actor_key: str, flow: str) -> float | None:
         """Return seconds remaining on an active lockout, or None."""
-        key = (actor_key, flow)
-        now = time.monotonic()
-        with self._lock:
-            until = self._locked_until.get(key)
-            if until is None or until <= now:
-                return None
-            return until - now
+        _, locked = self._keys(actor_key, flow)
+        remaining: float | None = self._call(lambda backend: backend.locked_for(locked))
+        return remaining if remaining and remaining > 0 else None
+
+    def is_locked(self, actor_key: str, flow: str) -> bool:
+        """Return True if `(actor_key, flow)` is currently locked out."""
+        return self.remaining_lockout_seconds(actor_key, flow) is not None
 
     def clear(self, actor_key: str, flow: str) -> None:
         """Reset counters and any active lockout for this actor/flow.
@@ -1201,10 +1290,8 @@ class LockoutTracker:
         their password once does not carry that failure into the next
         legitimate attempt's window.
         """
-        key = (actor_key, flow)
-        with self._lock:
-            self._failures.pop(key, None)
-            self._locked_until.pop(key, None)
+        keys = self._keys(actor_key, flow)
+        self._call(lambda backend: backend.clear(*keys))
 
 
 # ---------------------------------------------------------------------------
@@ -1421,7 +1508,7 @@ class RateLimitMiddleware:
     the policy. On a miss, the request flows untouched.
 
     Multi-process deployments must wire `DistributedCounter` from Item 69
-    via `_get_counter()` for cross-process consistency. Single-process
+    via `rate_limit_counter()` for cross-process consistency. Single-process
     deployments and tests get correct semantics from the in-memory fallback.
 
     Attaches `request.state.rate_limited` (the `(count_used, count_limit)`
@@ -1500,7 +1587,7 @@ class RateLimitMiddleware:
             await send({"type": "http.response.body", "body": body})
             return
 
-        counter = _get_counter()
+        counter = rate_limit_counter()
         key = f"rl:{method}:{route}:{rl_scope}:{actor}"
         try:
             # A backend that counts over the network (Valkey) offers `aincr`,

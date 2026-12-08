@@ -21,7 +21,8 @@ from typing import Any, ClassVar, Dict, List, Optional, Self
 from fastapi import HTTPException
 from pydantic import Field, model_validator
 
-from zephyrex.lib.InboundSecurity import _get_counter
+from zephyrex.lib.InboundSecurity import within_limit
+from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -216,23 +217,27 @@ def query_rate_limit_hook(context: HookContext) -> None:
     """Limit each requester to META_LOG_QUERY_LIMIT log queries per window,
     counted through the framework's shared rate-limit counter (process-wide,
     or distributed when one is wired) so the tally outlives the per-request
-    manager."""
+    manager. The server's own reads (ROOT, SYSTEM) are not counted: a budget
+    meant for people would otherwise starve retention and exports. A counter
+    that is down refuses the query rather than letting log reads run
+    unmetered."""
     if context.method_name not in RATE_LIMITED_QUERY_METHODS:
         return
     requester = context.manager.optional_requester
-    if requester is None:
+    if requester is None or server_side(requester.id):
         return
-    attempts = _get_counter().incr(
-        f"meta_logging_query:{requester.id}", META_LOG_QUERY_WINDOW_SECONDS
+    if within_limit(
+        f"meta_logging_query:{requester.id}",
+        META_LOG_QUERY_LIMIT,
+        META_LOG_QUERY_WINDOW_SECONDS,
+        fail_closed=True,
+    ):
+        return
+    logger.warning("Meta logging query rate limit exceeded by user %s", requester.id)
+    raise HTTPException(
+        status_code=429,
+        detail="Too many log queries. Please wait before trying again.",
     )
-    if attempts > META_LOG_QUERY_LIMIT:
-        logger.warning(
-            "Meta logging query rate limit exceeded by user %s", requester.id
-        )
-        raise HTTPException(
-            status_code=429,
-            detail="Too many log queries. Please wait before trying again.",
-        )
 
 
 def _bind_log_manager_hooks(manager_class: type[AbstractBLLManager[Any]]) -> None:
