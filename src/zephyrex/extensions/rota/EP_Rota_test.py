@@ -518,3 +518,12 @@ class TestSwapAnswersRecheckTheHolder(ExtensionServerMixin):
         assert sorted(outcomes.values()) == [200, 409], outcomes
         winner = next(name for name, code in outcomes.items() if code == 200)
         assert self._holder(server, rota) == rota[winner].id
+
+
+def test_a_swap_read_with_its_night_as_a_datetime_still_applies():
+    """A row read straight from the table may hold the night as midnight's
+    datetime: it is the same night."""
+    night = MONDAY + timedelta(days=1)
+    swap = Swap(datetime(night.year, night.month, night.day), "a", "b", "accepted")
+    (found,) = scheduled(MONDAY, 1, [Night(0, "a")], [swap], night, 1)
+    assert (found.user_id, found.swapped) == ("b", True)

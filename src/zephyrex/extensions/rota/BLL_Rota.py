@@ -192,6 +192,12 @@ def members(rota: Any, nights: List[Any]) -> Set[str]:
     return {str(rota.created_by_user_id)} | {str(night.user_id) for night in nights}
 
 
+def _day(value: Any) -> date:
+    """A night as a date: a row read straight from the table may hold it as
+    a datetime (midnight), where the model's own reads give a date."""
+    return value.date() if isinstance(value, datetime) else value
+
+
 def scheduled(
     starts_on: date,
     cycle_days: int,
@@ -210,7 +216,9 @@ def scheduled(
         swaps, key=lambda swap: swap.updated_at or swap.created_at or datetime.min
     ):
         if swap.status == ACCEPTED:
-            accepted[swap.night].append((str(swap.from_user_id), str(swap.to_user_id)))
+            accepted[_day(swap.night)].append(
+                (str(swap.from_user_id), str(swap.to_user_id))
+            )
     out = []
     for offset in range(days):
         night = start + timedelta(days=offset)
@@ -257,13 +265,12 @@ def _hand_over(model_registry: Any, rota: Any, swap: Any, requester_id: str) -> 
                     .filter(Night.rota_id == rota.id, Night.deleted_at.is_(None))
                     .all()
                 )
+                # The rota's swaps, not filtered on the night in SQL: the
+                # column may hold a datetime where the swap holds a date;
+                # scheduled() compares them as dates.
                 swaps = (
                     session.query(Swap)
-                    .filter(
-                        Swap.rota_id == rota.id,
-                        Swap.night == swap.night,
-                        Swap.deleted_at.is_(None),
-                    )
+                    .filter(Swap.rota_id == rota.id, Swap.deleted_at.is_(None))
                     .all()
                 )
                 (planned,) = scheduled(
