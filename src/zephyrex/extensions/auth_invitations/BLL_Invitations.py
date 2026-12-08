@@ -21,7 +21,7 @@ from zephyrex.lib.DateTimeUtils import ensure_utc
 
 from fastapi import HTTPException, status
 from pydantic import Field, model_validator
-from sqlalchemy import func, or_
+from sqlalchemy import or_
 from sqlalchemy import update as sa_update
 
 from zephyrex.lib.Environment import env
@@ -865,7 +865,7 @@ class InviteeManager(AbstractBLLManager):
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
             invitation_id=invitation.id,
-            email=user.email,
+            user_id=user.id,
             override_dto=InviteeModel,
             return_type="dto",
             filters=[
@@ -875,7 +875,7 @@ class InviteeManager(AbstractBLLManager):
         )
         if invitees:
             invitee = invitees[0]
-            # The invitee was matched above; their row is the team's to edit.
+            # Their own row (by user, not email); it is the team's to edit.
             InviteeManager.as_root(self.model_registry).update(
                 id=invitee.id,
                 declined_at=datetime.now(timezone.utc),
@@ -916,7 +916,8 @@ class InviteeManager(AbstractBLLManager):
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
 
-        invitees = InviteeModel.DB(self.model_registry.DB.manager.Base).list(
+        InviteeDB = InviteeModel.DB(self.model_registry.DB.manager.Base)
+        for_email: List[Any] = InviteeDB.list(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
             invitation_id=invitation.id,
@@ -924,22 +925,19 @@ class InviteeManager(AbstractBLLManager):
             override_dto=InviteeModel,
             return_type="dto",
         )
-        if not invitees:
-            if not invitation.code:
-                raise HTTPException(
-                    status_code=403, detail="Your email is not invited to this team"
-                )
-            else:
-                invitee = self.create(
-                    invitation_id=invitation.id,
-                    email=user.email,
-                    accepted_at=datetime.now(timezone.utc),
-                    user_id=user_id,
-                )
-        else:
-            invitee = invitees[0]
+        # Addressed to them only by a row naming their user: the account's
+        # email is not verified, so a row for the address proves nothing
+        # and is left as it is. The code admits them either way.
+        invitees = [r for r in for_email if str(r.user_id or "") == str(user_id)]
+        if invitees:
             InviteeManager.as_root(self.model_registry).update(
-                id=invitee.id,
+                id=invitees[0].id,
+                accepted_at=datetime.now(timezone.utc),
+            )
+        elif not for_email:
+            self.create(
+                invitation_id=invitation.id,
+                email=user.email,
                 accepted_at=datetime.now(timezone.utc),
                 user_id=user_id,
             )
@@ -949,7 +947,7 @@ class InviteeManager(AbstractBLLManager):
             team_id=invitation.team_id,
             role_id=invitation.role_id,
             model_registry=self.model_registry,
-            # An invitee row for the user's email existed: addressed to them.
+            # An invitee row naming the user: addressed to them.
             direct=bool(invitees) or str(invitation.user_id or "") == str(user_id),
         )
         return {
@@ -965,7 +963,8 @@ def _invitation_code_for_reader(row: Dict[str, Any]) -> Dict[str, Any]:
     the reader may hand the invitation out. A team invitation's code admits
     whoever presents it at its role, so it goes to the team's admins
     (TeamAuthority), the invitation's creator and the user it is addressed to
-    (its ``user_id``, or an invitee row with their user or email); ROOT and SYSTEM see
+    (its ``user_id``, or an invitee row with theirs; never by email, which
+    the framework does not verify); ROOT and SYSTEM see
     every code. A row converted with no reader known is blanked. Runs on every
     read path: a record, an include through an invitee, GraphQL."""
     if row.get("code") is None:
@@ -982,26 +981,13 @@ def _invitation_code_for_reader(row: Dict[str, Any]) -> Dict[str, Any]:
     if invitation_id:
         key = ("invitee", invitation_id)
         if key not in reader.memo:
-            if "email" not in reader.memo:
-                user = UserModel.DB(reader.model_registry.DB.manager.Base).get(
-                    requester_id=env("ROOT_ID"),
-                    model_registry=reader.model_registry,
-                    id=me,
-                    return_type="dto",
-                    override_dto=UserModel,
-                )
-                email = getattr(user, "email", None) if user else None
-                reader.memo["email"] = email.lower().strip() if email else None
             InviteeDB = InviteeModel.DB(reader.model_registry.DB.manager.Base)
-            addressed = [InviteeDB.user_id == me]
-            if reader.memo["email"]:
-                addressed.append(func.lower(InviteeDB.email) == reader.memo["email"])
             reader.memo[key] = InviteeDB.exists(
                 requester_id=env("ROOT_ID"),
                 model_registry=reader.model_registry,
                 filters=[
                     InviteeDB.invitation_id == invitation_id,
-                    or_(*addressed),
+                    InviteeDB.user_id == me,
                 ],
             )
         if reader.memo[key]:
@@ -1088,11 +1074,10 @@ def _apply_to_user(invitation, user_id, model_registry):
 
     invitee_manager = InviteeManager.as_root(model_registry)
     InviteeDB = InviteeModel.DB(model_registry.DB.manager.Base)
-    addressed = [InviteeDB.user_id == user_id]
-    if user_email:
-        addressed.append(InviteeDB.email == user_email)
+    # By user only: the registering email is not verified, so an invitee
+    # row for that address does not make the registrant its invitee.
     existing_invitees = invitee_manager.list(
-        invitation_id=invitation["id"], filters=[or_(*addressed)]
+        invitation_id=invitation["id"], filters=[InviteeDB.user_id == user_id]
     )
     by_code = invitation.get("acceptance_type") == "public_code"
     if not existing_invitees and not by_code:
@@ -1115,7 +1100,10 @@ def _apply_to_user(invitation, user_id, model_registry):
                 accepted_at=datetime.now(timezone.utc),
                 user_id=user_id,
             )
-        else:
+        elif not user_email or not invitee_manager.list(
+            invitation_id=invitation["id"], email=user_email
+        ):
+            # A row already for this address (unverified) is left as it is.
             invitee_manager.create(
                 invitation_id=invitation["id"],
                 email=user_email,
@@ -1158,9 +1146,9 @@ def _pending_invitations_for_user(
 ) -> List[Dict[str, Any]]:
     """Invitations awaiting this user's answer: unrevoked, unexpired, with a
     pending invitee row addressed to them (every addressed invitation has
-    one, direct invitations included). A row counts whether it matches the
-    user or only their address, so invitations sent before they registered
-    are included. Each item carries its ``team``, ``role`` and the user's
+    one, direct invitations included). Only a row naming the user counts,
+    not one for their address: the framework does not verify account
+    emails. Each item carries its ``team``, ``role`` and the user's
     pending ``invitees`` rows. Reads run as root, which sees revoked rows,
     so they are excluded explicitly."""
     if not model_registry.is_model_bound(InvitationModel):
@@ -1179,12 +1167,10 @@ def _pending_invitations_for_user(
         )
         return found
 
-    addressed = (
-        or_(InviteeDB.user_id == user_id, InviteeDB.email == email.lower().strip())
-        if email
-        else InviteeDB.user_id == user_id
-    )
-    invitee_rows = rows(InviteeDB, addressed)
+    # Rows naming the user only: the account's email is not verified, and a
+    # match on it would show the team and the inviter to whoever registered
+    # the address.
+    invitee_rows = rows(InviteeDB, InviteeDB.user_id == user_id)
     answered = {
         row["invitation_id"]
         for row in invitee_rows

@@ -2119,8 +2119,9 @@ def _build_permission_filter(
     # team (their email), so it is closed like the invitation itself: its
     # own rule alone decides, with no owner, team, creator or direct-grant
     # access besides. VIEW goes to the invitation's team admins, the
-    # invitation's creator and the person the row names (by user or by
-    # email); EDIT and above to the admins and the creator. An invitee
+    # invitation's creator and the user the row names (its user_id; an
+    # account email is not verified, so it names no one); EDIT and above to
+    # the admins and the creator. An invitee
     # answers their own invitation through the manager, which writes as
     # ROOT once it has matched them.
     if resource_db_cls.__tablename__ == INVITEES_TABLE:
@@ -2151,17 +2152,9 @@ def _build_permission_filter(
         )
         invitee_conditions = [resource_db_cls.invitation_id.in_(handed_out_by_reader)]
         if required_permission_level == PermissionType.VIEW:
+            # The row's own user only: an account email is not verified, so
+            # a match on it proves nothing.
             invitee_conditions.append(resource_db_cls.user_id == user_id)
-            users_db_cls = _mapped_class_for_table(declarative_base, USERS_TABLE)
-            if users_db_cls is not None:
-                reader_email = (
-                    select(func.lower(users_db_cls.email))
-                    .where(users_db_cls.id == user_id)
-                    .scalar_subquery()
-                )
-                invitee_conditions.append(
-                    func.lower(resource_db_cls.email) == reader_email
-                )
         return or_(*invitee_conditions)
 
     # 4. Direct Permissions via Permission Table (``acl_rbac`` extension).

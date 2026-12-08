@@ -9,7 +9,8 @@ check that the registering email was the one invited, so anyone holding an
 invitation's id (every member of the team reads it) could register accounts
 at its role, an admin's included. By code it did not check ``max_uses``.
 
-Now an id applies only to the user it is addressed to, and a code applies
+Now an id applies only to the user it is addressed to (by user, never by
+an unverified email), and a code applies
 within its uses, which an acceptance takes in one conditional UPDATE. Open
 registration still creates the account when its invitation does not apply;
 invite-only registration refuses every self-registration, invitation or
@@ -87,7 +88,7 @@ class TestInvitationRegistration(ExtensionServerMixin):
 
         assert _memberships(model_registry, user.id, team.id) == []
 
-    def test_an_id_addressed_to_the_registrant_admits_them(
+    def test_an_id_addressed_to_the_registrants_unverified_email_admits_no_one(
         self, server, model_registry
     ):
         owner, team, invitation, _ = self._invitation(
@@ -100,8 +101,9 @@ class TestInvitationRegistration(ExtensionServerMixin):
 
         user = _register(model_registry, email, invitation_id=invitation.id)
 
-        joined = _memberships(model_registry, user.id, team.id)
-        assert [m.role_id for m in joined] == [env("ADMIN_ROLE_ID")]
+        # The registering email is not verified: the address row does not
+        # make the registrant its invitee, and an id alone admits no one.
+        assert _memberships(model_registry, user.id, team.id) == []
 
     def test_a_code_admits_only_as_many_as_its_uses(self, server, model_registry):
         _, team, invitation, code = self._invitation(server, model_registry, max_uses=1)
