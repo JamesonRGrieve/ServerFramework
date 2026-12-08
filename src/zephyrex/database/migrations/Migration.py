@@ -1071,6 +1071,22 @@ class MigrationManager:
             f"without migrations: {sorted(wanted)}"
         )
 
+    def ensure_extension_columns(self) -> None:
+        """Add the columns extensions add to other extensions' tables that
+        the database lacks (a table made after the extending extension's
+        migrations ran). Runs once the registry has built the models, before
+        ``ensure_reference_indexes`` indexes what it adds."""
+        from zephyrex.database.ExtensionColumns import ensure_extension_columns
+
+        if self._model_registry is None:
+            return
+        db_manager = self._model_registry.DB.manager
+        ensure_extension_columns(
+            db_manager._setup_engine,
+            self._model_registry.extension_models,
+            self._model_registry.db_models,
+        )
+
     def ensure_reference_indexes(self) -> None:
         """Add the reference-column indexes the models declare and the
         database lacks (a database migrated before they were declared).

@@ -16,7 +16,11 @@ to a class shadows the field lists of all its subclasses (pydantic's
 ``model_fields`` is no data descriptor), so a reset that assigned one
 stripped the extended model's subclasses (factories.UserWithJWT lost
 ``jwt``) and, through an inherited nested class, every model built on it
-(users lost ``email``)."""
+(users lost ``email``). It also takes away the class attributes the
+extension set, and nothing else.
+
+What an app's includes reach is remembered per committed registry, not
+per shared class."""
 
 import uuid
 from typing import Any, Dict, Optional, Tuple
@@ -133,10 +137,33 @@ def test_a_reset_leaves_every_other_class_its_own_fields():
     # extension may change; UserWithJWT subclasses the extended model itself.
     classes = (UserModel, UserWithJWT, UserCredentialModel)
     before = {cls: set(cls.model_fields) for cls in classes}
+    attributes = set(vars(UserModel))
     assert "jwt" in before[UserWithJWT] and "email" in before[UserModel]
     try:
         _apply_model_extension(UserModel, Payment_UserModel)
         assert "external_payment_id" in UserModel.model_fields
+        assert set(vars(UserModel)) - attributes, "the extension set nothing"
     finally:
         reset_extension_system()
     assert {cls: set(cls.model_fields) for cls in classes} == before
+    # Nor any attribute the extension set on the class (a field's default,
+    # the record of applied fields).
+    assert set(vars(UserModel)) - attributes == set()
+
+
+def test_an_include_names_the_model_of_the_app_that_serves_it(app_with):
+    """An include's model decides which of the included object's fields
+    the requester may see. ai_prompts' prompts have a ``messages`` include
+    only in an app that also loads conversations; an app built after one
+    without it found no model, and its included messages went out without
+    their field rules."""
+    from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptModel
+    from zephyrex.pydantic2.fastapi.resource import _included_model_finder
+
+    with app_with(["ai_prompts"]) as app:
+        registry = app.state.model_registry
+        assert _included_model_finder(PromptModel, registry)("messages") is None
+    with app_with(WITH_PROMPTS) as app:
+        registry = app.state.model_registry
+        found = _included_model_finder(PromptModel, registry)("messages")
+    assert found is not None and found.__name__ == "MessageModel"
