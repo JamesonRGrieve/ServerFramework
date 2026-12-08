@@ -15,7 +15,7 @@ import importlib
 import inspect
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Set, cast
 
 import pytest
 
@@ -40,7 +40,7 @@ PHANTOM_SUFFIXES = (
 
 def _subclasses(cls: type) -> Set[type]:
     found: Set[type] = set()
-    for sub in type.__subclasses__(cls):
+    for sub in cast(List[type], type.__subclasses__(cls)):
         found.add(sub)
         found |= _subclasses(sub)
     return found
