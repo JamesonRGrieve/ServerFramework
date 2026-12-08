@@ -120,7 +120,7 @@ class InvocationMonitorService(AbstractService):
 
     async def _record(self, trigger_id: str, **fields: Any) -> None:
         """A trigger's bookkeeping, written on a worker thread."""
-        await call_off_loop(self._triggers().update, id=trigger_id, **fields)
+        await call_off_loop(self._triggers().record, trigger_id, **fields)
 
     def _is_due(self, trigger: Any, now: datetime) -> bool:
         """A trigger with a next firing is due once it has passed. A timer
@@ -130,8 +130,8 @@ class InvocationMonitorService(AbstractService):
             return as_utc(trigger.next_fire_at) <= now
         if trigger.invocation_type == "timer":
             return True
-        self._triggers().update(
-            id=trigger.id, next_fire_at=croniter(trigger.cron, now).get_next(datetime)
+        self._triggers().record(
+            trigger.id, next_fire_at=croniter(trigger.cron, now).get_next(datetime)
         )
         return False
 

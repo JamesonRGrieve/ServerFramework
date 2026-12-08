@@ -101,8 +101,8 @@ def count_firing(model_registry: Any, trigger: Any) -> None:
     """Record that an event trigger fired (the server's bookkeeping)."""
     InvocationTriggerManager(
         requester_id=env("ROOT_ID"), model_registry=model_registry
-    ).update(
-        id=trigger.id,
+    ).record(
+        trigger.id,
         last_fired_at=datetime.now(timezone.utc),
         fire_count=(trigger.fire_count or 0) + 1,
     )

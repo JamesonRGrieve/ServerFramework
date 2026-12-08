@@ -122,6 +122,8 @@ class TestInvocationMonitorService(ExtensionServerMixin):
         refreshed = self._triggers(admin_a, model_registry).get(id=trigger.id)
         assert refreshed.fire_count == 1 and refreshed.last_fired_at
         assert as_utc(refreshed.next_fire_at) > datetime.now(timezone.utc)
+        # Firing is bookkeeping: a page that read the trigger still saves it.
+        assert refreshed.updated_at == trigger.updated_at
 
     async def test_a_task_waits_for_its_due_time(self, admin_a, model_registry):
         agent = self._agent(admin_a, model_registry)
