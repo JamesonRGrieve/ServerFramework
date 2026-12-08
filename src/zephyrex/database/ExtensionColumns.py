@@ -16,16 +16,21 @@ database lacks, as the model declares it:
 - only a column the model declares nullable or with a server default: rows
   already in the table can hold nothing else, so a missing NOT NULL column
   without one refuses the boot, naming the extension, table and column;
-- a table not in the database is skipped: whatever makes it makes it whole.
+- a table not in the database is skipped: whatever makes it makes it whole;
+- nothing missing, nothing done and nothing logged;
+- processes booting together add a column once (see ``_add``), and one the
+  database refuses (a role without ALTER) fails the boot with the SQL to run
+  by hand, naming the table and column.
 
 ``DB_ENSURE_EXTENSION_COLUMNS=false`` turns the step off.
 """
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any, Dict, Iterable, List, Tuple
 
-from sqlalchemy import Column, inspect
+from sqlalchemy import Column, inspect, text
 from sqlalchemy.schema import AddConstraint, CreateColumn, SetColumnComment
 
 from zephyrex.lib.Logging import logger
@@ -80,7 +85,8 @@ def _add_sql(column: Column, dialect: Any) -> List[str]:
             spec += f" REFERENCES {quote.quote(target_table)} ({quote.quote(target_column)})"
         statements.append(f"ALTER TABLE {table} ADD COLUMN {spec}")
         return statements
-    statements.append(f"ALTER TABLE {table} ADD COLUMN {spec}")
+    add = "ADD COLUMN IF NOT EXISTS" if dialect.name == "postgresql" else "ADD COLUMN"
+    statements.append(f"ALTER TABLE {table} {add} {spec}")
     for fk in column.foreign_keys:
         if fk.constraint is not None:
             statements.append(
@@ -91,13 +97,49 @@ def _add_sql(column: Column, dialect: Any) -> List[str]:
     return statements
 
 
+def _has_column(bind: Any, column: Column) -> bool:
+    return column.name in {
+        found["name"] for found in inspect(bind).get_columns(column.table.name)
+    }
+
+
+def _lock_key(column: Column) -> int:
+    """A PostgreSQL advisory lock key for one table column (a signed 64-bit
+    integer, the same in every process)."""
+    digest = hashlib.sha1(f"{column.table.name}.{column.name}".encode()).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+def _add(engine: Any, column: Column, statements: List[str]) -> bool:
+    """Run ``statements``; whether this call added the column (False: a
+    process booting beside this one had already).
+
+    Workers and processes boot together, outside the migration lock. On
+    PostgreSQL an advisory lock held for the transaction lets one of them
+    add the column and its constraint, and the others then find it there;
+    elsewhere a second ALTER fails on the duplicate column, and the caller
+    looks again."""
+    with engine.begin() as connection:
+        if engine.dialect.name == "postgresql":
+            connection.execute(
+                text("SELECT pg_advisory_xact_lock(:key)"), {"key": _lock_key(column)}
+            )
+            if _has_column(connection, column):
+                return False
+        for sql in statements:
+            connection.exec_driver_sql(sql)
+    return True
+
+
 def ensure_extension_columns(
     engine: Any,
     extension_models: Dict[Any, Iterable[Any]],
     db_models: Dict[Any, Any],
 ) -> List[str]:
-    """Add the missing extension columns; ``table.column`` for each added.
-    Raises RuntimeError for a missing column rows cannot be given."""
+    """Add the missing extension columns; ``table.column`` for each this
+    call added. Nothing missing: nothing done and nothing logged. Raises
+    RuntimeError for a missing column rows cannot be given, and for one the
+    database would not let this boot add (the SQL to run by hand named)."""
     from zephyrex.lib.Environment import env_bool
 
     if not env_bool("DB_ENSURE_EXTENSION_COLUMNS", default=True):
@@ -116,10 +158,22 @@ def ensure_extension_columns(
         )
     added = []
     for extension, column in missing:
-        with engine.begin() as connection:
-            for sql in _add_sql(column, engine.dialect):
-                connection.exec_driver_sql(sql)
         name = f"{column.table.name}.{column.name}"
+        statements = _add_sql(column, engine.dialect)
+        try:
+            added_here = _add(engine, column, statements)
+        except Exception as exc:  # noqa: BLE001
+            if _has_column(engine, column):
+                continue  # another process booting beside this one added it
+            raise RuntimeError(
+                f"Extension column {name} for {extension} is missing and this "
+                f"boot could not add it ({type(exc).__name__}: "
+                f"{str(exc).splitlines()[0] if str(exc) else 'refused'}). "
+                f"Run as a role that may alter {column.table.name}: "
+                + "; ".join(statements)
+            ) from exc
+        if not added_here:
+            continue
         logger.warning(
             f"Added extension column {name} for {extension}: the table was "
             f"made after {extension}'s migrations ran"
