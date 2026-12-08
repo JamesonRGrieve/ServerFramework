@@ -522,7 +522,9 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
             return
         # Disarming a working factor: a recent sign-in as well as its code.
         require_recent_authentication(
-            self.requester.id, "disable or delete a second factor"
+            self.requester.id,
+            "disable or delete a second factor",
+            self.model_registry,
         )
         code = _code(body)
         if not code:

@@ -514,7 +514,9 @@ class UserMergeManager(AbstractBLLManager, RouterMixin):
             )
         # Consenting gives this account away: not on a stale session.
         require_recent_authentication(
-            self.requester.id, "consent to merging this account"
+            self.requester.id,
+            "consent to merging this account",
+            self.model_registry,
         )
         token = _mint_merge_consent_token(
             target_user_id=self.requester.id,
