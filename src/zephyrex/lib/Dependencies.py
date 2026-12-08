@@ -1492,6 +1492,9 @@ class _ExtServerContext:
             db_manager = registry.database_manager
             db_manager.cleanup_thread()
             db_manager.dispose_all()
+            from zephyrex.app import release_app_caches
+
+            release_app_caches()
             self.app = None
 
 
