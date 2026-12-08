@@ -25,8 +25,8 @@ class Recorder:
         self.model_registry = model_registry
 
 
-def engine(engine_class: type) -> Any:
-    made = engine_class.__new__(engine_class)
+def engine(engine_class: Any) -> Any:
+    made = object.__new__(engine_class)
     made.model_registry = object()
     return made
 
