@@ -35,9 +35,9 @@ is the abstract DB-engine-specific dump/restore primitive. ``BackupService``
 schedule. ``RestoreDrillService`` performs the restore-and-verify drill
 non-destructively into a scratch DB.
 
-This module's S3 target is a stub that points to Item 43 (object-storage
-abstract) for the production implementation; the local-filesystem target is
-the reference implementation usable in tests and self-hosted deployments.
+The local-filesystem target is the one implementation: for tests,
+self-hosted deployments and the restore drill. An object-storage target is a
+``BackupTarget`` a deployment supplies.
 """
 
 from __future__ import annotations
@@ -197,39 +197,6 @@ class LocalFilesystemBackupTarget(BackupTarget):
         target = self._resolve(key)
         if target.exists():
             target.unlink()
-
-
-class S3BackupTarget(BackupTarget):
-    """Stub that defers to Item 43's object-storage abstract.
-
-    This class exists so callers can declare their intent today, but every
-    method raises :class:`NotImplementedError`. When Item 43 lands, this
-    stub will be replaced with a thin adapter over the framework's
-    object-storage interface.
-    """
-
-    def __init__(self, bucket: str, prefix: str = "") -> None:
-        self.bucket = bucket
-        self.prefix = prefix
-
-    def _not_yet(self) -> NotImplementedError:
-        return NotImplementedError(
-            "S3BackupTarget is a stub; concrete object-storage support lands "
-            "with Item 43 (object-storage abstract). Use "
-            "LocalFilesystemBackupTarget for now or wire Item 43's adapter."
-        )
-
-    def upload(self, stream: IO[bytes], key: str) -> str:  # pragma: no cover - stub
-        raise self._not_yet()
-
-    def download(self, key: str) -> IO[bytes]:  # pragma: no cover - stub
-        raise self._not_yet()
-
-    def list_keys(self, prefix: str = "") -> List[str]:  # pragma: no cover - stub
-        raise self._not_yet()
-
-    def delete(self, key: str) -> None:  # pragma: no cover - stub
-        raise self._not_yet()
 
 
 # ---------------------------------------------------------------------------
@@ -629,7 +596,6 @@ __all__ = [
     "get_tables_for_class",
     "BackupTarget",
     "LocalFilesystemBackupTarget",
-    "S3BackupTarget",
     "BackupCommand",
     "PgDumpBackupCommand",
     "libpq_connection",
