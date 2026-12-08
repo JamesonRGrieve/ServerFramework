@@ -142,7 +142,9 @@ def test_a_resource_with_a_changes_feed_has_its_operation(app, served):
         for resource in extract_resources(app.state.model_registry)
         if any(op.name == "changes" for op in resource.operations)
     }
-    assert "/v1/conversation" in fed
+    # Some resources serve a feed (a manager whose LIST is the generic one);
+    # one that overrides LIST, as conversations does, serves none.
+    assert fed
     # Exactly the resources whose feed the server serves.
     assert fed == {
         path.removesuffix("/changes")
