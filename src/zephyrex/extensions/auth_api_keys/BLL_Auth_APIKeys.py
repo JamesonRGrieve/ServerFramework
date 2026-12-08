@@ -49,6 +49,7 @@ from zephyrex.logic.BLL_Auth import (
     UserModel,
     on_account_deleted,
     register_api_key_hooks,
+    require_team_membership,
 )
 
 
@@ -191,17 +192,10 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
         self,
         user_id: Optional[str],
         team_id: Optional[str],
-        revoking: bool = False,
     ) -> None:
         """Caller must be acting on themselves (user_id == requester) or be
-        ROOT_ID. A key scoped to a team speaks for that team (``/validate``
-        answers its ``team_id``), so issuing, rotating or revoking one takes
-        a live admin of the team, as managing the team does; membership
-        alone is not enough. The one exception: a user may always revoke a
-        team-scoped key of their own, since revoking only gives up
-        authority."""
+        ROOT_ID. Team-scoped keys additionally require team membership."""
         from zephyrex.database.StaticPermissions import is_root_id
-        from zephyrex.logic.BLL_Auth.team_authority import TeamAuthority
 
         if is_root_id(self.requester.id):
             return
@@ -210,15 +204,8 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
                 status_code=403,
                 detail="Cannot act on another user's API key",
             )
-        if team_id is None or (revoking and user_id == self.requester.id):
-            return
-        if not TeamAuthority(
-            self.requester.id, team_id, self.model_registry
-        ).administers():
-            raise HTTPException(
-                status_code=403,
-                detail="Only a team admin can manage the team's API keys",
-            )
+        if team_id is not None:
+            require_team_membership(self.requester.id, team_id, self.model_registry)
 
     def _assert_can_assign_role(self, role_id: Optional[str]) -> None:
         """Only ROOT_ID may bind a role to a key. A caller-chosen role would
@@ -353,7 +340,7 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
 
     def revoke_key(self, key_id: str) -> APIKeyModel:
         """Soft-revoke a key. Authorization: the requester must own the
-        key (user_id) or be ROOT_ID; a team-only key takes a team admin."""
+        key (user_id) or be ROOT_ID. Team-scoped keys check membership."""
         KeyDB = APIKeyModel.DB(self.model_registry.DB.manager.Base)
         existing = KeyDB.get(
             requester_id=env("ROOT_ID"),
@@ -364,7 +351,7 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
         )
         if existing is None:
             raise HTTPException(status_code=404, detail="API key not found")
-        self._assert_can_act_on(existing.user_id, existing.team_id, revoking=True)
+        self._assert_can_act_on(existing.user_id, existing.team_id)
         # Authorization is the ownership check above. The write runs as
         # ROOT_ID because a key root issued on a user's behalf is a
         # ROOT-created row, and its owner must still be able to revoke (and
