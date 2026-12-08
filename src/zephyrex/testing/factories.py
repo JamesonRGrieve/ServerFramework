@@ -245,8 +245,11 @@ def add_user_to_team(server, user_id, team_id, role_id, requester_id=env("SYSTEM
             enabled=True,
         )
     else:
+        # Written by ``requester_id`` (SYSTEM by default), as the app's own
+        # membership writers do: a user is not yet a member of the team
+        # they are being added to, and naming a team takes a membership.
         return UserTeam.create(
-            requester_id=user_id,
+            requester_id=requester_id,
             model_registry=model_registry,
             return_type="dto",
             override_dto=UserTeamModel,

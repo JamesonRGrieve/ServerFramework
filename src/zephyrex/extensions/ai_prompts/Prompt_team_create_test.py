@@ -63,6 +63,18 @@ class TestTeamRecordCreate(ExtensionServerMixin):
         team, members = self._teams(server)
         _refused(lambda: self._create(model_registry, members[who].id, team.id))
 
+    def test_moving_within_the_same_team_is_not_a_move(self, server, model_registry):
+        team, members = self._teams(server)
+        member = members["member"].id
+        made = self._create(model_registry, member, team.id)
+        PromptDB = PromptModel.DB(model_registry.DB.manager.Base)
+        PromptDB.update(
+            requester_id=member,
+            model_registry=model_registry,
+            id=made.id,
+            new_properties={"team_id": team.id, "name": "renamed"},
+        )
+
     def test_a_live_member_creates_in_the_team(self, server, model_registry):
         team, members = self._teams(server)
         made = self._create(model_registry, members["member"].id, team.id)

@@ -1088,6 +1088,7 @@ class BaseMixin:
             check_access_to_all_referenced_entities,
             is_root_id,
             is_system_id,
+            may_name_team,
             user_can_create_referenced_entity,
         )
 
@@ -1101,6 +1102,10 @@ class BaseMixin:
 
         # Check system flag - only ROOT_ID and SYSTEM_ID can create in system-flagged tables
         if hasattr(cls, "system") and getattr(cls, "system", False):
+            return False
+
+        # A record that names a team is created by a live member of it.
+        if not may_name_team(user_id, cls, team_id, db):
             return False
 
         # Check if user has access to all referenced entities
@@ -1910,6 +1915,19 @@ class UpdateMixin(SoftDeleteMixin):
 
         # Copy updated properties to avoid modifying the input
         updated = dict(new_properties)
+
+        # Moving a record into a team takes a live membership of it, as
+        # creating one there does.
+        if "team_id" in updated and str(updated["team_id"] or "") != str(
+            getattr(entity, "team_id", None) or ""
+        ):
+            from zephyrex.database.StaticPermissions import may_name_team
+
+            if not may_name_team(requester_id, cls, updated["team_id"], db):
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Not authorized to move {cls.__name__} into that team",
+                )
 
         # Ensure created_by_user_id and id cannot be modified
         if "created_by_user_id" in updated:

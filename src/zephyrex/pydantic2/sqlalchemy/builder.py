@@ -43,10 +43,15 @@ from zephyrex.pydantic2.sqlalchemy.mixins import ParentRelationshipMixin
 
 # A model's access rules that live on its database class: the references
 # through which it inherits access, and whether the rows SYSTEM writes are
-# every user's to view (shared_when_system). (create_permission_reference
-# stays on the Pydantic model; the classes that declare it check creates
-# themselves.)
-PERMISSION_CLASS_ATTRIBUTES = ("permission_references", "shared_when_system")
+# every user's to view (shared_when_system), and whether its team_id names
+# an audience rather than the team it belongs to (team_id_names_audience).
+# (create_permission_reference stays on the Pydantic model; the classes
+# that declare it check creates themselves.)
+PERMISSION_CLASS_ATTRIBUTES = (
+    "permission_references",
+    "shared_when_system",
+    "team_id_names_audience",
+)
 
 
 def _sanitize_field_name(field_name: str) -> str:
