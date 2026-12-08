@@ -17,7 +17,7 @@ import pytest
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.email.EXT_EMail import FROM_EMAIL_SETTING, EXT_EMail
 from zephyrex.extensions.email.EmailTestSupport import email_instance
-from zephyrex.extensions.email.MailAPITestServers import (
+from zephyrex.testing.mail_api_servers import (
     LOOPBACK,
     Answer,
     LoopbackAPIServer,

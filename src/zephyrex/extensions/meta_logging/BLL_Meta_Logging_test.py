@@ -267,12 +267,11 @@ class TestHooksOnARealApp:
         assert exc.value.status_code == 401
 
     @pytest.mark.usefixtures("fresh_rate_limit_counter")
-    def test_queries_are_rate_limited_per_requester(self, model_registry: Any):
-        for _ in range(META_LOG_QUERY_LIMIT):
+    def test_the_servers_own_queries_are_not_rate_limited(self, model_registry: Any):
+        """People's queries are limited (TestQueryRateLimit); ROOT's are
+        the server's own work (retention, exports) and are not counted."""
+        for _ in range(META_LOG_QUERY_LIMIT + 1):
             _audit_logs(model_registry).list()
-        with pytest.raises(HTTPException) as exc:
-            _audit_logs(model_registry).list()
-        assert exc.value.status_code == 429
 
     @pytest.mark.usefixtures("fresh_rate_limit_counter")
     def test_calls_are_access_logged(

@@ -7,6 +7,7 @@ from typing import (
     List,
     Optional,
     Sequence,
+    Tuple,
     Type,
 )
 
@@ -70,6 +71,43 @@ def serves_updates(manager_class: Any, model_registry: Any = None) -> bool:
     return inspect.unwrap(update) is not inspect.unwrap(AbstractBLLManager.update)
 
 
+DEFAULT_ROUTE_TYPES: Tuple[RouteType, ...] = (
+    RouteType.GET,
+    RouteType.LIST,
+    RouteType.SEARCH,
+    RouteType.CREATE,
+    RouteType.UPDATE,
+    RouteType.DELETE,
+    RouteType.BATCH_UPDATE,
+    RouteType.BATCH_DELETE,
+)
+
+
+def registered_route_types(
+    manager_class: Any, model_registry: Any = None
+) -> List[RouteType]:
+    """The generated CRUD routes ``manager_class`` serves, in registration
+    order: its ``routes_to_register``, or the default set less the updates
+    ``serves_updates`` rules out. The router registers exactly these, and
+    the SDK generators describe exactly these, so a client never calls a
+    route the server does not have.
+
+    An explicit empty list means no CRUD routes at all: action-only
+    managers (magic link, device pairing, the current-user surface) must
+    not grow a PUT /{id} write surface they never declared."""
+    declared: Optional[List[Any]] = getattr(manager_class, "routes_to_register", None)
+    if declared is not None:
+        return [RouteType(route) for route in declared]
+    routes = list(DEFAULT_ROUTE_TYPES)
+    if not serves_updates(manager_class, model_registry):
+        routes = [
+            route
+            for route in routes
+            if route not in (RouteType.UPDATE, RouteType.BATCH_UPDATE)
+        ]
+    return routes
+
+
 def create_router_from_manager(
     manager_class: Type,
     model_registry: Any,
@@ -98,9 +136,6 @@ def create_router_from_manager(
         f"{stringcase.titlecase(resource_name.replace('_', ' '))} Management"
     ]
     auth_type: AuthType = getattr(manager_class, "auth_type", AuthType.JWT)
-    routes_to_register: Optional[List[RouteType]] = getattr(
-        manager_class, "routes_to_register", None
-    )
     # Copy: the system-entity defaults below must not leak into the manager's
     # class-level dict (shared by every subclass that inherits it).
     route_auth_overrides: Dict[RouteType, AuthType] = dict(
@@ -136,27 +171,7 @@ def create_router_from_manager(
         getattr(manager_class, "example_overrides", None) or {}
     )
 
-    # Default routes if not specified
-    if routes_to_register is None:
-        routes_to_register = [
-            RouteType.GET,
-            RouteType.LIST,
-            RouteType.SEARCH,
-            RouteType.CREATE,
-            RouteType.UPDATE,
-            RouteType.DELETE,
-            RouteType.BATCH_UPDATE,
-            RouteType.BATCH_DELETE,
-        ]
-        if not serves_updates(manager_class, model_registry):
-            routes_to_register = [
-                route
-                for route in routes_to_register
-                if route not in (RouteType.UPDATE, RouteType.BATCH_UPDATE)
-            ]
-    # An explicit empty list means no CRUD routes at all: action-only
-    # managers (magic link, device pairing, the current-user surface) must
-    # not grow a PUT /{id} write surface they never declared.
+    routes_to_register = registered_route_types(manager_class, model_registry)
 
     # Create main router
     router = APIRouter(prefix=prefix, tags=tags)  # type: ignore[arg-type]

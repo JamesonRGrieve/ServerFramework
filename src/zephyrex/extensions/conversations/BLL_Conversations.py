@@ -33,15 +33,18 @@ import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, ClassVar, Dict, List, Optional, Set
+from typing import Any, Callable, ClassVar, Coroutine, Dict, List, Optional, Set
+
+import anyio
 
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel as RouteModel
 from pydantic import Field, model_validator
+from sqlalchemy import select
 
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.Environment import env
+from zephyrex.lib.Environment import env, env_int
 from zephyrex.lib.EventStream import event_stream
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Preconditions import expect_route_record
@@ -86,6 +89,12 @@ FEED_QUEUE_SIZE = 256
 # updates then pause after the bus failed or timed out.
 FEED_PUBLISH_TIMEOUT = 2.0
 FEED_PUBLISH_BACKOFF = 30.0
+# How many live feeds one user may hold open in a process at once, over all
+# their conversations (declared in EXT_Conversations._env). Each holds a
+# stream and a queue, so an unbounded number is a way to exhaust memory; one
+# past the limit is a 429 until another closes.
+FEED_STREAMS_SETTING = "CONVERSATION_FEED_MAX_STREAMS_PER_USER"
+DEFAULT_FEED_STREAMS_PER_USER = 8
 
 
 class ConversationEvent(RouteModel):
@@ -121,6 +130,17 @@ class ConversationFeed:
     def join(
         self, conversation_id: str, user_id: str
     ) -> "asyncio.Queue[Optional[str]]":
+        limit = env_int(FEED_STREAMS_SETTING, DEFAULT_FEED_STREAMS_PER_USER)
+        held = sum(
+            listener.user_id == user_id
+            for listeners in self._listeners.values()
+            for listener in listeners
+        )
+        if held >= limit:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many live feeds open; close one and try again",
+            )
         self._ensure_bus_subscription()
         queue: "asyncio.Queue[Optional[str]]" = asyncio.Queue(maxsize=FEED_QUEUE_SIZE)
         self._listeners.setdefault(conversation_id, []).append(
@@ -201,7 +221,9 @@ class _Publisher:
     framework's sync-to-async bridge (as ``rooms`` does), one at a time, so a
     caller's events reach the bus in the order it announced them. No thread
     or loop of its own: nothing to leak, nothing a forked worker inherits
-    half-alive.
+    half-alive. A write made on a request's worker thread publishes on the
+    request's own event loop (the loop its followers' streams run on), not
+    on a loop made and thrown away for that one event.
 
     A missed event costs a live update, never the write. A bus that fails or
     times out is not tried again for ``FEED_PUBLISH_BACKOFF`` seconds (one
@@ -222,8 +244,10 @@ class _Publisher:
             if bus is self._paused_bus and self._clock() < self._paused_until:
                 return
         try:
-            _cache_sync_run(
-                asyncio.wait_for(bus.publish(event), timeout=FEED_PUBLISH_TIMEOUT),
+            _on_the_loop(
+                lambda: asyncio.wait_for(
+                    bus.publish(event), timeout=FEED_PUBLISH_TIMEOUT
+                ),
                 timeout=FEED_PUBLISH_TIMEOUT + 1,
             )
         except Exception as error:
@@ -235,6 +259,27 @@ class _Publisher:
                 f"({type(error).__name__}: {error}); live updates pause for "
                 f"{FEED_PUBLISH_BACKOFF:g}s"
             )
+
+
+# What ``anyio.from_thread.run`` raises before it runs anything, when this
+# thread has no event loop to hand the call to.
+_NO_LOOP_TO_BORROW = (anyio.NoEventLoopError, anyio.RunFinishedError)
+
+
+def _on_the_loop(
+    coroutine_of: Callable[[], Coroutine[Any, Any, Any]], timeout: float
+) -> Any:
+    """Await ``coroutine_of()`` from synchronous code: on the event loop whose
+    worker thread this is (a request's sync route or manager call, run
+    through the threadpool), else through the framework's bridge (a script,
+    or a sync call made on the loop's own thread)."""
+    try:
+        return anyio.from_thread.run(coroutine_of)
+    except _NO_LOOP_TO_BORROW:
+        # Not an AnyIO worker thread (or its loop has finished): no loop of
+        # the caller's to borrow. Only these: an error from the publish
+        # itself is the caller's, and must not publish a second time.
+        return _cache_sync_run(coroutine_of(), timeout=timeout)
 
 
 _PUBLISHER = _Publisher()
@@ -492,11 +537,19 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
                 status_code=400, detail="A direct message needs another user"
             )
         _visible_user(self.model_registry, requester_id, other_user_id)
-        candidates = self.list(is_group_chat=False)
+        # Only the direct conversations the other user is in are candidates:
+        # one filtered read, not every direct conversation the requester has.
+        memberships = self.conversation_users
+        theirs = select(memberships.DB.conversation_id).where(
+            memberships.DB.user_id == other_user_id
+        )
+        deleted_at = getattr(memberships.DB, "deleted_at", None)
+        if deleted_at is not None:
+            theirs = theirs.where(deleted_at.is_(None))
+        candidates = self.list(is_group_chat=False, filters=[self.DB.id.in_(theirs)])
         # Every candidate's members in one read, not one read per conversation.
         members: Dict[str, Set[str]] = {str(c.id): set() for c in candidates}
         if members:
-            memberships = self.conversation_users
             for member in memberships.list(
                 filters=[memberships.DB.conversation_id.in_(list(members))]
             ):

@@ -53,6 +53,7 @@ from zephyrex.extensions.ai_agents.AbilityInvoker import (
     ability_to_tool_schema,
     coerce_arguments,
 )
+from zephyrex.extensions.ai_agents.ManagerAccess import ManagerAccess
 from zephyrex.extensions.ai_agents.BLL_AI_Agents import (
     EXTENSION_NAME,
     AbilityGrant,
@@ -95,6 +96,12 @@ RECENT_TURNS = 5
 
 # Model <-> tool round trips a turn may take before it must conclude.
 DEFAULT_MAX_STEPS = 8
+# Tool calls a turn runs, however many its model's replies list: the rest
+# are refused unrun.
+MAX_TOOL_CALLS_PER_TURN = 32
+# The most of one tool's result a turn keeps (in its messages and its
+# activity); the rest is cut, saying how much.
+MAX_TOOL_RESULT_CHARACTERS = 20_000
 
 THINKING_TURN_ABILITY = "thinking_turn"
 SPEAK_ABILITY = "speak"
@@ -188,7 +195,7 @@ class TurnContext:
         return None
 
 
-class AgentTurnExecutor:
+class AgentTurnExecutor(ManagerAccess):
     """Runs turns as ``requester_id``, who must see the turn's instance."""
 
     def __init__(
@@ -207,14 +214,6 @@ class AgentTurnExecutor:
         # IN_BAND passes none and parses ```tool JSON blocks from the text,
         # for models without native function-calling.
         self.tool_mode = tool_mode
-
-    def _as(self, manager_class: Any, requester_id: str) -> Any:
-        return manager_class(
-            requester_id=requester_id, model_registry=self.model_registry
-        )
-
-    def _bookkeeping(self, manager_class: Any) -> Any:
-        return self._as(manager_class, env("ROOT_ID"))
 
     async def run(self, invocation_instance_id: str) -> Dict[str, Any]:
         """Run the turn and return a summary. A failed turn is recorded on
@@ -347,8 +346,16 @@ class AgentTurnExecutor:
 
             in_band_results: List[str] = []
             for call_id, name, arguments in calls:
-                tool_calls_made += 1
-                result, did_speak = await self._dispatch_tool(name, arguments, turn)
+                if tool_calls_made >= MAX_TOOL_CALLS_PER_TURN:
+                    result, did_speak = (
+                        f"Refused: this turn has made its {MAX_TOOL_CALLS_PER_TURN} "
+                        "tool calls; conclude it.",
+                        False,
+                    )
+                else:
+                    tool_calls_made += 1
+                    result, did_speak = await self._dispatch_tool(name, arguments, turn)
+                result = bounded(result)
                 spoke = spoke or did_speak
                 if in_band:
                     in_band_results.append(untrusted(f"{name} result", result))
@@ -418,8 +425,8 @@ class AgentTurnExecutor:
                 return await self._do_speak(args, turn, name)
             if performed is not None:
                 return await self._do_self(performed, args, turn, name), False
-            outcome = self._stringify(
-                await turn.invoker.invoke(name, args, turn.allowed)
+            outcome = bounded(
+                self._stringify(await turn.invoker.invoke(name, args, turn.allowed))
             )
         except AbilityAccessDenied as denied:
             await call_off_loop(
@@ -518,14 +525,17 @@ class AgentTurnExecutor:
             return "Nothing memorized (empty content)."
         if key and str(key).startswith(RESERVED_MEMORY_PREFIX):
             return f"Nothing memorized: keys starting {RESERVED_MEMORY_PREFIX!r} are reserved."
-        if args.get("long"):
-            await self._long_term(turn.acting).keep(turn.agent.id, content, key=key)
-            return f"Stored to long-term memory{f' under {key!r}' if key else ''}."
-        if not key:
-            return "Short-term memory requires a key."
-        await call_off_loop(
-            self._short_term(turn.acting).remember, turn.agent.id, key, content
-        )
+        try:
+            if args.get("long"):
+                await self._long_term(turn.acting).keep(turn.agent.id, content, key=key)
+                return f"Stored to long-term memory{f' under {key!r}' if key else ''}."
+            if not key:
+                return "Short-term memory requires a key."
+            await call_off_loop(
+                self._short_term(turn.acting).remember, turn.agent.id, key, content
+            )
+        except HTTPException as refused:
+            return f"Nothing memorized: {refused.detail}"
         return f"Remembered {key!r} in short-term memory."
 
     def _do_trim(self, args: Dict[str, Any], turn: TurnContext) -> str:
@@ -939,6 +949,21 @@ class AgentTurnExecutor:
             return "" if match.group("double") else match.group(0)
 
         return PLACEHOLDER.sub(replace, template)
+
+
+_CUT_NOTE = re.compile(r"\n\[\d+ more characters cut\]\Z")
+
+
+def bounded(text: str, limit: int = MAX_TOOL_RESULT_CHARACTERS) -> str:
+    """``text``, cut to ``limit`` characters with a note of how many went.
+    Text it already cut is returned as is, so bounding twice (the dispatch,
+    then the turn's loop) keeps the first, true count."""
+    if len(text) <= limit:
+        return text
+    note = _CUT_NOTE.search(text)
+    if note is not None and note.start() <= limit:
+        return text
+    return f"{text[:limit]}\n[{len(text) - limit} more characters cut]"
 
 
 def _speak_signature(message: str, conversation_id: str = "") -> None:

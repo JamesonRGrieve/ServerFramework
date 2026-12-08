@@ -951,13 +951,15 @@ class RecoveryQuestionSDK(AbstractSDKHandler):
         }
 
     def create_recovery_question(
-        self, user_id: str, question: str, answer_hash: str, **kwargs
+        self, user_id: str, question: str, answer: str, **kwargs
     ) -> Dict[str, Any]:
-        """Create recovery question."""
+        """Create a recovery question. ``answer`` is the answer itself: the
+        server hashes it and never returns it (it took no ``answer_hash``,
+        which this used to send, so no answer was ever set)."""
         question_data = {
             "user_id": user_id,
             "question": question,
-            "answer_hash": answer_hash,
+            "answer": answer,
         }
         question_data.update(kwargs)
         return cast(Dict[str, Any], self.recovery_questions.create(question_data))
@@ -975,15 +977,21 @@ class RecoveryQuestionSDK(AbstractSDKHandler):
         """Get recovery question by ID."""
         return cast(Dict[str, Any], self.recovery_questions.get(question_id))
 
-    def update_recovery_question(self, question_id: str, **updates) -> Dict[str, Any]:
-        """Update recovery question."""
+    def update_recovery_question(
+        self, question_id: str, if_match: Optional[str] = None, **updates
+    ) -> Dict[str, Any]:
+        """Update a recovery question (``answer`` is the new answer), at the
+        version ``if_match`` names (the ETag its GET answered with)."""
         return cast(
-            Dict[str, Any], self.recovery_questions.update(question_id, updates)
+            Dict[str, Any],
+            self.recovery_questions.update(question_id, updates, if_match=if_match),
         )
 
-    def delete_recovery_question(self, question_id: str) -> None:
-        """Delete recovery question."""
-        self.recovery_questions.delete(question_id)
+    def delete_recovery_question(
+        self, question_id: str, if_match: Optional[str] = None
+    ) -> None:
+        """Delete a recovery question, at the version ``if_match`` names."""
+        self.recovery_questions.delete(question_id, if_match=if_match)
 
 
 # ===== Failed Login SDK =====

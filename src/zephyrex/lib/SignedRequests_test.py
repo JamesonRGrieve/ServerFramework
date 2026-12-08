@@ -16,8 +16,10 @@ from zephyrex.lib.SignedRequests import (
     UNSIGNED_DETAIL,
     SignedRequests,
     fresh,
+    hmac_sha256,
     hmac_signature,
     lower_case_headers,
+    one_matches,
     unsigned,
 )
 
@@ -194,3 +196,16 @@ def test_lower_case_headers_keys_by_lower_case_name():
         "x-zephyrex-timestamp": "1",
         "a": "b",
     }
+
+
+def test_a_third_partys_hmac_is_the_raw_sha256_digest():
+    assert (
+        hmac_sha256(b"key", b"message")
+        == hmac.new(b"key", b"message", hashlib.sha256).digest()
+    )
+
+
+def test_one_matching_candidate_among_several_is_enough():
+    assert one_matches("abc", ["xyz", "abc", "def"])
+    assert not one_matches("abc", ["xyz", "abd"])
+    assert not one_matches("abc", [])
