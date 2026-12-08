@@ -4,17 +4,22 @@ probe's HTTP status says about an upstream (``health_from_status``). A
 refused credential or a failure to serve is DOWN; a reachable upstream
 answering abnormally is DEGRADED."""
 
-from typing import Any, ClassVar, Optional
+import ssl
+from types import SimpleNamespace
+from typing import Any, ClassVar, List, Optional
 
+import certifi
 import httpx
 import pytest
 
+import zephyrex.extensions.AbstractExtensionProvider as provider_module
 from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractStaticProvider,
     HealthStatus,
     InstanceSetting,
     health_from_status,
 )
+from zephyrex.lib.ProviderHTTPClient import tls_verification
 
 URL = "https://api.example.com/v1/status"
 
@@ -28,12 +33,18 @@ class SelfSignedProvider(ProbedProvider):
 
     name: ClassVar[str] = "self_signed_stub"
     tls_verify_setting: ClassVar[Optional[str]] = "tls_verify"
+    ca_bundle_setting: ClassVar[Optional[str]] = "ca_bundle"
     instance_settings = (
         InstanceSetting(
             "tls_verify",
             "Verify the certificate",
             env="SELF_SIGNED_STUB_TLS_VERIFY",
             default="true",
+        ),
+        InstanceSetting(
+            "ca_bundle",
+            "The CA bundle the certificate is checked against",
+            env="SELF_SIGNED_STUB_CA_BUNDLE",
         ),
     )
 
@@ -96,12 +107,35 @@ def test_health_from_status_without_a_retry_after():
     assert health_from_status(429, "probe").detail == "probe status 429"
 
 
-class TestTlsVerify:
-    def test_a_provider_without_the_setting_always_verifies(self, set_env):
-        assert ProbedProvider.http_policy(None).tls_verify is True
+class Warnings:
+    def __init__(self) -> None:
+        self.seen: List[str] = []
 
-    def test_the_named_setting_turns_verification_off(self, set_env):
+    def warning(self, message: str) -> None:
+        self.seen.append(message)
+
+
+class TestTlsVerify:
+    @pytest.fixture
+    def warnings(self, monkeypatch) -> Warnings:
+        recorded = Warnings()
+        monkeypatch.setattr(provider_module, "logger", recorded)
+        monkeypatch.setattr(provider_module, "_UNVERIFIED_TLS_WARNED", set())
+        return recorded
+
+    def test_a_provider_without_the_setting_always_verifies(self, set_env, warnings):
+        set_env("SELF_SIGNED_STUB_TLS_VERIFY", "false")
+        policy = ProbedProvider.http_policy(None)
+        assert policy.tls_verify is True and policy.ca_bundle is None
+        assert tls_verification(policy) is True
+        assert warnings.seen == []
+
+    def test_no_setting_means_verification_on(self, set_env, warnings):
+        set_env("SELF_SIGNED_STUB_TLS_VERIFY", "")
         assert SelfSignedProvider.http_policy(None).tls_verify is True
+        assert warnings.seen == []
+
+    def test_the_named_setting_turns_verification_off(self, set_env, warnings):
         set_env("SELF_SIGNED_STUB_TLS_VERIFY", "false")
         assert SelfSignedProvider.http_policy(None).tls_verify is False
 
@@ -113,3 +147,28 @@ class TestTlsVerify:
 
     def test_a_health_probe_uses_the_short_timeout(self):
         assert SelfSignedProvider.http_policy(None, timeout=5.0).timeout == 5.0
+
+    def test_turning_it_off_warns_once_per_instance_naming_no_address(
+        self, set_env, warnings
+    ):
+        set_env("SELF_SIGNED_STUB_TLS_VERIFY", "false")
+        for _ in range(3):
+            SelfSignedProvider.http_policy(None)
+        assert warnings.seen == [
+            "self_signed_stub instance environment does not verify TLS "
+            "certificates (tls_verify is false)"
+        ]
+        other = SimpleNamespace(id="instance-2")
+        SelfSignedProvider._warn_unverified(other)  # type: ignore[arg-type]
+        SelfSignedProvider._warn_unverified(other)  # type: ignore[arg-type]
+        assert len(warnings.seen) == 2 and "instance-2" in warnings.seen[1]
+        assert all("://" not in message for message in warnings.seen)
+
+    def test_a_ca_bundle_is_verified_against(self, set_env, warnings):
+        set_env("SELF_SIGNED_STUB_CA_BUNDLE", certifi.where())
+        policy = SelfSignedProvider.http_policy(None)
+        assert (policy.tls_verify, policy.ca_bundle) == (True, certifi.where())
+        context = tls_verification(policy)
+        assert isinstance(context, ssl.SSLContext)
+        assert context.verify_mode is ssl.CERT_REQUIRED
+        assert warnings.seen == []

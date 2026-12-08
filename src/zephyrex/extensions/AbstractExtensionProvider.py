@@ -1564,6 +1564,10 @@ class HealthReport:
 # provider and instance.
 _ACCESS_TOKENS = TokenCache()
 
+# Provider instances already warned about running without certificate
+# checks, by provider and instance.
+_UNVERIFIED_TLS_WARNED: Set[str] = set()
+
 
 class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
     """
@@ -1657,6 +1661,9 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
     # The declared on/off setting that turns certificate checks off for a
     # self-hosted upstream (``http_policy``); None verifies always.
     tls_verify_setting: ClassVar[Optional[str]] = None
+    # The declared setting naming a CA bundle (PEM file) the upstream's
+    # certificate is checked against; None uses the system's CAs.
+    ca_bundle_setting: ClassVar[Optional[str]] = None
 
     # The settings this provider reads from its instances: the catalogue a
     # client renders, and the only keys ``setting()`` will read.
@@ -1795,18 +1802,43 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
         *,
         timeout: Optional[float] = None,
     ) -> Any:
-        """The ``ClientPolicy`` this provider's calls go out with. A provider
-        that names a ``tls_verify_setting`` verifies certificates unless that
-        setting reads ``false`` for ``instance`` (a self-hosted upstream
-        with a self-signed certificate)."""
+        """The ``ClientPolicy`` this provider's calls go out with.
+        Certificates are verified: against the CA bundle a
+        ``ca_bundle_setting`` names for ``instance`` (a self-hosted
+        upstream's own CA), else the system's. Only a provider that names a
+        ``tls_verify_setting`` reading ``false`` turns verification off,
+        and that is logged once per instance."""
         from zephyrex.lib.ProviderHTTPClient import ClientPolicy
 
         verify = True
         if cls.tls_verify_setting:
             flag = cls.setting(instance, cls.tls_verify_setting) or ""
             verify = flag.strip().lower() != "false"
+        if not verify:
+            cls._warn_unverified(instance)
+        ca_bundle = (
+            cls.setting(instance, cls.ca_bundle_setting)
+            if cls.ca_bundle_setting
+            else None
+        )
         return ClientPolicy(
-            timeout=timeout or cls.http_timeout_seconds, tls_verify=verify
+            timeout=timeout or cls.http_timeout_seconds,
+            tls_verify=verify,
+            ca_bundle=ca_bundle or None,
+        )
+
+    @classmethod
+    def _warn_unverified(cls, instance: Optional[ProviderInstanceModel]) -> None:
+        """One WARNING per provider instance whose certificate checks are
+        off. It names the instance, never the upstream's address."""
+        which = str(instance.id) if instance is not None else "environment"
+        key = f"{cls.name}:{which}"
+        if key in _UNVERIFIED_TLS_WARNED:
+            return
+        _UNVERIFIED_TLS_WARNED.add(key)
+        logger.warning(
+            f"{cls.name} instance {which} does not verify TLS certificates "
+            f"({cls.tls_verify_setting} is false)"
         )
 
     @classmethod
