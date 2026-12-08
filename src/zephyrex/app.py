@@ -687,6 +687,15 @@ def build_app(model_registry: ModelRegistry):
         # Extension lifecycle: each loaded extension starts once the worker's
         # database engine (and Valkey, when configured) is ready, and stops
         # before they close.
+        # The operator's provider instances, as extensions that trust only the
+        # operator's will judge them: say which operator-scoped ones are not.
+        try:
+            from zephyrex.logic.BLL_Providers import warn_non_operator_instances
+
+            warn_non_operator_instances(model_registry)
+        except Exception as exc:  # a check, never a reason not to start
+            logger.warning(f"Could not check the operator's provider instances: {exc}")
+
         extension_registry = model_registry.extension_registry
         if extension_registry is not None:
             extension_registry.start_extensions()

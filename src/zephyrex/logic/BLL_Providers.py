@@ -19,6 +19,7 @@ from typing import (
     Collection,
     Dict,
     Generator,
+    Iterable,
     Iterator,
     List,
     Literal,
@@ -57,7 +58,7 @@ from zephyrex.logic.AbstractLogicManager import (
     StringSearchModel,
     UpdateMixinModel,
 )
-from zephyrex.logic.AbstractLogicManager.ownership import server_side
+from zephyrex.logic.AbstractLogicManager.ownership import each_created, server_side
 from zephyrex.logic.BLL_Auth import TeamModel, UserModel
 from zephyrex.logic.BLL_Extensions import AbilityModel, ExtensionModel
 
@@ -1304,6 +1305,122 @@ def operator_scopes_only(provider_class: Any) -> bool:
     return getattr(provider_class, "operator_scopes_only", False) is True
 
 
+def operator_instance_failures(instance: Any) -> List[str]:
+    """Why ``instance`` is not the operator's, as conditions it fails
+    (empty when it is). The operator's instance is in an operator scope
+    (root or system), owned by no user and no team, and created by ROOT or
+    SYSTEM: each holds a gap the others leave (ROOT makes user-scoped
+    instances for users; a root-scoped row could name a user)."""
+    failures = []
+    if instance.scope not in OPERATOR_SCOPES:
+        failures.append(f"scope is {instance.scope!r}, not root or system")
+    if instance.user_id is not None:
+        failures.append(f"names user {instance.user_id}")
+    if instance.team_id is not None:
+        failures.append(f"names team {instance.team_id}")
+    if not server_side(str(instance.created_by_user_id)):
+        failures.append(f"created by {instance.created_by_user_id}, not ROOT or SYSTEM")
+    return failures
+
+
+def is_operator_instance(instance: Any) -> bool:
+    """Whether ``instance`` is the operator's: see
+    :func:`operator_instance_failures`. The one rule every extension that
+    trusts an operator's instance (one that vouches for identities, reads
+    the server's environment or federates its data) judges by."""
+    return not operator_instance_failures(instance)
+
+
+def operator_instances(
+    model_registry: Any, providers: Union[str, Sequence[str]]
+) -> List["ProviderInstanceModel"]:
+    """The live operator's instances (:func:`is_operator_instance`) of the
+    provider or providers named, oldest first. Disabled ones are included:
+    each caller decides what ``enabled`` means for it."""
+    names = [providers] if isinstance(providers, str) else list(providers)
+    if not names:
+        return []
+    base, root = model_registry.DB.manager.Base, env("ROOT_ID")
+    provider_db = ProviderModel.DB(base)
+    provider_ids = [
+        str(row.id)
+        for row in provider_db.list(
+            requester_id=root,
+            model_registry=model_registry,
+            return_type="dto",
+            override_dto=ProviderModel,
+            filters=[provider_db.name.in_(names), provider_db.deleted_at.is_(None)],
+        )
+        or []
+    ]
+    if not provider_ids:
+        return []
+    instance_db = ProviderInstanceModel.DB(base)
+    rows: List[ProviderInstanceModel] = (
+        instance_db.list(
+            requester_id=root,
+            model_registry=model_registry,
+            return_type="dto",
+            override_dto=ProviderInstanceModel,
+            filters=[
+                instance_db.provider_id.in_(provider_ids),
+                instance_db.scope.in_(sorted(OPERATOR_SCOPES)),
+                instance_db.user_id.is_(None),
+                instance_db.team_id.is_(None),
+                instance_db.deleted_at.is_(None),
+            ],
+        )
+        or []
+    )
+    return sorted(
+        (row for row in rows if is_operator_instance(row)),
+        key=lambda row: (str(row.created_at), str(row.id)),
+    )
+
+
+def warn_non_operator_instances(model_registry: Any) -> List[str]:
+    """Log a WARNING for each live root- or system-scoped instance that is
+    not the operator's (:func:`operator_instance_failures`), naming it, its
+    provider and why, so an operator whose instance an extension no longer
+    trusts sees the reason. Returns the instance ids warned about."""
+    base, root = model_registry.DB.manager.Base, env("ROOT_ID")
+    instance_db = ProviderInstanceModel.DB(base)
+    rows = (
+        instance_db.list(
+            requester_id=root,
+            model_registry=model_registry,
+            return_type="dto",
+            override_dto=ProviderInstanceModel,
+            filters=[
+                instance_db.scope.in_(sorted(OPERATOR_SCOPES)),
+                instance_db.deleted_at.is_(None),
+            ],
+        )
+        or []
+    )
+    warned = []
+    names: Dict[str, str] = {}
+    for row in rows:
+        failures = operator_instance_failures(row)
+        if not failures:
+            continue
+        provider_id = str(row.provider_id)
+        if provider_id not in names:
+            try:
+                names[provider_id] = str(
+                    ProviderManager.trusted(model_registry).get(id=provider_id).name
+                )
+            except HTTPException:
+                names[provider_id] = f"(provider {provider_id})"
+        logger.warning(
+            f"Provider instance {row.id} ({names[provider_id]}) is {row.scope}-"
+            f"scoped but not the operator's: {'; '.join(failures)}. Extensions "
+            "that trust only the operator's instances will not use it."
+        )
+        warned.append(str(row.id))
+    return warned
+
+
 class ProviderInstanceChildManager(AbstractBLLManager):
     """A row that belongs to one provider instance (its settings, its
     usage, its enabled abilities). Providers read these on the server's
@@ -1493,8 +1610,42 @@ class ProviderInstanceManager(AbstractBLLManager, RouterMixin):
                 ),
             )
 
+    @staticmethod
+    def _refuse_owned_operator_row(scope: Any, user_id: Any, team_id: Any) -> None:
+        """An instance in an operator scope is the operator's: it names no
+        user and no team (422), whoever writes it."""
+        if scope in OPERATOR_SCOPES and (user_id is not None or team_id is not None):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"A {scope}-scoped instance is the operator's: it names no "
+                    "user or team"
+                ),
+            )
+
+    def create(self, **kwargs: Any) -> Any:
+        def unowned_when_operators(fields: Dict[str, Any]) -> Dict[str, Any]:
+            scope = fields.get("scope")
+            if scope in OPERATOR_SCOPES:
+                self._refuse_owned_operator_row(
+                    scope, fields.get("user_id"), fields.get("team_id")
+                )
+                # Set, so the create does not fill in the requester as its user.
+                fields["user_id"] = None
+                fields["team_id"] = None
+            return fields
+
+        return super().create(**each_created(kwargs, unowned_when_operators))
+
     def update(self, id: str, **kwargs) -> Any:
         self._refuse_operator_scope(kwargs.get("scope"))
+        if {"scope", "user_id", "team_id"} & set(kwargs):
+            current = self.get(id=id)
+            self._refuse_owned_operator_row(
+                kwargs["scope"] if kwargs.get("scope") is not None else current.scope,
+                kwargs["user_id"] if "user_id" in kwargs else current.user_id,
+                kwargs["team_id"] if "team_id" in kwargs else current.team_id,
+            )
         if kwargs.get("scope") is not None or kwargs.get("provider_id"):
             current = self.get(id=id)
             provider = ProviderManager.trusted(self.model_registry).get(
@@ -1521,6 +1672,137 @@ class ProviderInstanceManager(AbstractBLLManager, RouterMixin):
                 raise HTTPException(status_code=404, detail="Provider not found")
             name = provider["name"] if isinstance(provider, dict) else provider.name
             self._refuse_scope_for_provider(name, entity.scope)
+
+
+# -- a provider instance a user may use now ----------------------------------
+#
+# One rule for every caller that resolves "a usable instance of this user's"
+# (fine-tuning accounts, an agent's pinned instances, the local models).
+# Callers keep only their own extra rules on top.
+
+
+def holds_instance(
+    model_registry: Any,
+    requester_id: str,
+    instance_id: str,
+    *levels: Any,
+) -> bool:
+    """Whether ``requester_id`` holds any of ``levels`` (``PermissionType``)
+    on the provider instance. ROOT and SYSTEM hold every level."""
+    from zephyrex.database.StaticPermissions import user_has_permission
+
+    if server_side(requester_id):
+        return True
+    base = model_registry.DB.manager.Base
+    session = model_registry.DB.session()
+    try:
+        return any(
+            user_has_permission(
+                requester_id,
+                ProviderInstanceModel.DB(base),
+                instance_id,
+                session,
+                level,
+                declarative_base=base,
+            )
+            for level in levels
+        )
+    finally:
+        session.close()
+
+
+def usable_instance(
+    model_registry: Any,
+    requester_id: str,
+    instance_id: str,
+    *,
+    providers: Optional[Sequence[Any]] = None,
+    capability: Optional[str] = None,
+    spend: bool = False,
+) -> Tuple[Any, "ProviderInstanceModel"]:
+    """The provider class serving ``instance_id`` and the live instance, once
+    ``requester_id`` may use it:
+
+    - 404 when the requester cannot see the instance, or it or its provider
+      is deleted;
+    - 403 under ``spend`` without edit or execute (use) access;
+    - "disabled" for a disabled instance;
+    - "not a <capability> account" when its class is not one of
+      ``providers`` (any loaded provider class when None) or lacks
+      ``capability``."""
+    from zephyrex.database.StaticPermissions import PermissionType
+    from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
+
+    # 404 for an instance the requester cannot see.
+    ProviderInstanceManager(
+        model_registry=model_registry, requester_id=requester_id
+    ).get(id=instance_id)
+    if spend and not holds_instance(
+        model_registry,
+        requester_id,
+        instance_id,
+        PermissionType.EDIT,
+        PermissionType.EXECUTE,
+    ):
+        raise HTTPException(
+            status_code=403, detail="Not authorized to use this account"
+        )
+    # Live rows only: the requester's own read above returns soft-deleted
+    # rows when the requester is ROOT.
+    instance = ProviderInstanceModel.model_validate(
+        ProviderInstanceManager.trusted(model_registry).get(id=instance_id),
+        from_attributes=True,
+    )
+    if instance.enabled is False:
+        raise InvalidInputExternalError("This account is disabled")
+    provider = ProviderManager.trusted(model_registry).get(id=instance.provider_id)
+    kind = capability or "usable"
+    candidates = (
+        [c for c in providers if c.name == provider.name]
+        if providers is not None
+        else [provider_class_named(model_registry, provider.name)]
+    )
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        if capability is not None and capability not in candidate._abilities:
+            break
+        return candidate, instance
+    raise InvalidInputExternalError(f"{instance_id} is not a {kind} account")
+
+
+def usable_instances(
+    model_registry: Any,
+    requester_id: str,
+    instance_ids: Iterable[str],
+    *,
+    providers: Optional[Sequence[Any]] = None,
+    capability: Optional[str] = None,
+    spend: bool = False,
+) -> List[Tuple[Any, "ProviderInstanceModel"]]:
+    """Those of ``instance_ids`` that :func:`usable_instance` would return, in
+    order; any other error still raises."""
+    from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
+
+    usable = []
+    for instance_id in instance_ids:
+        try:
+            usable.append(
+                usable_instance(
+                    model_registry,
+                    requester_id,
+                    instance_id,
+                    providers=providers,
+                    capability=capability,
+                    spend=spend,
+                )
+            )
+        except HTTPException as error:
+            if error.status_code not in (403, 404):
+                raise
+        except InvalidInputExternalError:
+            continue
+    return usable
 
 
 class ProviderInstanceUsageModel(
