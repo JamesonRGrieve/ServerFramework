@@ -38,14 +38,21 @@ def _routes(app: Any) -> Set[Tuple[str, str]]:
     found = set()
     for context in iter_route_contexts(app.routes):
         for method in getattr(context.route, "methods", None) or ():
-            found.add((method, context.path))
+            found.add((method, str(context.path)))
     # The walk reached the app's own routes, so an absence below means
     # something.
     assert ("GET", "/health") in found
     return found
 
 
-def _app(request, tmp_path_factory, name: str, extensions: str, **environment: str):
+def _app(
+    request,
+    tmp_path_factory,
+    name: str,
+    extensions: str,
+    seeded: bool = False,
+    **environment: str,
+):
     """An app with ``extensions`` loaded, its environment kept for the
     module: the body cap is read when the middleware stack is first built,
     at the first request."""
@@ -55,9 +62,12 @@ def _app(request, tmp_path_factory, name: str, extensions: str, **environment: s
 
     worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
     patch = pytest.MonkeyPatch()
+    # Finalizers run last-in first-out: the environment is restored, then
+    # the settings read again from it, so no later module sees this one's.
+    request.addfinalizer(refresh_settings)
     request.addfinalizer(patch.undo)
     patch.setenv("DATABASE_TYPE", "sqlite")
-    patch.setenv("SEED_DATA", "false")
+    patch.setenv("SEED_DATA", "true" if seeded else "false")
     patch.setenv("DATABASE_NAME", f"routers_{name}_{worker}_{os.getpid()}")
     patch.setenv("DATABASE_PATH", str(tmp_path_factory.mktemp(f"routers_{name}")))
     for key, value in environment.items():
@@ -94,12 +104,16 @@ def hooks_app(request, tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def retention_app(request, tmp_path_factory):
-    """audit_retention loaded and configured; no such service registered."""
+    """audit_retention loaded and configured; no such service registered.
+    With the core companions and seed data, so a user can sign in."""
+    from zephyrex.testing.fixtures import CORE_COMPANION_EXTENSIONS
+
     return _app(
         request,
         tmp_path_factory,
         "retention",
-        "audit_retention",
+        ",".join((*CORE_COMPANION_EXTENSIONS, "audit_retention")),
+        seeded=True,
         AUDIT_RETENTION_SERVICE_ID="retention-test-not-registered",
     )
 
