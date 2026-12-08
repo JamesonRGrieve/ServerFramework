@@ -158,6 +158,7 @@ EXPECTED: Dict[str, Rule] = {
     "user_credentials": OWN_RECORD,
     "user_recovery_questions": OWN_RECORD,
     # Records in a team.
+    "a_p_i_keys": TEAM_RECORD,  # in the core server at 332afc3c
     "metadata": TEAM_RECORD,
     "permissions": TEAM_RECORD,
     "provider_instances": TEAM_RECORD,
@@ -202,6 +203,9 @@ FINDING_CELLS = {
         "user_teams-check-VIEW-sub_member",
     ),
     6: (
+        "a_p_i_keys-check-VIEW-invitee",
+        "a_p_i_keys-filter-VIEW-invitee",
+        "a_p_i_keys-manager-VIEW-invitee",
         "metadata-check-VIEW-invitee",
         "metadata-filter-VIEW-invitee",
         "metadata-manager-VIEW-invitee",
@@ -234,6 +238,7 @@ FINDING_CELLS = {
     ),
     7: ("user_teams-filter-SHARE-creator",),
     8: (
+        "a_p_i_keys-manager-DELETE-admin",
         "metadata-manager-DELETE-admin",
         "permissions-manager-DELETE-admin",
         "provider_instance_extension_abilities-manager-DELETE-admin",

@@ -167,6 +167,19 @@ def _annotated_value(annotation: Any) -> Any:
 _NO_VALUE = object()
 
 
+def _stored(column: Any, value: Any) -> Any:
+    """``value`` as ``column`` stores it: a number the model types as Decimal
+    in a text column goes in as text (SQLite binds no Decimal)."""
+    try:
+        python = column.type.python_type
+    except NotImplementedError:
+        return value
+    if python is str and isinstance(value, (decimal.Decimal, int, float)):
+        if not isinstance(value, bool):
+            return str(value)
+    return value
+
+
 def _needs_value(column: Any, not_null: FrozenSet[str]) -> bool:
     """Whether the row must carry ``column``: the database (not the model,
     which can say less) holds it NOT NULL and nothing supplies it."""
@@ -285,7 +298,9 @@ class RowFactory:
                 return self.hints[(column.table.name, column.name)]
             annotation = self.annotations.get(column.table.name, {}).get(column.name)
             value = _annotated_value(annotation)
-            return _plain_value(column) if value is _NO_VALUE else value
+            if value is _NO_VALUE:
+                return _plain_value(column)
+            return _stored(column, value)
         target = targets[0]
         if target == "users":
             return creator

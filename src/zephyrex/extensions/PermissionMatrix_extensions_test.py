@@ -194,7 +194,7 @@ EXPECTED: Dict[str, Dict[str, Rule]] = {
         "store_returns": TEAM_RECORD,
     },
     "email": {
-        "email_inbound_mailboxes": OWN_RECORD,
+        "email_inbound_mailboxes": SYSTEM_CONFIG,
     },
     "entitlements": {
         "entitlement_purchases": OWN_RECORD,
@@ -299,7 +299,7 @@ EXPECTED: Dict[str, Dict[str, Rule]] = {
     },
     "saml_provider": {
         "saml_pending_requests": OWN_RECORD,
-        "saml_service_providers": OWN_RECORD,
+        "saml_service_providers": SYSTEM_CONFIG,
         "saml_subjects": OWN_RECORD,
     },
     "scim_consumer": {
@@ -332,6 +332,8 @@ EXPECTED: Dict[str, Dict[str, Rule]] = {
 }
 
 FINDING_TEXT = {
+    4: "check_permission refuses a ROOT-written record's own user what the "
+    "filter grants them (its ROOT-created branch reads no user_id ownership)",
     6: "a pending invitee VIEWs the team's records",
     8: "the delete path refuses a team admin's DELETE of a team record",
     9: "a departed author keeps their grants on a team record",
@@ -471,6 +473,31 @@ FINDING_13: Tuple[Tuple[str, str], ...] = (
     ("webhooks", "webhook_deliveries"),
     ("x509_consumer", "user_x509_links"),
 )
+# Finding 13 cells that pass at 332afc3c (sf-tests-38): the record written by
+# ROOT about its user is no longer the user's to edit there.
+FINDING_13_PASSING = frozenset(
+    {
+        ("ldap_consumer", "ldap_identities", "check", level)
+        for level in ("EDIT", "DELETE", "SHARE")
+    }
+    | {
+        ("x509_consumer", "user_x509_links", "check", level)
+        for level in ("EDIT", "DELETE", "SHARE")
+    }
+    | {
+        (extension, table, path, level)
+        for extension, table in (
+            ("radius_consumer", "radius_identities"),
+            ("webhooks", "webhook_deliveries"),
+        )
+        for path in ("filter", "check")
+        for level in ("EDIT", "DELETE")
+    }
+)
+FINDING_4: Tuple[Tuple[str, str], ...] = (
+    ("ldap_consumer", "ldap_identities"),
+    ("x509_consumer", "user_x509_links"),
+)
 FINDING_13_MANAGER_DELETE: Tuple[Tuple[str, str], ...] = (
     ("webhooks", "webhook_deliveries"),
     ("x509_consumer", "user_x509_links"),
@@ -503,7 +530,10 @@ def _findings() -> Dict[Tuple[str, ...], str]:
     for extension, table in FINDING_13:
         for path in ("filter", "check"):
             for level in ("EDIT", "DELETE", "SHARE"):
-                note((extension, table, path, level), 13)
+                if (extension, table, path, level) not in FINDING_13_PASSING:
+                    note((extension, table, path, level), 13)
+    for extension, table in FINDING_4:
+        note((extension, table, "check", "VIEW"), 4)
     for extension, table in FINDING_13_MANAGER_DELETE:
         note((extension, table, "manager", "DELETE"), 13)
     for extension, table in FINDING_15:
@@ -517,6 +547,14 @@ FINDINGS: Dict[Tuple[str, ...], str] = _findings()
 # Manager cells a table declares stricter than its generic rule, and why: the
 # generic filter and check keep the rule's set, the manager this one.
 MANAGER_STRICTER: Dict[Tuple[str, str, str], Tuple[frozenset, str]] = {
+    **{
+        ("radius_provider", "radius_team_policies", level): (
+            frozenset({"root"}),
+            "RADIUS configuration is root-managed (its manager), stricter than "
+            "the admin-only ruling; reported to Zephyrex Server",
+        )
+        for level in ("VIEW", "EDIT", "DELETE", "CREATE")
+    },
     ("conversations", "messages", "EDIT"): (
         frozenset({"creator", "root"}),
         "a message is its author's: a team admin cannot rewrite what a member "
@@ -535,6 +573,17 @@ HINTS: Dict[Tuple[str, str], Any] = {
 
 # Manager cells that cannot be asked, and why.
 MANAGER_NOT_ASKED: Dict[Tuple[str, str, str], str] = {
+    ("ai_chains", "chain_runs", "EDIT"): "the probe's edit is refused even to "
+    "ROOT: its only editable field is a status the runner owns",
+    ("ai_memories", "memories", "EDIT"): "the probe's edit is refused even to "
+    "ROOT: no field it may change grants nothing",
+    **{
+        ("ai_tuning", "tuning_jobs", level): "the manager reads no row the "
+        "generic factory writes, ROOT included (scoped by its job runner)"
+        for level in ("VIEW", "EDIT", "DELETE")
+    },
+    ("saml_provider", "saml_service_providers", "EDIT"): "422: acs_urls lists "
+    "1-20 URLs",
     (
         "ai_agents",
         "agent_abilities",
@@ -757,6 +806,8 @@ MANAGER_NOT_ASKED: Dict[Tuple[str, str, str], str] = {
 
 # CREATE cells that cannot be asked here, and why.
 CREATE_NOT_ASKED: Dict[Tuple[str, str], str] = {
+    ("radius_provider", "radius_clients"): "400: address is an IP address, or "
+    "a network in CIDR form with no host bits set",
     (
         "ai_agents",
         "invocation_triggers",
@@ -1110,6 +1161,8 @@ def test_create(worlds, extension, table, want):
     if a user can)."""
     held = worlds.get(extension)
     manager = held.managers[table]
+    if (extension, table, "CREATE") in MANAGER_STRICTER:
+        want = MANAGER_STRICTER[(extension, table, "CREATE")][0]
     got = frozenset(
         actor
         for actor in ACTORS
