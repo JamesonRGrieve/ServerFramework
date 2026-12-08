@@ -46,7 +46,6 @@ from zephyrex.extensions.forward_auth_consumer.PRV_ForwardAuthVerifier import (
     VerifiedIdentity,
     Verifier,
 )
-from zephyrex.lib import Environment
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
@@ -64,7 +63,6 @@ from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.logic.BLL_Auth import (
     UserManager,
     UserModel,
-    _invitation_hooks,
     refuse_internal_account,
 )
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel, ProviderManager
@@ -356,36 +354,12 @@ class ForwardAuthIdentityManager(AbstractBLLManager, RouterMixin):
     ) -> Dict[str, Any]:
         """A new account for ``verified``, as REGISTRATION_MODE allows.
         ``email`` is one the verifier vouches for, or None."""
-        # Read through the module: the settings snapshot is replaced when
-        # the environment is reloaded, so an imported name goes stale.
-        mode = Environment.settings.REGISTRATION_MODE
-        invitations: List[Dict[str, Any]] = []
-        if mode == "closed":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No account is linked to this identity",
-            )
-        if mode == "invite":
-            pending_for = _invitation_hooks["pending_invitations_for_user"]
-            if email and pending_for is not None:
-                invitations = pending_for("", email, self.model_registry)
-            if not invitations:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="User registration requires an invitation",
-                )
-        created = UserModel.DB(self.model_registry.DB.manager.Base).create(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            return_type="dto",
-            override_dto=self.model_registry.apply(UserModel),
+        created = UserManager.provision_external(
+            self.model_registry,
             email=email,
+            closed_detail="No account is linked to this identity",
             display_name=verified.display_name or verified.identity,
         )
-        apply_invitation = _invitation_hooks["apply_to_user"]
-        for invitation in invitations:
-            if apply_invitation is not None:
-                apply_invitation(invitation, str(created.id), self.model_registry)
         logger.info(
             "forward_auth_consumer: created user %s for %s",
             created.id,

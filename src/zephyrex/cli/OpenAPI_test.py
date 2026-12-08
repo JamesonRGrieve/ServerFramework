@@ -11,22 +11,34 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 from zephyrex.cli.OpenAPI import every_extension, render
 
 SRC = Path(__file__).resolve().parents[2]
 
 
+# All a process needs to start; nothing the test conftest sets (JWT_SECRET,
+# FRAMEWORK_FERNET_KEY, ALLOW_PLAINTEXT_SECRETS, DATABASE_PATH, ...). The
+# push gate runs the export from a bare shell: inheriting the suite's
+# environment, the test passed while that run refused to boot (auth_mfa,
+# for want of an encryption key).
+_PROCESS_ONLY = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT")
+
+
+def _clean_environment(seed: str) -> Dict[str, str]:
+    env = {name: os.environ[name] for name in _PROCESS_ONLY if name in os.environ}
+    env["PYTHONHASHSEED"] = seed
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str(SRC), os.environ.get("PYTHONPATH", "")])
+    )
+    return env
+
+
 def _export(tmp_path: Path, name: str, seed: str) -> bytes:
+    """Run ``zephyrex openapi`` in a fresh process with a clean environment."""
     out = tmp_path / name
-    env = {
-        **os.environ,
-        "PYTHONHASHSEED": seed,
-        "PYTHONPATH": os.pathsep.join(
-            filter(None, [str(SRC), os.environ.get("PYTHONPATH", "")])
-        ),
-    }
+    env = _clean_environment(seed)
     done = subprocess.run(
         [sys.executable, "-m", "zephyrex", "openapi", "--out", str(out)],
         cwd=tmp_path,
@@ -76,6 +88,30 @@ def test_two_runs_are_byte_identical(tmp_path: Path) -> None:
         "/v1/conversation/{conversation_id}/participants",
     ):
         assert path in document["paths"], path
+    # Those that refuse to start without an encryption key started.
+    for tail in ("/{mfa_method_id}/verify", "/link/callback"):
+        assert any(p.endswith(tail) for p in document["paths"]), tail
+
+
+def test_the_export_sets_up_nothing_outside_itself() -> None:
+    """The boot's environment is the export's own: what it adds (a
+    throwaway encryption key, migrations off) is gone afterwards, and it
+    never allows plaintext secrets."""
+    from unittest.mock import patch
+
+    from zephyrex.cli.OpenAPI import _process_environment
+
+    bare = {k: v for k, v in os.environ.items() if "FERNET" not in k}
+    with patch.dict(os.environ, bare, clear=True):
+        needed = _process_environment()
+        assert needed["FRAMEWORK_FERNET_KEY"]
+        assert "ALLOW_PLAINTEXT_SECRETS" not in needed
+        assert (
+            _process_environment()["FRAMEWORK_FERNET_KEY"]
+            != needed["FRAMEWORK_FERNET_KEY"]
+        ), "a throwaway key, not a fixed one"
+    with patch.dict(os.environ, {"FRAMEWORK_FERNET_KEY": "the deployment's"}):
+        assert "FRAMEWORK_FERNET_KEY" not in _process_environment()
 
 
 def test_the_rendering_is_sorted_and_ends_in_a_newline() -> None:

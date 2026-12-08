@@ -14,7 +14,6 @@ from typing import Any, ClassVar, Dict, List, Tuple
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
-    TransientExternalError,
 )
 from zephyrex.extensions.messaging.EXT_Messaging import AbstractMessagingProvider
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
@@ -28,24 +27,15 @@ class PRV_Telegram_Messaging(AbstractMessagingProvider):
     name: ClassVar[str] = "telegram"
     friendly_name: ClassVar[str] = "Telegram"
     description: ClassVar[str] = "Telegram, as a bot"
-    _env: ClassVar[Dict[str, Any]] = {"TELEGRAM_BOT_TOKEN": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Telegram bot token (<id>:<secret>)",
-            env="TELEGRAM_BOT_TOKEN",
-            secret=True,
-            field="api_key",
+        InstanceSetting.api_key(
+            "Telegram bot token (<id>:<secret>)", env="TELEGRAM_BOT_TOKEN"
         ),
     )
 
     @classmethod
     def _bot(cls, instance: ProviderInstanceModel) -> str:
-        token = cls.setting(instance, "api_key")
-        if not token:
-            raise TransientExternalError(
-                "Telegram bot token not configured", provider=cls.name
-            )
+        token = cls.token(instance)
         if not _BOT_TOKEN.match(token):
             raise InvalidInputExternalError(
                 "Telegram bot token is not <bot id>:<secret>", provider=cls.name

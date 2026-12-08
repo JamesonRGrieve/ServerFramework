@@ -34,15 +34,8 @@ class PRV_Dropbox_Cloud(AbstractCloudProvider):
     name: ClassVar[str] = "dropbox"
     friendly_name: ClassVar[str] = "Dropbox"
     description: ClassVar[str] = "A Dropbox account or app folder"
-    _env: ClassVar[Dict[str, Any]] = {"DROPBOX_ACCESS_TOKEN": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Dropbox access token",
-            env="DROPBOX_ACCESS_TOKEN",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("Dropbox access token", env="DROPBOX_ACCESS_TOKEN"),
     )
     dependencies: ClassVar[Dependencies] = Dependencies(
         [
@@ -61,11 +54,7 @@ class PRV_Dropbox_Cloud(AbstractCloudProvider):
             raise TransientExternalError(
                 "dropbox package not installed", provider=cls.name
             )
-        token = cls.setting(instance, "api_key")
-        if not token:
-            raise TransientExternalError(
-                "Dropbox access token not configured", provider=cls.name
-            )
+        token = cls.token(instance)
         import dropbox
 
         # The rotation retries and fails over, not the SDK.

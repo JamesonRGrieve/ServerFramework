@@ -90,9 +90,9 @@ class TestLifecycle:
         assert EXT_Auth_APIKeys.on_initialize() is True
 
     def test_importing_bll_registers_core_api_key_resolver(self):
-        from zephyrex.logic.BLL_Auth import _api_key_hooks
+        from zephyrex.logic.BLL_Auth import resolve_api_key_principal_slot
 
-        assert _api_key_hooks["resolve_principal"] is resolve_api_key_principal
+        assert resolve_api_key_principal_slot.provider is resolve_api_key_principal
 
     def test_validate_config_returns_list(self):
         assert isinstance(EXT_Auth_APIKeys.validate_config(), list)

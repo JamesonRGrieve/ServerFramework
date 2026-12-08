@@ -295,11 +295,10 @@ def scim_membership_before_change(context: HookContext) -> None:
     membership_id = _target_id(context)
     if membership_id is None:
         return
-    from zephyrex.lib.Environment import env
 
-    membership = UserTeamManager(
-        model_registry=context.manager.model_registry, requester_id=env("ROOT_ID")
-    ).get(id=membership_id)
+    membership = UserTeamManager.as_root(context.manager.model_registry).get(
+        id=membership_id
+    )
     context.condition_data["scim_membership"] = (
         str(membership.user_id),
         str(membership.team_id),

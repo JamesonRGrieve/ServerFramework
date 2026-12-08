@@ -17,8 +17,8 @@ from mcp.client.streamable_http import streamable_http_client
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     InvalidInputExternalError,
-    TransientExternalError,
 )
 from zephyrex.extensions.mcp_client.EXT_MCPClient import AbstractMCPServerProvider
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
@@ -54,19 +54,14 @@ class PRV_StreamableHTTP_MCPClient(AbstractMCPServerProvider):
     )
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting("url", "The server's MCP endpoint (https://example.com/mcp)"),
-        InstanceSetting(
-            "api_key",
-            "Bearer token, if the server wants one",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("Bearer token, if the server wants one"),
     )
 
     @classmethod
     def endpoint(cls, instance: ProviderInstanceModel) -> str:
         url = str(cls.setting(instance, "url") or "").strip()
         if not url:
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "MCP server endpoint not configured", provider=cls.name
             )
         return url

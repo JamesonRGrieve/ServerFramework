@@ -3,7 +3,7 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from enum import Enum
-from typing import Any, Dict, List, Set, Type
+from typing import Any, Dict, List, Sequence, Set, Type
 
 import pytest
 from pydantic import ConfigDict, Field
@@ -66,62 +66,94 @@ class ExtensionTestConfig(ClassOfTestsConfig):
     skip_performance_tests: bool = False
 
 
+def server_extensions(
+    extension_class: Type[AbstractStaticExtension],
+    with_optional: Sequence[str] = (),
+) -> List[str]:
+    """The extensions a test server for ``extension_class`` boots: it, the
+    extensions it requires (a parent row's routes must exist to create one),
+    any optional dependency named in ``with_optional``, then the core
+    companions (invitation, permission and metadata flows). An optional
+    dependency is otherwise left out: it can pull in a whole tree (the ai
+    extension under conversations) that the tests never touch."""
+    from conftest import CORE_COMPANION_EXTENSIONS
+
+    names = [extension_class.name.lower()]
+    for dep in extension_class.dependencies.ext:
+        if dep.optional and dep.name not in with_optional:
+            continue
+        if dep.name not in names:
+            names.append(dep.name)
+    for name in with_optional:
+        if name not in names:
+            names.append(name)
+    return names + [c for c in CORE_COMPANION_EXTENSIONS if c not in names]
+
+
+# A module's test servers by (extensions, database prefix): the fixture is
+# module-scoped, but defined on the class, so pytest builds one per class.
+_MODULE_SERVERS = "_zephyrex_extension_servers"
+
+
+def server_db_prefix(extension_name: str, optional: Sequence[str] = ()) -> str:
+    """The test database an extension server uses: one per extension and
+    xdist worker, and one more per set of optional extensions booted with
+    it. A file is never shared by two extension lists: a migration that
+    found its table missing in one (ai_prompts' messages.prompt_id, without
+    conversations) is recorded as applied and never runs for the other."""
+    prefix = f"test.{extension_name}"
+    if optional:
+        prefix += "+" + "+".join(sorted(optional))
+    worker_id = os.environ.get("PYTEST_XDIST_WORKER", "")
+    return f"{prefix}.{worker_id}" if worker_id else prefix
+
+
 class ExtensionServerMixin:
     """Simplified mixin for extension server fixtures."""
 
     extension_class: Type[AbstractStaticExtension] | None = None
+    # Optional dependency extensions this class's tests need booted too.
+    with_optional_extensions: Sequence[str] = ()
 
     @pytest.fixture(scope="module")
     def server(self, request):
-        """Create an isolated test server for the extension, disposed when the
-        module's tests are done."""
+        """An isolated test server for the extension, disposed when the
+        module's tests are done. Every class of a module that boots the same
+        extensions shares one: they already share its database file, and
+        each kept its own app (routes, schema, mappers) alive until the
+        module ended."""
         if not self.extension_class:
             pytest.skip("extension_class not defined, test cannot run")
 
         from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
-        prepare_test_registry()
-
         from fastapi.testclient import TestClient
 
-        extension_name = self.extension_class.name.lower()
-        # Include the xdist worker id in the DB prefix so two workers
-        # exercising the same extension don't share a SQLite file. The
-        # ``server`` fixture is module-scoped, so a worker running this
-        # module concurrently with another worker running the same module
-        # would otherwise clash on inserts/migrations.
-        worker_id = os.environ.get("PYTEST_XDIST_WORKER", "")
-        test_db_prefix = (
-            f"test.{extension_name}.{worker_id}"
-            if worker_id
-            else f"test.{extension_name}"
+        test_db_prefix = server_db_prefix(
+            self.extension_class.name.lower(), self.with_optional_extensions
         )
-        # Always include the carved-out core-companion extensions so an
-        # extension test that exercises invitation/permission/metadata
-        # flows (e.g. EXT_EMail's send_invitation_email_hook) sees the
-        # canonical models bound to the registry. Tests that need a
-        # minimal registry override `server` directly.
-        from conftest import CORE_COMPANION_EXTENSIONS
+        extension_list = ",".join(
+            server_extensions(self.extension_class, self.with_optional_extensions)
+        )
+        shared: Dict[tuple, Any] = request.module.__dict__.setdefault(
+            _MODULE_SERVERS, {}
+        )
+        key = (extension_list, test_db_prefix)
+        if key in shared:
+            return shared[key]
 
-        # Also include the extension's declared dependency extensions so their
-        # endpoints/models exist in the test server -- EP tests for entities
-        # with cross-extension FK parents (e.g. an ai_agents context-prompt
-        # whose parent Prompt lives in ai_prompts) must be able to create
-        # those parents via their real routes.
-        dep_names: List[str] = []
-        for dep in self.extension_class.dependencies.ext:
-            if dep.name not in dep_names:
-                dep_names.append(dep.name)
-
-        ordered = [extension_name] + dep_names
-        names = ordered + [c for c in CORE_COMPANION_EXTENSIONS if c not in ordered]
-        extension_list = ",".join(names)
+        prepare_test_registry()
         # No try/except: a server that fails to build is a failing suite, not
         # a skipped one (this used to hide whole extensions' test modules).
         from zephyrex.testing.apps import build_for
 
         app = build_for(request, db_prefix=test_db_prefix, extensions=extension_list)
-        return TestClient(app)
+        client = TestClient(app)
+        shared[key] = client
+        # The first class's fixture disposes the app at module teardown, when
+        # every class sharing it is done.
+        request.addfinalizer(lambda: shared.pop(key, None))
+        return client
 
     @pytest.fixture(scope="module")
     def admin_a(self, server):
@@ -473,12 +505,8 @@ class AbstractEXTTest(AbstractTest, ExtensionServerMixin):
         if not self.extension_class:
             pytest.skip("extension_class not defined")
 
-        extension_name = self.extension_class.name.lower()
-        worker_id = os.environ.get("PYTEST_XDIST_WORKER", "")
-        expected_db_prefix = (
-            f"test.{extension_name}.{worker_id}"
-            if worker_id
-            else f"test.{extension_name}"
+        expected_db_prefix = server_db_prefix(
+            self.extension_class.name.lower(), self.with_optional_extensions
         )
 
         db_manager = server.app.state.model_registry.database_manager

@@ -174,7 +174,7 @@ Item 16's acceptance criteria say "regardless of upstream wire format, both inbo
 
 `extensions/Federation_Matrix_test.py` calls `generate_matrix_tests(target_namespace=globals())` at import time, which mutates the test module's namespace to inject one `Test_Federation_<extension>_<type>_Matrix` class per discovered fixture. Pytest collects them automatically; adding a new external extension automatically buys 20 cells of homologation coverage.
 
-In-process upstreams are the default for CI determinism. Live upstreams activate when the fixture's `requires_credentials=True` and `credentials_present()` returns True; otherwise pytest auto-xfails the suite per `EXT.Test.External.md`.
+In-process upstreams are the default for CI determinism. Live upstreams activate when the fixture's `requires_credentials=True` and `credentials_present()` returns True; otherwise the live suite is skipped, never run, per `EXT.Test.External.md`.
 
 Payment ships `payment/federation_fixtures_test.py`: fixtures for every resource of the Stripe, Square, PayPal, Moneris and Helcim REST APIs, bound to in-process REST upstreams. Email ships `email/federation_fixtures_test.py`: SendGrid's Mail resource, bound to an in-process REST upstream.
 

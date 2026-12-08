@@ -25,7 +25,6 @@ from zephyrex.extensions.radius_provider.BLL_RADIUSProvider import (
     RadiusClientModel,
     RadiusTeamPolicyManager,
     RadiusTeamPolicyModel,
-    root_manager,
 )
 from zephyrex.extensions.radius_provider.RADIUSPackets import ReplyValue
 from zephyrex.lib.Environment import env
@@ -34,7 +33,7 @@ from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Auth import (
     UserManager,
     UserModel,
-    _lockout_hooks,
+    lockout_slots,
 )
 from zephyrex.logic.BLL_Auth._shared import _DUMMY_BCRYPT_HASH
 
@@ -105,7 +104,7 @@ class PAPAuthenticator:
             return REJECT
         user_id: str = user.id
 
-        threshold = _lockout_hooks["assert_within_threshold"]
+        threshold = lockout_slots.assert_within_threshold.provider
         if threshold is not None:
             try:
                 threshold(user_id, self.model_registry)
@@ -131,8 +130,8 @@ class PAPAuthenticator:
         if client.required_team_id and client.required_team_id not in teams:
             return REJECT
 
-        policies: RadiusTeamPolicyManager = root_manager(
-            RadiusTeamPolicyManager, self.model_registry
+        policies: RadiusTeamPolicyManager = RadiusTeamPolicyManager.as_root(
+            self.model_registry
         )
         return Decision(
             accepted=True, attributes=policy_attributes(policies.for_teams(teams))
@@ -155,6 +154,6 @@ class PAPAuthenticator:
 
     def _record_failure(self, user_id: str, actor: str, source: str) -> None:
         self.lockouts.record_failure(actor, LOCKOUT_FLOW)
-        record = _lockout_hooks["record_failure"]
+        record = lockout_slots.record_failure.provider
         if record is not None:
             record(user_id, source, self.model_registry)

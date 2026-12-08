@@ -32,7 +32,6 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
@@ -41,7 +40,6 @@ from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
     PermanentExternalError,
-    TransientExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies
 from zephyrex.lib.TokenCache import Fetch, TokenCache, fingerprint
@@ -220,19 +218,6 @@ class AbstractEcommerceProvider(AbstractStaticProvider):
     }
     _env: ClassVar[Dict[str, Any]] = {}
     http_timeout_seconds: ClassVar[float] = ECOMMERCE_REQUEST_TIMEOUT_SECONDS
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
-
-    @classmethod
-    def required(cls, instance: ProviderInstanceModel, key: str) -> str:
-        value = cls.setting(instance, key)
-        if not value:
-            raise TransientExternalError(
-                f"{cls.friendly_name} {key} not configured", provider=cls.name
-            )
-        return str(value)
 
     @classmethod
     async def access_token(

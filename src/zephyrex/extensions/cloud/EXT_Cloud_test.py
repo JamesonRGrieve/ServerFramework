@@ -5,8 +5,11 @@ refused credentials (against stand-ins; for real with ZEPHYREX_TEST_LIVE=1),
 and live round trips when a test
 store is configured."""
 
+import socket
 import uuid
+from typing import Any, List
 
+import httpx
 import pytest
 from defusedxml import EntitiesForbidden
 
@@ -30,6 +33,7 @@ from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     InvalidInputExternalError,
+    NotConfiguredExternalError,
     PermanentExternalError,
     TransientExternalError,
 )
@@ -135,7 +139,7 @@ class TestConfiguration:
     ):
         for variable in variables:
             set_env(variable, "")
-        with pytest.raises(TransientExternalError, match="not configured"):
+        with pytest.raises(NotConfiguredExternalError, match="not configured"):
             await provider.list(provider_instance(provider), "")
 
     async def test_gcs_refuses_a_key_that_is_not_one(self, provider_instance):
@@ -215,14 +219,39 @@ class TestRefusedCredentials:
         with pytest.raises(AuthExternalError):
             await refusal.call(provider_instance)
 
-    async def test_azure_unknown_account_fails_over(self, provider_instance):
+    async def test_azure_unknown_account_fails_over(
+        self, provider_instance, stand_in, monkeypatch
+    ):
+        """An account no one created has no address: the SDK's request fails
+        to connect, which is transient (the rotation moves on). Answered by
+        a stand-in that refuses the connection, with no lookup of the real
+        name: every name resolution is recorded, and none is Azure's."""
+        account = f"zx{uuid.uuid4().hex[:18]}"
+        host = f"{account}.blob.core.windows.net"
+        looked_up: List[str] = []
+        resolve = socket.getaddrinfo
+
+        def recorded(name: Any, *args: Any, **kwargs: Any) -> Any:
+            looked_up.append(str(name))
+            return resolve(name, *args, **kwargs)
+
+        monkeypatch.setattr(socket, "getaddrinfo", recorded)
+
+        def unresolvable(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError(f"cannot resolve {host}", request=request)
+
+        stand_in.on(host, unresolvable)
         instance = provider_instance(
             PRV_Azure_Cloud,
             api_key="a2V5a2V5",
-            settings={"account_name": f"zx{uuid.uuid4().hex[:18]}", "container": "c"},
+            settings={"account_name": account, "container": "c"},
         )
         with pytest.raises(TransientExternalError):
             await PRV_Azure_Cloud.list(instance, "")
+        assert stand_in.to(host), "the SDK asked nobody"
+        assert not [
+            name for name in looked_up if name.endswith("blob.core.windows.net")
+        ], looked_up
 
 
 @pytest.mark.external_api(provider="s3_test")

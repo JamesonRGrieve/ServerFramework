@@ -66,13 +66,7 @@ class MailgunProvider(AbstractEmailProvider):
 
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         *AbstractEmailProvider.instance_settings,
-        InstanceSetting(
-            "api_key",
-            "Mailgun API key",
-            env="MAILGUN_API_KEY",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("Mailgun API key", env="MAILGUN_API_KEY"),
         from_email_setting("MAILGUN_FROM_EMAIL"),
         InstanceSetting(
             "domain", "The sending domain mail goes out through", env="MAILGUN_DOMAIN"

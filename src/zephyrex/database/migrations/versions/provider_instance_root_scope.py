@@ -16,7 +16,7 @@ A seeded instance is identified the way the seeder made it, never by a name
 prefix a user could also choose:
 
 - its name is ``Root_`` and its provider's name PascalCased by
-  ``stringcase.pascalcase`` (``stripe`` -> ``Root_Stripe``), the rule of
+  ``Naming.pascalcase`` (stringcase's rule) (``stripe`` -> ``Root_Stripe``), the rule of
   ``BLL_Providers.root_instance_name``, frozen here;
 - ROOT created it (the seeder writes as ``seed_creator_id``, ROOT);
 - it belongs to no user but ROOT, and to no team; and
@@ -38,7 +38,7 @@ import logging
 from typing import List, Sequence, Union
 
 import sqlalchemy as sa
-import stringcase
+from zephyrex.lib import Naming
 from alembic import op
 
 from zephyrex.lib.Environment import env
@@ -74,7 +74,7 @@ _providers = sa.table(
 
 def seeded_instance_name(provider_name: str) -> str:
     """The name the seeder gave a provider's ``Root_<Provider>`` instance."""
-    return f"Root_{stringcase.pascalcase(provider_name)}"
+    return f"Root_{Naming.pascalcase(provider_name)}"
 
 
 def seeded_instance_ids(bind: sa.Connection, scope: str) -> List[str]:

@@ -817,6 +817,30 @@ class TestAccounts(OAuthCase):
         assert admitted.status_code == 200, admitted.text
         assert admitted.json()["new_user"] is True
 
+    def test_an_unverified_email_claim_finds_no_invitation(
+        self, flow, idp, admin_a, team_a, set_env
+    ):
+        """A provider that does not assert email_verified vouches for no
+        address, so an invitation to it admits no one."""
+        from zephyrex.extensions.auth_invitations.BLL_Invitations import (
+            InvitationManager,
+        )
+
+        set_env("REGISTRATION_MODE", "invite")
+        name = flow.oidc(idp)
+        with InvitationManager(
+            requester_id=admin_a.id, model_registry=flow.registry
+        ) as invitations:
+            invitations.create(
+                team_id=team_a.id,
+                role_id=env("USER_ROLE_ID"),
+                email=[str(idp.account.email)],
+            )
+        idp.account.email_verified = False
+        refused = flow.sign_in(idp, name)
+        assert refused.status_code == 403, refused.text
+        assert flow.user_by_email(str(idp.account.email)) == []
+
 
 class TestLinking(OAuthCase):
     def test_a_signed_in_user_links_a_provider_then_signs_in_with_it(

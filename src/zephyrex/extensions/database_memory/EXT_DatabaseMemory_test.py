@@ -12,7 +12,7 @@ Covers:
       (extensions are named for protocol families, providers for backends)
 
 Real PRV_Valkey integration tests against a sandbox instance run under
-the `external_api` marker (Item 15) and are auto-xfailed when
+the `external_api` marker (Item 15) and are skipped when
 `DATABASE_MEMORY_URL` (or `VALKEY_URL`) is not configured.
 """
 
@@ -393,7 +393,7 @@ def test_old_valkey_imports_no_longer_resolvable():
     reason="Requires DATABASE_MEMORY_URL (or legacy VALKEY_URL) pointing at a sandbox instance",
 )
 def test_real_prv_valkey_against_sandbox():
-    """End-to-end against a real Valkey/Redis instance. Auto-xfailed in
+    """End-to-end against a real Valkey/Redis instance. Skipped in
     branches without the credential per Item 15."""
     url = os.environ.get("DATABASE_MEMORY_URL") or os.environ["VALKEY_URL"]
     instance = _FakeInstance(api_key=url)

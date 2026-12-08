@@ -74,7 +74,6 @@ from zephyrex.extensions.saml_consumer.SAMLProtocol import (
     parse_idp_metadata,
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib import Environment
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_READ_RATE_LIMIT,
@@ -115,8 +114,8 @@ from zephyrex.logic.BLL_Auth import (
     UserIdGrantPayload,
     UserManager,
     UserModel,
-    _invitation_hooks,
     make_user_id_grant_validator,
+    register_reauthentication_source,
 )
 from zephyrex.logic.BLL_Auth.user import issue_browser_session
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
@@ -1152,36 +1151,14 @@ class SamlAccounts:
         self, identity: AssertedIdentity, email: Optional[str]
     ) -> UserModel:
         """A new account, as REGISTRATION_MODE allows."""
-        # Read when it is needed: the settings object is replaced at boot.
-        mode = Environment.settings.REGISTRATION_MODE
-        verified_email = email if self.idp.emails_verified else None
-        invitations: List[Dict[str, Any]] = []
-        if mode == "closed":
-            raise HTTPException(
-                status_code=403, detail="User registration is currently closed"
-            )
-        if mode == "invite":
-            pending_for = _invitation_hooks["pending_invitations_for_user"]
-            if verified_email and pending_for is not None:
-                invitations = pending_for("", verified_email, self.model_registry)
-            if not invitations:
-                raise HTTPException(
-                    status_code=403, detail="User registration requires an invitation"
-                )
-        user: UserModel = self._db(UserModel).create(
-            requester_id=self.root_id,
-            model_registry=self.model_registry,
-            return_type="dto",
-            override_dto=self.model_registry.apply(UserModel),
-            email=verified_email,
+        user = UserManager.provision_external(
+            self.model_registry,
+            email=email if self.idp.emails_verified else None,
+            closed_detail="User registration is currently closed",
             first_name=identity.attribute(FIRST_NAME_ATTRIBUTES),
             last_name=identity.attribute(LAST_NAME_ATTRIBUTES),
             display_name=identity.attribute(DISPLAY_NAME_ATTRIBUTES),
         )
-        apply_invitation = _invitation_hooks["apply_to_user"]
-        for invitation in invitations:
-            if apply_invitation is not None:
-                apply_invitation(invitation, str(user.id), self.model_registry)
         logger.info(
             "saml_consumer: made user %s for a sign-in through %s", user.id, self.idp.id
         )
@@ -1241,3 +1218,40 @@ accept_form_bodies(f"{re.escape(ROUTE_PREFIX)}/[^/]+/acs")
 register_identity_link(
     "saml_consumer", SamlIdentityModel, key=("identity_provider_id", "subject")
 )
+
+
+def _linked_identity_providers(
+    user_id: str, model_registry: Any
+) -> List[Dict[str, str]]:
+    """The enabled IdPs ``user_id`` has an identity at, for step-up's
+    ``sign_in_methods``."""
+    if not model_registry.is_model_bound(SamlIdentityModel):
+        return []
+    Base = model_registry.DB.manager.Base
+    IdentityDB = SamlIdentityModel.DB(Base)
+    ProviderDB = SamlIdentityProviderModel.DB(Base)
+    linked = {
+        str(row["identity_provider_id"])
+        for row in IdentityDB.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            filters=[IdentityDB.user_id == user_id, IdentityDB.deleted_at.is_(None)],
+        )
+    }
+    if not linked:
+        return []
+    return [
+        {"id": str(row["id"]), "name": str(row["name"])}
+        for row in ProviderDB.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            filters=[
+                ProviderDB.id.in_(linked),
+                ProviderDB.is_enabled.is_(True),
+                ProviderDB.deleted_at.is_(None),
+            ],
+        )
+    ]
+
+
+register_reauthentication_source("saml", _linked_identity_providers)

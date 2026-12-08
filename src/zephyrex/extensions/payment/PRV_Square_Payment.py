@@ -89,13 +89,7 @@ class PRV_Square_Payment(AbstractPaymentProvider):
         "webhook_process",
     }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Access token",
-            env="SQUARE_ACCESS_TOKEN",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("Access token", env="SQUARE_ACCESS_TOKEN"),
         InstanceSetting(
             "location_id",
             "The location subscriptions are billed at",
@@ -106,11 +100,13 @@ class PRV_Square_Payment(AbstractPaymentProvider):
             "The webhook subscription's signature key",
             env="SQUARE_WEBHOOK_SIGNATURE_KEY",
             secret=True,
+            optional=True,
         ),
         InstanceSetting(
             "webhook_notification_url",
             "The URL Square posts this account's notifications to",
             env="SQUARE_WEBHOOK_NOTIFICATION_URL",
+            optional=True,
         ),
         InstanceSetting(
             "api_base",

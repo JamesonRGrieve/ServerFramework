@@ -46,14 +46,9 @@ class PRV_Google_Contacts(AbstractContactsProvider):
     name: ClassVar[str] = "google_contacts"
     friendly_name: ClassVar[str] = "Google Contacts"
     description: ClassVar[str] = "Google Contacts"
-    _env: ClassVar[Dict[str, Any]] = {"GOOGLE_CONTACTS_TOKEN": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "OAuth access token (contacts)",
-            env="GOOGLE_CONTACTS_TOKEN",
-            secret=True,
-            field="api_key",
+        InstanceSetting.api_key(
+            "OAuth access token (contacts)", env="GOOGLE_CONTACTS_TOKEN"
         ),
     )
 
@@ -64,17 +59,6 @@ class PRV_Google_Contacts(AbstractContactsProvider):
                 f"{contact_id!r} is not a Google contact id"
             )
         return f"{API_URL}/people/{quote(contact_id, safe='')}"
-
-    @classmethod
-    async def _call(
-        cls, instance: ProviderInstanceModel, method: str, url: str, **kwargs: Any
-    ) -> Any:
-        return await cls.http().request(
-            method,
-            url,
-            headers={"Authorization": f"Bearer {cls.token(instance)}"},
-            **kwargs,
-        )
 
     @classmethod
     def _contact(cls, found: Mapping[str, Any]) -> Dict[str, Any]:
@@ -133,7 +117,7 @@ class PRV_Google_Contacts(AbstractContactsProvider):
         cls, instance: ProviderInstanceModel, query: Optional[str], limit: int
     ) -> List[Dict[str, Any]]:
         if query is None:
-            found = await cls._call(
+            found = await cls.api(
                 instance,
                 "GET",
                 f"{API_URL}/people/me/connections",
@@ -144,7 +128,7 @@ class PRV_Google_Contacts(AbstractContactsProvider):
                 },
             )
             return [cls._contact(person) for person in found.get("connections", [])]
-        found = await cls._call(
+        found = await cls.api(
             instance,
             "GET",
             f"{API_URL}/people:searchContacts",
@@ -165,7 +149,7 @@ class PRV_Google_Contacts(AbstractContactsProvider):
         cls, instance: ProviderInstanceModel, contact_id: str
     ) -> Dict[str, Any]:
         return cls._contact(
-            await cls._call(
+            await cls.api(
                 instance,
                 "GET",
                 cls._person_url(contact_id),
@@ -178,7 +162,7 @@ class PRV_Google_Contacts(AbstractContactsProvider):
         cls, instance: ProviderInstanceModel, fields: Dict[str, Any]
     ) -> Dict[str, Any]:
         return cls._contact(
-            await cls._call(
+            await cls.api(
                 instance,
                 "POST",
                 f"{API_URL}/people:createContact",
@@ -192,11 +176,11 @@ class PRV_Google_Contacts(AbstractContactsProvider):
         cls, instance: ProviderInstanceModel, contact_id: str, changes: Dict[str, Any]
     ) -> Dict[str, Any]:
         url = cls._person_url(contact_id)
-        current = await cls._call(
+        current = await cls.api(
             instance, "GET", url, params={"personFields": PERSON_FIELDS}
         )
         return cls._contact(
-            await cls._call(
+            await cls.api(
                 instance,
                 "PATCH",
                 f"{url}:updateContact",
@@ -214,7 +198,7 @@ class PRV_Google_Contacts(AbstractContactsProvider):
     async def delete_contact(
         cls, instance: ProviderInstanceModel, contact_id: str
     ) -> Dict[str, Any]:
-        await cls._call(
+        await cls.api(
             instance, "DELETE", f"{cls._person_url(contact_id)}:deleteContact"
         )
         return {"id": contact_id, "deleted": True, "provider": cls.name}

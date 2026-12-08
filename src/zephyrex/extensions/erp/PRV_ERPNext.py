@@ -141,12 +141,7 @@ class PRV_ERPNext(AbstractERPProvider):
     # key must not act with the operator's.
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting("base_url", "The site's address (https://erp.example.com)"),
-        InstanceSetting(
-            "api_key",
-            "API key of the ERPNext user the instance acts as",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("API key of the ERPNext user the instance acts as"),
         InstanceSetting("api_secret", "That user's API secret", secret=True),
         InstanceSetting(
             "webhook_secret",

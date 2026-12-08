@@ -7,6 +7,10 @@ import subprocess
 import pytest
 
 from zephyrex.extensions.backup_restore.BLL_Backup import SqliteBackupCommand
+from zephyrex.testing.tools import requires_tool
+
+# SqliteBackupCommand dumps and restores through the sqlite3 shell.
+needs_sqlite3 = requires_tool("sqlite3", "SqliteBackupCommand runs the sqlite3 shell")
 
 
 def _make_db(path) -> None:
@@ -17,6 +21,7 @@ def _make_db(path) -> None:
     con.close()
 
 
+@needs_sqlite3
 class TestSqliteDumpStream:
     def test_streams_full_dump(self, tmp_path):
         db = tmp_path / "src.db"
@@ -60,6 +65,7 @@ class _NoWholeReads:
 
 
 class TestRestoreStream:
+    @needs_sqlite3
     def test_sqlite_restores_a_stream_a_chunk_at_a_time(self, tmp_path):
         source = tmp_path / "src.db"
         _make_db(source)
@@ -72,6 +78,7 @@ class TestRestoreStream:
         assert con.execute("SELECT name FROM widgets").fetchall() == [("alpha",)]
         con.close()
 
+    @needs_sqlite3
     def test_a_failed_restore_raises(self, tmp_path):
         cmd = SqliteBackupCommand(db_path=str(tmp_path / "x.db"))
         with pytest.raises(subprocess.CalledProcessError):
@@ -79,6 +86,7 @@ class TestRestoreStream:
                 _NoWholeReads(b"NOT SQL AT ALL;\n"), str(tmp_path / "s.db")
             )
 
+    @needs_sqlite3
     def test_the_drill_streams_the_snapshot(self, tmp_path):
         from zephyrex.extensions.backup_restore.BLL_Backup import (
             LocalFilesystemBackupTarget,

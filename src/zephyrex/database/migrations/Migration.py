@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import stringcase
+from zephyrex.lib import Naming
 from filelock import FileLock, Timeout
 
 # Get the current file's directory
@@ -1071,6 +1071,22 @@ class MigrationManager:
             f"without migrations: {sorted(wanted)}"
         )
 
+    def ensure_extension_columns(self) -> None:
+        """Add the columns extensions add to other extensions' tables that
+        the database lacks (a table made after the extending extension's
+        migrations ran). Runs once the registry has built the models, before
+        ``ensure_reference_indexes`` indexes what it adds."""
+        from zephyrex.database.ExtensionColumns import ensure_extension_columns
+
+        if self._model_registry is None:
+            return
+        db_manager = self._model_registry.DB.manager
+        ensure_extension_columns(
+            db_manager._setup_engine,
+            self._model_registry.extension_models,
+            self._model_registry.db_models,
+        )
+
     def ensure_reference_indexes(self) -> None:
         """Add the reference-column indexes the models declare and the
         database lacks (a database migrated before they were declared).
@@ -1426,7 +1442,7 @@ class MigrationManager:
         logger.debug(f"Creating sample BLL model file for extension {extension_name}")
 
         # Format extension name for class name (capitalize first letter)
-        class_name = stringcase.pascalcase(extension_name)
+        class_name = Naming.pascalcase(extension_name)
 
         # Default table name based on extension name
         table_name = f"{extension_name}_items"

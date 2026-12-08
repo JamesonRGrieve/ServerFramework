@@ -42,25 +42,10 @@ class PRV_Slack_Messaging(AbstractMessagingProvider):
     name: ClassVar[str] = "slack"
     friendly_name: ClassVar[str] = "Slack"
     description: ClassVar[str] = "Slack, as a bot"
-    _env: ClassVar[Dict[str, Any]] = {"SLACK_BOT_TOKEN": ""}
+    api_url: ClassVar[str] = SLACK_API
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Slack bot token (xoxb-…)",
-            env="SLACK_BOT_TOKEN",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("Slack bot token (xoxb-…)", env="SLACK_BOT_TOKEN"),
     )
-
-    @classmethod
-    def _headers(cls, instance: ProviderInstanceModel) -> Dict[str, str]:
-        token = cls.setting(instance, "api_key")
-        if not token:
-            raise TransientExternalError(
-                "Slack bot token not configured", provider=cls.name
-            )
-        return {"Authorization": f"Bearer {token}"}
 
     @classmethod
     def _checked(cls, answer: Dict[str, Any]) -> Dict[str, Any]:
@@ -83,9 +68,7 @@ class PRV_Slack_Messaging(AbstractMessagingProvider):
     async def _call(
         cls, instance: ProviderInstanceModel, method: str, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
-        answer = await cls.http().post(
-            f"{SLACK_API}/{method}", json=payload, headers=cls._headers(instance)
-        )
+        answer = await cls.api(instance, "POST", f"/{method}", json=payload)
         return cls._checked(answer)
 
     @classmethod
@@ -106,10 +89,11 @@ class PRV_Slack_Messaging(AbstractMessagingProvider):
         cls, instance: ProviderInstanceModel, recipient: str, limit: int
     ) -> List[Dict[str, Any]]:
         answer = cls._checked(
-            await cls.get_json(
-                f"{SLACK_API}/conversations.history",
-                {"channel": recipient, "limit": limit},
-                cls._headers(instance),
+            await cls.api(
+                instance,
+                "GET",
+                "/conversations.history",
+                params={"channel": recipient, "limit": limit},
             )
         )
         return [

@@ -18,7 +18,7 @@ extensions/audit_retention/
 ├── __init__.py
 ├── BLL_RetentionPolicy.py      # Policy entity + window parsing
 ├── BLL_RetentionService.py     # Apply policy, place / release legal holds
-├── BLL_RetentionArchive.py     # Archival targets (S3 / GCS / local)
+├── BLL_RetentionArchive.py     # Archive callback over the deployment's object storage
 ├── EP_Retention_Admin.py       # Admin endpoints for legal hold release
 ├── EXT_AuditRetention.py       # Extension class
 ├── manifest.toml

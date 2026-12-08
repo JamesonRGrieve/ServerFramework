@@ -577,7 +577,7 @@ if not tablename:
 
 The `generate_resource_name()` function applies these transformations:
 1. **Extract base name**: Strip "Model" or "Manager" suffix via `NameProcessor.extract_base_name()`
-2. **Convert to snake_case**: Transform PascalCase to snake_case using `stringcase.snakecase()`
+2. **Convert to snake_case**: Transform PascalCase to snake_case using `zephyrex.lib.Naming.snakecase()`
 3. **Pluralize**: Apply English pluralization via `inflection.plural()`
 
 **Examples:**

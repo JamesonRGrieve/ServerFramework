@@ -11,7 +11,6 @@ import json
 from typing import Any, ClassVar, Dict, List, Optional, Set
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticProvider,
 )
 from zephyrex.extensions.ExternalErrors import (
@@ -201,10 +200,6 @@ class AbstractTuningProvider(AbstractStaticProvider):
     http_timeout_seconds: ClassVar[float] = TUNING_REQUEST_TIMEOUT_SECONDS
     # Statuses after which a job no longer changes.
     finished_statuses: ClassVar[Set[str]] = set()
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     def unsupported(cls, what: str) -> PermanentExternalError:

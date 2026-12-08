@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-import stringcase
+from zephyrex.lib import Naming
 import sys
 from datetime import date, datetime
 from typing import (
@@ -193,7 +193,7 @@ class ModelMeta(ModelMetaclass):
             field_name = model_name[:-5]
         else:
             field_name = model_name
-        field_name = stringcase.snakecase(field_name)
+        field_name = Naming.snakecase(field_name)
         id_field_name = f"{field_name}_id"
 
         # Create ID class with the appropriate field

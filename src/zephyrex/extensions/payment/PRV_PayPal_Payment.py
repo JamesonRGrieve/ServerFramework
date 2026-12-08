@@ -104,27 +104,24 @@ class PRV_PayPal_Payment(AbstractPaymentProvider):
         InstanceSetting(
             "client_id", "The REST app's client id", env="PAYPAL_CLIENT_ID"
         ),
-        InstanceSetting(
-            "api_key",
-            "The REST app's secret",
-            env="PAYPAL_SECRET",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("The REST app's secret", env="PAYPAL_SECRET"),
         InstanceSetting(
             "webhook_id",
             "The webhook's id (as PayPal lists it)",
             env="PAYPAL_WEBHOOK_ID",
+            optional=True,
         ),
         InstanceSetting(
             "return_url",
             "Where the payer returns after approving",
             env="PAYPAL_RETURN_URL",
+            optional=True,
         ),
         InstanceSetting(
             "cancel_url",
             "Where the payer returns after declining",
             env="PAYPAL_CANCEL_URL",
+            optional=True,
         ),
         InstanceSetting(
             "api_base",
@@ -140,7 +137,7 @@ class PRV_PayPal_Payment(AbstractPaymentProvider):
     )
 
     @classmethod
-    async def token(cls, instance: ProviderInstanceModel) -> str:
+    async def access_token(cls, instance: ProviderInstanceModel) -> str:
         client_id = cls.required(instance, "client_id")
         secret = cls.required(instance, "api_key")
 
@@ -178,7 +175,7 @@ class PRV_PayPal_Payment(AbstractPaymentProvider):
         request_id: Optional[str] = None,
         moves_money: bool = False,
     ) -> Dict[str, Any]:
-        headers = {"Authorization": f"Bearer {await cls.token(instance)}"}
+        headers = {"Authorization": f"Bearer {await cls.access_token(instance)}"}
         if request_id:
             headers["PayPal-Request-Id"] = request_id
         if method != "GET":

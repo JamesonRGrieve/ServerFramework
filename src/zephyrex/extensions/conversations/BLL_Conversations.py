@@ -45,7 +45,7 @@ from sqlalchemy import select
 
 from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.Environment import env, env_int
+from zephyrex.lib.Environment import env_int
 from zephyrex.lib.EventStream import event_stream
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Preconditions import expect_route_record
@@ -528,9 +528,7 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
                 status_code=404,
                 detail="User is not a participant in this conversation",
             )
-        root = ConversationUserManager(
-            requester_id=env("ROOT_ID"), model_registry=self.model_registry
-        )
+        root = ConversationUserManager.as_root(self.model_registry)
         for membership in memberships:
             # The route names the membership by two ids; it is held to the
             # membership row's version, answered as the requester sees it.
@@ -683,9 +681,7 @@ class ConversationUserManager(AbstractBLLManager, RouterMixin):
                     self.model_registry, self.requester.id, str(user_id)
                 )
         result = super().create(**kwargs)
-        conversations = ConversationManager(
-            requester_id=env("ROOT_ID"), model_registry=self.model_registry
-        )
+        conversations = ConversationManager.as_root(self.model_registry)
         for membership in created_records(result):
             owner = conversations.get(id=membership.conversation_id).user_id
             if owner != membership.user_id:
@@ -846,9 +842,7 @@ class MessageManager(AbstractBLLManager, RouterMixin):
             )
         # The database lets only a row's creator delete it; the owner's
         # moderation is authorized here, so the row goes as ROOT.
-        MessageManager(
-            requester_id=env("ROOT_ID"), model_registry=self.model_registry
-        ).delete(id)
+        MessageManager.as_root(self.model_registry).delete(id)
 
     def get_thread(
         self, message_id: str, depth: int = MAX_THREAD_DEPTH
@@ -1118,9 +1112,7 @@ def _grant(model_registry: Any, conversation_id: str, user_id: str) -> None:
     """Give a participant view and edit on the conversation."""
     from zephyrex.extensions.acl_rbac.BLL_ACL import PermissionManager
 
-    PermissionManager(
-        requester_id=env("ROOT_ID"), model_registry=model_registry
-    ).create(
+    PermissionManager.as_root(model_registry).create(
         resource_type="conversations",
         resource_id=conversation_id,
         user_id=user_id,
@@ -1132,9 +1124,7 @@ def _grant(model_registry: Any, conversation_id: str, user_id: str) -> None:
 def _revoke(model_registry: Any, conversation_id: str, user_id: str) -> None:
     from zephyrex.extensions.acl_rbac.BLL_ACL import PermissionManager
 
-    permissions = PermissionManager(
-        requester_id=env("ROOT_ID"), model_registry=model_registry
-    )
+    permissions = PermissionManager.as_root(model_registry)
     for grant in permissions.list(
         resource_type="conversations", resource_id=conversation_id, user_id=user_id
     ):

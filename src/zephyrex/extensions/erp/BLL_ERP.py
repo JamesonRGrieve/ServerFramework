@@ -65,6 +65,7 @@ from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
     BaseExternalError,
     InvalidInputExternalError,
+    NotConfiguredExternalError,
     RateLimitExternalError,
 )
 from zephyrex.extensions.federation.BLL_Federation_REST import (
@@ -729,7 +730,7 @@ def refusal(
     name = provider.friendly_name
     detail = provider.refusal_detail(exc.upstream_payload)
     status = exc.upstream_status
-    if isinstance(exc, ERPConfigurationError):
+    if isinstance(exc, (ERPConfigurationError, NotConfiguredExternalError)):
         return HTTPException(status_code=503, detail=exc.message)
     if isinstance(exc, RateLimitExternalError):
         headers = (

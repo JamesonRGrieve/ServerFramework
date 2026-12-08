@@ -9,6 +9,7 @@ from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.cloud.EXT_Cloud import AbstractCloudProvider, run_sdk_call
 from zephyrex.extensions.ExternalErrors import TransientExternalError
+from zephyrex.extensions.ExternalErrors import NotConfiguredExternalError
 from zephyrex.extensions.RateLimit import parse_retry_after
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency, importable
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
@@ -56,21 +57,8 @@ class PRV_S3_Cloud(AbstractCloudProvider):
     name: ClassVar[str] = "s3"
     friendly_name: ClassVar[str] = "Amazon S3"
     description: ClassVar[str] = "Amazon S3 or an S3-compatible store"
-    _env: ClassVar[Dict[str, Any]] = {
-        "S3_ACCESS_KEY_ID": "",
-        "S3_SECRET_ACCESS_KEY": "",
-        "S3_BUCKET": "",
-        "S3_REGION": DEFAULT_REGION,
-        "S3_ENDPOINT_URL": "",
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "Access key id",
-            env="S3_ACCESS_KEY_ID",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("Access key id", env="S3_ACCESS_KEY_ID"),
         InstanceSetting(
             "secret_key", "Secret access key", env="S3_SECRET_ACCESS_KEY", secret=True
         ),
@@ -80,6 +68,7 @@ class PRV_S3_Cloud(AbstractCloudProvider):
             "endpoint_url",
             "Endpoint of an S3-compatible store (empty for AWS)",
             env="S3_ENDPOINT_URL",
+            optional=True,
         ),
     )
     dependencies: ClassVar[Dependencies] = Dependencies(
@@ -111,7 +100,7 @@ class PRV_S3_Cloud(AbstractCloudProvider):
         )
         bucket = cls.setting(instance, "bucket")
         if not (key_id and secret and bucket):
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "S3 credentials and bucket not configured", provider=cls.name
             )
         import boto3

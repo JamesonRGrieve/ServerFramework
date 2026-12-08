@@ -14,9 +14,9 @@ from typing import Any, ClassVar, Dict, List, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     AuthExternalError,
     InvalidInputExternalError,
-    TransientExternalError,
 )
 from zephyrex.extensions.messaging.EXT_Messaging import AbstractMessagingProvider
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
@@ -35,19 +35,8 @@ class PRV_TeamSpeak_Messaging(AbstractMessagingProvider):
     name: ClassVar[str] = "teamspeak"
     friendly_name: ClassVar[str] = "TeamSpeak"
     description: ClassVar[str] = "TeamSpeak 3, through WebQuery"
-    _env: ClassVar[Dict[str, Any]] = {
-        "TEAMSPEAK_API_URL": "",
-        "TEAMSPEAK_API_KEY": "",
-        "TEAMSPEAK_SERVER_ID": "1",
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
-        InstanceSetting(
-            "api_key",
-            "WebQuery API key",
-            env="TEAMSPEAK_API_KEY",
-            secret=True,
-            field="api_key",
-        ),
+        InstanceSetting.api_key("WebQuery API key", env="TEAMSPEAK_API_KEY"),
         InstanceSetting(
             "api_url", "WebQuery base URL (https://host:10443)", env="TEAMSPEAK_API_URL"
         ),
@@ -82,7 +71,7 @@ class PRV_TeamSpeak_Messaging(AbstractMessagingProvider):
         key = cls.setting(instance, "api_key")
         server = cls.setting(instance, "server_id")
         if not (url and key):
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "TeamSpeak api_url and API key not configured", provider=cls.name
             )
         if not (server or "").isdigit():

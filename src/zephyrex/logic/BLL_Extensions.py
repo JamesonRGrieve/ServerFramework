@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 from typing import Any, ClassVar, Dict, List, Optional
 
-import stringcase
+from zephyrex.lib import Naming
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
+from zephyrex.logic.AbstractLogicManager import child_manager
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.pydantic2.registry import BaseModel
@@ -67,7 +68,7 @@ class ExtensionModel(
                 ) in model_registry.extension_registry._extension_name_map.items():
                     if hasattr(ext_class, "name") and ext_class.name:
                         # Generate friendly name from extension name
-                        friendly_name = stringcase.titlecase(ext_class.name).replace(
+                        friendly_name = Naming.titlecase(ext_class.name).replace(
                             " ", " "
                         )
 
@@ -163,24 +164,8 @@ class ExtensionManager(AbstractBLLManager, RouterMixin):
             target_team_id=target_team_id,
             model_registry=model_registry,
         )
-        self._abilities: Optional["AbilityManager"] = None
 
-    @property
-    def abilities(self) -> "AbilityManager":
-        """
-        Get the ability manager for this extension manager.
-
-        Returns:
-            AbilityManager instance
-        """
-        if self._abilities is None:
-            self._abilities = AbilityManager(
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._abilities
+    abilities = child_manager(lambda: AbilityManager)
 
 
 class AbilityModel(
@@ -235,9 +220,9 @@ class AbilityModel(
 
                     for ability_info in abilities:
                         # Generate friendly name from ability name
-                        friendly_name = stringcase.titlecase(
-                            ability_info["name"]
-                        ).replace("_", " ")
+                        friendly_name = Naming.titlecase(ability_info["name"]).replace(
+                            "_", " "
+                        )
 
                         abilities_data.append(
                             {
@@ -259,9 +244,9 @@ class AbilityModel(
                     for ability_info in provider_abilities:
                         ext_name = ability_info["extension_name"]
                         # Generate friendly name from ability name
-                        friendly_name = stringcase.titlecase(
-                            ability_info["name"]
-                        ).replace("_", " ")
+                        friendly_name = Naming.titlecase(ability_info["name"]).replace(
+                            "_", " "
+                        )
 
                         abilities_data.append(
                             {

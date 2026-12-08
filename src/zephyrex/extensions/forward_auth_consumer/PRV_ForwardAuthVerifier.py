@@ -23,7 +23,6 @@ from typing import ClassVar, Dict, FrozenSet, List, Mapping, Optional, Set, Tupl
 from urllib.parse import urlsplit
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticProvider,
     InstanceSetting,
 )
@@ -273,12 +272,14 @@ class PRV_ForwardAuthVerifier(AbstractStaticProvider):
             "Cookies of the browser's request sent to the verifier, by name, "
             "comma-separated (authelia_session); no others are sent",
             env="FORWARD_AUTH_CONSUMER_FORWARD_COOKIES",
+            optional=True,
         ),
         InstanceSetting(
             "forward_headers",
             "Headers of the browser's request sent to the verifier, by name, "
             "comma-separated (Authorization); no others are sent",
             env="FORWARD_AUTH_CONSUMER_FORWARD_HEADERS",
+            optional=True,
         ),
         InstanceSetting(
             "user_header",
@@ -317,12 +318,9 @@ class PRV_ForwardAuthVerifier(AbstractStaticProvider):
             "The public URL the verifier is told is being reached (its access "
             "rules match it); empty means the sign-in request's own URL",
             env="FORWARD_AUTH_CONSUMER_ORIGINAL_URL",
+            optional=True,
         ),
     )
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     def is_configured_instance(cls, instance: ProviderInstanceModel) -> bool:

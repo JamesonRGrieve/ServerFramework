@@ -6,7 +6,7 @@ from collections import OrderedDict
 from enum import Enum as PyEnum  # Import Python Enum
 from typing import Any, Dict, List, Optional, Sequence, Type, TypeVar
 
-import stringcase
+from zephyrex.lib import Naming
 from sqlalchemy import (  # Import inspect and Integer
     Integer,
     and_,
@@ -48,6 +48,8 @@ ROLES_TABLE = "roles"
 # ROOT (team creation, invitation acceptance), so ROOT's authorship must not
 # hide them; and no SYSTEM-written one is shown to everyone.
 MEMBERSHIPS_TABLE = "user_teams"
+# The auth_invitations tables, named here for their permission rules.
+INVITEES_TABLE = "invitees"
 
 
 def _active(model: Any) -> Any:
@@ -113,7 +115,7 @@ def referenced_class(db_cls: Any, ref_name: str) -> Optional[Any]:
         from zephyrex.lib.AbstractPydantic2 import default_name_processor
 
         target_name = default_name_processor.generate_resource_name(
-            stringcase.pascalcase(ref_name), use_plural=True
+            Naming.pascalcase(ref_name), use_plural=True
         )
     for mapper in db_cls.registry.mappers:
         if mapper.local_table.name == target_name:
@@ -658,7 +660,7 @@ def can_manage_permissions(
         extension_names = parse_extension_csv(app_extensions_str)
         for ext_name in extension_names:
             bll_modules.append(
-                f"zephyrex.extensions.{ext_name}.BLL_{stringcase.pascalcase(ext_name)}"
+                f"zephyrex.extensions.{ext_name}.BLL_{Naming.pascalcase(ext_name)}"
             )
 
     # The resource's mapped class, from the declarative registry the grant
@@ -1939,20 +1941,20 @@ def _build_permission_filter(
     # 1. Direct Ownership Check
     if hasattr(resource_db_cls, "user_id") and resource_db_cls.__tablename__ not in [
         "invitations",
-        "Invitees",
+        INVITEES_TABLE,
     ]:
         conditions.append(resource_db_cls.user_id == user_id)
 
     # Record Creator Check - Grant access to users who created the record
     if hasattr(
         resource_db_cls, "created_by_user_id"
-    ) and resource_db_cls.__tablename__ not in ["invitations", "Invitees"]:
+    ) and resource_db_cls.__tablename__ not in ["invitations", INVITEES_TABLE]:
         conditions.append(resource_db_cls.created_by_user_id == user_id)
 
     # 2. Team Membership Check with role sufficiency
     if hasattr(resource_db_cls, "team_id") and resource_db_cls.__tablename__ not in [
         "invitations",
-        "Invitees",
+        INVITEES_TABLE,
     ]:
         team_filter = resource_db_cls.team_id.in_(select(accessible_team_ids_cte.c.id))
 
@@ -1994,7 +1996,7 @@ def _build_permission_filter(
     # accounts are SYSTEM-created, so this grant would expose them.
     if hasattr(resource_db_cls, "created_by_user_id") and (
         resource_db_cls.__tablename__
-        not in ["invitations", "Invitees", USERS_TABLE, MEMBERSHIPS_TABLE]
+        not in ["invitations", INVITEES_TABLE, USERS_TABLE, MEMBERSHIPS_TABLE]
     ):
         # SYSTEM_ID-created records: viewable by all only on a model that
         # shares them (shared_when_system); TEMPLATE_ID-created ones always.
@@ -2030,23 +2032,47 @@ def _build_permission_filter(
 
     # Special Table Logic for Teams
     if resource_db_cls.__tablename__ == "teams":
-        team_conditions = []
-
-        # Users can see parent teams of teams they're members of
-        parent_team_access = resource_db_cls.id.in_(
-            select(accessible_team_ids_cte.c.id)
+        # For teams, return only these conditions (no default permission logic).
+        # The team's creator holds it at every level.
+        created = resource_db_cls.created_by_user_id == user_id
+        if required_permission_level == PermissionType.VIEW:
+            # A member sees their teams and the parents of their teams.
+            return or_(
+                resource_db_cls.id.in_(select(accessible_team_ids_cte.c.id)), created
+            )
+        # Changing a team takes what changing its records takes: a live
+        # membership in that team under a role that administers it. Neither
+        # a plain membership nor one in a sub-team gives more than VIEW.
+        return or_(
+            _live_membership_in(
+                resource_db_cls.id,
+                user_id,
+                declarative_base,
+                role_ids=admin_role_ids(declarative_base),
+            ),
+            created,
         )
-        team_conditions.append(parent_team_access)
-
-        # Users can see teams they created
-        team_conditions.append(resource_db_cls.created_by_user_id == user_id)
-
-        # For teams, return only these conditions (no default permission logic)
-        return or_(*team_conditions) if team_conditions else false()
 
     # Special Table Logic for Invitations
     if resource_db_cls.__tablename__ == "invitations":
         # For invitations, we use restrictive logic instead of additive logic
+        if required_permission_level != PermissionType.VIEW:
+            # Changing an invitation (its code, uses, expiry) changes who may
+            # join the team, so it takes the team's admin, as a role grant
+            # does (TeamAuthority); a public invitation, its creator. Seeing
+            # one (a member, an invitee) gives nothing above VIEW.
+            return or_(
+                and_(
+                    resource_db_cls.team_id.isnot(None),
+                    _live_membership_in(
+                        resource_db_cls.team_id,
+                        user_id,
+                        declarative_base,
+                        role_ids=admin_role_ids(declarative_base),
+                    ),
+                ),
+                resource_db_cls.created_by_user_id == user_id,
+            )
         invitation_conditions = []
 
         # Users can see invitations to teams they're members of
@@ -2089,8 +2115,16 @@ def _build_permission_filter(
         # For invitations, return only these conditions (no default permission logic)
         return or_(*invitation_conditions) if invitation_conditions else false()
 
-    # Special Table Logic for Invitees
-    if resource_db_cls.__tablename__ == "Invitees":
+    # Special Table Logic for invitee rows. Each names a person invited to a
+    # team (their email), so it is closed like the invitation itself: its
+    # own rule alone decides, with no owner, team, creator or direct-grant
+    # access besides. VIEW goes to the invitation's team admins, the
+    # invitation's creator and the user the row names (its user_id; an
+    # account email is not verified, so it names no one); EDIT and above to
+    # the admins and the creator. An invitee
+    # answers their own invitation through the manager, which writes as
+    # ROOT once it has matched them.
+    if resource_db_cls.__tablename__ == INVITEES_TABLE:
         # Invitation row is owned by ``auth_invitations``; resolved
         # through the hook so core never imports the extension directly.
         invitation_db_class_hook = _invitation_hooks["invitation_db_class"]
@@ -2102,24 +2136,26 @@ def _build_permission_filter(
         if invitation_db_cls is None:
             return false()
 
-        # Users can see invitation invitees if they have access to the associated invitation
-        # This means: invitations they created OR invitations to teams they're members of
-        # Subquery for invitations the user created
-        user_created_invitations = select(invitation_db_cls.id).where(
-            invitation_db_cls.user_id == user_id
-        )
-
-        # Subquery for team invitations to teams the user is a member of
-        team_invitations = select(invitation_db_cls.id).where(
-            and_(
-                invitation_db_cls.team_id.isnot(None),
-                invitation_db_cls.team_id.in_(select(accessible_team_ids_cte.c.id)),
+        handed_out_by_reader = select(invitation_db_cls.id).where(
+            or_(
+                invitation_db_cls.created_by_user_id == user_id,
+                and_(
+                    invitation_db_cls.team_id.isnot(None),
+                    _live_membership_in(
+                        invitation_db_cls.team_id,
+                        user_id,
+                        declarative_base,
+                        role_ids=admin_role_ids(declarative_base),
+                    ),
+                ),
             )
         )
-
-        # Invitee records are accessible if their invitation_id is in either subquery
-        accessible_invitations = user_created_invitations.union(team_invitations)
-        conditions.append(resource_db_cls.invitation_id.in_(accessible_invitations))
+        invitee_conditions = [resource_db_cls.invitation_id.in_(handed_out_by_reader)]
+        if required_permission_level == PermissionType.VIEW:
+            # The row's own user only: an account email is not verified, so
+            # a match on it proves nothing.
+            invitee_conditions.append(resource_db_cls.user_id == user_id)
+        return or_(*invitee_conditions)
 
     # 4. Direct Permissions via Permission Table (``acl_rbac`` extension).
     # Without the extension, no direct/team/role permission rows exist,
@@ -2158,7 +2194,7 @@ def _build_permission_filter(
             final_filter = and_(final_filter, resource_db_cls.deleted_at.is_(None))
         if hasattr(
             resource_db_cls, "user_id"
-        ) and resource_db_cls.__tablename__ not in ["invitations", "Invitees"]:
+        ) and resource_db_cls.__tablename__ not in ["invitations", INVITEES_TABLE]:
             final_filter = and_(
                 final_filter,
                 or_(
@@ -2171,7 +2207,7 @@ def _build_permission_filter(
         # delete them (#275).
         if (
             hasattr(resource_db_cls, "user_id")
-            and resource_db_cls.__tablename__ not in ["invitations", "Invitees"]
+            and resource_db_cls.__tablename__ not in ["invitations", INVITEES_TABLE]
             and not is_system_id(user_id)
             and required_permission_level in SERVER_ROW_MODIFYING_LEVELS
         ):
@@ -2184,7 +2220,7 @@ def _build_permission_filter(
             )
         if hasattr(resource_db_cls, "created_by_user_id") and (
             resource_db_cls.__tablename__
-            not in ["invitations", "Invitees", MEMBERSHIPS_TABLE]
+            not in ["invitations", INVITEES_TABLE, MEMBERSHIPS_TABLE]
         ):
             # ROOT-created records are restricted from non-ROOT viewers, EXCEPT
             # when the row has direct user_id ownership pointing at the viewer.

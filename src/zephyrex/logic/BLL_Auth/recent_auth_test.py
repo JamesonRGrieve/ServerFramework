@@ -80,3 +80,14 @@ def test_the_window_is_inclusive_and_measured_from_iat() -> None:
         remember_authentication("session", now - WINDOW)
         assert recently_authenticated(WINDOW, now=now)
         assert not recently_authenticated(WINDOW, now=now + 1)
+
+
+def test_a_token_without_auth_time_is_the_epoch() -> None:
+    """Fail closed: a token minted before the claim never counts as recent,
+    whatever its iat (pairing minted fresh ones without a proof)."""
+    from zephyrex.logic.RequestAuth import token_authenticated_at
+
+    now = int(time.time())
+    assert token_authenticated_at({"iat": now}) == 0.0
+    assert token_authenticated_at({"iat": now, "auth_time": now - 5}) == now - 5
+    assert token_authenticated_at({"iat": now, "auth_time": "x"}) == 0.0

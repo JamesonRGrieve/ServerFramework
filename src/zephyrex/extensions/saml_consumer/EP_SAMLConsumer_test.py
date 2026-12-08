@@ -39,6 +39,7 @@ from zephyrex.testing.factories import (
     if_match_of,
     internal_account_email,
 )
+from zephyrex.testing.tools import tool_path
 
 SP_KEY, SP_CERT = key_pair("zephyrex-sp")
 RETURN_TO = "/signed-in"
@@ -99,6 +100,7 @@ class Browser:
 
 @pytest.fixture(scope="module")
 def idp() -> Iterator[LocalIdP]:
+    tool_path("xmlsec1", "pysaml2 signs and verifies with it")
     local = LocalIdP()
     yield local
     local.close()
@@ -622,6 +624,28 @@ class TestSAMLSignIn(ExtensionServerMixin):
             team_id=team_a.id,
         )
         assert len(memberships) == 1
+
+    def test_an_idp_that_does_not_vouch_for_emails_finds_no_invitation(
+        self,
+        server: TestClient,
+        idp: LocalIdP,
+        admin_a: Any,
+        team_a: Any,
+        set_env: Callable[[str, str], None],
+    ) -> None:
+        from zephyrex.extensions.auth_invitations.BLL_Invitations import (
+            InvitationManager,
+        )
+
+        registry = registry_of(server)
+        email = new_email("invited")
+        InvitationManager(
+            requester_id=admin_a.id, target_team_id=team_a.id, model_registry=registry
+        ).create(team_id=team_a.id, role_id=env("USER_ROLE_ID"), email=email)
+        set_env("REGISTRATION_MODE", "invite")
+        summary = self.add_idp(server, idp, emails_verified=False)
+        refused = self.round_trip(server, idp, summary, name_id=email)[2]
+        assert refused.status_code == 403, refused.text
 
     def test_a_transient_name_id_identifies_no_one(
         self, server: TestClient, idp: LocalIdP

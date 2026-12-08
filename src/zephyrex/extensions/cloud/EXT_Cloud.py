@@ -21,7 +21,6 @@ from typing import Any, Callable, ClassVar, Optional
 from pydantic import BaseModel, Field
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     ability,
@@ -106,10 +105,6 @@ class AbstractCloudProvider(AbstractStaticProvider):
         "list_files",
     }
     _env: ClassVar[dict[str, Any]] = {}
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     @abstractmethod

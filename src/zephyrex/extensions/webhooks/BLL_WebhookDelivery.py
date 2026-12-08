@@ -390,9 +390,9 @@ def _live_subscriptions(model_registry: Any, *where: Any, **criteria: Any) -> Li
     """Subscriptions not deleted (and meeting ``where``), read as ROOT
     (ROOT's reads are live; the filter is kept as a guard)."""
     SubscriptionDB = WebhookSubscriptionModel.DB(model_registry.DB.manager.Base)
-    return WebhookSubscriptionManager(
-        requester_id=env("ROOT_ID"), model_registry=model_registry
-    ).list(filters=[SubscriptionDB.deleted_at.is_(None), *where], **criteria)
+    return WebhookSubscriptionManager.as_root(model_registry).list(
+        filters=[SubscriptionDB.deleted_at.is_(None), *where], **criteria
+    )
 
 
 def _audience(
@@ -440,9 +440,7 @@ def dispatch_webhook_event(
     heard: Dict[str, bool] = {}
     payload = json.dumps(body, separators=(",", ":"), sort_keys=True)
     # SYSTEM writes deliveries throughout: a row ROOT made only ROOT may change.
-    deliveries = WebhookDeliveryManager(
-        requester_id=env("SYSTEM_ID"), model_registry=model_registry
-    )
+    deliveries = WebhookDeliveryManager.as_system(model_registry)
     queued: List[str] = []
     for subscription in subscriptions:
         if not subscription.matches(event_type):
@@ -504,9 +502,7 @@ def _claim(model_registry: Any, delivery: Any, now: datetime) -> bool:
 
 
 def _record(model_registry: Any, delivery_id: str, **fields: Any) -> None:
-    WebhookDeliveryManager(
-        requester_id=env("SYSTEM_ID"), model_registry=model_registry
-    ).update(delivery_id, **fields)
+    WebhookDeliveryManager.as_system(model_registry).update(delivery_id, **fields)
 
 
 def _failed(model_registry: Any, delivery_id: str, attempts: int, error: str) -> None:
@@ -602,9 +598,7 @@ async def deliver_due(model_registry: Any, http_post: Optional[HttpPost] = None)
     each by the one worker that claims it. The number this run sent."""
     now = _now()
     DeliveryDB = WebhookDeliveryModel.DB(model_registry.DB.manager.Base)
-    manager = WebhookDeliveryManager(
-        requester_id=env("ROOT_ID"), model_registry=model_registry
-    )
+    manager = WebhookDeliveryManager.as_root(model_registry)
     due = await call_off_loop(
         lambda: list(
             manager.list(

@@ -8,9 +8,10 @@ called it; it was never wired to anything and is deleted (2026-12-07)."""
 
 import importlib
 import importlib.util
+import sys
 import tomllib
 from pathlib import Path
-from typing import Set
+from typing import List, Set
 
 import pytest
 
@@ -22,23 +23,32 @@ _PYPROJECT = _EXTENSIONS.parents[2] / "pyproject.toml"
 REMOVED = {"fileio": {"fileio_read", "fileio_write", "fileio_list", "fileio_delete"}}
 
 
+def extension_modules() -> List[str]:
+    """Every extension module in the tree: ``EXT_*.py``, not its tests. A test
+    module is not an extension, and importing one runs its module-level code
+    (a GGUF test's probe of Hugging Face reached the network from here,
+    2026-12-08)."""
+    return [
+        f"zephyrex.extensions.{folder.name}.{module_file.stem}"
+        for folder in sorted(_EXTENSIONS.iterdir())
+        if folder.is_dir() and not folder.name.startswith("__")
+        for module_file in sorted(folder.glob("EXT_*.py"))
+        if not module_file.stem.endswith("_test")
+    ]
+
+
 def declared_abilities() -> Set[str]:
     """Every ability an extension in the tree declares."""
     found: Set[str] = set()
-    for folder in sorted(_EXTENSIONS.iterdir()):
-        if not folder.is_dir() or folder.name.startswith("__"):
-            continue
-        for module_file in folder.glob("EXT_*.py"):
-            module = importlib.import_module(
-                f"zephyrex.extensions.{folder.name}.{module_file.stem}"
-            )
-            for value in vars(module).values():
-                if (
-                    isinstance(value, type)
-                    and issubclass(value, AbstractStaticExtension)
-                    and value.__module__ == module.__name__
-                ):
-                    found |= set(getattr(value, "_abilities", set()) or set())
+    for name in extension_modules():
+        module = importlib.import_module(name)
+        for value in vars(module).values():
+            if (
+                isinstance(value, type)
+                and issubclass(value, AbstractStaticExtension)
+                and value.__module__ == module.__name__
+            ):
+                found |= set(getattr(value, "_abilities", set()) or set())
     return found
 
 
@@ -57,3 +67,13 @@ class TestARemovedExtension:
 
     def test_its_abilities_are_declared_by_no_extension(self, name):
         assert not REMOVED[name] & declared_abilities()
+
+
+def test_reading_the_declarations_imports_no_test_module():
+    """The extensions are read, never their tests (see ``extension_modules``)."""
+    assert extension_modules(), "found no extension module"
+    assert not [name for name in extension_modules() if name.endswith("_test")]
+    before = set(sys.modules)
+    declared_abilities()
+    imported = [name for name in set(sys.modules) - before if name.endswith("_test")]
+    assert not imported, imported

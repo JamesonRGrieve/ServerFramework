@@ -10,6 +10,7 @@ import bcrypt
 from fastapi import HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
 
+from zephyrex.logic.AbstractLogicManager import child_manager
 from zephyrex.extensions.IdentityLink import register_authenticator
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env, env_is_set
@@ -524,7 +525,9 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
             return
         # Disarming a working factor: a recent sign-in as well as its code.
         require_recent_authentication(
-            self.requester.id, "disable or delete a second factor"
+            self.requester.id,
+            "disable or delete a second factor",
+            self.model_registry,
         )
         code = _code(body)
         if not code:
@@ -553,6 +556,8 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
         """Write server-owned method state (verification, is_enabled): never
         client-updatable, so it bypasses the Update body. ``last_used`` is
         bookkeeping, written with ``touch``."""
+        # Direct write (no manager hooks): state the login and
+        # verify paths set; no hook reacts to it.
         self.DB.update(
             requester_id=self.requester.id,
             model_registry=self.model_registry,
@@ -581,19 +586,8 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
             target_team_id=target_team_id,
             model_registry=model_registry,
         )
-        self._recovery_codes = None
 
-    @property
-    def recovery_codes(self) -> "MultifactorRecoveryCodeManager":
-        """Get the recovery codes manager for this MFA method manager."""
-        if self._recovery_codes is None:
-            self._recovery_codes = MultifactorRecoveryCodeManager(  # type: ignore[assignment]
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._recovery_codes  # type: ignore[return-value]
+    recovery_codes = child_manager(lambda: MultifactorRecoveryCodeManager)
 
     def create_validation(self, entity):
         """Validate MFA method creation"""

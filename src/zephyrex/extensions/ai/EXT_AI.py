@@ -42,7 +42,6 @@ from typing import Any, ClassVar
 from fastapi import HTTPException, status
 
 from zephyrex.extensions.AbstractExtensionProvider import (
-    AbstractProviderInstance,
     AbstractStaticExtension,
     AbstractStaticProvider,
     InstanceSetting,
@@ -62,7 +61,6 @@ from zephyrex.extensions.ExternalErrors import (
     TransientExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies
-from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
@@ -337,10 +335,6 @@ class AbstractAIProvider(AbstractStaticProvider):
     _abilities: ClassVar[set[str]] = {CHAT}
     _env: ClassVar[dict[str, Any]] = {}
     http_timeout_seconds: ClassVar[float] = AI_REQUEST_TIMEOUT_SECONDS
-
-    @classmethod
-    def bond_instance(cls, instance: ProviderInstanceModel) -> AbstractProviderInstance:
-        return AbstractProviderInstance(instance)
 
     @classmethod
     def unsupported(cls, what: str) -> PermanentExternalError:
@@ -722,9 +716,7 @@ def record_usage(
     registry = ModelRegistry.attached()
     if registry is None:
         return
-    usages = ProviderInstanceUsageManager(
-        model_registry=registry, requester_id=env("ROOT_ID")
-    )
+    usages = ProviderInstanceUsageManager.as_root(registry)
     for key in USAGE_KEYS:
         if isinstance(usage.get(key), int) and usage[key] > 0:
             usages.create(
@@ -1228,9 +1220,7 @@ class EXT_AI(AbstractStaticExtension):
         root = cls.root
         if root is None:
             return []
-        usages = ProviderInstanceUsageManager(
-            model_registry=root.model_registry, requester_id=env("ROOT_ID")
-        )
+        usages = ProviderInstanceUsageManager.as_root(root.model_registry)
         counted = ("input_tokens", "output_tokens")
         totals: dict[str, dict[str, Any]] = {
             instance["id"]: {**instance, "input_tokens": 0, "output_tokens": 0}

@@ -21,9 +21,9 @@ from typing import Any, ClassVar
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.cloud.EXT_Cloud import AbstractCloudProvider
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     InvalidInputExternalError,
     PermanentExternalError,
-    TransientExternalError,
 )
 from zephyrex.logic.BLL_Providers import OPERATOR_SCOPES, ProviderInstanceModel
 
@@ -35,7 +35,6 @@ class PRV_LocalDisk_Cloud(AbstractCloudProvider):
     # Its instances read and write the server's own disk: no user or team
     # holds one.
     operator_scopes_only: ClassVar[bool] = True
-    _env: ClassVar[dict[str, Any]] = {"CLOUD_LOCAL_DIRECTORY": ""}
     instance_settings: ClassVar[tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "directory",
@@ -53,7 +52,7 @@ class PRV_LocalDisk_Cloud(AbstractCloudProvider):
             )
         directory = cls.setting(instance, "directory")
         if not directory:
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "Local disk directory not configured", provider=cls.name
             )
         return Path(str(directory)).resolve()

@@ -16,8 +16,8 @@ from urllib.parse import quote
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import (
+    NotConfiguredExternalError,
     InvalidInputExternalError,
-    TransientExternalError,
 )
 from zephyrex.extensions.messaging.EXT_Messaging import AbstractMessagingProvider
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
@@ -27,7 +27,6 @@ class PRV_Signal_Messaging(AbstractMessagingProvider):
     name: ClassVar[str] = "signal"
     friendly_name: ClassVar[str] = "Signal"
     description: ClassVar[str] = "Signal, through a signal-cli REST API"
-    _env: ClassVar[Dict[str, Any]] = {"SIGNAL_API_URL": "", "SIGNAL_NUMBER": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "api_url", "signal-cli REST API base URL", env="SIGNAL_API_URL"
@@ -43,7 +42,7 @@ class PRV_Signal_Messaging(AbstractMessagingProvider):
         url = cls.setting(instance, "api_url")
         number = cls.setting(instance, "number")
         if not (url and number):
-            raise TransientExternalError(
+            raise NotConfiguredExternalError(
                 "Signal api_url and number not configured", provider=cls.name
             )
         return url.rstrip("/"), number

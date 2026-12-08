@@ -18,6 +18,7 @@ from typing import (
     ClassVar,
     Collection,
     Dict,
+    FrozenSet,
     Generator,
     Iterator,
     List,
@@ -28,7 +29,7 @@ from typing import (
     Union,
 )
 
-import stringcase
+from zephyrex.lib import Naming
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, field_serializer, model_validator
 
@@ -40,6 +41,7 @@ def _validate_name_min_length(instance, entity_label: str = "Name"):
     return instance
 
 
+from zephyrex.logic.AbstractLogicManager import child_manager
 from zephyrex.database.DatabaseManager import DatabaseManager
 from zephyrex.lib.CustomRoute import custom_route
 from zephyrex.lib.Environment import env, env_is_set
@@ -276,7 +278,7 @@ def root_rotation_name(extension_name: str) -> str:
     part PascalCased (``auth_mfa`` -> ``Root_Auth_Mfa``). The single source for
     the rotation seeder, the rotation/provider-instance link seeder and
     ``AbstractStaticExtension.root``."""
-    parts = (stringcase.pascalcase(part) for part in extension_name.split("_"))
+    parts = (Naming.pascalcase(part) for part in extension_name.split("_"))
     return f"Root_{'_'.join(parts)}"
 
 
@@ -288,7 +290,7 @@ def root_instance_name(provider_name: str) -> str:
     """Name of the operator's instance the framework seeds for a provider
     (``stripe`` -> ``Root_Stripe``). The single source for the instance
     seeder and the rotation/provider-instance link seeder."""
-    return f"Root_{stringcase.pascalcase(provider_name)}"
+    return f"Root_{Naming.pascalcase(provider_name)}"
 
 
 def reads_environment_settings(provider_class: Any) -> bool:
@@ -539,6 +541,8 @@ class RootProviderSetting(BaseModel):
     secret: bool
     set: bool
     value: Optional[str] = None
+    # The provider works without it: it never makes the provider unconfigured.
+    optional: bool = False
 
 
 class RootProviderHealth(BaseModel):
@@ -575,6 +579,9 @@ class InstanceSettingInfo(BaseModel):
     multiline: bool = Field(
         False, description="The value spans lines (a PEM key, a JSON credentials file)"
     )
+    optional: bool = Field(
+        False, description="The provider works without it (no default needed)"
+    )
 
 
 class ProviderSettingsCatalogue(BaseModel):
@@ -597,9 +604,9 @@ def instance_owner(model_registry: Any, provider_instance_id: str) -> InstanceOw
     else whoever created it, else root. Records an instance's work
     produces are written as this owner, so whoever can see the instance
     sees them; a root instance's stay root's."""
-    instance = ProviderInstanceManager(
-        model_registry=model_registry, requester_id=env("ROOT_ID")
-    ).get(id=provider_instance_id)
+    instance = ProviderInstanceManager.as_root(model_registry).get(
+        id=provider_instance_id
+    )
     owner = instance.user_id or instance.created_by_user_id or env("ROOT_ID")
     return InstanceOwner(
         requester_id=str(owner), user_id=instance.user_id, team_id=instance.team_id
@@ -620,30 +627,24 @@ def provider_class_named(model_registry: Any, name: str) -> Optional[Any]:
 
 
 def _provider_env_settings(provider_cls: Any) -> Dict[str, bool]:
-    """Each environment variable a provider reads, mapped to whether its value
-    is a secret. A typed ``Settings`` model (Item 90) is authoritative: its
-    ``SecretStr`` fields are secret. Otherwise the legacy ``_env`` dict names
-    the variables. Either way a credential-like name is also treated as
-    secret, so a mis-typed field can't print its value."""
-    from pydantic import SecretStr
-
+    """Each environment variable a provider reads (its ``_env``), mapped to
+    whether its value is a secret: one an ``InstanceSetting(secret=True)``
+    reads, or one with a credential-like name, so a mis-declared setting
+    can't print its value."""
     from zephyrex.lib.Credentials import is_secret_setting
-    from zephyrex.lib.TypeUnions import unwrap_optional
 
-    settings_model = getattr(provider_cls, "Settings", None)
-    env_field_map = getattr(settings_model, "env_field_map", None)
-    if settings_model is not None and callable(env_field_map) and env_field_map():
-        fields = settings_model.model_fields
-        return {
-            env_name: is_secret_setting(env_name)
-            or (
-                field_name in fields
-                and unwrap_optional(fields[field_name].annotation) is SecretStr
-            )
-            for field_name, env_name in env_field_map().items()
-        }
+    # A variable the provider itself declares secret is secret whatever its
+    # name: the name check alone misses an AppID or a webhook URL.
+    declared_secret = {
+        declared.env
+        for declared in getattr(provider_cls, "instance_settings", ()) or ()
+        if declared.secret and declared.env
+    }
     legacy_env = getattr(provider_cls, "_env", None) or {}
-    return {key: is_secret_setting(key) for key in dict.keys(legacy_env)}
+    return {
+        key: key in declared_secret or is_secret_setting(key)
+        for key in dict.keys(legacy_env)
+    }
 
 
 def _provider_health(provider_cls: Any) -> RootProviderHealth:
@@ -670,6 +671,9 @@ def root_provider_status(
             continue
         for provider_cls in providers:
             settings = []
+            optional: FrozenSet[str] = getattr(
+                provider_cls, "_optional_env", frozenset()
+            )
             for key, secret in sorted(_provider_env_settings(provider_cls).items()):
                 raw = env(key)
                 value = None if raw is None else str(raw)
@@ -680,6 +684,7 @@ def root_provider_status(
                         # Set by the deployment; a declared default is not.
                         set=env_is_set(key),
                         value=None if secret else value,
+                        optional=key in optional,
                     )
                 )
             statuses.append(
@@ -728,9 +733,6 @@ class ProviderManager(AbstractBLLManager, RouterMixin):
             target_team_id=target_team_id,
             model_registry=model_registry,
         )
-        self._extensions = None
-        self._instances = None
-        self._rotations = None
 
     @custom_route(
         method="GET",
@@ -789,49 +791,17 @@ class ProviderManager(AbstractBLLManager, RouterMixin):
                     write_only=setting.secret,
                     field=setting.field,
                     multiline=setting.multiline,
+                    optional=setting.optional,
                 )
                 for setting in declared
             ],
         )
 
-    @property
-    def extensions(self) -> "ProviderExtensionManager":
-        """Get the provider extension manager."""
-        if self._extensions is None:
-            # Import locally to avoid circular imports
-            self._extensions = ProviderExtensionManager(  # type: ignore[assignment]
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._extensions  # type: ignore[return-value]
+    extensions = child_manager(lambda: ProviderExtensionManager)
 
-    @property
-    def instances(self) -> "ProviderInstanceManager":
-        """Get the provider instance manager."""
-        if self._instances is None:
-            # Import locally to avoid circular imports
-            self._instances = ProviderInstanceManager(  # type: ignore[assignment]
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._instances  # type: ignore[return-value]
+    instances = child_manager(lambda: ProviderInstanceManager)
 
-    @property
-    def rotations(self) -> "RotationManager":
-        """Get the rotation manager."""
-        if self._rotations is None:
-            # Import locally to avoid circular imports
-            self._rotations = RotationManager(  # type: ignore[assignment]
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._rotations  # type: ignore[return-value]
+    rotations = child_manager(lambda: RotationManager)
 
     @staticmethod
     def list_runtime_providers():
@@ -972,20 +942,8 @@ class ProviderExtensionManager(AbstractBLLManager, RouterMixin):
             target_team_id=target_team_id,
             model_registry=model_registry,
         )
-        self._ability = None
 
-    @property
-    def ability(self) -> "ProviderExtensionAbilityManager":
-        """Get the provider extension ability manager."""
-        if self._ability is None:
-            # Import locally to avoid circular imports
-            self._ability = ProviderExtensionAbilityManager(  # type: ignore[assignment]
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._ability  # type: ignore[return-value]
+    ability = child_manager(lambda: ProviderExtensionAbilityManager)
 
     def create_validation(self, entity):
         """Validate provider extension creation - check that provider and extension exist."""
@@ -1410,48 +1368,12 @@ class ProviderInstanceManager(AbstractBLLManager, RouterMixin):
             target_team_id=target_team_id,
             model_registry=model_registry,
         )
-        self._usage = None
-        self._setting = None
-        self._ability = None
 
-    @property
-    def usage(self) -> "ProviderInstanceUsageManager":
-        """Get the provider instance usage manager."""
-        if self._usage is None:
-            # Import locally to avoid circular imports
-            self._usage = ProviderInstanceUsageManager(  # type: ignore[assignment]
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._usage  # type: ignore[return-value]
+    usage = child_manager(lambda: ProviderInstanceUsageManager)
 
-    @property
-    def setting(self) -> "ProviderInstanceSettingManager":
-        """Get the provider instance setting manager."""
-        if self._setting is None:
-            # Import locally to avoid circular imports
-            self._setting = ProviderInstanceSettingManager(  # type: ignore[assignment]
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._setting  # type: ignore[return-value]
+    setting = child_manager(lambda: ProviderInstanceSettingManager)
 
-    @property
-    def ability(self) -> "ProviderInstanceExtensionAbilityManager":
-        """Get the provider instance extension ability manager."""
-        if self._ability is None:
-            # Import locally to avoid circular imports
-            self._ability = ProviderInstanceExtensionAbilityManager(  # type: ignore[assignment]
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._ability  # type: ignore[return-value]
+    ability = child_manager(lambda: ProviderInstanceExtensionAbilityManager)
 
     # Only the caller's own id may be claimed as an instance's user.
     _CALLER_OWNED_FIELDS: ClassVar[tuple] = ("user_id",)
@@ -2042,7 +1964,6 @@ class RotationManager(AbstractBLLManager, RouterMixin):
             target_team_id=target_team_id,
             parent=parent,
         )
-        self._provider_instances = None
         self._rotation = None
 
     @property
@@ -2052,17 +1973,7 @@ class RotationManager(AbstractBLLManager, RouterMixin):
             self._rotation = self
         return self._rotation
 
-    @property
-    def provider_instances(self):
-        if self._provider_instances is None:
-            # Import locally to avoid circular imports
-            self._provider_instances = RotationProviderInstanceManager(
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._provider_instances
+    provider_instances = child_manager(lambda: RotationProviderInstanceManager)
 
     def _load_rotation_policy_module(self):
         """Lazy import the rotation-policy types from `extensions.ExternalErrors`.
@@ -3363,20 +3274,8 @@ class RotationProviderInstanceManager(AbstractBLLManager, RouterMixin):
             target_team_id=target_team_id,
             model_registry=model_registry,
         )
-        self._rotation = None
 
-    @property
-    def rotation(self) -> "RotationManager":
-        """Get the rotation manager instance."""
-        if self._rotation is None:
-            # Import locally to avoid circular imports
-            self._rotation = RotationManager(  # type: ignore[assignment]
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._rotation  # type: ignore[return-value]
+    rotation = child_manager(lambda: RotationManager)
 
     def _require_visible_references(
         self, rotation_id: Optional[str], provider_instance_id: Optional[str]

@@ -22,11 +22,12 @@ then their second factor if they have one) and retries with the new token.
 """
 
 import time
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
 
 from zephyrex.lib.Environment import env
+from zephyrex.lib.SessionCookies import INSUFFICIENT_USER_AUTHENTICATION
 from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.logic.RequestAuth import in_request, request_authentication
 
@@ -49,27 +50,50 @@ def recently_authenticated(max_age_seconds: int, now: Optional[float] = None) ->
     return age <= max_age_seconds
 
 
-def require_recent_authentication(requester_id: Optional[str], action: str) -> None:
+def require_recent_authentication(
+    requester_id: Optional[str], action: str, model_registry: Any = None
+) -> None:
     """401 ``step_up_required`` unless the requester signed in recently
-    enough to ``action`` (see the module doc)."""
+    enough to ``action`` (see the module doc). With ``model_registry`` the
+    refusal names the requester's own ways to sign in again."""
     if server_side(requester_id) or not in_request():
         return
     max_age = step_up_max_age_seconds()
     if recently_authenticated(max_age):
         return
-    raise HTTPException(
+    methods = None
+    if model_registry is not None and requester_id is not None:
+        from zephyrex.logic.BLL_Auth._shared import sign_in_methods
+
+        methods = sign_in_methods(str(requester_id), model_registry)
+    raise step_up_refusal(action, max_age, methods)
+
+
+def step_up_refusal(
+    action: str, max_age: int, methods: Optional[Dict[str, Any]] = None
+) -> HTTPException:
+    """The 401 ``step_up_required`` refusal; ``methods`` (the requester's
+    ``sign_in_methods``) under ``sign_in_methods``. Its WWW-Authenticate error
+    keeps a browser's session cookies (lib.SessionCookies): the session is
+    good, only this action wants a fresher sign-in."""
+    detail: Dict[str, Any] = {
+        "code": STEP_UP_REQUIRED,
+        "message": (
+            f"To {action}, sign in again: it needs a sign-in within the "
+            f"last {max_age // 60 or 1} minutes"
+            if max_age > 0
+            else f"To {action}, sign in again"
+        ),
+        "max_age_seconds": max_age,
+    }
+    if methods is not None:
+        detail["sign_in_methods"] = methods
+    return HTTPException(
         status_code=401,
-        detail={
-            "code": STEP_UP_REQUIRED,
-            "message": (
-                f"To {action}, sign in again: it needs a sign-in within the "
-                f"last {max_age // 60 or 1} minutes"
-            ),
-            "max_age_seconds": max_age,
-        },
+        detail=detail,
         headers={
             "WWW-Authenticate": (
-                'Bearer error="insufficient_user_authentication", '
+                f'Bearer error="{INSUFFICIENT_USER_AUTHENTICATION}", '
                 'error_description="A more recent sign-in is required", '
                 f"max_age={max_age}"
             )
