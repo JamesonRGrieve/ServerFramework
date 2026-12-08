@@ -298,6 +298,8 @@ class TestChecks:
 
 class TestTuning(ExtensionServerMixin):
     extension_class = EXT_AI_Tuning
+    # The optional integration under test: chat accounts are the ai extension's providers.
+    with_optional_extensions = ("ai",)
 
     @pytest.fixture(scope="module")
     def provider_ids(self, server, admin_a) -> Dict[str, str]:

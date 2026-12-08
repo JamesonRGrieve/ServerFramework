@@ -328,6 +328,8 @@ class TestWorkerStart:
             assert worker._process is None
             assert started[0].returncode is not None, "the late worker was not reaped"
             monkeypatch.undo()
+            # A real start now, on a host as loaded as it may be.
+            worker.start_seconds = RECOVERY_TIMEOUT_SECONDS
             assert worker.run("calculate", "2")[0] == "ok"
         finally:
             worker.stop()

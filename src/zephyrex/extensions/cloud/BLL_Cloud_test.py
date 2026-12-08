@@ -130,6 +130,8 @@ class TestDriveShapes:
 
 class TestCloudRoutes(ExtensionServerMixin):
     extension_class = EXT_Cloud
+    # The optional integration under test: Drive access is a sign-in through oauth_consumer.
+    with_optional_extensions = ("oauth_consumer",)
 
     @staticmethod
     def _headers(user: Any) -> dict[str, str]:
