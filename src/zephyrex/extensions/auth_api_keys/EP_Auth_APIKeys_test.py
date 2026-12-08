@@ -12,6 +12,7 @@ not await ``async`` route methods, and it resolves the manager with the
 manager's JWT auth even for ``authentication_type="none"`` routes.
 """
 
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
@@ -135,6 +136,23 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
         assert not self._stamped_last_used(model_registry, issued.id)
         assert self._is_valid(model_registry, issued.key)
         assert self._stamped_last_used(model_registry, issued.id)
+
+    def test_issuing_a_key_needs_a_recent_sign_in(self, server, admin_a, set_env):
+        """A key outlives the session that mints it: a session older than
+        the step-up window is told to sign in again (401 step_up_required)."""
+        body = {"name": f"step-up-{uuid.uuid4().hex[:6]}"}
+        set_env("STEP_UP_MAX_AGE_SECONDS", "-1")
+        refused = server.post(
+            f"{API_KEYS}/issue", json=body, headers=_bearer(admin_a.jwt)
+        )
+        assert refused.status_code == 401, refused.text
+        assert refused.json()["detail"]["code"] == "step_up_required"
+        assert "insufficient_user_authentication" in refused.headers["www-authenticate"]
+        set_env("STEP_UP_MAX_AGE_SECONDS", "86400")
+        issued = server.post(
+            f"{API_KEYS}/issue", json=body, headers=_bearer(admin_a.jwt)
+        )
+        assert issued.status_code in (200, 201), issued.text
 
     def test_a_key_used_again_soon_is_not_stamped_again(
         self, model_registry, admin_a, monkeypatch

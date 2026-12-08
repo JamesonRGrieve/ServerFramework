@@ -24,6 +24,7 @@ from zephyrex.lib.SecretEncryption import (
     decrypt_secret as decrypt_totp_secret,
     encrypt_secret as encrypt_totp_secret,
 )
+from zephyrex.logic.BLL_Auth.recent_auth import require_recent_authentication
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -464,6 +465,10 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
         method = self.get(id=mfa_method_id)
         if not method.verification:
             return
+        # Disarming a working factor: a recent sign-in as well as its code.
+        require_recent_authentication(
+            self.requester.id, "disable or delete a second factor"
+        )
         code = str((body or {}).get("code") or "")
         if not code:
             raise HTTPException(

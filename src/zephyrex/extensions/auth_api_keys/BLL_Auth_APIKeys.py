@@ -33,6 +33,7 @@ from zephyrex.lib.CustomRoute import custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
 from zephyrex.pydantic2.fastapi import AuthType, RouteType, RouterMixin
+from zephyrex.logic.BLL_Auth.recent_auth import require_recent_authentication
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -228,6 +229,9 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
             user_id = self.requester.id
         self._assert_can_act_on(user_id, team_id)
         self._assert_can_assign_role(role_id)
+        # A key outlives the session that minted it: only a recent sign-in
+        # (not another key, not a weeks-old session) may mint one.
+        require_recent_authentication(self.requester.id, "issue an API key")
         return self._mint_key(
             name=name,
             user_id=user_id,
