@@ -45,6 +45,7 @@ from zephyrex.logic.BLL_Auth import (
     UserModel,
     UserTeamManager,
 )
+from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.logic.BLL_Auth.team_authority import TeamAuthority
 
 
@@ -111,14 +112,25 @@ def _grant_membership(
     team_id: str,
     role_id: str,
     model_registry: Any,
+    direct: bool = True,
 ) -> str:
     """Put the user on the team with the invited role, re-enabling an
     existing membership; returns the membership id. Acts as root: issuing the
-    invitation was the authorized grant (InvitationManager._assert_may_grant)."""
+    invitation was the authorized grant (InvitationManager._assert_may_grant).
+
+    Only an invitation addressed to the user (``direct``: an invitee row for
+    them, or one they answer by their email) sets an existing member's role.
+    A code anyone holding it may redeem admits newcomers at its role, but an
+    existing member who redeems one keeps the role they have: a member who
+    came by an admin invitation's code must not promote themselves with it,
+    nor an admin demote themselves by a member code."""
     user_team_manager = UserTeamManager.as_root(model_registry, target_id=user_id)
     existing = user_team_manager.list(user_id=user_id, team_id=team_id)
     if existing:
-        user_team_manager.update(id=existing[0].id, role_id=role_id, enabled=True)
+        if direct:
+            user_team_manager.update(id=existing[0].id, role_id=role_id, enabled=True)
+        else:
+            user_team_manager.update(id=existing[0].id, enabled=True)
         return str(existing[0].id)
     created = user_team_manager.create(
         user_id=user_id, team_id=team_id, role_id=role_id, enabled=True
@@ -542,7 +554,78 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Invitation with ID '{invitation_id}' not found",
             )
-        return invitation
+        return self._without_codes([invitation])[0]
+
+    def list(self, *args: Any, **kwargs: Any) -> Any:
+        return self._without_codes(super().list(*args, **kwargs))
+
+    def search(self, *args: Any, **kwargs: Any) -> Any:
+        return self._without_codes(super().search(*args, **kwargs))
+
+    def _without_codes(self, invitations: Any) -> Any:
+        """``invitations`` with the code blanked on each one the requester
+        may not hand out. A team invitation's code admits whoever presents
+        it at the invitation's role, so it goes only to those who may
+        change the invitation (its team's admins, its creator) and to the
+        user it is addressed to. A member, a sub-team member or a stranger
+        named by nothing sees the row without it. ROOT and SYSTEM see all.
+        A record read without the fields to decide by is blanked."""
+        if not invitations or server_side(self.requester.id):
+            return invitations
+        me = str(self.requester.id)
+
+        def value(invitation: Any, name: str) -> Any:
+            if isinstance(invitation, dict):
+                return invitation.get(name)
+            return getattr(invitation, name, None)
+
+        ids = [str(value(i, "id")) for i in invitations if value(i, "id")]
+        addressed = (
+            {
+                str(row["invitation_id"])
+                for row in InviteeModel.DB(self.model_registry.DB.manager.Base).list(
+                    requester_id=env("ROOT_ID"),
+                    model_registry=self.model_registry,
+                    filters=[
+                        InviteeModel.DB(
+                            self.model_registry.DB.manager.Base
+                        ).invitation_id.in_(ids),
+                        InviteeModel.DB(self.model_registry.DB.manager.Base).user_id
+                        == me,
+                    ],
+                )
+            }
+            if ids
+            else set()
+        )
+        administers: Dict[str, bool] = {}
+
+        def holds(invitation: Any) -> bool:
+            if str(value(invitation, "created_by_user_id") or "") == me:
+                return True
+            if str(value(invitation, "user_id") or "") == me:
+                return True
+            if str(value(invitation, "id") or "") in addressed:
+                return True
+            team_id = value(invitation, "team_id")
+            if not team_id:
+                return False
+            team_id = str(team_id)
+            if team_id not in administers:
+                administers[team_id] = TeamAuthority(
+                    me, team_id, self.model_registry
+                ).administers()
+            return administers[team_id]
+
+        shown = []
+        for invitation in invitations:
+            if value(invitation, "code") is None or holds(invitation):
+                shown.append(invitation)
+            elif isinstance(invitation, dict):
+                shown.append({**invitation, "code": None})
+            else:
+                shown.append(invitation.model_copy(update={"code": None}))
+        return shown
 
     def accept_invitation_unified(
         self, accept_data: "InvitationModel.Accept", user_id: str
@@ -868,6 +951,8 @@ class InviteeManager(AbstractBLLManager):
             team_id=invitation.team_id,
             role_id=invitation.role_id,
             model_registry=self.model_registry,
+            # An invitee row for the user's email existed: addressed to them.
+            direct=bool(invitees) or str(invitation.user_id or "") == str(user_id),
         )
         return {
             "success": True,

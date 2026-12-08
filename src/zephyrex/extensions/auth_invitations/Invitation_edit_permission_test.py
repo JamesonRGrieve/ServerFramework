@@ -28,7 +28,7 @@ from zephyrex.testing.factories import add_user_to_team, create_team, create_use
 def _refused(action: Callable[[], Any]) -> None:
     with pytest.raises(HTTPException) as refused:
         action()
-    assert refused.value.status_code in (403, 404)
+    assert refused.value.status_code == 404
 
 
 class TestInvitationEditPermission(ExtensionServerMixin):

@@ -64,7 +64,7 @@ def test_a_member_whose_role_does_not_administer_the_team_cannot_update_it(
     team = create_team(server, owner.id, name="kept by its admins")
     add_user_to_team(server, member.id, team.id, env("USER_ROLE_ID"))
 
-    assert _refusal(registry, member.id, team.id) in (403, 404)
+    assert _refusal(registry, member.id, team.id) == 404
     assert _name(registry, team.id) == "kept by its admins"
 
 

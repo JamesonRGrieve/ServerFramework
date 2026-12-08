@@ -26,7 +26,7 @@ def _teams(registry: Any, requester_id: str) -> TeamManager:
 def _refused(action: Callable[[], Any]) -> None:
     with pytest.raises(HTTPException) as refused:
         action()
-    assert refused.value.status_code in (403, 404)
+    assert refused.value.status_code == 404
 
 
 def _alive(registry: Any, team_id: str, name: str) -> None:
