@@ -4,7 +4,7 @@
 Follow-up to ext audit K1-K3: the SDK IR knew only CRUD, so routes like a
 conversation's participants, a label's attach or a direct message were
 missing from the Python, TypeScript and Rust clients. Each JSON route served
-over REST is now an operation: its path parameters as arguments in path
+over REST and offered to the SDK (``ExposeIn.SDK``) is now an operation: its path parameters as arguments in path
 order, its input model as the body, a query map, and on a write the version
 sent as If-Match. A route that answers with its own Response (a stream) has
 no JSON contract to type and stays out. ``SDK_routes_test`` checks every
@@ -75,9 +75,18 @@ class _Shadowing:
         method="GET",
         path="/probe",
         output_model=_Probe,
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def get_route(self) -> _Probe:
+        return _Probe(value="x")
+
+    @custom_route(
+        method="GET",
+        path="/server-only",
+        output_model=_Probe,
+        expose_in=(ExposeIn.REST,),
+    )
+    def server_only_route(self) -> _Probe:
         return _Probe(value="x")
 
     @custom_route(
@@ -99,6 +108,12 @@ def test_a_name_that_would_shadow_a_standard_operation_is_kept_whole() -> None:
 
 def test_a_route_not_served_over_rest_stays_out() -> None:
     assert "graphql" not in _ops(_Shadowing)
+
+
+def test_a_route_not_offered_to_the_sdk_stays_out() -> None:
+    """``ExposeIn.SDK`` is the route's own opt-in; REST alone is a server
+    route clients call by hand."""
+    assert "server_only" not in _ops(_Shadowing)
 
 
 def test_typescript_and_rust_interpolate_every_path_parameter() -> None:

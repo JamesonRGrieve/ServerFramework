@@ -358,15 +358,21 @@ _RESERVED_NAMES = frozenset(op.name for op in STANDARD_OPERATIONS) | {
 _PATH_PARAM = re.compile(r"{(\w+)}")
 
 
-def _exposed_over_rest(spec: Any) -> bool:
+def _in_the_sdk(spec: Any) -> bool:
+    """Whether a custom route is served over REST and offered to the SDK:
+    ``ExposeIn.SDK`` (or ``ALL``) is the route's own opt-in, beside
+    ``REST``. A REST-only route stays a server route clients call by hand."""
     from zephyrex.lib.CustomRoute import ExposeIn
 
-    return bool(spec.expose_in & {ExposeIn.REST, ExposeIn.ALL})
+    surfaces = spec.expose_in
+    if ExposeIn.ALL in surfaces:
+        return True
+    return ExposeIn.REST in surfaces and ExposeIn.SDK in surfaces
 
 
 def custom_operations_for(manager_cls: Type) -> Tuple[Operation, ...]:
-    """``manager_cls``'s own ``@custom_route`` methods served over REST, as
-    operations: path parameters as string arguments in path order, the input
+    """``manager_cls``'s own ``@custom_route`` methods served over REST and
+    offered to the SDK (``ExposeIn.SDK``), as operations: path parameters as string arguments in path order, the input
     model's fields as the whole JSON body, a query map, and (on a write) the
     version it is based on, sent as ``If-Match``. A route answering with its
     own Response (a stream, a file) or reading a non-JSON body has no JSON
@@ -376,7 +382,7 @@ def custom_operations_for(manager_cls: Type) -> Tuple[Operation, ...]:
     operations: List[Operation] = []
     taken = set(_RESERVED_NAMES)
     for method_name, spec in iter_custom_routes(manager_cls):
-        if not _exposed_over_rest(spec) or spec.response_class or spec.raw_body:
+        if not _in_the_sdk(spec) or spec.response_class or spec.raw_body:
             continue
         name = method_name.removesuffix("_route") or method_name
         if name in taken:

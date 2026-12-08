@@ -571,7 +571,7 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Conversations",),
         summary="Add a participant to a conversation",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def add_participant_route(
         self, conversation_id: str, body: ParticipantRequest
@@ -585,7 +585,7 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("Conversations",),
         summary="Remove a participant from a conversation, or leave it",
         output_model=ParticipantRemoved,
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def remove_participant_route(
         self, conversation_id: str, user_id: str
@@ -601,7 +601,7 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Conversations",),
         summary="Open (or find) a direct conversation with another user",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def direct_message_route(self, body: DirectMessageRequest) -> DirectMessageResponse:
         return DirectMessageResponse(
@@ -857,7 +857,7 @@ class MessageManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Messages",),
         summary="A message and its replies",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def thread_route(
         self, message_id: str, depth: int = MAX_THREAD_DEPTH
@@ -872,7 +872,7 @@ class MessageManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Messages",),
         summary="Post a recording as a message, transcribed by the AI extension",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     async def voice_route(self, body: VoiceMessageRequest) -> MessageModel:
         # The caller must be able to post before any audio leaves the server.

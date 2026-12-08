@@ -374,7 +374,7 @@ class RecordMetadataManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Metadata",),
         summary="A record's key/values, in order, to anyone who can view it (private ones to its editors)",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def of_route(
         self, target_entity_type: str, target_entity_id: str
@@ -405,7 +405,7 @@ class RecordMetadataManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("Metadata",),
         summary="Add a key/value to a record one may edit (one row per key), or a "
         "batch of them with each row's outcome",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def add_route(
         self,
@@ -513,7 +513,7 @@ class RecordMetadataManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         openapi_tags=("Metadata",),
         summary="Change a record's key/value (its editors)",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def change_route(
         self, id: str, record_metadata: RecordMetadataChange
@@ -552,7 +552,7 @@ class RecordMetadataManager(AbstractBLLManager, RouterMixin):
         openapi_tags=("Metadata",),
         summary="Change many records' key/values, each row its own change, with "
         "each row's outcome",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def change_batch_route(self, record_metadatas: List[Any]) -> JSONResponse:
         """Every row attempted and reported in order, as the generic per-row
@@ -619,7 +619,7 @@ class RecordMetadataManager(AbstractBLLManager, RouterMixin):
         response_class=Response,
         openapi_tags=("Metadata",),
         summary="Remove a record's key/value (its editors)",
-        expose_in=(ExposeIn.REST,),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def remove_route(self, id: str) -> Response:
         self._row(id)
