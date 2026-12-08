@@ -53,7 +53,11 @@ class CostSummaryModel(ApplicationModel, UpdateMixinModel, metaclass=ModelMeta):
     )
     call_count: int = Field(0, description="Number of billable calls in this bucket")
 
-    permission_references: ClassVar[List[str]] = ["meta_logging"]
+    # A summary is its tenant's (a team, or a user's own account: one column,
+    # so no reference to inherit from), and the roll-up's alone to write:
+    # the table layer refuses create, update and delete to anyone but ROOT
+    # and SYSTEM, and CostSummaryManager scopes every read to the tenant.
+    server_written: ClassVar[bool] = True
     table_comment: ClassVar[str] = (
         "Daily/weekly/monthly cost roll-up (Item 84 cost observability)"
     )

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A cost summary is its tenant's (a team, or a user's own account), written
-by the roll-up alone. CostSummaryManager holds its routes to that; these
+by the roll-up alone (the model is ``server_written``). CostSummaryManager holds its routes to that; these
 pin the generic table layer under it, which any server code calling
 ``CostSummaryModel.DB`` with a user's id goes through: a user unrelated to
 the tenant creates no summary for it, and reads, changes and removes none
