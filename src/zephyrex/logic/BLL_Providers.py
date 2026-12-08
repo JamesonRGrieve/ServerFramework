@@ -597,9 +597,9 @@ def instance_owner(model_registry: Any, provider_instance_id: str) -> InstanceOw
     else whoever created it, else root. Records an instance's work
     produces are written as this owner, so whoever can see the instance
     sees them; a root instance's stay root's."""
-    instance = ProviderInstanceManager(
-        model_registry=model_registry, requester_id=env("ROOT_ID")
-    ).get(id=provider_instance_id)
+    instance = ProviderInstanceManager.as_root(model_registry).get(
+        id=provider_instance_id
+    )
     owner = instance.user_id or instance.created_by_user_id or env("ROOT_ID")
     return InstanceOwner(
         requester_id=str(owner), user_id=instance.user_id, team_id=instance.team_id

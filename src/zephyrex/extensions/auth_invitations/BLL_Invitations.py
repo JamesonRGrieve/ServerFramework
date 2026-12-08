@@ -115,9 +115,7 @@ def _grant_membership(
     """Put the user on the team with the invited role, re-enabling an
     existing membership; returns the membership id. Acts as root: issuing the
     invitation was the authorized grant (InvitationManager._assert_may_grant)."""
-    user_team_manager = UserTeamManager(
-        requester_id=env("ROOT_ID"), target_id=user_id, model_registry=model_registry
-    )
+    user_team_manager = UserTeamManager.as_root(model_registry, target_id=user_id)
     existing = user_team_manager.list(user_id=user_id, team_id=team_id)
     if existing:
         user_team_manager.update(id=existing[0].id, role_id=role_id, enabled=True)
@@ -470,9 +468,7 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
         invitation_id = invitation.id
         # Which account an address belongs to is the server's to resolve:
         # the inviter can read only the users they share a team with.
-        user_manager = UserManager(
-            requester_id=env("ROOT_ID"), model_registry=self.model_registry
-        )
+        user_manager = UserManager.as_root(self.model_registry)
         user_id = None
         try:
             user = user_manager.list(email=email.lower().strip())
@@ -597,9 +593,7 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
                     "Invitation not found",
                     id=patch_data.invitee_id,
                 )
-                user_manager = UserManager(
-                    requester_id=env("ROOT_ID"), model_registry=self.model_registry
-                )
+                user_manager = UserManager.as_root(self.model_registry)
                 user = user_manager.get(id=user_id)
                 if user.email.lower() != invitee.email.lower():
                     raise HTTPException(
@@ -621,9 +615,7 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
                     id=invitee.invitation_id,
                 )
                 _assert_unexpired(invitation)
-                answer = InviteeManager(
-                    requester_id=env("ROOT_ID"), model_registry=self.model_registry
-                )
+                answer = InviteeManager.as_root(self.model_registry)
 
                 if patch_data.action and patch_data.action.lower() == "decline":
                     answer.update(
@@ -938,15 +930,11 @@ def _lookup_by_code(invitation_code: str, model_registry):
 
 
 def _apply_to_user(invitation, user_id, model_registry):
-    user_manager = UserManager(
-        requester_id=env("ROOT_ID"), model_registry=model_registry
-    )
+    user_manager = UserManager.as_root(model_registry)
     user = user_manager.get(id=user_id)
     user_email = user.email.lower() if hasattr(user, "email") else None
 
-    invitee_manager = InviteeManager(
-        requester_id=env("ROOT_ID"), model_registry=model_registry
-    )
+    invitee_manager = InviteeManager.as_root(model_registry)
 
     if user_email:
         existing_invitees = invitee_manager.list(

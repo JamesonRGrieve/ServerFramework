@@ -2047,7 +2047,7 @@ class AbstractStaticExtension(
         if cached is not None and cached.model_registry is registry:
             return cached
 
-        manager = RotationManager(model_registry=registry, requester_id=env("ROOT_ID"))
+        manager = RotationManager.as_root(registry)
         try:
             # Looked up live: a ROOT read also returns a deleted rotation.
             rotation = RotationManager.trusted(registry).get(

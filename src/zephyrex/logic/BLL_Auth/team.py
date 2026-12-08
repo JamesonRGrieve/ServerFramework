@@ -357,9 +357,7 @@ class TeamManager(AbstractBLLManager, RouterMixin):
 
             # A team's creator is its first admin: the server grants that,
             # as root, since no one administers the team yet.
-            UserTeamManager(
-                requester_id=env("ROOT_ID"), model_registry=self.model_registry
-            ).create(
+            UserTeamManager.as_root(self.model_registry).create(
                 team_id=team.id, user_id=self.requester.id, role_id=env("ADMIN_ROLE_ID")
             )
 

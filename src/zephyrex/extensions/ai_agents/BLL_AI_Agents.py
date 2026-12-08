@@ -1676,9 +1676,7 @@ def _user_exists(model_registry: Any, user_id: str) -> None:
     """404 unless ``user_id`` names a user: for ROOT and SYSTEM, who may
     create on a user's behalf."""
     try:
-        UserManager(requester_id=env("SYSTEM_ID"), model_registry=model_registry).get(
-            id=user_id
-        )
+        UserManager.as_system(model_registry).get(id=user_id)
     except HTTPException:
         raise _not_found("User not found") from None
 

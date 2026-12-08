@@ -15,13 +15,12 @@ Both are server configuration: only the root account reads or writes them.
 """
 
 import ipaddress
-from typing import Any, ClassVar, Iterable, List, Optional, Type, TypeVar
+from typing import Any, ClassVar, Iterable, List, Optional
 
 from fastapi import HTTPException
 from pydantic import Field
 
 from zephyrex.database.StaticPermissions import is_root_id
-from zephyrex.lib.Environment import env
 from zephyrex.lib.SecretEncryption import encrypt_secret
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -230,12 +229,3 @@ class RadiusTeamPolicyManager(RootManagedManager, RouterMixin):
             filters=[self.DB.team_id.in_(sorted(wanted)), self._live()]
         )
         return min(policies, key=lambda p: (p.priority, p.id), default=None)
-
-
-RootManaged = TypeVar("RootManaged", bound=RootManagedManager)
-
-
-def root_manager(manager_class: Type[RootManaged], model_registry: Any) -> RootManaged:
-    """``manager_class`` acting as root: how the authenticator reads its own
-    configuration."""
-    return manager_class(model_registry=model_registry, requester_id=env("ROOT_ID"))

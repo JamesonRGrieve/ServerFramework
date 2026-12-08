@@ -163,10 +163,7 @@ class RoleManager(AbstractBLLManager, RouterMixin):
                         "defined parent."
                     ),
                 )
-            ut_manager = UserTeamManager(
-                requester_id=env("ROOT_ID"),
-                model_registry=self.model_registry,
-            )
+            ut_manager = UserTeamManager.as_root(self.model_registry)
             for ut in affected:
                 ut_manager.update(id=ut.id, role_id=role.parent_id)
 

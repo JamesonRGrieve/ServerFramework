@@ -125,20 +125,12 @@ FailedLoginAttemptModel.Manager = FailedLoginAttemptManager
 
 
 def _assert_within_threshold(user_id, model_registry):
-    from zephyrex.lib.Environment import env
-
-    mgr = FailedLoginAttemptManager(
-        requester_id=env("ROOT_ID"), model_registry=model_registry
-    )
+    mgr = FailedLoginAttemptManager.as_root(model_registry)
     mgr.assert_user_within_threshold(user_id, model_registry)
 
 
 def _record_failure(user_id, ip_address, model_registry):
-    from zephyrex.lib.Environment import env
-
-    mgr = FailedLoginAttemptManager(
-        requester_id=env("ROOT_ID"), model_registry=model_registry
-    )
+    mgr = FailedLoginAttemptManager.as_root(model_registry)
     mgr.record_failure(user_id, ip_address, model_registry)
 
 

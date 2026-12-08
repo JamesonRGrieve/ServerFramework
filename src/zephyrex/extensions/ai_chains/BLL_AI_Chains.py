@@ -49,7 +49,6 @@ from zephyrex.extensions.ai_agents.AbilityInvoker import (
 )
 from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptManager, PromptModel
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.Environment import env
 from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.SafeExpression import ExpressionError, check
 from zephyrex.logic.AbstractLogicManager import (
@@ -590,9 +589,7 @@ class ChainStepManager(AbstractBLLManager, RouterMixin):
         """403 for a step only ROOT or SYSTEM may set: an ability that acts
         with the server's authority (as for an agent's grant)."""
         extension = (
-            ExtensionManager(
-                requester_id=env("SYSTEM_ID"), model_registry=self.model_registry
-            )
+            ExtensionManager.as_system(self.model_registry)
             .get(id=ability.extension_id)
             .name
         )
@@ -693,9 +690,7 @@ class ChainRunManager(AbstractBLLManager, RouterMixin):
         one before its next step (or while its current step is awaited)."""
         run = self.update(run_id, cancel_requested=True)
         if run.status == PENDING:
-            ChainRunManager(
-                requester_id=env("ROOT_ID"), model_registry=self.model_registry
-            ).update(
+            ChainRunManager.as_root(self.model_registry).update(
                 run_id,
                 status=CANCELLED,
                 error=reason or "cancelled before it started",

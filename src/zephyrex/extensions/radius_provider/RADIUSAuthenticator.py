@@ -25,7 +25,6 @@ from zephyrex.extensions.radius_provider.BLL_RADIUSProvider import (
     RadiusClientModel,
     RadiusTeamPolicyManager,
     RadiusTeamPolicyModel,
-    root_manager,
 )
 from zephyrex.extensions.radius_provider.RADIUSPackets import ReplyValue
 from zephyrex.lib.Environment import env
@@ -131,8 +130,8 @@ class PAPAuthenticator:
         if client.required_team_id and client.required_team_id not in teams:
             return REJECT
 
-        policies: RadiusTeamPolicyManager = root_manager(
-            RadiusTeamPolicyManager, self.model_registry
+        policies: RadiusTeamPolicyManager = RadiusTeamPolicyManager.as_root(
+            self.model_registry
         )
         return Decision(
             accepted=True, attributes=policy_attributes(policies.for_teams(teams))

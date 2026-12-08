@@ -48,7 +48,6 @@ from pydantic import BaseModel as ResponseModel
 from pydantic import Field
 
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.Environment import env
 from zephyrex.lib.EventStream import event_stream
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Preconditions import entity_etag
@@ -245,7 +244,7 @@ def record_change(manager: Any, room: tuple[str, str], record: Any, op: str) -> 
     publish it to every process's streams. Called by ``lib.Rooms``'s hooks
     after the write has committed."""
     registry = manager.model_registry
-    row = RoomManager(requester_id=env("SYSTEM_ID"), model_registry=registry).create(
+    row = RoomManager.as_system(registry).create(
         room_type=room[0],
         room_id=room[1],
         record_type=record_type_of(type(manager).Model),
