@@ -582,8 +582,10 @@ def reset_extension_system() -> None:
     # Restore mutated model classes to their pre-extension state
     for snap_key, snap in _MODEL_SNAPSHOTS.items():
         model_cls = snap["model_cls"]
-        model_cls.__annotations__ = dict(snap["annotations"])
-        model_cls.model_fields = dict(snap["model_fields"])
+        # In place, as for the nested classes: a model_fields assigned to the
+        # model would shadow its subclasses' own fields.
+        _put_back(vars(model_cls).get("__annotations__"), snap["annotations"])
+        _put_back(getattr(model_cls, "model_fields", None), snap["model_fields"])
         # Remove class-level attributes that were added by extensions
         orig_attrs = set(snap["annotations"].keys())
         for attr in list(vars(model_cls)):
