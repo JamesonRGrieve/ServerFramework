@@ -41,6 +41,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel as RouteModel
 from pydantic import Field, model_validator
+from sqlalchemy import select
 
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env, env_int
@@ -536,11 +537,19 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
                 status_code=400, detail="A direct message needs another user"
             )
         _visible_user(self.model_registry, requester_id, other_user_id)
-        candidates = self.list(is_group_chat=False)
+        # Only the direct conversations the other user is in are candidates:
+        # one filtered read, not every direct conversation the requester has.
+        memberships = self.conversation_users
+        theirs = select(memberships.DB.conversation_id).where(
+            memberships.DB.user_id == other_user_id
+        )
+        deleted_at = getattr(memberships.DB, "deleted_at", None)
+        if deleted_at is not None:
+            theirs = theirs.where(deleted_at.is_(None))
+        candidates = self.list(is_group_chat=False, filters=[self.DB.id.in_(theirs)])
         # Every candidate's members in one read, not one read per conversation.
         members: Dict[str, Set[str]] = {str(c.id): set() for c in candidates}
         if members:
-            memberships = self.conversation_users
             for member in memberships.list(
                 filters=[memberships.DB.conversation_id.in_(list(members))]
             ):
