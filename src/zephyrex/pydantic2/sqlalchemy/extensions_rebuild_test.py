@@ -9,7 +9,14 @@ that loaded the extension stored them but returned none (ai_prompts'
 ``prompt_id`` on conversations' messages, found by its integration test
 under xdist). The other way round, an app built after one that loaded the
 extension kept the extension's fields on the model's nested Create. Tests
-build many apps in one process, and so does a hot reload."""
+build many apps in one process, and so does a hot reload.
+
+A reset puts every class it restores back in place: a field list assigned
+to a class shadows the field lists of all its subclasses (pydantic's
+``model_fields`` is no data descriptor), so a reset that assigned one
+stripped the extended model's subclasses (factories.UserWithJWT lost
+``jwt``) and, through an inherited nested class, every model built on it
+(users lost ``email``)."""
 
 import uuid
 from typing import Any, Dict, Optional, Tuple
@@ -17,7 +24,11 @@ from typing import Any, Dict, Optional, Tuple
 import pytest
 from fastapi.testclient import TestClient
 
-from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
+from zephyrex.pydantic2.sqlalchemy import (
+    _apply_model_extension,
+    prepare_test_registry,
+    reset_extension_system,
+)
 from zephyrex.testing.apps import built_app
 from zephyrex.testing.factories import create_user
 from zephyrex.testing.fixtures import CORE_COMPANION_EXTENSIONS
@@ -110,3 +121,20 @@ def test_an_app_built_after_one_with_the_extension_has_none_of_its_fields(
             # The body's prompt_id is no field here: ignored, not stored.
             message, _ = post_message(client, prompt_id=str(uuid.uuid4()))
     assert "prompt_id" not in message
+
+
+def test_a_reset_leaves_every_other_class_its_own_fields():
+    from zephyrex.extensions.payment.BLL_Payment import Payment_UserModel
+    from zephyrex.logic.BLL_Auth import UserCredentialModel, UserModel
+    from zephyrex.testing.factories import UserWithJWT
+
+    prepare_test_registry()
+    classes = (UserModel, UserWithJWT, UserCredentialModel, UserModel.Reference)
+    before = {cls: set(cls.model_fields) for cls in classes}
+    assert "jwt" in before[UserWithJWT] and "email" in before[UserModel]
+    try:
+        _apply_model_extension(UserModel, Payment_UserModel)
+        assert "external_payment_id" in UserModel.model_fields
+    finally:
+        reset_extension_system()
+    assert {cls: set(cls.model_fields) for cls in classes} == before
