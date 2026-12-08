@@ -619,7 +619,7 @@ class RecordMetadataManager(AbstractBLLManager, RouterMixin):
         response_class=Response,
         openapi_tags=("Metadata",),
         summary="Remove a record's key/value (its editors)",
-        expose_in=(ExposeIn.REST, ExposeIn.SDK),
+        expose_in=(ExposeIn.REST,),
     )
     def remove_route(self, id: str) -> Response:
         self._row(id)
