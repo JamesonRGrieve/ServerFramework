@@ -273,8 +273,15 @@ def libpq_connection(database_url: str) -> Tuple[str, Dict[str, str]]:
     A process's argv is readable by every local user (``ps``,
     ``/proc/<pid>/cmdline``); its environment only by the same user. So
     ``pg_dump``/``psql`` get the URL with the password taken out, and the
-    password through their environment."""
+    password through their environment.
+
+    libpq reads only ``postgresql://`` (or ``postgres://``), so the
+    SQLAlchemy driver suffix the server's own URL carries
+    (``postgresql+psycopg://``) is taken off the scheme."""
     parts = urlsplit(database_url)
+    if "+" in parts.scheme:
+        parts = parts._replace(scheme=parts.scheme.split("+", 1)[0])
+        database_url = urlunsplit(parts)
     if parts.password is None:
         return database_url, dict(os.environ)
     host = parts.hostname or ""
