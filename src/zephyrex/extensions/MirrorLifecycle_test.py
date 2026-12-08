@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """End-to-end tests for the mirror-on-create / -update / -delete lifecycle decorators."""
 
 from __future__ import annotations

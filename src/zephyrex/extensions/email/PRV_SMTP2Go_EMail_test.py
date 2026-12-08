@@ -13,6 +13,7 @@ import os
 from decimal import Decimal
 from typing import Any, Iterator
 
+import httpx
 import pytest
 
 from zephyrex.extensions.AbstractExtensionProvider import HealthStatus
@@ -25,6 +26,7 @@ from zephyrex.extensions.email.EXT_EMail import (
 )
 from zephyrex.extensions.email.EmailTestSupport import email_instance
 from zephyrex.testing.mail_api_servers import SMTP2goTestServer
+from zephyrex.testing.network import stand_in  # noqa: F401
 from zephyrex.extensions.email.PRV_SMTP2Go_EMail import Smtp2goProvider
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
@@ -141,9 +143,16 @@ class TestSmtp2goOperatorEnvironment:
         assert report.status == HealthStatus.DOWN
         assert "not configured" in report.detail
 
-    def test_api_key_not_in_health_report(self, set_env):
+    def test_api_key_not_in_health_report(self, set_env, stand_in):
+        """Against a stand-in that refuses the key and echoes it back (it
+        called the real api.smtp2go.com before)."""
         set_env("SMTP2GO_API_KEY", "secret-key-12345")
+        stand_in.on(
+            "api.smtp2go.com",
+            httpx.Response(401, json={"error": "bad key secret-key-12345"}),
+        )
         report = Smtp2goProvider.health_check()
+        assert stand_in.to("api.smtp2go.com"), "the health check asked nobody"
         assert "secret-key-12345" not in report.detail
 
     def test_bond_with_key_returns_sdk(self, set_env):

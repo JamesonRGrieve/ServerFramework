@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Endpoint-level content negotiation tests.
 
 Exercises the five supported response/request formats (JSON, TOON, YAML,

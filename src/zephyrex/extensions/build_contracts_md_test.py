@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Guardrail tests for the EXT.Contracts.md generator (Item 52)."""
 
 from __future__ import annotations

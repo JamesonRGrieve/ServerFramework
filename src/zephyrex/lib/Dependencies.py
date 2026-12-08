@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Dependencies.py - Module to analyze and resolve dependencies between Python modules
 and to manage system and Python package dependencies.

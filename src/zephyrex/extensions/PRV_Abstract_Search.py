@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Abstract provider template for search index (Item 43).
 
 Reference targets: Elasticsearch, OpenSearch, Algolia, Meilisearch,

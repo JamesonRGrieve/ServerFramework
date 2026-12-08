@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Shared utilities for Pydantic model processing across different target systems."""
 
 import hashlib

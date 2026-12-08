@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """SessionModel + SessionManager and the hook implementations they back.
 
 Extracted from ``logic/BLL_Auth.py``. Core JWT issuance no longer references

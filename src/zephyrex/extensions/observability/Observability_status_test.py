@@ -133,6 +133,23 @@ class TestObservabilityStatus(ExtensionServerMixin):
             "dsn_set": True,
         }
 
+    def test_a_blank_credential_is_not_set(self, server, monkeypatch):
+        """A blank value configures nothing: it used to count as set, since
+        the check was the truth of the value, not whether it was set."""
+        monkeypatch.setenv("SENTRY_DSN", "   ")
+        monkeypatch.setenv("ROLLBAR_TOKEN", "")
+        assert self._status(server)["error_reporter"]["dsn_set"] is False
+
+    def test_a_blank_credential_wires_no_reporter(self, monkeypatch):
+        from zephyrex.lib import Logging
+
+        installed: list = []
+        monkeypatch.setattr(Logging, "set_error_reporter", installed.append)
+        monkeypatch.setenv("SENTRY_DSN", "   ")
+        monkeypatch.setenv("ROLLBAR_TOKEN", "   ")
+        EXT_Observability._wire_error_reporter()
+        assert installed == []
+
     def test_graphql_serves_the_same_status(self, server):
         from strawberry.utils.str_converters import to_camel_case
 

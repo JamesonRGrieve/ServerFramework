@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Structured application logging contract (Item 85).
 
 This module is the single entry point for application-level logging. It

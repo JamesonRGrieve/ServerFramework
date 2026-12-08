@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for FairQueueConsumerService (Item 57).
 
 Real InMemoryQueueSource overridden for tenant_key/priority. No mocks.

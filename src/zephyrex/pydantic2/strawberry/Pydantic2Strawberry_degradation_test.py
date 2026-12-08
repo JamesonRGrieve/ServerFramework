@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Item 48 — GraphQL degradation sentinel conversion tests.
 
 Real Strawberry schemas, no mocks: each test builds a tiny schema whose

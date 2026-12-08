@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Integration test for the Item 79 restore-drill runner.
 
 Drives the full runner end-to-end: seed a SQLite DB, take a snapshot,

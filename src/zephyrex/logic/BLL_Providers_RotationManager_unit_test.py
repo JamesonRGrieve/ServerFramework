@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Unit tests for RotationManager constructor and rotation-policy dispatch
 (Items 70 + 2 hookup). These are pure-utility tests so mocks are

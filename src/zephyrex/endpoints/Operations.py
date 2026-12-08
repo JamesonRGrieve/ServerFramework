@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Operational surface: probes, alerts, runbooks, DLQ admin UX (Item 81).
 
 This module mounts the framework's operator-facing endpoints. The router is

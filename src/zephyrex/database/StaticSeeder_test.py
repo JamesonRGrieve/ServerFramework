@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import pytest
 from sqlalchemy import select
 from types import SimpleNamespace

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Security tests for the logging subsystem.
 
 These tests assert that the framework's logger redacts known-sensitive

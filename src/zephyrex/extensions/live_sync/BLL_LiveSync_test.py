@@ -22,6 +22,11 @@ from zephyrex.extensions.live_sync.BLL_LiveSync import (
 )
 from zephyrex.extensions.live_sync.EXT_LiveSync import EXT_LiveSync
 
+# Named here, not imported, so the limit tests run against the code before
+# the settings were declared.
+STREAMS_PER_USER_SETTING = "LIVE_SYNC_MAX_STREAMS_PER_USER"
+STREAMS_PER_CHANNEL_SETTING = "LIVE_SYNC_MAX_STREAMS_PER_CHANNEL"
+
 # How long a test waits for a frame it expects before failing.
 FRAME_TIMEOUT_SECONDS = 5.0
 
@@ -228,9 +233,7 @@ class TestLiveSync(ExtensionServerMixin):
         a connection open for as long as the client liked."""
         from fastapi import HTTPException
 
-        from zephyrex.extensions.live_sync import BLL_LiveSync
-
-        monkeypatch.setattr(BLL_LiveSync, "MAX_STREAMS_PER_CHANNEL", 2, raising=False)
+        monkeypatch.setenv(STREAMS_PER_CHANNEL_SETTING, "2")
         held = [
             await self._join(model_registry, admin_a, "capped-a", f"d{n}")
             for n in range(2)
@@ -252,17 +255,13 @@ class TestLiveSync(ExtensionServerMixin):
     ):
         from fastapi import HTTPException
 
-        from zephyrex.extensions.live_sync import BLL_LiveSync
-
         # Three more than any this user already holds (from other tests).
         already = sum(
             len(streams)
             for (owner, _), streams in HUB._streams.items()
             if owner == str(admin_a.id)
         )
-        monkeypatch.setattr(
-            BLL_LiveSync, "MAX_STREAMS_PER_USER", already + 3, raising=False
-        )
+        monkeypatch.setenv(STREAMS_PER_USER_SETTING, str(already + 3))
         held = [
             await self._join(model_registry, admin_a, f"capped-u{n}", "phone")
             for n in range(3)
@@ -274,6 +273,10 @@ class TestLiveSync(ExtensionServerMixin):
         finally:
             for device in held:
                 await device.close()
+
+    def test_the_stream_limits_are_declared(self):
+        assert EXT_LiveSync._env.get(STREAMS_PER_USER_SETTING) == "64"
+        assert EXT_LiveSync._env.get(STREAMS_PER_CHANNEL_SETTING) == "16"
 
     def test_http_refusals(self, server, admin_a):
         headers = {"Authorization": f"Bearer {admin_a.jwt}"}

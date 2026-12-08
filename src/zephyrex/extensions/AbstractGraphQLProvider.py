@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """External GraphQL provider abstract (Item 16).
 
 A concrete subclass declares the upstream URL, the federation style, and the

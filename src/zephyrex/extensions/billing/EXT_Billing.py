@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Billing extension — cost tracking, summaries, audit emission."""
 
 from typing import Any, ClassVar, Dict, List, Set

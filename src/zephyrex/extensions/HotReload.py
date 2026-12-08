@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Manifest-driven registry rebuild on SIGHUP (Item 20).
 
 The refinement at the bottom of Item 20 narrows the original ambition: true

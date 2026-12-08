@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Permission registration tied to OAuth scope shape.
 
 Item 18 (and refinement covering passwordless freshness gates).

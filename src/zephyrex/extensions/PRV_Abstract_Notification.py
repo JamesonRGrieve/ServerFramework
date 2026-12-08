@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Abstract provider template for notification fan-out (Item 43).
 
 Reference targets: Firebase Cloud Messaging, Apple Push Notification

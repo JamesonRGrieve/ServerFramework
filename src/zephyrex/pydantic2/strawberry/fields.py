@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 import asyncio
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional, Tuple, Type
