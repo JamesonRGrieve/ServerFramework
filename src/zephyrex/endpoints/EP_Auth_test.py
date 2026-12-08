@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import base64
 import json
+import secrets
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -2917,6 +2918,23 @@ class TestInvitationEndpoints(AbstractEPTest):
     entity_name = "invitation"
     required_fields = ["id", "team_id", "role_id", "created_at"]
     string_field_to_update = "code"
+
+    def updated_string_value(self, prefix: str) -> str:
+        # A chosen code is 16-128 URL-safe characters, unique among live
+        # invitations (BLL_Invitations.CHOSEN_CODE_PATTERN).
+        return f"{prefix.replace(' ', '-')}-{secrets.token_hex(8)}"
+
+    # A batch update writes one value to every invitation; one code cannot
+    # be held by two live invitations, so the batch updates max_uses.
+    def _batch_update_data(self) -> Dict[str, Any]:
+        return {"max_uses": 7}
+
+    def _batch_update_assert(self, tracked_index: str):
+        entities = self.tracked_entities[tracked_index]
+        assert isinstance(entities, list) and entities, tracked_index
+        for entity in entities:
+            assert entity["max_uses"] == 7, entity
+
     supports_search = False
     class_under_test = InvitationModel
 

@@ -38,6 +38,8 @@ class AbstractGraphQLTest:
         faker: "Faker"
         tracked_entities: Dict[str, Any]
 
+        def updated_string_value(self, prefix: str) -> str: ...
+
         @property
         def resource_name_plural(self) -> str: ...
 
@@ -862,8 +864,8 @@ class AbstractGraphQLTest:
         # Build update data using the configured string field if it exists
         update_data = {}
         if self.string_field_to_update:
-            update_data[self.string_field_to_update] = (
-                f"Updated GQL {self.faker.word()}"
+            update_data[self.string_field_to_update] = self.updated_string_value(
+                "Updated GQL"
             )
 
         # Use API key for system entities
