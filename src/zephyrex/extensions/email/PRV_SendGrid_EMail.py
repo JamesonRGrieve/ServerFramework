@@ -653,7 +653,7 @@ class SendgridProvider(AbstractEmailProvider):
                 logger.debug(f"Email sent successfully to {recipient}")
                 return f"Email sent successfully to {recipient}"
             else:
-                return f"Failed to send email: {response.status_code}: {response.text}"
+                return f"Failed to send email: status {response.status_code}"
         except Exception as e:
             logger.error(f"Error sending SendGrid email: {str(e)}")
             return f"Failed to send email: {str(e)}"
