@@ -531,27 +531,12 @@ class SendgridProvider(AbstractEmailProvider):
             return HealthReport(
                 HealthStatus.NOT_CONFIGURED, detail="SendGrid API key not configured"
             )
-        try:
-
-            from zephyrex.lib.ProviderHTTPClient import ClientPolicy, get_sync_client
-
-            client = get_sync_client(ClientPolicy(timeout=5.0))
-            response = client.get(
-                cls.api_endpoint(None, "/v3/scopes"),
-                headers={"Authorization": f"Bearer {api_key}"},
-            )
-            status = response.status_code
-            if 200 <= status < 300:
-                return HealthReport(HealthStatus.OK, detail=f"scopes status {status}")
-            if 400 <= status < 500:
-                return HealthReport(
-                    HealthStatus.DEGRADED, detail=f"scopes status {status}"
-                )
-            return HealthReport(HealthStatus.DOWN, detail=f"scopes status {status}")
-        except Exception as exc:  # noqa: BLE001 — defensive, never raise
-            return HealthReport(
-                HealthStatus.DOWN, detail=f"network error: {type(exc).__name__}"
-            )
+        return cls.http_health(
+            "GET",
+            cls.api_endpoint(None, "/v3/scopes"),
+            label="scopes",
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
 
     @staticmethod
     @ability(name="email_get")

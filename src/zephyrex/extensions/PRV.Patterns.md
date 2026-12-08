@@ -515,6 +515,24 @@ setting's `optional` flag. `required()` refuses an unset setting, so it
 never reads an optional one, except in `verify_webhook`.
 `validate_config()` adds provider-specific checks.
 
+`health_check()` asks the upstream whether it works. A check that is one
+HTTP probe returns `cls.http_health(method, url, label=..., headers=...,
+params=..., json=...)` after its not-configured branch. It reads the
+answer the same way for every provider:
+
+- 2xx is OK.
+- 401/403 is DOWN, detail `credentials refused`: a revoked key does not
+  partly work.
+- 5xx is DOWN: the upstream fails to serve.
+- Any other answer (a redirect, 429 with its `Retry-After`, another 4xx) is
+  DEGRADED: reachable, but answering abnormally.
+- An unreachable upstream is DOWN, naming only the error's type.
+
+A self-hosted upstream with a self-signed certificate declares an on/off
+setting and names it in `tls_verify_setting`. `http(instance)` and
+`http_health` then verify certificates unless that setting reads `false`
+(Proxmox Mail Gateway's `api_tls_verify`).
+
 ### Root provider status
 
 `GET /v1/provider/root/status` (root only) reports every loaded provider as `{provider, extension, configured, settings, health}`. Each setting is `{key, secret, set, value}`: a plain setting shows its value, a secret only whether it is set. `?extension=<name>` narrows the list to one extension's providers. `?health=true` adds `health: {status: "ok"|"degraded"|"down"|"not_configured", detail}` from each provider's `cached_health_check()` (a live upstream call, cached per provider class); without it `health` is null, so the plain list never calls an upstream. A provider without credentials reports `not_configured` and calls nobody (a declared default host, such as Yahoo's IMAP server, is no account). A health check that raises reports `down` with only the exception's type, never its message, and no check's detail carries an exception's text. Admin pages for provider-backed extensions (the secret vault among them) read this rather than a bespoke status route.

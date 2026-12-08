@@ -1508,6 +1508,30 @@ class HealthStatus(Enum):
     NOT_CONFIGURED = "not_configured"
 
 
+HEALTH_PROBE_TIMEOUT_SECONDS = 5.0
+
+
+def health_from_status(
+    status: int, label: str, retry_after: Optional[str] = None
+) -> "HealthReport":
+    """What one probe's HTTP status says about an upstream. A 2xx is OK.
+    DOWN is a refused credential (401/403: a revoked key does not partly
+    work) or a failure to serve (5xx). DEGRADED is a reachable upstream
+    answering abnormally: a redirect, a rate limit (429, with its
+    Retry-After) or another 4xx. ``label`` names the probe in the
+    detail."""
+    detail = f"{label} status {status}"
+    if 200 <= status < 300:
+        return HealthReport(HealthStatus.OK, detail=detail)
+    if status in (401, 403):
+        return HealthReport(HealthStatus.DOWN, detail="credentials refused")
+    if status >= 500:
+        return HealthReport(HealthStatus.DOWN, detail=detail)
+    if status == 429 and retry_after:
+        detail += f", retry after {retry_after}"
+    return HealthReport(HealthStatus.DEGRADED, detail=detail)
+
+
 class HealthReport:
     """Per-instance liveness report.
 
@@ -1630,6 +1654,9 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
 
     # Seconds before an outbound HTTP call through ``http()`` gives up.
     http_timeout_seconds: ClassVar[float] = 30.0
+    # The declared on/off setting that turns certificate checks off for a
+    # self-hosted upstream (``http_policy``); None verifies always.
+    tls_verify_setting: ClassVar[Optional[str]] = None
 
     # The settings this provider reads from its instances: the catalogue a
     # client renders, and the only keys ``setting()`` will read.
@@ -1762,16 +1789,65 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
         _ACCESS_TOKENS.drop(cls.token_key(instance))
 
     @classmethod
-    def http(cls) -> Any:
+    def http_policy(
+        cls,
+        instance: Optional[ProviderInstanceModel] = None,
+        *,
+        timeout: Optional[float] = None,
+    ) -> Any:
+        """The ``ClientPolicy`` this provider's calls go out with. A provider
+        that names a ``tls_verify_setting`` verifies certificates unless that
+        setting reads ``false`` for ``instance`` (a self-hosted upstream
+        with a self-signed certificate)."""
+        from zephyrex.lib.ProviderHTTPClient import ClientPolicy
+
+        verify = True
+        if cls.tls_verify_setting:
+            flag = cls.setting(instance, cls.tls_verify_setting) or ""
+            verify = flag.strip().lower() != "false"
+        return ClientPolicy(
+            timeout=timeout or cls.http_timeout_seconds, tls_verify=verify
+        )
+
+    @classmethod
+    def http(cls, instance: Optional[ProviderInstanceModel] = None) -> Any:
         """This provider's ``ProviderHTTPClient``: SSRF-guarded, typed
         errors on non-2xx (which drive the rotation), and a User-Agent
-        naming this software."""
-        from zephyrex.lib.ProviderHTTPClient import ClientPolicy, ProviderHTTPClient
+        naming this software. ``instance`` matters only to a provider with
+        a ``tls_verify_setting``."""
+        from zephyrex.lib.ProviderHTTPClient import ProviderHTTPClient
 
         return ProviderHTTPClient(
-            policy=ClientPolicy(timeout=cls.http_timeout_seconds),
+            policy=cls.http_policy(instance),
             provider_name=cls.name,
             provider=cls,
+        )
+
+    @classmethod
+    def http_health(
+        cls,
+        method: str,
+        url: str,
+        *,
+        label: str,
+        instance: Optional[ProviderInstanceModel] = None,
+        **kwargs: Any,
+    ) -> "HealthReport":
+        """A health check that is one HTTP probe: ``method`` ``url`` with
+        ``kwargs`` (headers, params, json), read by ``health_from_status``.
+        Never raises: an unreachable upstream is DOWN, naming only the
+        error's type (its text can carry the URL or a credential)."""
+        from zephyrex.lib.ProviderHTTPClient import get_sync_client
+
+        policy = cls.http_policy(instance, timeout=HEALTH_PROBE_TIMEOUT_SECONDS)
+        try:
+            response = get_sync_client(policy).request(method, url, **kwargs)
+        except Exception as exc:  # noqa: BLE001 — a health check never raises
+            return HealthReport(
+                HealthStatus.DOWN, detail=f"network error: {type(exc).__name__}"
+            )
+        return health_from_status(
+            response.status_code, label, response.headers.get("Retry-After")
         )
 
     @classmethod
