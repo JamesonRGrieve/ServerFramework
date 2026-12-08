@@ -119,8 +119,10 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
 
     default_auth_strategy: ClassVar[str] = "api_key"
     http_timeout_seconds: ClassVar[float] = 15.0
-    # A gateway on the LAN often has a self-signed certificate.
+    # A gateway on the LAN often has a certificate from its own CA: name
+    # the CA's bundle, or (last resort) turn verification off.
     tls_verify_setting: ClassVar[Optional[str]] = "api_tls_verify"
+    ca_bundle_setting: ClassVar[Optional[str]] = "api_ca_bundle"
     rate_limit: ClassVar[RateLimit] = RateLimit(rps=20, burst=40)
     degradation_policy: ClassVar[DegradationPolicy] = fail_fast()
     cost_model: ClassVar[ConstantCostModel] = ConstantCostModel(
@@ -224,6 +226,13 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
             "on a trusted network",
             env="PMG_API_TLS_VERIFY",
             default="true",
+        ),
+        InstanceSetting(
+            "api_ca_bundle",
+            "A CA bundle (PEM file) the API's certificate is checked against: "
+            "for a gateway with its own CA, rather than turning checks off",
+            env="PMG_API_CA_BUNDLE",
+            optional=True,
         ),
         webhook_secret_setting("PMG_WEBHOOK_SECRET"),
     )

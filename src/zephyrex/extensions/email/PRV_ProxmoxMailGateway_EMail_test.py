@@ -136,7 +136,15 @@ class TestRestApi(ExtensionServerMixin):
             "credentials refused",
         )
 
+    def test_the_api_client_checks_against_the_gateways_ca(self, set_env):
+        set_env("PMG_API_CA_BUNDLE", "")
+        assert PMG.http(None).policy.ca_bundle is None
+        set_env("PMG_API_CA_BUNDLE", "/etc/pmg/ca.pem")
+        policy = PMG.http(None).policy
+        assert (policy.tls_verify, policy.ca_bundle) == (True, "/etc/pmg/ca.pem")
+
     def test_the_api_client_follows_the_tls_setting(self, set_env):
+        set_env("PMG_API_TLS_VERIFY", "")
         assert PMG.http(None).policy.tls_verify is True
         set_env("PMG_API_TLS_VERIFY", "false")
         assert PMG.http(None).policy.tls_verify is False
