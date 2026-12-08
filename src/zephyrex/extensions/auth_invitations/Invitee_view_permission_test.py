@@ -58,13 +58,17 @@ class TestInviteeAccess(ExtensionServerMixin):
             server, creator.id, name=f"sub {uuid.uuid4().hex[:8]}", parent_id=team.id
         )
         add_user_to_team(server, sub_member.id, sub_team.id, env("USER_ROLE_ID"))
+        # The inviter picks the invited account (a direct invitation), which
+        # it must be able to see: they share a team.
         invited = create_user(server)
+        shared = create_team(server, creator.id, name=f"sh {uuid.uuid4().hex[:8]}")
+        add_user_to_team(server, invited.id, shared.id, env("USER_ROLE_ID"))
         invitation = InvitationManager(
             requester_id=creator.id, model_registry=model_registry
-        ).create(team_id=team.id, role_id=env("USER_ROLE_ID"), max_uses=5)
-        row = InvitationManager(
-            requester_id=creator.id, model_registry=model_registry
-        ).add_invitee(invitation.id, email=invited.email)
+        ).create(team_id=team.id, role_id=env("USER_ROLE_ID"), user_id=invited.id)
+        row = InviteeManager(
+            requester_id=env("ROOT_ID"), model_registry=model_registry
+        ).list(invitation_id=invitation.id)[0]
         return {
             "creator": creator,
             "admin": admin,
@@ -73,7 +77,7 @@ class TestInviteeAccess(ExtensionServerMixin):
             "invited": invited,
             "team": team,
             "invitation": invitation,
-            "invitee_id": str(row["id"] if isinstance(row, dict) else row.id),
+            "invitee_id": str(row.id),
         }
 
     @pytest.mark.parametrize("who", ["member", "sub_member"])

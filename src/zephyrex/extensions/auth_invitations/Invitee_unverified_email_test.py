@@ -112,3 +112,29 @@ class TestUnverifiedEmail(ExtensionServerMixin):
 
         row = _root_invitees(model_registry, invitation_id=invitation.id)[0]
         assert row.user_id is None and row.declined_at is None
+
+    def test_an_account_registered_before_the_invitation_is_not_bound(
+        self, server, model_registry
+    ):
+        creator = create_user(server)
+        team = create_team(server, creator.id, name=f"pre {uuid.uuid4().hex[:8]}")
+        holder = create_user(server)
+        invitations = InvitationManager(
+            requester_id=creator.id, model_registry=model_registry
+        )
+        invitation = invitations.create(
+            team_id=team.id, role_id=env("ADMIN_ROLE_ID"), max_uses=5
+        )
+
+        invitations.add_invitee(invitation.id, email=holder.email)
+
+        row = _root_invitees(model_registry, invitation_id=invitation.id)[0]
+        assert row.user_id is None
+        assert (
+            InviteeManager(requester_id=holder.id, model_registry=model_registry).list(
+                invitation_id=invitation.id
+            )
+            == []
+        )
+        pending = _pending_invitations_for_user(holder.id, holder.email, model_registry)
+        assert [p for p in pending if str(p["id"]) == str(invitation.id)] == []

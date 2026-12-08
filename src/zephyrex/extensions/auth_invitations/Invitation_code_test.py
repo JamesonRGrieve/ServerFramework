@@ -144,8 +144,10 @@ class TestInvitationCode(ExtensionServerMixin):
         member = create_user(server)
         add_user_to_team(server, member.id, team.id, env("USER_ROLE_ID"))
         invited = create_user(server)
-        _invitations(model_registry, owner.id).add_invitee(
-            invitation.id, email=invited.email
+        shared = create_team(server, owner.id, name=f"sh {uuid.uuid4().hex[:8]}")
+        add_user_to_team(server, invited.id, shared.id, env("USER_ROLE_ID"))
+        invitation = _invitations(model_registry, owner.id).create(
+            team_id=team.id, role_id=env("USER_ROLE_ID"), user_id=invited.id
         )
         code = _root_code(model_registry, invitation.id)
 
@@ -156,7 +158,7 @@ class TestInvitationCode(ExtensionServerMixin):
 
         # A member reads no invitee row, so no invitation through one.
         assert read(member) == []
-        # The invitee, addressed by email, reads theirs with the code.
+        # The account the invitation names reads its row with the code.
         rows = read(invited)
         assert len(rows) == 1
         assert rows[0].invitation is not None

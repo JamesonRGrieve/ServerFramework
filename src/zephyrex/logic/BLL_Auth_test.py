@@ -1607,7 +1607,9 @@ class TestInvitationManager(AbstractBLLTest):
 
         assert Invitee is not None
         assert Invitee.created_by_user_id == admin_a.id
-        assert Invitee.user_id == user_c.id
+        # An address names no account: user_c redeems with the code (the
+        # framework does not verify account emails).
+        assert Invitee.user_id is None
 
     def test_invitation_acceptance_at_registration_time(self, server, model_registry):
         """Test accepting an invitation during user registration (user story #3)."""

@@ -503,7 +503,7 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
         if user is not None:
             # The row the invited user answers with (PATCH takes an invitee
             # id or a code, and a direct invitation may have no code).
-            self._add_invitee(invitation, user.email)
+            self._add_invitee(invitation, user.email, user_id=user.id)
             invitation.user = user
         return invitation
 
@@ -531,24 +531,19 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(status_code=404, detail="Invitation not found")
         return self._add_invitee(self.get(id=invitation_id), email)
 
-    def _add_invitee(self, invitation: Any, email: str) -> Dict[str, Any]:
+    def _add_invitee(
+        self, invitation: Any, email: str, user_id: Optional[str] = None
+    ) -> Dict[str, Any]:
         """Address ``invitation`` to ``email`` and send it. Takes the
         invitation itself so ``create`` need not re-read what it just wrote
-        (a creator may not be able to read a team's invitations)."""
-        invitation_id = invitation.id
-        # Which account an address belongs to is the server's to resolve:
-        # the inviter can read only the users they share a team with.
-        user_manager = UserManager.as_root(self.model_registry)
-        user_id = None
-        try:
-            user = user_manager.list(email=email.lower().strip())
-            if user:
-                user_id = user[0].id
-        except HTTPException as e:
-            logger.warning(
-                f"User lookup for invitee {email!r} failed: {e.detail}", exc_info=True
-            )
+        (a creator may not be able to read a team's invitations).
 
+        The row names an account only when the inviter chose that account
+        (``user_id``, a direct invitation). An account whose email matches
+        the address is not bound: the framework does not verify account
+        emails, so whoever registered the address first would become the
+        invitee. An address row is redeemed by the code sent to it."""
+        invitation_id = invitation.id
         invitee = self.invitees.create(
             invitation_id=invitation_id,
             email=email.lower().strip(),
@@ -655,20 +650,21 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
 
         elif patch_data.invitee_id:
             try:
-                # The matching email is what entitles the caller to answer:
-                # the row may predate their account, so it is read as root.
+                # A row naming the caller's account is what entitles them to
+                # answer by its id. A matching email is not: the framework
+                # does not verify account emails, so an address row is
+                # answered with the code that was sent to the address.
                 invitee = _live(
                     InviteeModel,
                     self.model_registry,
                     "Invitation not found",
                     id=patch_data.invitee_id,
                 )
-                user_manager = UserManager.as_root(self.model_registry)
-                user = user_manager.get(id=user_id)
-                if user.email.lower() != invitee.email.lower():
+                if str(invitee.user_id or "") != str(user_id):
                     raise HTTPException(
                         status_code=403,
-                        detail="User email does not match invitation email",
+                        detail="This invitation is not addressed to your account; "
+                        "accept it with its code",
                     )
                 if invitee.accepted_at:
                     raise HTTPException(
