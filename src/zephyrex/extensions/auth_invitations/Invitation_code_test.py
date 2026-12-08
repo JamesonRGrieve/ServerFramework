@@ -17,10 +17,13 @@ newcomer at its role but leaves a member's role as it was."""
 import uuid
 from typing import Any
 
+from sqlalchemy import update as sa_update
+
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.auth_invitations.BLL_Invitations import (
     InvitationManager,
     InviteeManager,
+    InviteeModel,
 )
 from zephyrex.extensions.auth_invitations.EXT_Invitations import (
     AuthInvitationsExtension,
@@ -139,12 +142,30 @@ class TestInvitationCode(ExtensionServerMixin):
     def test_an_invitation_included_through_an_invitee_carries_no_code(
         self, server, model_registry
     ):
-        owner, team, invitation = self._admin_invitation(server, model_registry)
-        _invitations(model_registry, owner.id).add_invitee(
-            invitation.id, email=f"inc_{uuid.uuid4().hex[:8]}@example.com"
-        )
+        _, team, invitation = self._admin_invitation(server, model_registry)
         member = create_user(server)
         add_user_to_team(server, member.id, team.id, env("USER_ROLE_ID"))
+        # An invitee row the member reads (they created it) on an invitation
+        # neither addressed to them nor theirs to hand out: the included
+        # invitation must come without its code.
+        InviteeDB = InviteeModel.DB(model_registry.DB.manager.Base)
+        row = InviteeDB.create(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            return_type="dict",
+            invitation_id=invitation.id,
+            email=f"inc_{uuid.uuid4().hex[:8]}@example.com",
+        )
+        session = model_registry.DB.session()
+        try:
+            session.execute(
+                sa_update(InviteeDB)
+                .where(InviteeDB.id == row["id"])
+                .values(created_by_user_id=member.id)
+            )
+            session.commit()
+        finally:
+            session.close()
 
         rows = InviteeManager(
             requester_id=member.id, model_registry=model_registry
