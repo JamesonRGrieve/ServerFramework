@@ -601,7 +601,8 @@ class ExternalIdentityLinkManager(AbstractBLLManager):
         users: List[Dict[str, Any]] = UserDB.list(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
-            filters=[UserDB.id == str(user_id)],
+            # Live even inside an ``audit_reads()`` block.
+            filters=[UserDB.id == str(user_id), UserDB.deleted_at.is_(None)],
         )
         if len(users) != 1:
             raise HTTPException(
@@ -616,9 +617,9 @@ class ExternalIdentityLinkManager(AbstractBLLManager):
             model_registry=self.model_registry,
             return_type="dto",
             override_dto=self.Model,
-            filters=[
-                getattr(self.DB, column) == value for column, value in key.items()
-            ],
+            # Live even inside an ``audit_reads()`` block.
+            filters=[self.DB.deleted_at.is_(None)]
+            + [getattr(self.DB, column) == value for column, value in key.items()],
         )
         return links[0] if links else None
 
