@@ -23,11 +23,10 @@ class EXT_AuditRetention(AbstractStaticExtension):
     )
 
     _env: ClassVar[Dict[str, Any]] = {}
-    _abilities: ClassVar[Set[str]] = {
-        "retention_policy",
-        "retention_archive",
-        "legal_hold",
-    }
+    # None: retention runs as the scheduled RetentionService and the admin
+    # endpoints, not as abilities (the unimplemented ones were removed, as
+    # backup_restore's were, #25).
+    _abilities: ClassVar[Set[str]] = set()
     _providers: ClassVar[List] = []
 
     @classmethod
