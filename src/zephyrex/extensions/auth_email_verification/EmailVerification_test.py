@@ -122,7 +122,15 @@ class TestEmailVerification(ExtensionServerMixin):
         assert replayed.status_code == 401, replayed.text
         assert token not in replayed.text
         assert token not in captured.getvalue()
-        assert token not in caplog.text
+        # The test client's own request log (httpx/httpx2, in this process)
+        # writes the URL it was asked to send; it is the caller, not the
+        # server, so it is no evidence either way.
+        server_side = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name.split(".")[0] not in ("httpx", "httpx2")
+        ]
+        assert all(token not in line for line in server_side)
 
     def test_a_token_works_once(self, server, inbox) -> None:
         user = _user(server)
