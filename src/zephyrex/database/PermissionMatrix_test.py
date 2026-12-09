@@ -176,9 +176,6 @@ EXPECTED: Dict[str, Rule] = {
 # and 5 are fixed on main (SF Logic, 332afc3c), and 8 by SF Data
 # (AbstractDatabaseEntity.delete), so their cells are plain.
 FINDING_TEXT: Dict[int, str] = {
-    6: "MEDIUM: a pending invitee VIEWs the team's records and memberships "
-    "(the view-set CTE counts invitations for record VIEW); the team row "
-    "alone is theirs to view",
     17: "MEDIUM: revoking a grant on a team record takes SHARE, which a team "
     "admin lacks, though the admin may delete the record (Zephyrex Server, "
     "2026-12-09); Zephyrex Server's",
@@ -186,38 +183,6 @@ FINDING_TEXT: Dict[int, str] = {
 
 # Cells that disagree on main today, by finding: table-path-level-actor.
 FINDING_CELLS = {
-    6: (
-        "metadata-check-VIEW-invitee",
-        "metadata-filter-VIEW-invitee",
-        "metadata-manager-VIEW-invitee",
-        "permissions-check-VIEW-invitee",
-        "permissions-filter-VIEW-invitee",
-        "permissions-manager-VIEW-invitee",
-        "provider_instance_extension_abilities-check-VIEW-invitee",
-        "provider_instance_extension_abilities-filter-VIEW-invitee",
-        "provider_instance_extension_abilities-manager-VIEW-invitee",
-        "provider_instance_settings-check-VIEW-invitee",
-        "provider_instance_settings-filter-VIEW-invitee",
-        "provider_instance_settings-manager-VIEW-invitee",
-        "provider_instance_usages-check-VIEW-invitee",
-        "provider_instance_usages-filter-VIEW-invitee",
-        "provider_instance_usages-manager-VIEW-invitee",
-        "provider_instances-check-VIEW-invitee",
-        "provider_instances-filter-VIEW-invitee",
-        "provider_instances-manager-VIEW-invitee",
-        "rotation_provider_instances-check-VIEW-invitee",
-        "rotation_provider_instances-filter-VIEW-invitee",
-        "rotation_provider_instances-manager-VIEW-invitee",
-        "rotations-check-VIEW-invitee",
-        "rotations-filter-VIEW-invitee",
-        "rotations-manager-VIEW-invitee",
-        "teams_parent-check-VIEW-invitee",
-        "teams_parent-filter-VIEW-invitee",
-        "teams_parent-manager-VIEW-invitee",
-        "user_teams-check-VIEW-invitee",
-        "user_teams-filter-VIEW-invitee",
-        "user_teams-manager-VIEW-invitee",
-    ),
     17: ("permissions-manager-DELETE-admin",),
 }
 
