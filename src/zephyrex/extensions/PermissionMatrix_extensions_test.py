@@ -343,7 +343,6 @@ FINDING_TEXT = {
     13: "the generic filter and check grant a server-written or admin-only "
     "record's creator EDIT, DELETE and SHARE (SF Logic's server_written "
     "attribute, with owner declarations)",
-    16: "ai_memories: the manager refuses DELETE to every actor, ROOT included",
 }
 # Finding 6, by the paths it shows on (sf-tests-36).
 FINDING_6: Dict[Tuple[str, ...], Tuple[Tuple[str, str], ...]] = {
@@ -466,7 +465,6 @@ FINDING_13_MANAGER_DELETE: Tuple[Tuple[str, str], ...] = (
     ("webhooks", "webhook_deliveries"),
     ("x509_consumer", "user_x509_links"),
 )
-FINDING_16: Tuple[Tuple[str, str], ...] = (("ai_memories", "memories"),)
 
 
 def _findings() -> Dict[Tuple[str, ...], str]:
@@ -496,8 +494,6 @@ def _findings() -> Dict[Tuple[str, ...], str]:
         note((extension, table, "check", "VIEW"), 4)
     for extension, table in FINDING_13_MANAGER_DELETE:
         note((extension, table, "manager", "DELETE"), 13)
-    for extension, table in FINDING_16:
-        note((extension, table, "manager", "DELETE"), 16)
     return cells
 
 
@@ -537,6 +533,12 @@ MANAGER_STRICTER: Dict[Tuple[str, str, str], Tuple[frozenset, str]] = {
     ("conversations", "feedbacks", "DELETE"): (
         frozenset({"creator", "root"}),
         "feedback is its author's to delete (Zephyrex Server, 2026-12-09)",
+    ),
+    ("auth_privacy", "data_residency_preferences", "DELETE"): (
+        frozenset({"admin", "root"}),
+        "where a team's data lives is the team's decision: only a live admin "
+        "of the team deletes it, not its creator (SF Identity's "
+        "_assert_administers)",
     ),
 }
 
