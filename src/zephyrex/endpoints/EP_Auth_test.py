@@ -4135,10 +4135,9 @@ class TestInvitationEndpoints(AbstractEPTest):
     def test_POST_422_an_app_level_invitation_to_an_address_only(
         self, server: Any, admin_a: Any
     ) -> None:
-        """An app-level invitation has no code, and an account whose email
-        matches an address is not trusted as its invitee (account emails are
-        not verified), so one sent only to an address could never be
-        answered: it is refused until email verification exists."""
+        """An app-level invitation has no code and names the user who
+        answers it: one sent only to an address is refused. Inviting an
+        address to the app is not offered, a proved email included."""
         response = server.post(
             "/v1/invitation",
             json={"invitation": {"email": [f"app_{uuid.uuid4().hex[:8]}@example.com"]}},
@@ -4147,8 +4146,8 @@ class TestInvitationEndpoints(AbstractEPTest):
         assert response.status_code == 422, response.text
         # The API wraps a 422 detail as {"message": ...}.
         assert response.json()["detail"] == {
-            "message": "app-level invitations must name a user until email "
-            "verification exists"
+            "message": "an app-level invitation names a user; it cannot be "
+            "sent to an address"
         }
 
     def test_PATCH_declining_an_app_level_invitation_does_not_accept_it(

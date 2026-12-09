@@ -1281,17 +1281,17 @@ def _answer_by_code(
 
 
 APP_LEVEL_NEEDS_A_USER = (
-    "app-level invitations must name a user until email verification exists"
+    "an app-level invitation names a user; it cannot be sent to an address"
 )
 
 
 def _refuse_unanswerable() -> None:
     """422 for an invitation sent to an address with no code to answer it by
-    (an app-level one). The framework does not verify account emails, so no
-    account may claim an address row, and without a code nobody could
-    answer it. One addressed to a user (``user_id``) is answered by that
-    user. Rows of that shape already stored are left: nobody can claim
-    them."""
+    (an app-level one). An app-level invitation is addressed to a user
+    (``user_id``), who answers it; inviting an address to the app is not
+    offered, an account's proved email included (Zephyrex Server,
+    2026-12-09: a capability of its own, not part of vouching). Rows of
+    that shape already stored are left: nobody can claim them."""
     raise HTTPException(status_code=422, detail=APP_LEVEL_NEEDS_A_USER)
 
 
@@ -1300,8 +1300,10 @@ def _invitation_code_for_reader(row: Dict[str, Any]) -> Dict[str, Any]:
     the reader may hand the invitation out. A team invitation's code admits
     whoever presents it at its role, so it goes to the team's admins
     (TeamAuthority), the invitation's creator and the user it is addressed to
-    (its ``user_id``, or an invitee row with theirs; never by email, which
-    the framework does not verify); ROOT and SYSTEM see
+    (its ``user_id``, or an invitee row with theirs; never by email, proved
+    or not: an account that proved the address answers its row by the
+    row's id, and the code would let it pass the invitation on); ROOT and
+    SYSTEM see
     every code. A row converted with no reader known is blanked. Runs on every
     read path: a record, an include through an invitee, GraphQL."""
     if row.get("code") is None:

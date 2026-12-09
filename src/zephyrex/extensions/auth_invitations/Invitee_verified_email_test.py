@@ -15,8 +15,12 @@ invitee here. Without a proof nothing changes (Invitee_unverified_email_test).
 import uuid
 from typing import Any, Tuple
 
+import pytest
+from fastapi import HTTPException
+
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.auth_invitations.BLL_Invitations import (
+    APP_LEVEL_NEEDS_A_USER,
     InvitationManager,
     InvitationModel,
     InviteeManager,
@@ -177,3 +181,64 @@ class TestVerifiedEmail(ExtensionServerMixin):
         # Proving the new address does not claim the old one's row.
         assert mark_email_verified(holder.id, moved, model_registry)
         assert str(invitation.id) not in _pending_ids(holder, model_registry, moved)
+
+    def test_the_code_stays_with_those_the_invitation_names(
+        self, server, model_registry
+    ):
+        """The verified holder answers the address row by its id; the code,
+        which admits whoever holds it, is not theirs to pass on."""
+        _, invitation, holder, code = self._addressed(
+            server, model_registry, env("USER_ROLE_ID")
+        )
+
+        listed = server.get(
+            "/v1/user/invitation", headers={"Authorization": f"Bearer {holder.jwt}"}
+        )
+        assert listed.status_code == 200, listed.text
+        mine = [
+            i
+            for i in listed.json()["invitations"]
+            if str(i["id"]) == str(invitation.id)
+        ]
+        assert len(mine) == 1 and mine[0].get("code") is None
+        try:
+            read = InvitationManager(
+                requester_id=holder.id, model_registry=model_registry
+            ).get(id=invitation.id)
+        except HTTPException as refused:
+            assert refused.status_code in (403, 404)
+        else:
+            assert read.code is None
+        assert code
+
+        row = self._address_row(model_registry, invitation)
+        answer = InvitationManager(
+            requester_id=holder.id, model_registry=model_registry
+        ).patch_invitation_unified(
+            InvitationModel.Patch(invitee_id=str(row.id)), holder.id
+        )
+
+        assert answer["success"] is True
+        assert self._address_row(model_registry, invitation).accepted_at is not None
+
+    def test_a_proved_address_is_not_invited_to_the_app(self, server, model_registry):
+        """An app-level invitation names its user: an address, even one an
+        account has proved, cannot be added to it (a capability of its own,
+        not part of vouching; Zephyrex Server, 2026-12-09)."""
+        creator = create_user(server)
+        named = create_user(server)
+        shared = create_team(server, creator.id, name=f"app {uuid.uuid4().hex[:8]}")
+        add_user_to_team(server, named.id, shared.id, env("USER_ROLE_ID"))
+        holder = create_user(server, email=f"apv_{uuid.uuid4().hex[:10]}@example.com")
+        assert mark_email_verified(holder.id, holder.email, model_registry)
+        invitations = InvitationManager(
+            requester_id=creator.id, model_registry=model_registry
+        )
+        invitation = invitations.create(user_id=named.id)
+
+        with pytest.raises(HTTPException) as refused:
+            invitations.add_invitee(invitation.id, email=holder.email)
+
+        assert refused.value.status_code == 422
+        assert refused.value.detail == APP_LEVEL_NEEDS_A_USER
+        assert "verif" not in APP_LEVEL_NEEDS_A_USER
