@@ -183,6 +183,9 @@ FINDING_TEXT: Dict[int, str] = {
     "(the view-set CTE counts invitations for record VIEW); the team row "
     "alone is theirs to view",
     7: "LOW: a membership's holder SHAREs it (user_id ownership); admins only",
+    17: "MEDIUM: revoking a grant on a team record takes SHARE, which a team "
+    "admin lacks, though the admin may delete the record (Zephyrex Server, "
+    "2026-12-09); Zephyrex Server's",
 }
 
 # Cells that disagree on main today, by finding: table-path-level-actor.
@@ -230,6 +233,7 @@ FINDING_CELLS = {
         "user_teams-manager-VIEW-invitee",
     ),
     7: ("user_teams-filter-SHARE-creator",),
+    17: ("permissions-manager-DELETE-admin",),
 }
 
 

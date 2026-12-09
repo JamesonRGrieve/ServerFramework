@@ -343,6 +343,7 @@ FINDING_TEXT = {
     13: "the generic filter and check grant a server-written or admin-only "
     "record's creator EDIT, DELETE and SHARE (SF Logic's server_written "
     "attribute, with owner declarations)",
+    16: "ai_memories: the manager refuses DELETE to every actor, ROOT included",
 }
 # Finding 6, by the paths it shows on (sf-tests-36).
 FINDING_6: Dict[Tuple[str, ...], Tuple[Tuple[str, str], ...]] = {
@@ -465,6 +466,7 @@ FINDING_13_MANAGER_DELETE: Tuple[Tuple[str, str], ...] = (
     ("webhooks", "webhook_deliveries"),
     ("x509_consumer", "user_x509_links"),
 )
+FINDING_16: Tuple[Tuple[str, str], ...] = (("ai_memories", "memories"),)
 
 
 def _findings() -> Dict[Tuple[str, ...], str]:
@@ -494,6 +496,8 @@ def _findings() -> Dict[Tuple[str, ...], str]:
         note((extension, table, "check", "VIEW"), 4)
     for extension, table in FINDING_13_MANAGER_DELETE:
         note((extension, table, "manager", "DELETE"), 13)
+    for extension, table in FINDING_16:
+        note((extension, table, "manager", "DELETE"), 16)
     return cells
 
 
@@ -520,6 +524,20 @@ MANAGER_STRICTER: Dict[Tuple[str, str, str], Tuple[frozenset, str]] = {
         frozenset({"creator", "root"}),
         "feedback is its author's, like a message (Zephyrex Server, 2026-12-08)",
     ),
+    ("conversations", "conversations", "DELETE"): (
+        frozenset({"creator", "root"}),
+        "only the owner deletes a conversation: a conversation is personal "
+        "(Zephyrex Server, 2026-12-09)",
+    ),
+    ("conversations", "messages", "DELETE"): (
+        frozenset({"creator", "root"}),
+        "the author or the conversation's owner deletes a message, not a team "
+        "admin (Zephyrex Server, 2026-12-09)",
+    ),
+    ("conversations", "feedbacks", "DELETE"): (
+        frozenset({"creator", "root"}),
+        "feedback is its author's to delete (Zephyrex Server, 2026-12-09)",
+    ),
 }
 
 # Values a table's own validators insist on that no field type says.
@@ -533,9 +551,6 @@ MANAGER_NOT_ASKED: Dict[Tuple[str, str, str], str] = {
     "ROOT: its only editable field is a status the runner owns",
     ("ai_memories", "memories", "EDIT"): "the probe's edit is refused even to "
     "ROOT: no field it may change grants nothing",
-    ("ai_memories", "memories", "DELETE"): "refused to every actor, ROOT "
-    "included (sf-data-19, once finding 8's mark came off): it asks nothing "
-    "of the rule; for the ai_memories owner",
     **{
         ("ai_tuning", "tuning_jobs", level): "the manager reads no row the "
         "generic factory writes, ROOT included (scoped by its job runner)"
