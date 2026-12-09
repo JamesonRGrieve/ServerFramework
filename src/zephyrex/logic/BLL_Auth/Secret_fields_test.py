@@ -30,6 +30,11 @@ SECRET_FIELDS: List[Tuple[str, str, str]] = [
         "code_hash",
     ),
     (
+        "zephyrex.extensions.auth_email_verification.BLL_Auth_EmailVerification",
+        "EmailVerificationTokenModel",
+        "code_hash",
+    ),
+    (
         "zephyrex.extensions.auth_device_pairing.BLL_Auth_DevicePairing",
         "DevicePairingRequestModel",
         "code_fingerprint",

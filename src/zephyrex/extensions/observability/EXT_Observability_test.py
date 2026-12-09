@@ -216,3 +216,30 @@ class TestMetricsExposition:
 
         set_metrics_backend(_FakeExposer())
         assert render_metrics_exposition() == (b"# fake\n", "text/plain")
+
+
+def test_sentry_events_carry_no_query_token() -> None:
+    """A request URL, its query string and an HTTP breadcrumb's URL keep
+    their shape but lose a ``token`` value (#94's verify link)."""
+    import json
+
+    from zephyrex.extensions.observability.ErrorReporters import _sentry_before_send
+
+    secret = "s3cr3t-T0KEN-value_xyz"
+    url = f"https://api.example.com/v1/auth/email-verification/redeem?token={secret}"
+    event = {
+        "message": f"failed on {url}",
+        "request": {
+            "url": url,
+            "query_string": f"token={secret}&next=/home",
+        },
+        "breadcrumbs": {
+            "values": [
+                {"message": f"GET {url}", "data": {"url": url, "method": "GET"}},
+                {"category": "httplib", "data": {"http.query": f"token={secret}"}},
+            ]
+        },
+    }
+    scrubbed = _sentry_before_send(event, {})
+    assert secret not in json.dumps(scrubbed)
+    assert "next=/home" in scrubbed["request"]["query_string"]

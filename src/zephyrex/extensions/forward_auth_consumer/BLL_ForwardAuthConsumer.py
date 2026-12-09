@@ -54,6 +54,7 @@ from zephyrex.extensions.forward_auth_consumer.PRV_ForwardAuthVerifier import (
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
+from zephyrex.logic.BLL_Auth.email_verified import mark_email_verified
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
@@ -259,6 +260,7 @@ class ForwardAuthIdentityManager(ExternalIdentityLinkManager, RouterMixin):
         if link is None:
             link = self.first_link(
                 key,
+                method="forward_auth",
                 source="forward_auth_consumer",
                 identity=verified.identity,
                 # Stored emails are normalized at registration; match the same.
@@ -277,6 +279,9 @@ class ForwardAuthIdentityManager(ExternalIdentityLinkManager, RouterMixin):
             status.HTTP_403_FORBIDDEN,
             "The account is disabled",
         )
+        # A verifier trusted for email proves the address it sends.
+        if verifier.trusted_for_email:
+            mark_email_verified(str(link.user_id), verified.email, self.model_registry)
         user = self._user(str(link.user_id))
         self.stamp(link)
         return user
