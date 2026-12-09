@@ -1450,6 +1450,22 @@ class ModelRegistry:
         logger.debug(f"Models in registry: {list(self.db_models.keys())}")
 
         self._stamp_extension_table_ownership()
+        self._check_permission_references()
+
+    def _check_permission_references(self) -> None:
+        """Refuse to build when a model's ``permission_references`` names a
+        record it cannot reach: every check through it would be refused, and
+        the model would fail quietly instead of at boot."""
+        from zephyrex.database.StaticPermissions import (
+            DanglingPermissionReference,
+            dangling_permission_references,
+        )
+
+        problems = dangling_permission_references(self.db_models.values())
+        if problems:
+            raise DanglingPermissionReference(
+                "Permission references that lead nowhere: " + "; ".join(problems)
+            )
 
     def _stamp_extension_table_ownership(self) -> None:
         """Mark each SA table with its owning extension(s) via Table.info.
