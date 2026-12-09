@@ -1571,6 +1571,23 @@ def _pending_invitations_for_user(
         )
         if not _expired(invitation.expires_at)
     ]
+    if user_id:
+        # Read as root, so the reader's redaction has not run: the code goes
+        # only to those the invitation or a row of theirs names
+        # (``_invitation_code_for_reader``). An account that reached the
+        # invitation by an address it has proved answers that row by its
+        # id; the code would let it pass the invitation on.
+        named = {
+            row["invitation_id"]
+            for row in invitee_rows
+            if str(row["user_id"] or "") == str(user_id)
+        }
+        for invitation in invitations:
+            if invitation["id"] not in named and str(user_id) not in (
+                str(invitation.get("user_id") or ""),
+                str(invitation.get("created_by_user_id") or ""),
+            ):
+                invitation["code"] = None
     team_ids = {i["team_id"] for i in invitations if i["team_id"]}
     role_ids = {i["role_id"] for i in invitations if i["role_id"]}
     TeamDB = TeamModel.DB(Base)
