@@ -21,7 +21,12 @@ def _is_container(value: ast.expr) -> bool:
     if isinstance(value, ast.Call):
         func = value.func
         name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
-        return name in CONTAINERS or name.endswith("Registry")
+        return (
+            name in CONTAINERS
+            or name.endswith("Registry")
+            or name.startswith("ExtensionSlot")
+            or name.endswith("Slots")
+        )
     return False
 
 
@@ -222,3 +227,39 @@ def test_a_hook_lost_from_a_managers_table_is_a_leak() -> None:
 def test_a_managers_table_swapped_for_another_is_a_leak() -> None:
     first, second = HookRegistry(), HookRegistry()
     assert compare(fingerprint(first), fingerprint(second)).replaced
+
+
+def test_an_extension_slot_counts_by_its_provider() -> None:
+    from zephyrex.lib.ExtensionSlot import ExtensionSlot, ExtensionSlots
+
+    slot: ExtensionSlot[..., None] = ExtensionSlot("probe")
+    empty = fingerprint(slot)
+    slot.register(_handler)
+    assert compare(empty, fingerprint(slot)).added
+    filled = fingerprint(slot)
+    slot.register(_fresh_definition_of_handler())
+    assert compare(filled, fingerprint(slot)) == compare(filled, filled)
+    slot.register(lambda *a: None)
+    assert compare(filled, fingerprint(slot)).replaced
+    slot.clear()
+    assert compare(filled, fingerprint(slot)).removed
+
+    slots: ExtensionSlots[..., None] = ExtensionSlots("probes")
+    slots.register("a", _handler)
+    before = fingerprint(slots)
+    slots.unregister("a")
+    assert compare(before, fingerprint(slots)).removed
+
+
+def test_a_tests_own_manager_is_not_watched() -> None:
+    from zephyrex.testing.registries import _shipped
+
+    assert _shipped(type("M", (), {"__module__": "zephyrex.logic.BLL_Auth.user"}))
+    for module in ("src.zephyrex.lib.CustomRoute_http_test", "zephyrex.x_test"):
+        assert not _shipped(type("M", (), {"__module__": module}))
+
+    class Local:
+        pass
+
+    Local.__module__ = "zephyrex.logic.BLL_Auth.user"
+    assert not _shipped(Local)

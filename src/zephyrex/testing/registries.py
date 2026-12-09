@@ -46,7 +46,11 @@ REGISTRIES: Tuple[Registry, ...] = (
     Registry("zephyrex.extensions.email.InboundEmail", "_LISTENERS", "email"),
     Registry("zephyrex.database.HookRegistries", "_acl_hooks", "core"),
     Registry("zephyrex.database.HookRegistries", "_invitation_hooks", "core"),
-    Registry("zephyrex.logic.BLL_Auth._shared", "_lockout_hooks", "auth"),
+    Registry("zephyrex.logic.BLL_Auth._shared", "lockout_slots", "auth"),
+    Registry(
+        "zephyrex.logic.BLL_Auth._shared", "resolve_api_key_principal_slot", "auth"
+    ),
+    Registry("zephyrex.logic.BLL_Auth._shared", "_reauthentication_sources", "auth"),
     Registry("zephyrex.logic.BLL_Auth._shared", "_session_hooks", "auth"),
     Registry("zephyrex.logic.BLL_Auth._shared", "_api_key_hooks", "auth"),
     Registry("zephyrex.logic.BLL_Auth._shared", "_metadata_hooks", "auth"),
@@ -66,6 +70,11 @@ REGISTRIES: Tuple[Registry, ...] = (
         "zephyrex.extensions.auth_magic_link.BLL_Auth_MagicLink",
         "_send_listeners",
         "auth_magic_link",
+    ),
+    Registry(
+        "zephyrex.extensions.auth_email_verification.BLL_Auth_EmailVerification",
+        "_send_listeners",
+        "auth_email_verification",
     ),
     Registry("zephyrex.logic.BLL_Auth.account_deletion", "_handlers", "auth"),
 )
@@ -118,8 +127,17 @@ def fingerprint(value: Any) -> Fingerprint:
         return {key: fingerprint(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return tuple(fingerprint(item) for item in value)
+    kind_name = type(value).__name__
+    if kind_name == "ExtensionSlot":
+        # One provider or none: an empty slot is None, as a hook's is.
+        return fingerprint(value.provider)
+    if kind_name == "ExtensionSlots":
+        return fingerprint(dict(value._providers))
+    if kind_name.endswith("Slots") and callable(getattr(value, "all", None)):
+        # A group of slots (BLL_Auth's LockoutSlots), each by name.
+        return fingerprint(value.all())
     hooks = getattr(value, "hooks", None)
-    if isinstance(hooks, dict) and type(value).__name__ == "HookRegistry":
+    if isinstance(hooks, dict) and kind_name == "HookRegistry":
         return ("HookRegistry", id(value), fingerprint(hooks))
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         # A record such as Hooks.SDKTarget, built afresh on each
@@ -190,11 +208,11 @@ def _tag(value: Fingerprint) -> Any:
 def _is_leaf(value: Fingerprint) -> bool:
     """A fingerprint of one entry, not of a collection: a function, a
     dataclass record or a hook table, compared whole."""
-    return _tag(value) in ("function", "dataclass", "HookRegistry")
+    return bool(_tag(value) in ("function", "dataclass", "HookRegistry"))
 
 
 def _is_hook_table(value: Fingerprint) -> bool:
-    return _tag(value) == "HookRegistry"
+    return bool(_tag(value) == "HookRegistry")
 
 
 def _hashable(value: Fingerprint) -> Any:
@@ -230,8 +248,20 @@ def snapshot() -> Dict[str, Fingerprint]:
     return taken
 
 
+def _shipped(cls: type) -> bool:
+    """A class of the framework's own: not one a test module defines (its
+    probe managers, imported as ``src.zephyrex..._test``), nor one defined
+    inside a function. A test's own managers are its state, not shared."""
+    parts = cls.__module__.split(".")
+    return (
+        parts[0] == "zephyrex"
+        and not parts[-1].endswith("_test")
+        and "<locals>" not in cls.__qualname__
+    )
+
+
 def _hooked_classes() -> Iterable[type]:
-    """Classes that hold their own hook table (``hook_bll``)."""
+    """The framework's classes that hold their own hook table (``hook_bll``)."""
     hooks = sys.modules.get("zephyrex.logic.AbstractLogicManager.hooks")
     base = sys.modules.get("zephyrex.logic.AbstractLogicManager.manager")
     root: Optional[type] = getattr(base, "AbstractBLLManager", None) if base else None
@@ -241,7 +271,7 @@ def _hooked_classes() -> Iterable[type]:
     stack = [root]
     while stack:
         cls = stack.pop()
-        if "_hook_registry" in cls.__dict__:
+        if "_hook_registry" in cls.__dict__ and _shipped(cls):
             found.append(cls)
         stack.extend(cls.__subclasses__())
     return found
