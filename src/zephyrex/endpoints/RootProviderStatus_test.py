@@ -96,7 +96,7 @@ class TestRootProviderStatus(ExtensionServerMixin):
             }
             assert provider["health"] is None
             for setting in provider["settings"]:
-                assert set(setting) == {"key", "secret", "set", "value"}
+                assert set(setting) == {"key", "secret", "set", "value", "optional"}
 
     def test_secret_values_are_reported_only_as_set(self, server, monkeypatch):
         provider, setting = _setting(server, secret=True)
@@ -204,6 +204,7 @@ class TestRootProviderStatus(ExtensionServerMixin):
             "secret": False,
             "set": True,
             "value": "plain-visible-value",
+            "optional": False,
         }
 
 
@@ -237,6 +238,7 @@ class TestSecretVaultStatus(ExtensionServerMixin):
             "secret": True,
             "set": True,
             "value": None,
+            "optional": False,
         }
         # The address does not resolve: a live check, reported, not raised.
         assert provider["health"]["status"] in ("down", "degraded")

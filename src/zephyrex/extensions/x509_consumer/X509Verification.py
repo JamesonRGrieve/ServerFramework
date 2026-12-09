@@ -15,6 +15,9 @@ import base64
 import binascii
 import enum
 import re
+import threading
+import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Iterable, List, Literal, Optional, Sequence, Tuple, get_args
@@ -650,6 +653,52 @@ def ocsp_status(
     return RevocationStatus.UNKNOWN
 
 
+# A CRL is fetched (up to MAX_CRL_BYTES) and parsed for a sign-in, yet a CA
+# reissues it on a schedule of hours or days. A CRL that decided a status
+# is kept, by URL, for at most CRL_KEEP_SECONDS and never past its own
+# nextUpdate, so a revocation the CA publishes is in force here within
+# that bound. Each use still checks it against the certificate's issuer
+# (crl_status), so a CRL kept for one chain decides nothing for another.
+CRL_KEEP_SECONDS = 300.0
+CRL_KEEP_ENTRIES = 16
+_kept_crls: "OrderedDict[str, Tuple[float, x509.CertificateRevocationList]]" = (
+    OrderedDict()
+)
+_kept_crls_lock = threading.Lock()
+
+
+def forget_crls() -> None:
+    """Drop every kept CRL: the next sign-in fetches them again."""
+    with _kept_crls_lock:
+        _kept_crls.clear()
+
+
+def _kept_crl(url: str, now: datetime) -> Optional[x509.CertificateRevocationList]:
+    with _kept_crls_lock:
+        kept = _kept_crls.get(url)
+        if kept is None:
+            return None
+        kept_at, crl = kept
+        next_update = crl.next_update_utc
+        if (
+            time.monotonic() - kept_at >= CRL_KEEP_SECONDS
+            or next_update is None
+            or now > next_update
+        ):
+            del _kept_crls[url]
+            return None
+        _kept_crls.move_to_end(url)
+        return crl
+
+
+def _keep_crl(url: str, crl: x509.CertificateRevocationList) -> None:
+    with _kept_crls_lock:
+        _kept_crls[url] = (time.monotonic(), crl)
+        _kept_crls.move_to_end(url)
+        while len(_kept_crls) > CRL_KEEP_ENTRIES:
+            _kept_crls.popitem(last=False)
+
+
 class RevocationChecker:
     """Fetches CRLs and asks OCSP responders, over the framework's guarded
     HTTP client (SSRF guard: an internal CA's endpoints must be listed in
@@ -666,17 +715,19 @@ class RevocationChecker:
         now: datetime,
     ) -> RevocationStatus:
         for url in crl_urls(certificate, issuer, anchor):
-            try:
-                fetched = await self.http.fetch(url, max_bytes=MAX_CRL_BYTES)
-            except BaseExternalError as exc:
-                logger.warning("x509_consumer: CRL %s unavailable: %s", url, exc)
-                continue
-            # A CRL runs to MAX_CRL_BYTES: parse and search it off the loop.
-            crl = (
-                None
-                if fetched.truncated
-                else await call_off_loop(_load_crl, fetched.body)
-            )
+            crl = _kept_crl(url, now)
+            if crl is None:
+                try:
+                    fetched = await self.http.fetch(url, max_bytes=MAX_CRL_BYTES)
+                except BaseExternalError as exc:
+                    logger.warning("x509_consumer: CRL %s unavailable: %s", url, exc)
+                    continue
+                # A CRL runs to MAX_CRL_BYTES: parse and search it off the loop.
+                crl = (
+                    None
+                    if fetched.truncated
+                    else await call_off_loop(_load_crl, fetched.body)
+                )
             if crl is None:
                 logger.warning("x509_consumer: %s is not a CRL", url)
                 continue
@@ -684,6 +735,7 @@ class RevocationChecker:
                 crl_status, crl, certificate, issuer, now
             )
             if status is not RevocationStatus.UNKNOWN:
+                _keep_crl(url, crl)
                 return status
             logger.warning("x509_consumer: CRL %s is not usable", url)
         return RevocationStatus.UNKNOWN

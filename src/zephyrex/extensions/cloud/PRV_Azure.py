@@ -48,11 +48,6 @@ class PRV_Azure_Cloud(AbstractCloudProvider):
     name: ClassVar[str] = "azure_blob"
     friendly_name: ClassVar[str] = "Azure Blob Storage"
     description: ClassVar[str] = "A container in an Azure storage account"
-    _env: ClassVar[Dict[str, Any]] = {
-        "AZURE_STORAGE_ACCOUNT": "",
-        "AZURE_STORAGE_KEY": "",
-        "AZURE_STORAGE_CONTAINER": "",
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "account_name", "Storage account name", env="AZURE_STORAGE_ACCOUNT"

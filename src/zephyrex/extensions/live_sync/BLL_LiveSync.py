@@ -333,9 +333,7 @@ class LiveSyncManager(AbstractBLLManager, RouterMixin):
         return list(rows or [])
 
     def _as_root(self) -> LiveSyncManager:
-        return LiveSyncManager(
-            requester_id=env("ROOT_ID"), model_registry=self.model_registry
-        )
+        return LiveSyncManager.as_root(self.model_registry)
 
     def device_list(self, channel: str) -> LiveDeviceList:
         connected = HUB.connected(self._user_id, channel)

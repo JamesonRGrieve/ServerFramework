@@ -34,7 +34,6 @@ class PRV_Kanka_Wiki(AbstractWikiProvider):
     name: ClassVar[str] = "kanka"
     friendly_name: ClassVar[str] = "Kanka"
     description: ClassVar[str] = "A Kanka campaign's entities"
-    _env: ClassVar[Dict[str, Any]] = {"KANKA_API_TOKEN": "", "KANKA_CAMPAIGN_ID": ""}
     api_url: ClassVar[str] = KANKA_API
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key(

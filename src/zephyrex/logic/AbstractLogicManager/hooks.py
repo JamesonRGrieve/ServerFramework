@@ -805,8 +805,9 @@ def call_with_hooks(
     call: Callable[..., Any],
 ) -> Any:
     """:func:`_call_with_hooks`; for a trusted manager
-    (``AbstractBLLManager.trusted``) inside ``live_reads``, so its ROOT reads,
-    and those of managers it calls, leave soft-deleted rows out."""
+    (``AbstractBLLManager.trusted``) inside ``live_reads``, so its reads, and
+    those of managers it calls, stay live even inside an ``audit_reads()``
+    block."""
     if getattr(self, "_live_only", False):
         from zephyrex.database.AbstractDatabaseEntity import live_reads
 

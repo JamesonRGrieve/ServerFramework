@@ -37,7 +37,6 @@ class PRV_Microsoft_Calendar(AbstractCalendarProvider):
     name: ClassVar[str] = "microsoft_calendar"
     friendly_name: ClassVar[str] = "Microsoft 365 Calendar"
     description: ClassVar[str] = "Microsoft 365 / Outlook calendar"
-    _env: ClassVar[Dict[str, Any]] = {"MICROSOFT_GRAPH_TOKEN": ""}
     api_url: ClassVar[str] = API_URL
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key(

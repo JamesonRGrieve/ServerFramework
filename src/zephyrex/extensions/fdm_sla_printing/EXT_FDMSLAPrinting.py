@@ -118,7 +118,6 @@ class AbstractPrinterProvider(AbstractStaticProvider):
         "cancel_print",
         "set_temperature",
     }
-    _env: ClassVar[Dict[str, Any]] = {}
     http_timeout_seconds: ClassVar[float] = PRINTER_REQUEST_TIMEOUT_SECONDS
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(

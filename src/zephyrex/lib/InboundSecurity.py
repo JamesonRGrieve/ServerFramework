@@ -71,6 +71,49 @@ def _parse_trusted_proxies(raw: str) -> tuple[ipaddress._BaseNetwork, ...]:
     return tuple(nets)
 
 
+# The public name: an extension that believes headers only from its own
+# list of peers (a TLS terminator, an authenticating proxy) parses it here.
+parse_trusted_proxies = _parse_trusted_proxies
+
+
+def address_in(
+    peer_host: str | None, networks: tuple[ipaddress._BaseNetwork, ...]
+) -> bool:
+    """Whether ``peer_host`` (the connection's peer, as the ASGI server
+    reports it) is an address inside one of ``networks``. A missing or
+    unparseable peer is in none."""
+    if not peer_host:
+        return False
+    try:
+        peer = ipaddress.ip_address(peer_host)
+    except ValueError:
+        return False
+    return any(peer in network for network in networks)
+
+
+def peer_is_trusted(peer_host: str | None, raw_networks: str) -> bool:
+    """Whether ``peer_host`` is in the comma-separated ``raw_networks``
+    (addresses or CIDRs, as ``TRUSTED_PROXIES``). An empty list trusts no
+    one; a malformed one (or a wildcard) raises ValueError, which a caller
+    answers as a misconfiguration that trusts no one."""
+    return address_in(peer_host, _parse_trusted_proxies(raw_networks.strip()))
+
+
+class RepeatedHeader(ValueError):
+    """A header that must have one value was sent more than once."""
+
+
+def single_header(headers: Any, name: str) -> str | None:
+    """The one value of header ``name`` in ``headers`` (a Starlette
+    ``Headers``), or None when absent. RepeatedHeader when it is sent more
+    than once: a proxy that appends instead of replacing a header it
+    vouches for would put the client's own value first."""
+    values: list[str] = headers.getlist(name)
+    if len(values) > 1:
+        raise RepeatedHeader(f"{name} was sent more than once")
+    return values[0] if values else None
+
+
 def _trusted_proxy_networks() -> list[ipaddress._BaseNetwork]:
     """Return the parsed TRUSTED_PROXIES networks (empty unless configured).
 
@@ -84,16 +127,7 @@ def _trusted_proxy_networks() -> list[ipaddress._BaseNetwork]:
 
 def _peer_is_trusted_proxy(peer_host: str | None) -> bool:
     """Return True iff the immediate connection peer is in TRUSTED_PROXIES."""
-    if not peer_host:
-        return False
-    try:
-        peer = ipaddress.ip_address(peer_host)
-    except ValueError:
-        return False
-    for net in _trusted_proxy_networks():
-        if peer in net:
-            return True
-    return False
+    return address_in(peer_host, tuple(_trusted_proxy_networks()))
 
 
 from zephyrex.lib.Logging import logger

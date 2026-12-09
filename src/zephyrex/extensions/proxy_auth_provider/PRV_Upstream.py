@@ -9,7 +9,7 @@ be listed in ``EGRESS_ALLOWED_HOSTS`` like any other outbound address."""
 
 import math
 from dataclasses import dataclass
-from typing import Any, ClassVar, Dict, FrozenSet, Optional, Set, Tuple
+from typing import ClassVar, FrozenSet, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from zephyrex.extensions.AbstractExtensionProvider import (
@@ -43,6 +43,7 @@ class Upstream:
     timeout_seconds: float
     max_request_bytes: int
     max_response_bytes: int
+    sandbox: bool = False
 
     def admits(self, teams: FrozenSet[str]) -> bool:
         """Whether a member of ``teams`` may use it: anyone signed in when
@@ -77,6 +78,15 @@ def byte_count(raw: Optional[str], what: str) -> int:
     return int(text)
 
 
+def flag(raw: Optional[str], what: str) -> bool:
+    text = (raw or "").strip().lower()
+    if text in ("true", "1", "yes", "on"):
+        return True
+    if text in ("", "false", "0", "no", "off"):
+        return False
+    raise UpstreamMisconfigured(f"{what} is true or false")
+
+
 def team_ids(raw: Optional[str]) -> FrozenSet[str]:
     return frozenset(item for item in (raw or "").replace(",", " ").split() if item)
 
@@ -89,7 +99,6 @@ class PRV_Upstream_ProxyAuthProvider(AbstractStaticProvider):
         "authenticating proxy"
     )
     _abilities: ClassVar[Set[str]] = set()
-    _env: ClassVar[Dict[str, Any]] = {}
     dependencies: ClassVar[Dependencies] = Dependencies([])
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(
@@ -121,6 +130,15 @@ class PRV_Upstream_ProxyAuthProvider(AbstractStaticProvider):
             "Largest response body passed back",
             default=str(DEFAULT_MAX_RESPONSE_BYTES),
         ),
+        InstanceSetting(
+            "sandbox",
+            "true serves its pages in a CSP sandbox (an opaque origin), so "
+            "their scripts cannot use this server's session; breaks pages "
+            "that call the upstream's own API or keep cookies from script. "
+            "An upstream trusted less than this server is better given its "
+            "own origin",
+            default="false",
+        ),
     )
 
     @classmethod
@@ -147,4 +165,5 @@ class PRV_Upstream_ProxyAuthProvider(AbstractStaticProvider):
             max_response_bytes=byte_count(
                 cls.setting(instance, "max_response_bytes"), "max_response_bytes"
             ),
+            sandbox=flag(cls.setting(instance, "sandbox"), "sandbox"),
         )

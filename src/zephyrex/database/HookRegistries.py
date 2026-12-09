@@ -20,7 +20,7 @@ these names for backward compatibility.
 _invitation_hooks: dict = {
     "lookup_by_id": None,  # (invitation_id, model_registry) -> dict | None
     "lookup_by_code": None,  # (code, model_registry) -> dict | None
-    "apply_to_user": None,  # (invitation_dict, user_id, model_registry) -> None
+    "apply_to_user": None,  # (invitation_dict, user_id, model_registry, vouched_email=None) -> None
     "invitation_manager_factory": None,  # (requester_id, target_team_id, model_registry, **kw) -> manager
     "invitee_manager_factory": None,  # (requester_id, target_id, model_registry, **kw) -> manager
     "pending_invitations_for_user": None,  # (user_id, email, model_registry) -> List[dict]

@@ -42,10 +42,6 @@ class PRV_TikTok_Social(AbstractSocialProvider):
     name: ClassVar[str] = "tiktok"
     friendly_name: ClassVar[str] = "TikTok"
     description: ClassVar[str] = "TikTok"
-    _env: ClassVar[Dict[str, Any]] = {
-        "TIKTOK_ACCESS_TOKEN": "",
-        "TIKTOK_PRIVACY_LEVEL": DEFAULT_PRIVACY,
-    }
     api_url: ClassVar[str] = API_URL
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key(

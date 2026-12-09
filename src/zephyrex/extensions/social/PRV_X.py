@@ -40,7 +40,6 @@ class PRV_X_Social(AbstractSocialProvider):
     name: ClassVar[str] = "x"
     friendly_name: ClassVar[str] = "X"
     description: ClassVar[str] = "X (formerly Twitter)"
-    _env: ClassVar[Dict[str, Any]] = {"X_ACCESS_TOKEN": ""}
     api_url: ClassVar[str] = API_URL
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key(

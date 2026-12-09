@@ -10,6 +10,7 @@ import bcrypt
 from fastapi import HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
 
+from zephyrex.logic.AbstractLogicManager import child_manager
 from zephyrex.extensions.IdentityLink import register_authenticator
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env, env_is_set
@@ -480,6 +481,7 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
     @custom_route(
         method="POST",
         path="/{mfa_method_id}/disable",
+        step_up=True,
         input_model=MFACodeRequest,
         output_model=MFADisabledResponse,
         authentication_type="jwt",
@@ -499,6 +501,7 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
     @custom_route(
         method="POST",
         path="/{mfa_method_id}/delete",
+        step_up=True,
         input_model=MFACodeRequest,
         response_class=Response,
         status_code=204,
@@ -552,6 +555,8 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
     def _set_state(self, mfa_method_id: str, **properties: Any) -> None:
         """Write server-owned method state (verification, is_enabled,
         last_used): never client-updatable, so it bypasses the Update body."""
+        # Direct write (no manager hooks): state the login and
+        # verify paths set; no hook reacts to it.
         self.DB.update(
             requester_id=self.requester.id,
             model_registry=self.model_registry,
@@ -580,19 +585,8 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
             target_team_id=target_team_id,
             model_registry=model_registry,
         )
-        self._recovery_codes = None
 
-    @property
-    def recovery_codes(self) -> "MultifactorRecoveryCodeManager":
-        """Get the recovery codes manager for this MFA method manager."""
-        if self._recovery_codes is None:
-            self._recovery_codes = MultifactorRecoveryCodeManager(  # type: ignore[assignment]
-                requester_id=self.requester.id,
-                target_id=self.target_id,
-                target_team_id=self.target_team_id,
-                model_registry=self.model_registry,
-            )
-        return self._recovery_codes  # type: ignore[return-value]
+    recovery_codes = child_manager(lambda: MultifactorRecoveryCodeManager)
 
     def create_validation(self, entity):
         """Validate MFA method creation"""

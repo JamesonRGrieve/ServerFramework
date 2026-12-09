@@ -1673,10 +1673,13 @@ def build_app(model_registry: ModelRegistry):
 
             from fastapi.openapi.utils import get_openapi
 
+            from zephyrex.lib.CustomRoute import custom_route_openapi
+
             # Try to isolate which part of OpenAPI generation fails
             try:
                 logger.debug("Step 2: Generating full schema...")
-                openapi_schema = get_openapi(
+                # Custom routes say what they take and how they refuse.
+                openapi_schema = custom_route_openapi(
                     title=app.title,
                     version=app.version,
                     openapi_version=app.openapi_version,

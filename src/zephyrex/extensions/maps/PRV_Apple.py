@@ -54,11 +54,6 @@ class PRV_Apple_Maps(AbstractMapsProvider):
     name: ClassVar[str] = "apple_maps"
     friendly_name: ClassVar[str] = "Apple Maps"
     description: ClassVar[str] = "Apple Maps Server API"
-    _env: ClassVar[Dict[str, Any]] = {
-        "APPLE_MAPS_TEAM_ID": "",
-        "APPLE_MAPS_KEY_ID": "",
-        "APPLE_MAPS_PRIVATE_KEY": "",
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting("team_id", "Apple Developer team id", env="APPLE_MAPS_TEAM_ID"),
         InstanceSetting("key_id", "Maps private key id", env="APPLE_MAPS_KEY_ID"),

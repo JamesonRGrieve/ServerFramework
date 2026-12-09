@@ -25,7 +25,6 @@ class PRV_Brave_Websearch(AbstractWebsearchProvider):
     name: ClassVar[str] = "brave"
     friendly_name: ClassVar[str] = "Brave Search"
     description: ClassVar[str] = "Brave Search API"
-    _env: ClassVar[Dict[str, Any]] = {"BRAVE_SEARCH_API_KEY": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key(
             "Brave Search API subscription token", env="BRAVE_SEARCH_API_KEY"

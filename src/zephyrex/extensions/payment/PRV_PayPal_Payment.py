@@ -20,7 +20,6 @@ from typing import Any, ClassVar, Dict, List, Mapping, Optional, Set, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import (
-    AuthExternalError,
     InvalidInputExternalError,
     TransientExternalError,
 )
@@ -31,10 +30,8 @@ from zephyrex.extensions.payment.EXT_Payment import (
     SubscriptionRequest,
 )
 from zephyrex.lib.ProviderHTTPClient import path_segment
-from zephyrex.lib.TokenCache import TokenCache, fingerprint
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
-_TOKENS = TokenCache()
 _STATUSES = {
     "CREATED": "pending",
     "SAVED": "pending",
@@ -109,16 +106,19 @@ class PRV_PayPal_Payment(AbstractPaymentProvider):
             "webhook_id",
             "The webhook's id (as PayPal lists it)",
             env="PAYPAL_WEBHOOK_ID",
+            optional=True,
         ),
         InstanceSetting(
             "return_url",
             "Where the payer returns after approving",
             env="PAYPAL_RETURN_URL",
+            optional=True,
         ),
         InstanceSetting(
             "cancel_url",
             "Where the payer returns after declining",
             env="PAYPAL_CANCEL_URL",
+            optional=True,
         ),
         InstanceSetting(
             "api_base",
@@ -134,32 +134,23 @@ class PRV_PayPal_Payment(AbstractPaymentProvider):
     )
 
     @classmethod
-    async def access_token(cls, instance: ProviderInstanceModel) -> str:
+    async def _token(cls, instance: ProviderInstanceModel) -> str:
         client_id = cls.required(instance, "client_id")
         secret = cls.required(instance, "api_key")
 
-        async def exchange() -> Tuple[str, float]:
+        async def fetch() -> Tuple[str, float]:
             basic = base64.b64encode(f"{client_id}:{secret}".encode()).decode()
-            try:
-                answer = await cls.call(
-                    "POST",
-                    cls.endpoint(instance, "/v1/oauth2/token"),
-                    headers={"Authorization": f"Basic {basic}"},
-                    data={"grant_type": "client_credentials"},
-                )
-            except InvalidInputExternalError as exc:
-                raise AuthExternalError(
-                    "PayPal refused the credentials",
-                    provider=cls.name,
-                    upstream_status=exc.upstream_status,
-                ) from exc
+            answer = await cls.call(
+                "POST",
+                cls.endpoint(instance, "/v1/oauth2/token"),
+                headers={"Authorization": f"Basic {basic}"},
+                data={"grant_type": "client_credentials"},
+            )
             if not isinstance(answer, dict) or not answer.get("access_token"):
                 raise TransientExternalError("PayPal answered without a token")
             return str(answer["access_token"]), float(answer.get("expires_in") or 0)
 
-        return await _TOKENS.obtain(
-            f"{cls.name}:{instance.id}", fingerprint(client_id, secret), exchange
-        )
+        return await cls.access_token(instance, fetch, client_id, secret)
 
     @classmethod
     async def paypal(
@@ -172,7 +163,7 @@ class PRV_PayPal_Payment(AbstractPaymentProvider):
         request_id: Optional[str] = None,
         moves_money: bool = False,
     ) -> Dict[str, Any]:
-        headers = {"Authorization": f"Bearer {await cls.access_token(instance)}"}
+        headers = {"Authorization": f"Bearer {await cls._token(instance)}"}
         if request_id:
             headers["PayPal-Request-Id"] = request_id
         if method != "GET":

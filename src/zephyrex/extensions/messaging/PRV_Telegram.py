@@ -27,7 +27,6 @@ class PRV_Telegram_Messaging(AbstractMessagingProvider):
     name: ClassVar[str] = "telegram"
     friendly_name: ClassVar[str] = "Telegram"
     description: ClassVar[str] = "Telegram, as a bot"
-    _env: ClassVar[Dict[str, Any]] = {"TELEGRAM_BOT_TOKEN": ""}
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key(
             "Telegram bot token (<id>:<secret>)", env="TELEGRAM_BOT_TOKEN"

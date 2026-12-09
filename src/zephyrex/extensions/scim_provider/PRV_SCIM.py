@@ -154,7 +154,6 @@ class PRV_SCIM_SCIMProvider(AbstractStaticProvider):
         "A downstream SCIM 2.0 service provider that receives users and groups"
     )
     _abilities: ClassVar[Set[str]] = set()
-    _env: ClassVar[Dict[str, Any]] = {}
     http_timeout_seconds: ClassVar[float] = SCIM_REQUEST_TIMEOUT_SECONDS
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting("base_url", "SCIM base URL (https://api.example.com/scim/v2)"),

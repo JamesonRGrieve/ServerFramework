@@ -32,11 +32,6 @@ class PRV_Nextcloud_Cloud(AbstractCloudProvider):
     name: ClassVar[str] = "nextcloud"
     friendly_name: ClassVar[str] = "Nextcloud"
     description: ClassVar[str] = "A Nextcloud account's files, over WebDAV"
-    _env: ClassVar[Dict[str, Any]] = {
-        "NEXTCLOUD_URL": "",
-        "NEXTCLOUD_USERNAME": "",
-        "NEXTCLOUD_APP_PASSWORD": "",
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting(
             "base_url",

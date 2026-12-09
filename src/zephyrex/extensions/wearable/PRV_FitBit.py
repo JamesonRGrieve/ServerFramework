@@ -18,7 +18,6 @@ class PRV_FitBit_Wearable(AbstractWearableProvider):
     name: ClassVar[str] = "fitbit"
     friendly_name: ClassVar[str] = "Fitbit"
     description: ClassVar[str] = "Fitbit, through the Fitbit Web API"
-    _env: ClassVar[Dict[str, Any]] = {"FITBIT_ACCESS_TOKEN": ""}
     api_url: ClassVar[str] = FITBIT_API
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key(

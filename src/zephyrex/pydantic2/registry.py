@@ -980,6 +980,9 @@ class ModelRegistry:
         # just created (they are not in the metadata while migrations run).
         if migration_manager is not None:
             migration_manager.create_unmigrated_extension_tables()
+            # A table made after an extension that adds columns to it was
+            # migrated gets those columns now.
+            migration_manager.ensure_extension_columns()
             # A database migrated before reference columns were indexed gets
             # the indexes now.
             migration_manager.ensure_reference_indexes()

@@ -29,7 +29,17 @@ target, recently. The signed text is ``signed_text``'s lines;
 
 Coming back, a response loses its hop-by-hop headers and any cookie it
 tries to set under this server's ``zx_`` names, and a redirect to the
-upstream's own address is pointed back through the proxy.
+upstream's own address is pointed back through the proxy. Every cookie it
+sets is confined to its own prefix (``scoped_set_cookie``): its Path is
+mapped below ``/v1/proxy/<upstream>`` and its Domain dropped, so one
+upstream's cookies are neither sent to another nor able to shadow them.
+
+Every upstream is served on this server's own origin. A script in its
+pages runs with that origin's rights: it can call this server's API with
+the user's session. Confining cookies does not change that; an upstream
+whose pages are not trusted as much as this server's own should get a
+separate origin (its own host name in front of this server), or at least
+``sandbox`` (``PRV_Upstream``), which serves its pages in an opaque origin.
 """
 
 import hashlib
@@ -164,6 +174,38 @@ def public_location(location: str, upstream_base: str, public_prefix: str) -> st
     return urlunsplit(("", "", public_prefix + rest, target.query, target.fragment))
 
 
+def scoped_set_cookie(value: bytes, upstream_base: str, public_prefix: str) -> bytes:
+    """An upstream's ``Set-Cookie`` confined to ``public_prefix``: a Path
+    under the upstream's base path is mapped below the prefix as a
+    redirect would be, any other Path becomes the prefix itself, and the
+    Domain is dropped (a cookie for this host only). A cookie with no Path
+    already defaults to the directory of the proxied page, under the
+    prefix. A ``__Host-`` cookie, which must have Path=/, is then refused
+    by the browser: scoped to the whole origin it would reach every
+    upstream."""
+    pair, *attributes = value.decode("latin-1").split(";")
+    kept: List[str] = []
+    path: Optional[str] = None
+    for attribute in attributes:
+        text = attribute.strip()
+        name, _, argument = text.partition("=")
+        key = name.strip().lower()
+        if key == "domain":
+            continue
+        if key == "path":
+            path = argument.strip()
+            continue
+        if text:
+            kept.append(text)
+    if path is not None:
+        base_path = urlsplit(upstream_base).path.rstrip("/")
+        if path == base_path or path.startswith(base_path + "/"):
+            kept.append(f"Path={public_prefix}{path[len(base_path):] or '/'}")
+        else:
+            kept.append(f"Path={public_prefix}/")
+    return "; ".join([pair.strip(), *kept]).encode("latin-1")
+
+
 def client_response_headers(
     raw: RawHeaders, upstream_base: str, public_prefix: str
 ) -> RawHeaders:
@@ -173,8 +215,10 @@ def client_response_headers(
     for (name, value), lower in zip(raw, _names(raw)):
         if lower in dropped:
             continue
-        if lower == "set-cookie" and _is_framework_cookie(_set_cookie_name(value)):
-            continue
+        if lower == "set-cookie":
+            if _is_framework_cookie(_set_cookie_name(value)):
+                continue
+            value = scoped_set_cookie(value, upstream_base, public_prefix)
         if lower == "location":
             value = public_location(
                 value.decode("latin-1"), upstream_base, public_prefix
@@ -295,6 +339,29 @@ class UnsafePath(ValueError):
     """A request path that would leave the upstream's base path."""
 
 
+# How many times a segment is decoded looking for a hidden "..": past
+# this, a segment still changing when decoded is refused outright.
+MAX_PATH_DECODINGS = 4
+
+
+def _safe_segment(segment: str) -> bool:
+    """Whether ``segment`` names no ``.``/``..``, backslash or control
+    character, however many times it is percent-decoded."""
+    text = segment
+    for _ in range(MAX_PATH_DECODINGS):
+        decoded = unquote(text)
+        if (
+            any(part in (".", "..") for part in decoded.split("/"))
+            or "\\" in decoded
+            or any(ch in _CONTROL for ch in decoded)
+        ):
+            return False
+        if decoded == text:
+            return True
+        text = decoded
+    return False
+
+
 def upstream_target(base_url: str, raw_rest: str, query: str) -> Tuple[str, str]:
     """The upstream URL for the path ``raw_rest`` (below the upstream's
     public prefix, still percent-encoded as the client sent it) and the
@@ -302,15 +369,12 @@ def upstream_target(base_url: str, raw_rest: str, query: str) -> Tuple[str, str]
     is always the upstream's: a path can only go below its base path, so
     a ``.``/``..`` segment is refused, encoded or not, and also when it
     hides behind an encoded slash (``a%2F..``, which a server that decodes
-    slashes would climb with), as is a backslash or a control character."""
+    slashes would climb with) or behind more than one encoding
+    (``%252e%252e``, which an upstream that decodes twice would climb
+    with), as is a backslash or a control character at any depth."""
     segments = raw_rest.split("/") if raw_rest else []
     for segment in segments:
-        decoded = unquote(segment)
-        if (
-            any(part in (".", "..") for part in decoded.split("/"))
-            or "\\" in decoded
-            or any(ch in _CONTROL for ch in decoded)
-        ):
+        if not _safe_segment(segment):
             raise UnsafePath(f"path segment {segment!r} is not allowed")
     base = urlsplit(base_url)
     path = base.path.rstrip("/") + "/" + "/".join(segments)

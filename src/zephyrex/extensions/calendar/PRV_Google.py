@@ -34,10 +34,6 @@ class PRV_Google_Calendar(AbstractCalendarProvider):
     name: ClassVar[str] = "google_calendar"
     friendly_name: ClassVar[str] = "Google Calendar"
     description: ClassVar[str] = "Google Calendar"
-    _env: ClassVar[Dict[str, Any]] = {
-        "GOOGLE_CALENDAR_TOKEN": "",
-        "GOOGLE_CALENDAR_ID": DEFAULT_CALENDAR,
-    }
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key(
             "OAuth access token (calendar.events, calendar.freebusy)",
