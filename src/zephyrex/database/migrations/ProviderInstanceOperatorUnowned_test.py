@@ -124,4 +124,4 @@ def test_downgrade_changes_nothing(conn):
 def test_it_follows_the_head_it_was_written_on():
     module = migration()
     assert module.revision == NAME
-    assert module.down_revision == "provider_extensions_dedup"
+    assert module.down_revision == "users_email_verified_at"
