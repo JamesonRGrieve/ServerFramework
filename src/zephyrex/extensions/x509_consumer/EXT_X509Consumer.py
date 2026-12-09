@@ -28,8 +28,9 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency, PIP_Dependency
 from zephyrex.lib.OffLoop import off_loop
 
+# The framework's own floor (pyproject dependencies), which also has
 # x509.verification's client verifier and extension policies (45.0).
-CRYPTOGRAPHY_REQUIREMENT = ">=45.0.0"
+CRYPTOGRAPHY_REQUIREMENT = ">=50.0.0"
 
 
 class EXT_X509Consumer(AbstractStaticExtension):
