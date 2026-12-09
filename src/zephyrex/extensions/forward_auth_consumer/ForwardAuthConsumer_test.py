@@ -609,6 +609,11 @@ class TestForwardAuthSignIn(ExtensionServerMixin):
         assert response.status_code == 200, response.text
         assert response.json()["user_id"] != victim.id
         assert response.json()["user"].get("email") in (None, "")
+        # #94: an untrusted claim proves nothing.
+        from zephyrex.logic.BLL_Auth.email_verified import email_is_verified_for
+
+        registry = server.app.state.model_registry
+        assert not email_is_verified_for(victim.id, email, registry)
 
     def test_a_trusted_email_links_the_account_that_has_it(
         self, server, authelia, verifier, verifier_instance, set_env
@@ -631,6 +636,10 @@ class TestForwardAuthSignIn(ExtensionServerMixin):
         assert response.json()["user_id"] == user.id
         [link] = self.links(server, name("peggy"))
         assert link.user_id == user.id
+        # #94: a verifier trusted for email proves the address.
+        from zephyrex.logic.BLL_Auth.email_verified import email_is_verified_for
+
+        assert email_is_verified_for(user.id, email, server.app.state.model_registry)
 
     @pytest.mark.parametrize("internal", INTERNAL_ACCOUNTS)
     def test_no_trusted_email_reaches_an_internal_account(

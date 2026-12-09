@@ -160,38 +160,37 @@ class DataResidencyPreferenceManager(AbstractBLLManager, RouterMixin):
     prefix: ClassVar[Optional[str]] = "/v1/privacy/data-residency"
     tags: ClassVar[Optional[List[str]]] = ["Data Residency"]
     auth_type: ClassVar[AuthType] = AuthType.JWT
-    # A user may only set their own residency preference. Team-scoped
-    # preferences require team membership; the route layer enforces that
-    # in ``create_validation`` once team membership is known.
+    # A user may only set their own residency preference. Where a team's
+    # data lives is the team's decision: a live admin of the team sets,
+    # changes and removes it (TeamAuthority, as for team API keys);
+    # members read it (Finding 15).
     _CALLER_OWNED_FIELDS: ClassVar[tuple] = ("user_id",)
 
-    def create_validation(self, entity) -> None:
-        # Membership check for team-scoped preferences. A user must be a
-        # member of the target team; ROOT bypasses.
-        from zephyrex.database.StaticPermissions import is_root_id
-
-        if entity.team_id is None or is_root_id(self.requester.id):
+    def _assert_administers(self, team_id: Optional[str]) -> None:
+        """403 unless ``team_id`` is None or the requester is a live admin
+        of that team (root and system always are)."""
+        if team_id is None:
             return
-        try:
-            from zephyrex.logic.BLL_Auth import UserTeamModel
-        except ImportError:
-            raise HTTPException(
-                status_code=403,
-                detail="Team-scoped residency requires team membership",
-            )
-        from zephyrex.lib.Environment import env
+        from zephyrex.logic.BLL_Auth.team_authority import TeamAuthority
 
-        UTDB = UserTeamModel.DB(self.model_registry.DB.manager.Base)
-        if not UTDB.exists(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            user_id=self.requester.id,
-            team_id=entity.team_id,
-        ):
+        if not TeamAuthority(
+            self.requester.id, str(team_id), self.model_registry
+        ).administers():
             raise HTTPException(
                 status_code=403,
-                detail="Caller is not a member of the target team",
+                detail="Only a team admin can manage the team's data residency",
             )
+
+    def create_validation(self, entity) -> None:
+        self._assert_administers(entity.team_id)
+
+    def update(self, id: str, **kwargs: Any) -> Any:
+        self._assert_administers(self.get(id=id).team_id)
+        return super().update(id, **kwargs)
+
+    def delete(self, id: str) -> None:
+        self._assert_administers(self.get(id=id).team_id)
+        super().delete(id)
 
 
 DataRegionModel.Manager = DataRegionManager

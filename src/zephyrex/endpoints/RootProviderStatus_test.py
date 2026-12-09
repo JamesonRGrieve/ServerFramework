@@ -196,7 +196,15 @@ class TestRootProviderStatus(ExtensionServerMixin):
             assert reported["status"] in ("not_configured", "ok"), (name, reported)
 
     def test_plain_values_are_returned(self, server, monkeypatch):
-        provider, setting = _setting(server, secret=False)
+        # A required plain setting, named by what it is: within an extension the
+        # providers come in discovery (directory) order, so "the first plain
+        # setting" can be an optional one on another checkout.
+        provider, setting = next(
+            (p, s)
+            for p in _providers(server)
+            for s in p["settings"]
+            if s["secret"] is False and s["optional"] is False
+        )
         monkeypatch.setenv(setting["key"], "plain-visible-value")
 
         assert _reported(server, provider["provider"], setting["key"]) == {

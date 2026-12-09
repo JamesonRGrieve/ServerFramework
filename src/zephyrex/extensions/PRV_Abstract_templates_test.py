@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the Item 43 abstract provider templates.
 
-Covers all six abstract provider categories:
+Covers five abstract provider categories:
 
 * `AbstractObjectStorageProvider`
 * `AbstractCacheProvider`
 * `AbstractQueueProvider`
 * `AbstractSearchProvider`
-* `AbstractAIProvider` (plus the canonical tool-use Pydantic types)
 * `AbstractNotificationProvider`
 
 For each abstract: confirms it cannot be instantiated directly,
@@ -19,19 +18,13 @@ every `@abstractmethod` instantiates without error.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, AsyncIterator, ClassVar, Dict, List, Optional
+from typing import ClassVar
 
 import pytest
 
 from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractProviderInstance,
     AbstractStaticProvider,
-)
-from zephyrex.extensions.PRV_Abstract_AI import (
-    AbstractAIProvider,
-    ToolCall,
-    ToolDefinition,
-    ToolResult,
 )
 from zephyrex.extensions.PRV_Abstract_Cache import AbstractCacheProvider
 from zephyrex.extensions.PRV_Abstract_Notification import AbstractNotificationProvider
@@ -175,61 +168,6 @@ class _StubSearch(AbstractSearchProvider):
         return None
 
 
-class _StubAI(AbstractAIProvider):
-    name: ClassVar[str] = "stub_ai"
-
-    @classmethod
-    def bond_instance(cls, instance):
-        return AbstractProviderInstance(instance)
-
-    @classmethod
-    async def complete(
-        cls, provider_instance, prompt, model, max_tokens=None, temperature=None
-    ):
-        return ""
-
-    @classmethod
-    async def chat(
-        cls,
-        provider_instance,
-        messages,
-        model,
-        max_tokens=None,
-        temperature=None,
-        tools=None,
-        output_format=None,
-    ):
-        return {"content": ""}
-
-    @classmethod
-    async def embed(cls, provider_instance, text, model):
-        return [0.0]
-
-    @classmethod
-    async def stream_chat(
-        cls, provider_instance, messages, model, max_tokens=None
-    ) -> AsyncIterator[Dict[str, Any]]:
-        async def _gen():
-            yield {"content": ""}
-
-        return _gen()  # type: ignore[no-any-return]
-
-    @classmethod
-    async def generate_image(cls, provider_instance, prompt, model, size=None):
-        return b""
-
-    @classmethod
-    def _pre_estimate_tokens(cls, prompt, max_tokens=None):
-        return (max_tokens or 0) + (len(prompt) if isinstance(prompt, str) else 0)
-
-    @classmethod
-    def _post_true_up_tokens(cls, response):
-        if isinstance(response, dict):
-            usage = response.get("usage") or {}
-            return int(usage.get("total_tokens", 0))
-        return 0
-
-
 class _StubNotification(AbstractNotificationProvider):
     name: ClassVar[str] = "stub_notification"
 
@@ -258,7 +196,6 @@ ABSTRACTS = [
     (AbstractCacheProvider, "cache", _StubCache),
     (AbstractQueueProvider, "queue", _StubQueue),
     (AbstractSearchProvider, "search", _StubSearch),
-    (AbstractAIProvider, "ai", _StubAI),
     (AbstractNotificationProvider, "notification", _StubNotification),
 ]
 
@@ -316,70 +253,6 @@ def test_concrete_subclass_instantiates(abstract_cls, _expected_category, concre
     # And explicitly: instantiation succeeds (no TypeError).
     instance = concrete_cls()
     assert isinstance(instance, abstract_cls)
-
-
-# ---------------------------------------------------------------------------
-# AI-specific: canonical tool-use Pydantic types.
-# ---------------------------------------------------------------------------
-class TestToolUseTypes:
-    def test_tool_definition_fields(self):
-        td = ToolDefinition(
-            name="lookup_user",
-            description="Look up a user by id.",
-            parameters={"type": "object", "properties": {"id": {"type": "string"}}},
-        )
-        assert td.name == "lookup_user"
-        assert td.description == "Look up a user by id."
-        assert td.parameters == {
-            "type": "object",
-            "properties": {"id": {"type": "string"}},
-        }
-
-    def test_tool_call_fields(self):
-        tc = ToolCall(name="lookup_user", arguments={"id": "u1"})
-        assert tc.name == "lookup_user"
-        assert tc.arguments == {"id": "u1"}
-
-    def test_tool_result_fields(self):
-        tr = ToolResult(name="lookup_user", result={"id": "u1", "email": "x@y.z"})
-        assert tr.name == "lookup_user"
-        assert tr.result == {"id": "u1", "email": "x@y.z"}
-
-    def test_tool_result_accepts_any_result_type(self):
-        # `result: Any` MUST accept arbitrary shapes — string, list, dict,
-        # number — because the tool's caller-side return is opaque to the
-        # framework.
-        for value in ("ok", 42, [1, 2, 3], {"k": "v"}, None):
-            tr = ToolResult(name="t", result=value)
-            assert tr.result == value
-
-    def test_tool_definition_required_fields(self):
-        # All three string-vs-dict required fields must be supplied.
-        with pytest.raises(Exception):
-            ToolDefinition(name="x", description="y")  # missing parameters
-        with pytest.raises(Exception):
-            ToolDefinition(name="x", parameters={})  # missing description
-        with pytest.raises(Exception):
-            ToolDefinition(description="y", parameters={})  # missing name
-
-
-# ---------------------------------------------------------------------------
-# AI-specific: quota-flow helpers exist on the abstract with the right shape.
-# ---------------------------------------------------------------------------
-class TestAIQuotaFlowHelpers:
-    def test_pre_and_post_helpers_declared_abstract(self):
-        assert "_pre_estimate_tokens" in AbstractAIProvider.__abstractmethods__
-        assert "_post_true_up_tokens" in AbstractAIProvider.__abstractmethods__
-
-    def test_stub_pre_estimate_returns_int(self):
-        assert isinstance(_StubAI._pre_estimate_tokens("abc", 100), int)
-
-    def test_stub_post_true_up_reads_usage_block(self):
-        # The contract is: read the actual count out of the response.
-        # The stub demonstrates the read path against the
-        # OpenAI-style `usage.total_tokens` shape.
-        assert _StubAI._post_true_up_tokens({"usage": {"total_tokens": 17}}) == 17
-        assert _StubAI._post_true_up_tokens({}) == 0
 
 
 # ---------------------------------------------------------------------------

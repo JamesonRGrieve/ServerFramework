@@ -148,6 +148,9 @@ EXPECTED: Dict[str, Dict[str, Rule]] = {
     "auth_device_pairing": {
         "device_pairing_requests": OWN_RECORD,
     },
+    "auth_email_verification": {
+        "email_verification_tokens": OWN_RECORD,
+    },
     "auth_magic_link": {
         "auth_magic_link_tokens": OWN_RECORD,
     },
@@ -340,8 +343,6 @@ FINDING_TEXT = {
     13: "the generic filter and check grant a server-written or admin-only "
     "record's creator EDIT, DELETE and SHARE (SF Logic's server_written "
     "attribute, with owner declarations)",
-    15: "an admin-only team record is created by plain members (SF "
-    "Identity, privacy)",
 }
 # Finding 6, by the paths it shows on (sf-tests-36).
 FINDING_6: Dict[Tuple[str, ...], Tuple[Tuple[str, str], ...]] = {
@@ -464,9 +465,6 @@ FINDING_13_MANAGER_DELETE: Tuple[Tuple[str, str], ...] = (
     ("webhooks", "webhook_deliveries"),
     ("x509_consumer", "user_x509_links"),
 )
-FINDING_15: Tuple[Tuple[str, str], ...] = (
-    ("auth_privacy", "data_residency_preferences"),
-)
 
 
 def _findings() -> Dict[Tuple[str, ...], str]:
@@ -496,8 +494,6 @@ def _findings() -> Dict[Tuple[str, ...], str]:
         note((extension, table, "check", "VIEW"), 4)
     for extension, table in FINDING_13_MANAGER_DELETE:
         note((extension, table, "manager", "DELETE"), 13)
-    for extension, table in FINDING_15:
-        note((extension, table, "manager", "CREATE"), 15)
     return cells
 
 
@@ -955,6 +951,7 @@ UNCHECKED_AT_CREATE: Dict[str, Tuple[str, ...]] = {
     "ai_prompts": ("prompts",),
     "ai_tuning": ("tuning_jobs",),
     "auth_api_keys": ("a_p_i_keys",),
+    "auth_email_verification": ("email_verification_tokens",),
     "auth_magic_link": ("auth_magic_link_tokens",),
     "auth_marketplace": (
         "team_payment_portals",
@@ -1187,12 +1184,11 @@ TEAM_KEY_ROUTES: Dict[str, frozenset] = {
     "issue_for_self_on_team": frozenset({"admin", "root"}),
     "rotate_team_key": frozenset({"admin", "root"}),
     "revoke_team_key": frozenset({"admin", "root"}),
-    # A key with a user_id is that user's alone (ROOT aside), before any team
-    # check: a team admin may neither rotate nor revoke a member's own team
-    # key (SF Identity, 2026-12-08: whether they should is a feature question
-    # with Zephyrex Server), and its plain-member holder may not rotate it.
+    # A key with a user_id is that user's (ROOT aside): its plain-member
+    # holder may revoke it but not rotate it, and a team admin may revoke a
+    # member's key on the team but not rotate it (SF Identity, 6b8c4ade).
     "rotate_held_team_key": frozenset({"root"}),
-    "revoke_held_team_key": frozenset({"creator", "root"}),
+    "revoke_held_team_key": frozenset({"admin", "creator", "root"}),
 }
 
 

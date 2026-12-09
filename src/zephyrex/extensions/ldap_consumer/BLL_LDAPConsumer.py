@@ -27,8 +27,10 @@ links them:
   it only where the directory alone assigns those addresses);
   otherwise such a sign-in is refused, since the directory's email claim
   would otherwise take over any local account;
-- else to a new account, when ``REGISTRATION_MODE`` is ``open`` (as for
-  self-registration; ``invite`` and ``closed`` refuse it).
+- else to a new account, as ``REGISTRATION_MODE`` admits it (the one rule
+  of logic/BLL_Auth/admission.py): ``open`` and ``sso`` make one; ``invite``
+  only for an invitation to the account's email, and only when the directory
+  declares its emails verified (``emails_verified``); ``closed`` refuses.
 
 A signed-in person gets exactly what a password login gives (the same
 session, token, cookies and teams, through ``UserManager``), or the same
@@ -60,6 +62,8 @@ from zephyrex.extensions.ldap_consumer.LDAPClient import (
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
+from zephyrex.logic.BLL_Auth.email_verified import mark_email_verified
+from zephyrex.logic.BLL_Auth.admission import admit_new_account, apply_admission
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_AUTH_RATE_LIMIT,
     rate_limit,
@@ -207,6 +211,13 @@ class LdapDirectoryModel(
             "account with that email"
         ),
     )
+    emails_verified: bool = Field(
+        False,
+        description=(
+            "The directory's email addresses are verified: under invite-only "
+            "registration, an account's email claims an invitation to it"
+        ),
+    )
     timeout_seconds: int = Field(
         DEFAULT_TIMEOUT_SECONDS, description="Connect and operation timeout"
     )
@@ -234,6 +245,7 @@ class LdapDirectoryModel(
         group_object_filter: Optional[str] = DEFAULT_GROUP_OBJECT_FILTER
         group_member_attribute: Optional[str] = "member"
         link_existing_by_email: bool = False
+        emails_verified: bool = False
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS
         enabled: bool = True
 
@@ -256,6 +268,7 @@ class LdapDirectoryModel(
         group_object_filter: Optional[str] = None
         group_member_attribute: Optional[str] = None
         link_existing_by_email: Optional[bool] = None
+        emails_verified: Optional[bool] = None
         timeout_seconds: Optional[int] = None
         enabled: Optional[bool] = None
 
@@ -711,6 +724,9 @@ class LdapLoginManager(AbstractBLLManager, RouterMixin):
         tracker.clear(actor, LOCKOUT_FLOW)
 
         user = self._local_user(directory, account)
+        # A directory declared emails_verified proves the account's address.
+        if directory.emails_verified:
+            mark_email_verified(str(user["id"]), account.email, self.model_registry)
         return sign_in_answer(user, self.model_registry, response)
 
     def _local_user(
@@ -744,25 +760,22 @@ class LdapLoginManager(AbstractBLLManager, RouterMixin):
             if not _active(user):
                 raise _refused()
         else:
-            user = self._register(account, email)
+            user = self._register(directory, account, email)
         self._link(directory, account, str(user["id"]))
         return user
 
     def _register(
-        self, account: DirectoryAccount, email: Optional[str]
+        self,
+        directory: LdapDirectoryModel,
+        account: DirectoryAccount,
+        email: Optional[str],
     ) -> Dict[str, Any]:
-        """A new local user for ``account``, as self-registration would make
-        one: only when registration is open."""
-        from zephyrex.lib.Environment import settings
-
-        if settings.REGISTRATION_MODE == "closed":
-            raise HTTPException(
-                status_code=403, detail="User registration is currently closed"
-            )
-        if settings.REGISTRATION_MODE == "invite":
-            raise HTTPException(
-                status_code=403, detail="User registration requires an invitation"
-            )
+        """A new local user for ``account``, as REGISTRATION_MODE admits one
+        (logic/BLL_Auth/admission.py). Its email claims an invitation only
+        when the directory declares its emails verified; with or without
+        one, an account needs an email."""
+        vouched = email if directory.emails_verified else None
+        invitations = admit_new_account("ldap", vouched, self.model_registry)
         if not email:
             raise HTTPException(
                 status_code=403,
@@ -789,6 +802,9 @@ class LdapLoginManager(AbstractBLLManager, RouterMixin):
             target_id=created.id,
             model_registry=self.model_registry,
         ).create(user_id=created.id, password=_unusable_password())
+        apply_admission(
+            invitations, str(created.id), self.model_registry, vouched_email=vouched
+        )
         return _users(self.model_registry, id=created.id)[0]
 
     def _link(

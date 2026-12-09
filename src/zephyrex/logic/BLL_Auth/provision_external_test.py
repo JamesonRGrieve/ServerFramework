@@ -57,7 +57,7 @@ def test_an_email_that_is_someones_username_is_refused(server: Any) -> None:
     )
     with pytest.raises(HTTPException) as refused:
         UserManager.provision_external(
-            registry, email=taken, closed_detail="closed", display_name="someone"
+            registry, email=taken, method="saml", display_name="someone"
         )
     assert refused.value.status_code == 409
     assert _accounts_with_email(registry, taken) == []
@@ -76,7 +76,7 @@ def test_a_free_email_gets_an_account_stored_normalized(server: Any) -> None:
     _with_username(server, f"name{uuid.uuid4().hex[:8]}")
     email = f"New-{uuid.uuid4().hex[:8]}@Example.com"
     user = UserManager.provision_external(
-        registry, email=email, closed_detail="closed", display_name="New"
+        registry, email=email, method="saml", display_name="New"
     )
     assert user.email == email.lower()
     assert user.display_name == "New"
@@ -85,23 +85,27 @@ def test_a_free_email_gets_an_account_stored_normalized(server: Any) -> None:
 def test_no_email_gets_an_account_without_one(server: Any) -> None:
     registry = server.app.state.model_registry
     user = UserManager.provision_external(
-        registry, email=None, closed_detail="closed", display_name="anonymous"
+        registry, email=None, method="saml", display_name="anonymous"
     )
     assert user.email is None
 
 
-def test_closed_registration_answers_with_the_consumers_wording(
+def test_closed_registration_answers_with_the_one_refusal_naming_the_method(
     server: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """#90: every sign-in that may not make an account answers one 403
+    shape (logic/BLL_Auth/admission.py), naming the method."""
     from zephyrex.lib import Environment
 
     monkeypatch.setenv("REGISTRATION_MODE", "closed")
     monkeypatch.setattr(Environment.settings, "REGISTRATION_MODE", "closed")
     with pytest.raises(HTTPException) as refused:
         UserManager.provision_external(
-            server.app.state.model_registry,
-            email=None,
-            closed_detail="No account is linked to this certificate",
+            server.app.state.model_registry, method="x509", email=None
         )
     assert refused.value.status_code == 403
-    assert refused.value.detail == "No account is linked to this certificate"
+    assert refused.value.detail == {
+        "code": "registration_closed",
+        "message": "User registration is currently closed",
+        "method": "x509",
+    }

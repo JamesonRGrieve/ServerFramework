@@ -57,6 +57,7 @@ from pydantic import Field
 
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env, env_bool
+from zephyrex.logic.BLL_Auth.email_verified import mark_email_verified
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_AUTH_RATE_LIMIT,
     RepeatedHeader,
@@ -295,6 +296,7 @@ class UserProxyAuthLinkManager(ExternalIdentityLinkManager, RouterMixin):
         (or created) on first sign-in."""
         link = self.linked(identity=asserted.identity) or self.first_link(
             {"identity": asserted.identity},
+            method="proxy_auth",
             source="proxy_auth_consumer",
             identity=asserted.identity,
             email=asserted.email,
@@ -306,6 +308,9 @@ class UserProxyAuthLinkManager(ExternalIdentityLinkManager, RouterMixin):
             status.HTTP_403_FORBIDDEN,
             "The account is disabled",
         )
+        # The email is asserted only when the proxy is trusted for it: a proof.
+        if asserted.email:
+            mark_email_verified(str(link.user_id), asserted.email, self.model_registry)
         self.stamp(link)
         return self._user(str(user.id))
 

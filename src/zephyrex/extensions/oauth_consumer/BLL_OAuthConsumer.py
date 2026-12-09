@@ -76,6 +76,8 @@ from zephyrex.lib import Environment
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
+from zephyrex.logic.BLL_Auth.email_verified import mark_email_verified
+from zephyrex.logic.BLL_Auth.admission import admit_new_account, apply_admission
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
@@ -816,23 +818,6 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
             raise InvalidGrantError(detail="The linked user no longer exists")
         return user
 
-    def _assert_signup_allowed(self, email: str) -> None:
-        """``REGISTRATION_MODE``: open and sso create; invite needs a pending
-        invitation addressed to ``email``; closed refuses."""
-        mode = Environment.settings.REGISTRATION_MODE
-        if mode in ("open", "sso"):
-            return
-        if mode == "invite":
-            pending_for = _invitation_hooks["pending_invitations_for_user"]
-            if pending_for is not None and pending_for("", email, self.model_registry):
-                return
-            raise HTTPException(
-                status_code=403, detail="User registration requires an invitation"
-            )
-        raise HTTPException(
-            status_code=403, detail="User registration is currently closed"
-        )
-
     def _username_for(self, identity: Identity) -> Optional[str]:
         """The provider's username, when it is a valid username no live local
         user signs in by. Usernames and emails are one namespace: a username
@@ -871,6 +856,17 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
         self, configured: ConfiguredProvider, identity: Identity, tokens: TokenSet
     ) -> Tuple[str, bool]:
         """The local user ``identity`` signs in as, and whether it was
+        created; an email the provider verifies is recorded as proved
+        (logic/BLL_Auth/email_verified.py)."""
+        user_id, created = self._signed_in_user(configured, identity, tokens)
+        if identity.email_verified:
+            mark_email_verified(user_id, identity.email, self.model_registry)
+        return user_id, created
+
+    def _signed_in_user(
+        self, configured: ConfiguredProvider, identity: Identity, tokens: TokenSet
+    ) -> Tuple[str, bool]:
+        """The local user ``identity`` signs in as, and whether it was
         created: the one it is linked to; else, with a verified email, the
         user with that email, or a new one where registration allows."""
         linked = self._identities.find(str(configured.instance.id), identity.subject)
@@ -886,8 +882,12 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
             assert_may_sign_in(self._user(existing_id))
             self._link(configured, identity, tokens, existing_id)
             return existing_id, False
-        self._assert_signup_allowed(email)
+        # A verified email (checked above) is one the provider vouches for.
+        invitations = admit_new_account("oauth", email, self.model_registry)
         user = self._create_user(identity, email)
+        apply_admission(
+            invitations, str(user.id), self.model_registry, vouched_email=email
+        )
         self._link(configured, identity, tokens, str(user.id))
         return str(user.id), True
 

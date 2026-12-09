@@ -53,6 +53,12 @@ class EXT_LDAPConsumer(AbstractStaticExtension):
                 optional=True,
                 reason="Failed directory sign-ins count toward a user's lockout",
             ),
+            EXT_Dependency(
+                name="auth_invitations",
+                friendly_name="Invitations",
+                optional=True,
+                reason="REGISTRATION_MODE=invite admits a new user by invitation",
+            ),
         ]
     )
     _abilities: ClassVar[Set[str]] = {

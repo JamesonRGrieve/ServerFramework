@@ -21,3 +21,7 @@ optional = false
 [[extension_dependencies]]
 name = "auth_lockout"
 optional = true
+
+[[extension_dependencies]]
+name = "auth_invitations"
+optional = true

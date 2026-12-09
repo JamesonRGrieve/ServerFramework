@@ -199,24 +199,33 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
         ROOT_ID. A key scoped to a team speaks for that team (``/validate``
         answers its ``team_id``), so issuing, rotating or revoking one takes
         a live admin of the team, as managing the team does; membership
-        alone is not enough. The one exception: a user may always revoke a
-        team-scoped key of their own, since revoking only gives up
-        authority."""
+        alone is not enough. Revoking only gives authority up, so a team
+        admin may revoke any of the team's keys, a member's own among them,
+        and a user may always revoke a team-scoped key of their own."""
         from zephyrex.database.StaticPermissions import is_root_id
         from zephyrex.logic.BLL_Auth.team_authority import TeamAuthority
 
         if is_root_id(self.requester.id):
+            return
+
+        def administers_team() -> bool:
+            return (
+                team_id is not None
+                and TeamAuthority(
+                    self.requester.id, team_id, self.model_registry
+                ).administers()
+            )
+
+        if revoking and user_id == self.requester.id:
+            return
+        if revoking and administers_team():
             return
         if user_id is not None and user_id != self.requester.id:
             raise HTTPException(
                 status_code=403,
                 detail="Cannot act on another user's API key",
             )
-        if team_id is None or (revoking and user_id == self.requester.id):
-            return
-        if not TeamAuthority(
-            self.requester.id, team_id, self.model_registry
-        ).administers():
+        if team_id is not None and not administers_team():
             raise HTTPException(
                 status_code=403,
                 detail="Only a team admin can manage the team's API keys",
@@ -356,7 +365,7 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
 
     def revoke_key(self, key_id: str) -> APIKeyModel:
         """Soft-revoke a key. Authorization: the requester must own the
-        key (user_id) or be ROOT_ID; a team-only key takes a team admin."""
+        key (user_id), administer its team, or be ROOT_ID."""
         KeyDB = APIKeyModel.DB(self.model_registry.DB.manager.Base)
         existing = KeyDB.get(
             requester_id=env("ROOT_ID"),
@@ -417,7 +426,8 @@ APIKeyModel.Manager = APIKeyManager
 
 def _owners_are_live(record: APIKeyModel, model_registry: Any) -> bool:
     """Whether what the key speaks for still stands: its user, undeleted
-    and active, and its team, undeleted. A ROOT read returns deleted rows
+    and active; its team, undeleted; and, for a user's key on a team, that
+    user's live membership of it. A ROOT read returns deleted rows
     too, so each read filters ``deleted_at`` itself."""
     root_id = env("ROOT_ID")
     base = model_registry.DB.manager.Base
@@ -435,7 +445,15 @@ def _owners_are_live(record: APIKeyModel, model_registry: Any) -> bool:
         )
         if not users or users[0].active is False:
             return False
-    if record.team_id is not None:
+    if record.team_id is not None and record.user_id is not None:
+        # A user's key on a team speaks for the team only while they belong
+        # to it: a live membership (enabled, unexpired, undeleted) of a live
+        # team. Leaving ends it at once, with no one needing to revoke it.
+        from zephyrex.logic.BLL_Auth.team_authority import live_membership_role
+
+        if live_membership_role(record.user_id, record.team_id, model_registry) is None:
+            return False
+    elif record.team_id is not None:
         TeamDB = TeamModel.DB(base)
         if not TeamDB.exists(
             requester_id=root_id,

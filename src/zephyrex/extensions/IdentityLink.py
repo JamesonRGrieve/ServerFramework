@@ -478,16 +478,17 @@ class SignInResponse(RouteModel):
 def register_external_account(
     model_registry: Any,
     *,
+    method: str,
     source: str,
     identity: str,
     email: Optional[str] = None,
     display_name: Optional[str] = None,
-    refusal: str = "No account is linked to this identity",
 ) -> str:
     """The id of a new account for an external ``identity`` seen for the
     first time, as ``REGISTRATION_MODE`` allows
-    (``UserManager.provision_external``: ``closed`` refuses it with 403
-    ``refusal``; ``invite`` makes it only for an ``email`` with a pending
+    (``UserManager.provision_external``, the one rule of
+    logic/BLL_Auth/admission.py: ``closed`` refuses it with the 403 naming
+    ``method``; ``invite`` makes it only for an ``email`` with a pending
     invitation, applied to the account; ``open`` and ``sso`` make it).
 
     ``email`` is one the protocol vouches for, or None: it is stored on the
@@ -497,8 +498,8 @@ def register_external_account(
 
     created = UserManager.provision_external(
         model_registry,
+        method=method,
         email=email,
-        closed_detail=refusal,
         display_name=display_name or identity,
     )
     logger.info("%s: created user %s for %s", source, created.id, identity)
@@ -641,11 +642,11 @@ class ExternalIdentityLinkManager(AbstractBLLManager):
         self,
         key: Dict[str, Any],
         *,
+        method: str,
         source: str,
         identity: str,
         email: Optional[str] = None,
         display_name: Optional[str] = None,
-        refusal: str = "No account is linked to this identity",
     ) -> Any:
         """Link the identity ``key`` names (shown as ``identity``), seen for
         the first time: to the one account holding ``email`` (one the
@@ -658,11 +659,11 @@ class ExternalIdentityLinkManager(AbstractBLLManager):
         else:
             user_id = register_external_account(
                 self.model_registry,
+                method=method,
                 source=source,
                 identity=identity,
                 email=email,
                 display_name=display_name,
-                refusal=refusal,
             )
         return self._link(str(user_id), **key)
 
@@ -694,40 +695,15 @@ class ExternalIdentityLinkManager(AbstractBLLManager):
 
 
 def operator_instances(model_registry: Any, provider_name: str) -> List[Any]:
-    """The live instances of the provider ``provider_name`` that an operator
-    owns, oldest first: created by ROOT or SYSTEM and owned by no user or
-    team. An instance anyone else created, or that ROOT made for a user or
-    a team, is never returned: whoever configures an instance that vouches
-    for identities (a forward-auth verifier, a keytab, a proxied upstream)
-    decides whose identity is believed. Disabled instances are included;
-    the caller decides what ``enabled`` means for it."""
-    from zephyrex.logic.BLL_Providers import ProviderInstanceModel, ProviderManager
+    """The live instances of the provider ``provider_name`` that the
+    operator holds, oldest first: the framework's one rule
+    (:func:`zephyrex.logic.BLL_Providers.operator_instances`), root- or
+    system-scoped, owned by no user or team and created by ROOT or SYSTEM.
+    Whoever configures an instance that vouches for identities (a
+    forward-auth verifier, a keytab, a proxied upstream) decides whose
+    identity is believed, so no other instance is returned. A provider
+    name nobody registered has none: nothing vouches. Disabled instances
+    are included; the caller decides what ``enabled`` means for it."""
+    from zephyrex.logic.BLL_Providers import operator_instances as the_operators
 
-    root_id = env("ROOT_ID")
-    provider = ProviderManager(model_registry=model_registry, requester_id=root_id).get(
-        name=provider_name
-    )
-    InstanceDB = ProviderInstanceModel.DB(model_registry.DB.manager.Base)
-    rows: Optional[List[Any]] = InstanceDB.list(
-        requester_id=root_id,
-        model_registry=model_registry,
-        return_type="dto",
-        override_dto=ProviderInstanceModel,
-        # Live even inside an ``audit_reads()`` block.
-        filters=[
-            InstanceDB.provider_id == provider.id,
-            InstanceDB.deleted_at.is_(None),
-        ],
-    )
-    owned = [
-        row
-        for row in rows or []
-        if row.user_id is None
-        and row.team_id is None
-        and server_side(str(row.created_by_user_id))
-    ]
-    earliest = datetime.min.replace(tzinfo=timezone.utc)
-    return sorted(
-        owned,
-        key=lambda row: ensure_utc(row.created_at) if row.created_at else earliest,
-    )
+    return list(the_operators(model_registry, provider_name))

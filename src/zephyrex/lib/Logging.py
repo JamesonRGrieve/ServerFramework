@@ -55,6 +55,7 @@ and call :func:`get_error_reporter` from exception handlers to route
 uncaught exceptions to the configured backend.
 """
 
+import logging
 import re
 import sys
 from abc import ABC, abstractmethod
@@ -145,6 +146,58 @@ def _scrub_string(text):
     for pattern in _INLINE_PATTERNS:
         text = pattern.sub(_redact_match, text)
     return text
+
+
+def scrub_text(text: Any) -> Any:
+    """``text`` with every inline secret (``token=…``, ``Bearer …``, a URL's
+    password) replaced by ``[REDACTED]``; anything not a string unchanged.
+    The one scrub for text that leaves the process outside the framework
+    logger: uvicorn's access log, Sentry events."""
+    return _scrub_string(text) if isinstance(text, str) else text
+
+
+def scrub_query(query: Any) -> Any:
+    """A query string, a mapping or a list of ``(key, value)`` pairs with the
+    values of sensitive keys (``_SENSITIVE_KEYS``: ``token`` and the like)
+    redacted, keeping its shape."""
+    if isinstance(query, str):
+        return _scrub_string(query)
+    if isinstance(query, (list, tuple)):
+        return [
+            (
+                [pair[0], _REDACTED]
+                if isinstance(pair, (list, tuple))
+                and len(pair) == 2
+                and str(pair[0]).lower() in _SENSITIVE_KEYS
+                else pair
+            )
+            for pair in query
+        ]
+    return _scrub_value(query)
+
+
+class _AccessLogScrubber(logging.Filter):
+    """Scrubs a uvicorn access record's arguments (its request line carries
+    the query string) in place, keeping their shape for uvicorn's
+    AccessFormatter, which unpacks them."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(scrub_text(arg) for arg in record.args)
+        record.msg = scrub_text(record.msg)
+        return True
+
+
+def scrub_access_log() -> None:
+    """Install the scrubber on ``uvicorn.access`` (idempotent). A logger's
+    filters survive uvicorn's own logging dictConfig, which only replaces
+    handlers and levels."""
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _AccessLogScrubber) for f in access.filters):
+        access.addFilter(_AccessLogScrubber())
+
+
+scrub_access_log()
 
 
 def _redaction_patcher(record):
