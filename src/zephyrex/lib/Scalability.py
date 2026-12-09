@@ -20,9 +20,14 @@ AssertionError with a human-readable summary if the observed exponent
 exceeds the configured maximum.
 
 Design choices:
-- Time samples are best-of-runs (min) to reduce upward noise from GC / OS;
-  query and memory samples use the median (already low-noise, mean is biased
-  by integer counts).
+- Time and memory samples are best-of-runs (min): their noise only ever
+  adds (GC, the OS, another thread allocating while tracemalloc traces the
+  whole process, a cache filled once), so the least of the runs is the
+  operation's own cost. Query samples use the median (low-noise integers).
+- A fit over its maximum exponent whose R^2 is below RELIABLE_R_SQUARED
+  is measured once more before it fails: scattered samples (n=4 -> 48 kB,
+  n=9 -> 42 kB, n=21 -> 727 kB) are noise, not growth. A real regression
+  fits well and fails at once; a noisy one that repeats still fails.
 - The fit uses ordinary least-squares in log-log space — robust enough for
   3-5 data points and zero-dependency.
 - Defaults err on the strict side for query count (max k = 0.4, i.e.,
@@ -190,16 +195,20 @@ def measure_time() -> Iterator[Callable[[], float]]:
 
 @contextmanager
 def measure_memory() -> Iterator[Callable[[], int]]:
+    """Peak bytes allocated in the block, above what was traced when it
+    started: inside a block that is already tracing, the outer block's
+    allocations are not counted as this one's."""
     started_here = not tracemalloc.is_tracing()
     if started_here:
         tracemalloc.start()
     tracemalloc.reset_peak()
+    baseline, _ = tracemalloc.get_traced_memory()
     peak = [0]
     try:
         yield lambda: peak[0]
     finally:
         _, peak_now = tracemalloc.get_traced_memory()
-        peak[0] = peak_now
+        peak[0] = max(0, peak_now - baseline)
         if started_here:
             tracemalloc.stop()
 
@@ -282,7 +291,9 @@ def _sample_at(
             runs.append(float(counter.count))
     if teardown is not None:
         teardown(n)
-    value = min(runs) if metric == ScalingMetric.TIME else statistics.median(runs)
+    value = (
+        statistics.median(runs) if metric == ScalingMetric.QUERY_COUNT else min(runs)
+    )
     return MeasurementSample(n=actual, metric=metric, value=value)
 
 
@@ -380,9 +391,16 @@ def assert_scaling_within_bounds(
     ``MAX_PROBE_N``) until they do; if they still don't, it raises
     ``ProbeRangeTooNarrow`` rather than pass on a flat probe.
     """
+    asked = list(profile.n_values)
+
+    def sample(n: int) -> MeasurementSample:
+        return _sample_at(
+            operation, n, metric, profile.repetitions, engine, setup, teardown, size
+        )
+
     samples = collect_samples(
         operation,
-        profile.n_values,
+        asked,
         metric,
         profile.repetitions,
         engine,
@@ -394,21 +412,26 @@ def assert_scaling_within_bounds(
         n = max(profile.n_values)
         while probe_range(samples) < MIN_PROBE_RANGE and n * 2 <= MAX_PROBE_N:
             n *= 2
-            samples.append(
-                _sample_at(
-                    operation,
-                    n,
-                    metric,
-                    profile.repetitions,
-                    engine,
-                    setup,
-                    teardown,
-                    size,
-                )
-            )
+            asked.append(n)
+            samples.append(sample(n))
         if probe_range(samples) < MIN_PROBE_RANGE:
             raise ProbeRangeTooNarrow(samples)
-    result = evaluate_scaling(samples, profile.threshold_for(metric))
+    threshold = profile.threshold_for(metric)
+    result = evaluate_scaling(samples, threshold)
+    if not result.passed and is_scattered(result):
+        result = evaluate_scaling([sample(n) for n in asked], threshold)
     if not result.passed:
         raise AssertionError(result.assertion_message())
     return result
+
+
+# A failing fit below this R^2 is measured once more before it fails. A
+# real regression fits a power law closely (a planted O(n^2) gives R^2 near
+# 1); the scattered samples that once failed DB_Auth's session list read
+# R^2 = 0.724.
+RELIABLE_R_SQUARED = 0.9
+
+
+def is_scattered(result: ScalingResult) -> bool:
+    """A fit of three or more points too poor to read an exponent from."""
+    return result.fit.point_count >= 3 and result.fit.r_squared < RELIABLE_R_SQUARED
