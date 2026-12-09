@@ -964,11 +964,19 @@ class InviteeManager(AbstractBLLManager):
     def create_validation(self, entity):
         if "@" not in entity.email:
             raise HTTPException(status_code=400, detail="Invalid email format")
-        existing = InviteeModel.DB(self.model_registry.DB.manager.Base).exists(
+        InviteeDB = InviteeModel.DB(self.model_registry.DB.manager.Base)
+        # An address is invited once. A row naming an account (an
+        # acceptance, a direct invitation) is that account's own: it stands
+        # beside a row for the same address, which an unverified email does
+        # not let the account claim, and is refused only beside another row
+        # of the same account.
+        user_id = getattr(entity, "user_id", None)
+        existing = InviteeDB.exists(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
             invitation_id=entity.invitation_id,
             email=entity.email.lower().strip(),
+            filters=[InviteeDB.user_id == str(user_id)] if user_id else [],
         )
         if existing:
             raise HTTPException(
