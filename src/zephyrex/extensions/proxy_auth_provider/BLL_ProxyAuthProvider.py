@@ -18,6 +18,13 @@ under the upstream's byte caps (a declared length over a cap is refused
 before anything is sent; a stream that runs over is cut off), and its
 timeout bounds connecting and every wait for bytes.
 
+Every upstream is served on this server's origin, so a script in its
+pages can call this server's API with the user's session. Its cookies are
+confined to its own prefix (``ProxyHeaders.scoped_set_cookie``), and an
+upstream may be ``sandbox``ed (served in an opaque origin), but one not
+trusted as much as this server is best given its own origin: a host name
+of its own in front of this server.
+
 Only methods without a request body are proxied: the route layer reads
 the body of a ``POST``/``PUT``/``PATCH`` as JSON before a route runs, and
 the app's content negotiation transcodes or refuses non-JSON bodies, so
@@ -31,7 +38,11 @@ import httpx
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
-from zephyrex.extensions.IdentityLink import live_team_ids, live_user
+from zephyrex.extensions.IdentityLink import (
+    live_team_ids,
+    live_user,
+    operator_instances,
+)
 from zephyrex.extensions.proxy_auth_provider.PRV_Upstream import (
     PRV_Upstream_ProxyAuthProvider,
     Upstream,
@@ -50,7 +61,6 @@ from zephyrex.extensions.proxy_auth_provider.ProxyHeaders import (
 )
 from zephyrex.lib.ContentNegotiation import skip_negotiation
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.ProviderHTTPClient import (
@@ -61,12 +71,18 @@ from zephyrex.lib.ProviderHTTPClient import (
 )
 from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 from zephyrex.logic.BLL_Auth import UserModel
-from zephyrex.logic.BLL_Providers import ProviderInstanceModel, ProviderManager
+from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.fastapi.types import RouteType
 
 PROXY_PREFIX = "/v1/proxy"
 _TAG = "Proxy Auth"
+
+
+# Every sandbox freedom but allow-same-origin, which would undo it.
+SANDBOX_POLICY = (
+    "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
+)
 
 
 class RequestTooLarge(Exception):
@@ -91,25 +107,17 @@ def identity_of(user: UserModel, teams: FrozenSet[str]) -> Identity:
 def declared_upstream(
     model_registry: Any, name: str
 ) -> Optional[ProviderInstanceModel]:
-    """The enabled, undeleted upstream instance ROOT created under
-    ``name``, or None."""
-    root_id = env("ROOT_ID")
-    provider = ProviderManager(model_registry=model_registry, requester_id=root_id).get(
-        name=PRV_Upstream_ProxyAuthProvider.name
-    )
-    InstanceDB = ProviderInstanceModel.DB(model_registry.DB.manager.Base)
-    found: List[ProviderInstanceModel] = InstanceDB.list(
-        requester_id=root_id,
-        model_registry=model_registry,
-        provider_id=provider.id,
-        name=name,
-        enabled=True,
-        created_by_user_id=root_id,
-        filters=[InstanceDB.deleted_at.is_(None)],
-        return_type="dto",
-        override_dto=ProviderInstanceModel,
-    )
-    return found[0] if found else None
+    """The enabled upstream instance named ``name`` that an operator owns
+    (``operator_instances``: created by ROOT or SYSTEM, owned by no user or
+    team), or None. Whoever declares an upstream decides where signed-in
+    users' identities are sent."""
+    for instance in operator_instances(
+        model_registry, PRV_Upstream_ProxyAuthProvider.name
+    ):
+        if instance.name == name and instance.enabled is not False:
+            found: ProviderInstanceModel = instance
+            return found
+    return None
 
 
 def raw_rest_and_query(request: Request, upstream_name: str) -> Tuple[str, str]:
@@ -288,6 +296,12 @@ class ProxyAuthManager(AbstractBLLManager, RouterMixin):
         relay.raw_headers = client_response_headers(
             answered, upstream.base_url, public_prefix
         )
+        if upstream.sandbox:
+            # An opaque origin: the page's scripts run, but not as this
+            # server's origin (no session, no other upstream's cookies).
+            relay.raw_headers.append(
+                (b"content-security-policy", SANDBOX_POLICY.encode("latin-1"))
+            )
         return relay
 
     @custom_route(

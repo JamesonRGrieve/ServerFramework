@@ -306,10 +306,14 @@ def _should_include_deleted(
 
 
 def _require_system_user(cls, requester_id: str, action_verb: str) -> None:
-    """Raise 403 if ``cls`` is system-flagged and requester is not root/system."""
+    """Raise 403 if ``cls`` is written by the server alone and the requester
+    is not root/system: a system table (``system``, which also hides it from
+    users) or a server-written one (``server_written``: the server's to
+    write, its rows read as any model's). Every create, update and delete,
+    batch included, passes here."""
     from zephyrex.database.StaticPermissions import is_root_id, is_system_id
 
-    if hasattr(cls, "system") and getattr(cls, "system", False):
+    if getattr(cls, "system", False) or getattr(cls, "server_written", False):
         if not (is_root_id(requester_id) or is_system_id(requester_id)):
             raise HTTPException(
                 status_code=403,

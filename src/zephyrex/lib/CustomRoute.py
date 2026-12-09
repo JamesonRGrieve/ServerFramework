@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import re
 from dataclasses import dataclass
 from enum import Enum
@@ -42,7 +43,11 @@ from starlette.concurrency import run_in_threadpool
 
 from zephyrex.lib.InboundSecurity import carry_rate_limit
 from zephyrex.lib.OffLoop import runs_on_loop
-from zephyrex.lib.Preconditions import IF_MATCH_HEADER, expect_route_version
+from zephyrex.lib.Preconditions import (
+    IF_MATCH_HEADER,
+    expect_route_version,
+    precondition_responses,
+)
 from zephyrex.lib.RequestBody import ROUTE_BODY_LIMIT_ATTRIBUTE
 from zephyrex.pydantic2.fastapi.resource import (
     create_manager_factory,
@@ -121,6 +126,10 @@ class CustomRouteSpec:
     # envelope: for a route migrated from a legacy custom_routes entry, whose
     # clients read the bare string.
     plain_error_detail: bool = False
+    # The method refuses with 401 ``step_up_required`` unless the requester
+    # signed in recently (``require_recent_authentication``): the route's
+    # OpenAPI operation documents that refusal.
+    step_up: bool = False
 
     @property
     def auth_type(self) -> AuthType:
@@ -145,6 +154,7 @@ def custom_route(
     max_body_bytes: Optional[int] = None,
     status_code: Optional[int] = None,
     plain_error_detail: bool = False,
+    step_up: bool = False,
 ) -> Callable:
     """Decorator: tag a method with its route/SDK/GraphQL contract.
 
@@ -156,7 +166,9 @@ def custom_route(
     ``status_code`` is the REST success status when not 200 (201 for a route
     that creates something). ``plain_error_detail`` keeps a raised
     HTTPException's detail as raised, outside the error envelope, for a
-    route that must answer as the legacy route it replaced.
+    route that must answer as the legacy route it replaced. ``step_up``
+    marks a route whose method requires a recent sign-in (it documents the
+    401 ``step_up_required`` refusal; a test holds the mark to the code).
     """
 
     def deco(func):
@@ -176,6 +188,7 @@ def custom_route(
             max_body_bytes=max_body_bytes,
             status_code=status_code,
             plain_error_detail=plain_error_detail,
+            step_up=step_up,
         )
         if spec.max_body_bytes is not None and (
             not spec.raw_body or spec.max_body_bytes <= 0
@@ -396,6 +409,55 @@ class _RouteBinding:
         return input_model.model_validate(payload)
 
 
+# Debug only: with this set to a directory, every custom route's response is
+# compared with what its response_model lets out, and each key the model
+# would drop (or a result it would refuse) is appended to
+# ``<dir>/drops-<pid>.jsonl``. Unset (always, outside an audit) it costs one
+# environment read per response.
+RESPONSE_DROP_LOG_ENV = "ZEPHYREX_RESPONSE_DROP_LOG"
+
+
+def _missing_paths(sent: Any, kept: Any, where: str = "") -> List[str]:
+    """The key paths in ``sent`` that ``kept`` lacks (lists by ``[]``)."""
+    found: List[str] = []
+    if isinstance(sent, dict) and isinstance(kept, dict):
+        for key, value in sent.items():
+            path = f"{where}.{key}" if where else str(key)
+            if key not in kept:
+                found.append(path)
+            else:
+                found.extend(_missing_paths(value, kept[key], path))
+    elif isinstance(sent, list) and isinstance(kept, list):
+        for one, other in zip(sent, kept):
+            found.extend(_missing_paths(one, other, f"{where}[]"))
+    return sorted(set(found))
+
+
+def _record_dropped_keys(route: str, spec: CustomRouteSpec, output: Any) -> None:
+    directory = os.environ.get(RESPONSE_DROP_LOG_ENV)
+    if not directory or spec.output_model is None or isinstance(output, Response):
+        # A Response the method built goes out as built: FastAPI applies
+        # no response_model to it.
+        return
+    from fastapi.encoders import jsonable_encoder
+
+    entry: Dict[str, Any] = {"route": route, "path": f"{spec.method} {spec.path}"}
+    try:
+        kept = spec.output_model.model_validate(output).model_dump(
+            mode="json", by_alias=True
+        )
+        dropped = _missing_paths(jsonable_encoder(output), kept)
+        if not dropped:
+            return
+        entry["dropped"] = dropped
+    except Exception as exc:  # the model refuses what the route returns
+        entry["invalid"] = f"{type(exc).__name__}: {exc}"[:800]
+    with open(
+        os.path.join(directory, f"drops-{os.getpid()}.jsonl"), "a", encoding="utf-8"
+    ) as log:
+        log.write(json.dumps(entry, sort_keys=True) + "\n")
+
+
 def _make_rest_endpoint(
     manager_cls: type, method_name: str, spec: CustomRouteSpec
 ) -> Callable[..., Any]:
@@ -458,7 +520,8 @@ def _make_rest_endpoint(
                 return _checked_response(result, spec.response_class)
             output = _coerce_output(result, spec.output_model)
             if isinstance(output, BaseModel):
-                return output.model_dump()
+                output = output.model_dump()
+            _record_dropped_keys(f"{manager_cls.__name__}.{method_name}", spec, output)
             return output
         except Exception as err:
             if spec.plain_error_detail and isinstance(err, HTTPException):
@@ -466,6 +529,11 @@ def _make_rest_endpoint(
             handle_resource_operation_error(err)
 
     carry_rate_limit(getattr(manager_cls, method_name), endpoint)
+    setattr(
+        endpoint,
+        _DOCUMENTED_ATTRIBUTE,
+        _Documented(manager_cls, method_name, spec, binding),
+    )
     return endpoint
 
 
@@ -501,6 +569,11 @@ def register_custom_routes(router, manager_cls) -> int:
             # The method builds its own Response: no model describes it, and
             # FastAPI refuses one on a bodiless status (a 204) at boot.
             options["response_model"] = None
+        else:
+            # The route's declared contract is its published response: the
+            # OpenAPI document names the body, and FastAPI serializes the
+            # result through it (only the model's fields go out).
+            options["response_model"] = spec.output_model
         if spec.status_code is not None:
             options["status_code"] = spec.status_code
         route_method(
@@ -513,6 +586,198 @@ def register_custom_routes(router, manager_cls) -> int:
         registered += 1
 
     return registered
+
+
+# ---------------------------------------------------------------------------
+# OpenAPI: what a custom route takes, and how it refuses
+#
+# The handler ``_make_rest_endpoint`` builds reads its own path, query and
+# body (``_RouteBinding``), so FastAPI documents none of them. Each handler
+# carries what it was built from; ``custom_route_openapi`` gives FastAPI a
+# stand-in route per custom route (never mounted) whose signature declares
+# exactly what the binding reads, has FastAPI document the stand-ins with the
+# app's own routes (so their models share the document's component names),
+# and moves each stand-in's parameters and request body onto its route's
+# operation, with the refusals the route can answer.
+
+_DOCUMENTED_ATTRIBUTE = "__zephyrex_custom_route__"
+_STAND_IN_PREFIX = "/__zephyrex_custom_route_stand_in__"
+_UNAUTHORIZED_RESPONSE: Dict[str, Any] = {
+    "description": "Unauthorized: missing or invalid authentication"
+}
+
+
+@dataclass(frozen=True)
+class _Documented:
+    """What a custom route's handler was built from."""
+
+    manager_cls: type
+    method_name: str
+    spec: CustomRouteSpec
+    binding: _RouteBinding
+
+
+def _annotation(parameter: inspect.Parameter) -> Any:
+    if parameter.annotation is inspect.Parameter.empty:
+        return str
+    return parameter.annotation
+
+
+def _stand_in(documented: _Documented, method: str) -> Callable[..., None]:
+    """A function whose signature declares what the route's binding reads:
+    its path and query parameters, its body, its credentials and, for a
+    write, If-Match."""
+    from fastapi import Body, Header, Path, Query
+
+    spec, binding = documented.spec, documented.binding
+    declared = _route_parameters(
+        getattr(documented.manager_cls, documented.method_name)
+    )
+    keyword = inspect.Parameter.KEYWORD_ONLY
+    parameters: List[inspect.Parameter] = []
+    for name in binding.path_params:
+        parameters.append(
+            inspect.Parameter(
+                name, keyword, default=Path(), annotation=_annotation(declared[name])
+            )
+        )
+    for name, (_, required) in binding.query_params.items():
+        query = Query() if required else Query(default=declared[name].default)
+        parameters.append(
+            inspect.Parameter(
+                name, keyword, default=query, annotation=_annotation(declared[name])
+            )
+        )
+    if binding.input_model is not None:
+        parameters.append(
+            inspect.Parameter(
+                _BODY_PARAMETER,
+                keyword,
+                # An empty body reads as {}: required only when a field is.
+                default=(
+                    Body()
+                    if any(
+                        field.is_required()
+                        for field in binding.input_model.model_fields.values()
+                    )
+                    else Body(default=None)
+                ),
+                annotation=binding.input_model,
+            )
+        )
+    if spec.auth_type in (AuthType.JWT, AuthType.API_KEY):
+        parameters.append(
+            inspect.Parameter(
+                "authorization", keyword, default=Header(None), annotation=Optional[str]
+            )
+        )
+        parameters.append(
+            inspect.Parameter(
+                "x_api_key",
+                keyword,
+                default=Header(None, alias="X-API-Key"),
+                annotation=Optional[str],
+            )
+        )
+    if precondition_responses(method):
+        parameters.append(
+            inspect.Parameter(
+                "if_match",
+                keyword,
+                default=Header(
+                    None,
+                    alias=IF_MATCH_HEADER,
+                    description=(
+                        "The ETag of the record the path names, as last read; "
+                        "a stale one is refused (412)"
+                    ),
+                ),
+                annotation=Optional[str],
+            )
+        )
+
+    def stand_in(**_: Any) -> None:
+        return None
+
+    setattr(stand_in, "__signature__", inspect.Signature(parameters))
+    return stand_in
+
+
+def _refusals(spec: CustomRouteSpec, method: str) -> Dict[str, Dict[str, Any]]:
+    """The documented answers a custom route can refuse with."""
+    refusals: Dict[str, Dict[str, Any]] = {
+        str(code): answer for code, answer in precondition_responses(method).items()
+    }
+    if spec.step_up:
+        from zephyrex.logic.BLL_Auth.recent_auth import STEP_UP_RESPONSE
+
+        refusals["401"] = STEP_UP_RESPONSE
+    elif spec.auth_type is not AuthType.NONE:
+        refusals["401"] = _UNAUTHORIZED_RESPONSE
+    return refusals
+
+
+def custom_route_openapi(*, routes: Iterable[Any], **options: Any) -> Dict[str, Any]:
+    """``fastapi.openapi.utils.get_openapi(routes=routes, **options)``, with
+    each custom route's operation saying what the route takes (its path and
+    query parameters, its JSON body, its credentials, If-Match on a write)
+    and the refusals it can answer (401, step-up's 401, 412, 428)."""
+    from fastapi.openapi.utils import get_openapi
+    from fastapi.routing import APIRoute, iter_route_contexts
+
+    from zephyrex.lib.Logging import logger
+
+    routes = list(routes)
+    stand_ins: List[Any] = []
+    places: Dict[str, Tuple[str, str, CustomRouteSpec]] = {}
+    for context in iter_route_contexts(routes):
+        route = context.original_route
+        documented = getattr(
+            getattr(route, "endpoint", None), _DOCUMENTED_ATTRIBUTE, None
+        )
+        if not isinstance(documented, _Documented):
+            continue
+        if not getattr(route, "include_in_schema", True):
+            continue
+        for method in sorted(getattr(route, "methods", None) or ()):
+            key = f"{_STAND_IN_PREFIX}/{len(places)}{context.path_format}"
+            try:
+                stand_in = _stand_in(documented, method)
+                stand_in.__name__ = f"custom_route_stand_in_{len(places)}"
+                stand_ins.append(
+                    APIRoute(key, stand_in, methods=[method], response_model=None)
+                )
+            except Exception as error:  # documenting never stops the boot
+                logger.warning(
+                    f"OpenAPI: {method} {context.path_format} is documented "
+                    f"without its parameters ({type(error).__name__}: {error})"
+                )
+                continue
+            places[key] = (str(context.path_format), method.lower(), documented.spec)
+    document: Dict[str, Any] = get_openapi(routes=routes, webhooks=stand_ins, **options)
+    documented_stand_ins = document.pop("webhooks", {})
+    for key, (path, method, spec) in places.items():
+        stand_in_operation = documented_stand_ins.get(key, {}).get(method)
+        operation = document.get("paths", {}).get(path, {}).get(method)
+        if stand_in_operation is None or operation is None:
+            continue
+        taken = stand_in_operation.get("parameters", [])
+        names = {(p["in"], p["name"]) for p in taken}
+        kept = [
+            p
+            for p in operation.get("parameters", [])
+            if (p["in"], p["name"]) not in names
+        ]
+        if taken or kept:
+            operation["parameters"] = taken + kept
+        if "requestBody" in stand_in_operation:
+            operation["requestBody"] = stand_in_operation["requestBody"]
+        responses = operation.setdefault("responses", {})
+        if "422" in stand_in_operation.get("responses", {}):
+            responses.setdefault("422", stand_in_operation["responses"]["422"])
+        for code, answer in _refusals(spec, method.upper()).items():
+            responses.setdefault(code, answer)
+    return document
 
 
 # ---------------------------------------------------------------------------

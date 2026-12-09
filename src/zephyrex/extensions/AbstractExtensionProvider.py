@@ -27,7 +27,7 @@ from typing import (
     Type,
 )
 
-from fastapi import HTTPException, status
+from fastapi import APIRouter, HTTPException, status
 from zephyrex.lib.OrderedSet import OrderedSet
 
 try:
@@ -39,6 +39,7 @@ from zephyrex.lib.ClassMembers import decorated_functions
 from zephyrex.lib.Dependencies import Dependencies
 from zephyrex.lib.Environment import env, env_is_set
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.TokenCache import Fetch, TokenCache, fingerprint
 from zephyrex.lib.Paths import (
     extension_roots as _extension_roots,
     extensions_dir as _resolve_extensions_dir,
@@ -1507,6 +1508,30 @@ class HealthStatus(Enum):
     NOT_CONFIGURED = "not_configured"
 
 
+HEALTH_PROBE_TIMEOUT_SECONDS = 5.0
+
+
+def health_from_status(
+    status: int, label: str, retry_after: Optional[str] = None
+) -> "HealthReport":
+    """What one probe's HTTP status says about an upstream. A 2xx is OK.
+    DOWN is a refused credential (401/403: a revoked key does not partly
+    work) or a failure to serve (5xx). DEGRADED is a reachable upstream
+    answering abnormally: a redirect, a rate limit (429, with its
+    Retry-After) or another 4xx. ``label`` names the probe in the
+    detail."""
+    detail = f"{label} status {status}"
+    if 200 <= status < 300:
+        return HealthReport(HealthStatus.OK, detail=detail)
+    if status in (401, 403):
+        return HealthReport(HealthStatus.DOWN, detail="credentials refused")
+    if status >= 500:
+        return HealthReport(HealthStatus.DOWN, detail=detail)
+    if status == 429 and retry_after:
+        detail += f", retry after {retry_after}"
+    return HealthReport(HealthStatus.DEGRADED, detail=detail)
+
+
 class HealthReport:
     """Per-instance liveness report.
 
@@ -1533,6 +1558,15 @@ class HealthReport:
             f"HealthReport(status={self.status.value}, "
             f"timestamp={self.timestamp.isoformat()}, detail={self.detail!r})"
         )
+
+
+# Short-lived access tokens providers trade their credentials for, by
+# provider and instance.
+_ACCESS_TOKENS = TokenCache()
+
+# Provider instances already warned about running without certificate
+# checks, by provider and instance.
+_UNVERIFIED_TLS_WARNED: Set[str] = set()
 
 
 class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
@@ -1624,6 +1658,12 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
 
     # Seconds before an outbound HTTP call through ``http()`` gives up.
     http_timeout_seconds: ClassVar[float] = 30.0
+    # The declared on/off setting that turns certificate checks off for a
+    # self-hosted upstream (``http_policy``); None verifies always.
+    tls_verify_setting: ClassVar[Optional[str]] = None
+    # The declared setting naming a CA bundle (PEM file) the upstream's
+    # certificate is checked against; None uses the system's CAs.
+    ca_bundle_setting: ClassVar[Optional[str]] = None
 
     # The settings this provider reads from its instances: the catalogue a
     # client renders, and the only keys ``setting()`` will read.
@@ -1689,7 +1729,7 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
     @classmethod
     async def api(
         cls,
-        instance: Optional[ProviderInstanceModel],
+        instance: ProviderInstanceModel,
         method: str,
         path: str,
         *,
@@ -1698,26 +1738,148 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
     ) -> Any:
         """One authenticated call through ``http()``: ``path`` is joined to
         ``api_url`` unless it is already a URL, and the caller's
-        ``headers`` add to (and may override) ``auth_headers``."""
+        ``headers`` add to (and may override) ``request_headers``. A
+        refused credential drops the instance's cached access token, so
+        the next call exchanges a fresh one."""
+        from zephyrex.extensions.ExternalErrors import AuthExternalError
+
         url = path if "://" in path else f"{cls.api_url}{path}"
-        return await cls.http().request(
-            method,
-            url,
-            headers={**cls.auth_headers(instance), **(headers or {})},
-            **kwargs,
+        sent = {**(await cls.request_headers(instance)), **(headers or {})}
+        try:
+            return await cls.http().request(method, url, headers=sent, **kwargs)
+        except AuthExternalError:
+            cls.drop_token(instance)
+            raise
+
+    @classmethod
+    async def request_headers(cls, instance: ProviderInstanceModel) -> Dict[str, str]:
+        """The headers ``api()`` authenticates a call with: ``auth_headers``
+        by default. A provider that trades its credentials for a short-lived
+        token (``access_token``) overrides this one, which may await."""
+        return cls.auth_headers(instance)
+
+    @classmethod
+    async def access_token(
+        cls, instance: ProviderInstanceModel, fetch: Fetch, *credentials: str
+    ) -> str:
+        """A short-lived token traded for ``credentials`` by ``fetch``,
+        reused until shortly before it expires. A refused exchange is
+        refused credentials, whatever status the upstream answers with
+        (Walmart: 400, Etsy: 403, eBay and Amazon: 401)."""
+        from zephyrex.extensions.ExternalErrors import (
+            AuthExternalError,
+            InvalidInputExternalError,
+        )
+
+        async def exchange() -> Tuple[str, float]:
+            try:
+                return await fetch()
+            except (InvalidInputExternalError, AuthExternalError) as exc:
+                raise AuthExternalError(
+                    f"{getattr(cls, 'friendly_name', None) or cls.name} "
+                    "refused the credentials",
+                    provider=cls.name,
+                    upstream_status=exc.upstream_status,
+                ) from exc
+
+        return await _ACCESS_TOKENS.obtain(
+            cls.token_key(instance), fingerprint(*credentials), exchange
         )
 
     @classmethod
-    def http(cls) -> Any:
+    def token_key(cls, instance: ProviderInstanceModel) -> str:
+        return f"{cls.name}:{instance.id}"
+
+    @classmethod
+    def drop_token(cls, instance: ProviderInstanceModel) -> None:
+        """Forget the instance's cached access token (a refused one)."""
+        _ACCESS_TOKENS.drop(cls.token_key(instance))
+
+    @classmethod
+    def http_policy(
+        cls,
+        instance: Optional[ProviderInstanceModel] = None,
+        *,
+        timeout: Optional[float] = None,
+    ) -> Any:
+        """The ``ClientPolicy`` this provider's calls go out with.
+        Certificates are verified: against the CA bundle a
+        ``ca_bundle_setting`` names for ``instance`` (a self-hosted
+        upstream's own CA), else the system's. Only a provider that names a
+        ``tls_verify_setting`` reading ``false`` turns verification off,
+        and that is logged once per instance."""
+        from zephyrex.lib.ProviderHTTPClient import ClientPolicy
+
+        verify = True
+        if cls.tls_verify_setting:
+            flag = cls.setting(instance, cls.tls_verify_setting) or ""
+            verify = flag.strip().lower() != "false"
+        if not verify:
+            cls._warn_unverified(instance)
+        ca_bundle = (
+            cls.setting(instance, cls.ca_bundle_setting)
+            if cls.ca_bundle_setting
+            else None
+        )
+        return ClientPolicy(
+            timeout=timeout or cls.http_timeout_seconds,
+            tls_verify=verify,
+            ca_bundle=ca_bundle or None,
+        )
+
+    @classmethod
+    def _warn_unverified(cls, instance: Optional[ProviderInstanceModel]) -> None:
+        """One WARNING per provider instance whose certificate checks are
+        off. It names the instance, never the upstream's address."""
+        which = str(instance.id) if instance is not None else "environment"
+        key = f"{cls.name}:{which}"
+        if key in _UNVERIFIED_TLS_WARNED:
+            return
+        _UNVERIFIED_TLS_WARNED.add(key)
+        logger.warning(
+            f"{cls.name} instance {which} does not verify TLS certificates "
+            f"({cls.tls_verify_setting} is false)"
+        )
+
+    @classmethod
+    def http(cls, instance: Optional[ProviderInstanceModel] = None) -> Any:
         """This provider's ``ProviderHTTPClient``: SSRF-guarded, typed
         errors on non-2xx (which drive the rotation), and a User-Agent
-        naming this software."""
-        from zephyrex.lib.ProviderHTTPClient import ClientPolicy, ProviderHTTPClient
+        naming this software. ``instance`` matters only to a provider with
+        a ``tls_verify_setting``."""
+        from zephyrex.lib.ProviderHTTPClient import ProviderHTTPClient
 
         return ProviderHTTPClient(
-            policy=ClientPolicy(timeout=cls.http_timeout_seconds),
+            policy=cls.http_policy(instance),
             provider_name=cls.name,
             provider=cls,
+        )
+
+    @classmethod
+    def http_health(
+        cls,
+        method: str,
+        url: str,
+        *,
+        label: str,
+        instance: Optional[ProviderInstanceModel] = None,
+        **kwargs: Any,
+    ) -> "HealthReport":
+        """A health check that is one HTTP probe: ``method`` ``url`` with
+        ``kwargs`` (headers, params, json), read by ``health_from_status``.
+        Never raises: an unreachable upstream is DOWN, naming only the
+        error's type (its text can carry the URL or a credential)."""
+        from zephyrex.lib.ProviderHTTPClient import get_sync_client
+
+        policy = cls.http_policy(instance, timeout=HEALTH_PROBE_TIMEOUT_SECONDS)
+        try:
+            response = get_sync_client(policy).request(method, url, **kwargs)
+        except Exception as exc:  # noqa: BLE001 — a health check never raises
+            return HealthReport(
+                HealthStatus.DOWN, detail=f"network error: {type(exc).__name__}"
+            )
+        return health_from_status(
+            response.status_code, label, response.headers.get("Retry-After")
         )
 
     @classmethod
@@ -1949,6 +2111,14 @@ class AbstractStaticExtension(
     @classmethod
     def validate_config(cls) -> List[str]:
         """Return a list of configuration issues. Empty means valid."""
+        return []
+
+    @classmethod
+    def routers(cls, model_registry: Any) -> List[APIRouter]:
+        """The ``APIRouter``s this extension serves beyond its managers'
+        generated routes, mounted by the app only when the extension is
+        loaded (and REST is on). Return an empty list to serve none, for
+        instance when the extension is not configured for them."""
         return []
 
     @classproperty

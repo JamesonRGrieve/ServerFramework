@@ -28,6 +28,7 @@ from zephyrex.extensions.ExternalErrors import (
     map_upstream_status,
     queue_and_retry,
     silent_drop,
+    unexpected_failure,
 )
 
 
@@ -247,3 +248,18 @@ class TestExtractDegradationSentinel:
     @pytest.mark.parametrize("value", [None, 42, "widget", {"id": "w1"}, object()])
     def test_returns_none_for_non_sentinel(self, value):
         assert extract_degradation_sentinel(value) is None
+
+
+def test_an_unexpected_failure_is_transient_naming_only_its_kind():
+    """The one rule for an exception no mapper recognised, shared by the
+    email send paths and external models: transient, so it is retried and
+    then the next provider tried; its text (which can carry a credential)
+    is never repeated."""
+    cause = ConnectionResetError("reset while sending token=sk-secret")
+    error = unexpected_failure(
+        cause, "Failed to send email", provider="smtp2go", ability="send"
+    )
+    assert type(error) is TransientExternalError
+    assert error.message == "Failed to send email: ConnectionResetError"
+    assert (error.provider, error.ability) == ("smtp2go", "send")
+    assert "sk-secret" not in str(error)

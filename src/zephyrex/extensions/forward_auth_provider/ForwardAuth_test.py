@@ -417,6 +417,40 @@ class TestRules:
             == 200
         )
 
+    def test_the_rules_are_read_once_not_per_subrequest(
+        self,
+        proxy: TestClient,
+        rule: Callable[..., Dict[str, Any]],
+        member: UserWithJWT,
+        outsider: UserWithJWT,
+        team: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Each page a proxied app loads (and each script and image on it)
+        is a subrequest; the rules change only when an operator edits
+        them. A change through the API is in force at once."""
+        from zephyrex.extensions.forward_auth_provider import (
+            BLL_ForwardAuthProvider as provider,
+        )
+
+        rule(host=APP_HOST, path_prefix="/ops", required_team_id=team.id)
+        reads: List[int] = []
+        original = getattr(provider, "read_enabled_rules", None)
+
+        def counted(model_registry: Any) -> Any:
+            reads.append(1)
+            return original(model_registry) if original else []
+
+        monkeypatch.setattr(provider, "read_enabled_rules", counted, raising=False)
+        getattr(provider, "forget_rules", lambda: None)()
+        for _ in range(3):
+            assert ask(proxy, token=member.jwt, uri="/ops/x").status_code == 200
+        assert ask(proxy, token=outsider.jwt, uri="/ops/x").status_code == 403
+        assert len(reads) == 1
+        rule(host=APP_HOST, path_prefix="/ops/open")
+        assert ask(proxy, token=outsider.jwt, uri="/ops/open/x").status_code == 200
+        assert len(reads) == 2
+
     def test_encoded_and_dotted_paths_do_not_bypass(
         self,
         proxy: TestClient,

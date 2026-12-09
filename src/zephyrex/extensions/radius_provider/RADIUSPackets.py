@@ -19,14 +19,13 @@ comparison:
 from __future__ import annotations
 
 import hashlib
-import io
-from functools import lru_cache
 from typing import List, Sequence, Tuple, Union
 
 from pyrad.dictionary import Dictionary
 from pyrad.packet import AccessAccept, AccessReject, AuthPacket, PacketError
 
 from zephyrex.extensions.RADIUSWire import (
+    radius_dictionary,
     HEADER_LENGTH as HEADER_LENGTH,
     MAX_PACKET_LENGTH as MAX_PACKET_LENGTH,
     MESSAGE_AUTHENTICATOR as MESSAGE_AUTHENTICATOR,
@@ -47,42 +46,15 @@ EAP_MESSAGE = 79
 PASSWORD_BLOCK = 16
 MAX_PASSWORD_LENGTH = 128
 
-# The attributes read and written, in the FreeRADIUS dictionary format.
-# User-Password is octets so pyrad hands over the obfuscated bytes as sent.
-_DICTIONARY = """
-ATTRIBUTE User-Name 1 string
-ATTRIBUTE User-Password 2 octets
-ATTRIBUTE CHAP-Password 3 octets
-ATTRIBUTE NAS-IP-Address 4 ipaddr
-ATTRIBUTE NAS-Port 5 integer
-ATTRIBUTE Service-Type 6 integer
-ATTRIBUTE Filter-Id 11 string
-ATTRIBUTE Reply-Message 18 string
-ATTRIBUTE State 24 octets
-ATTRIBUTE Class 25 octets
-ATTRIBUTE Session-Timeout 27 integer
-ATTRIBUTE Called-Station-Id 30 string
-ATTRIBUTE Calling-Station-Id 31 string
-ATTRIBUTE NAS-Identifier 32 string
-ATTRIBUTE Proxy-State 33 octets
-ATTRIBUTE NAS-Port-Type 61 integer
-ATTRIBUTE Tunnel-Type 64 integer
-ATTRIBUTE Tunnel-Medium-Type 65 integer
-ATTRIBUTE EAP-Message 79 octets
-ATTRIBUTE Message-Authenticator 80 octets
-ATTRIBUTE Tunnel-Private-Group-Id 81 string
-ATTRIBUTE NAS-IPv6-Address 95 ipv6addr
-VALUE Tunnel-Type VLAN 13
-VALUE Tunnel-Medium-Type IEEE-802 6
-"""
 
 ReplyValue = Union[str, int]
 ReplyAttributes = Sequence[Tuple[str, ReplyValue]]
 
 
-@lru_cache(maxsize=1)
 def dictionary() -> Dictionary:
-    return Dictionary(io.StringIO(_DICTIONARY))
+    """The attributes read and written (``RADIUSWire.DICTIONARY_TEXT``)."""
+    found: Dictionary = radius_dictionary()
+    return found
 
 
 def request_is_authentic(packet: bytes, secret: bytes) -> bool:

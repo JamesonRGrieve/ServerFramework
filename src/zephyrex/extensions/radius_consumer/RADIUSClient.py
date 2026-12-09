@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import io
 import os
 import secrets
 import socket
@@ -54,10 +53,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
-from pyrad.dictionary import Dictionary
 from pyrad.packet import AuthPacket, Packet, PacketError
 
 from zephyrex.extensions.RADIUSWire import (
+    radius_dictionary,
     AUTHENTICATOR_LENGTH,
     HEADER_LENGTH,
     MAX_PACKET_LENGTH,
@@ -100,24 +99,7 @@ RADIUS_PORT = 1812
 RADSEC_SECRET = "radsec"
 TLS_MINIMUM_VERSION = ssl.TLSVersion.TLSv1_2
 
-# The attributes this client sends or reads (RFC 2865, RFC 3579).
-# User-Password is octets: the client hides it before adding it.
-DICTIONARY_TEXT = """\
-ATTRIBUTE	User-Name		1	string
-ATTRIBUTE	User-Password		2	octets
-ATTRIBUTE	Reply-Message		18	string
-ATTRIBUTE	State			24	octets
-ATTRIBUTE	Class			25	octets
-ATTRIBUTE	Session-Timeout		27	integer
-ATTRIBUTE	NAS-Identifier		32	string
-ATTRIBUTE	Message-Authenticator	80	octets
-"""
-
-
-def radius_dictionary() -> Dictionary:
-    return Dictionary(io.StringIO(DICTIONARY_TEXT))
-
-
+# The attributes this client sends or reads, shared with radius_provider.
 DICTIONARY = radius_dictionary()
 
 

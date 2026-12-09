@@ -30,6 +30,7 @@ from zephyrex.extensions.proxy_auth_provider.PRV_Upstream import (
 from zephyrex.extensions.proxy_auth_provider.ProxyHeaders import verify_identity
 from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Providers import (
+    ProviderInstanceModel,
     ProviderInstanceManager,
     ProviderInstanceSettingManager,
     ProviderManager,
@@ -330,6 +331,24 @@ class TestProxy(ExtensionServerMixin):
         )
         assert upstream.received == []
 
+    def test_an_upstream_root_made_for_a_user_is_not_the_operators(
+        self, server, declare, upstream, user_b
+    ):
+        """Only an instance an operator owns (no user or team) declares an
+        upstream: one owned by a user is theirs to configure, and would
+        send every signed-in user's identity where they chose."""
+        upstream.routes["/"] = plain()
+        registry = server.app.state.model_registry
+        name, instance_id = declare(upstream.base_url)
+        ProviderInstanceModel.DB(registry.DB.manager.Base).update(
+            requester_id=env("ROOT_ID"),
+            model_registry=registry,
+            id=instance_id,
+            new_properties={"user_id": str(user_b.id)},
+        )
+        assert server.get(f"/v1/proxy/{name}/", headers=auth(user_b)).status_code == 404
+        assert upstream.received == []
+
     def test_a_disabled_or_deleted_upstream_is_gone(
         self, server, declare, upstream, user_b
     ):
@@ -392,7 +411,13 @@ class TestProxy(ExtensionServerMixin):
 
     def test_a_path_cannot_leave_the_base_path(self, server, declare, upstream, user_b):
         name, _ = declare(upstream.base_url + "/app/")
-        for path in ("a/%2e%2e/%2e%2e/admin", "a%2F..%2F..%2Fadmin"):
+        for path in (
+            "a/%2e%2e/%2e%2e/admin",
+            "a%2F..%2F..%2Fadmin",
+            # Encoded twice: an upstream that decodes twice would climb.
+            "a/%252e%252e/%252e%252e/admin",
+            "a%252F..%252Fadmin",
+        ):
             response = server.get(f"/v1/proxy/{name}/{path}", headers=auth(user_b))
             assert response.status_code == 400, path
         assert upstream.received == []
@@ -452,7 +477,45 @@ class TestProxy(ExtensionServerMixin):
         assert moved.headers["location"] == f"/v1/proxy/{name}/new?x=1"
         assert "zx_session" not in moved.headers.get("set-cookie", "")
         cookie = server.get(f"/v1/proxy/{name}/cookie", headers=auth(user_b))
-        assert cookie.headers["set-cookie"] == "app=1; Path=/"
+        # Confined to this upstream: a Path=/ cookie would reach every
+        # upstream on this origin, and this server's own routes.
+        assert cookie.headers["set-cookie"] == f"app=1; Path=/v1/proxy/{name}/"
+
+    def test_an_upstreams_cookies_stay_under_its_own_prefix(
+        self, server, declare, upstream, user_b
+    ):
+        upstream.routes["/app/set"] = plain(
+            b"",
+            **{"Set-Cookie": "sid=1; Domain=example.com; Path=/app/admin; HttpOnly"},
+        )
+        name, _ = declare(upstream.base_url + "/app/")
+        answer = server.get(f"/v1/proxy/{name}/set", headers=auth(user_b))
+        assert answer.headers["set-cookie"] == (
+            f"sid=1; HttpOnly; Path=/v1/proxy/{name}/admin"
+        )
+
+    def test_a_sandboxed_upstreams_pages_get_an_opaque_origin(
+        self, server, declare, upstream, user_b
+    ):
+        upstream.routes["/app/page"] = plain(
+            b"<p>hi</p>", **{"Content-Type": "text/html"}
+        )
+        open_name, _ = declare(upstream.base_url + "/app/")
+        boxed_name, _ = declare(upstream.base_url + "/app/", sandbox="true")
+        opened = server.get(f"/v1/proxy/{open_name}/page", headers=auth(user_b))
+        # Only the framework's default policy (an upstream's own would be
+        # kept): no sandbox unless the upstream asks for one.
+        assert not any(
+            policy.startswith("sandbox")
+            for policy in opened.headers.get_list("content-security-policy")
+        )
+        boxed = server.get(f"/v1/proxy/{boxed_name}/page", headers=auth(user_b))
+        [policy] = [
+            policy
+            for policy in boxed.headers.get_list("content-security-policy")
+            if policy.startswith("sandbox ")
+        ]
+        assert "allow-same-origin" not in policy
 
     # Bounds.
 
