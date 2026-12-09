@@ -562,13 +562,38 @@ class AbstractDBTest(AbstractTest):
             ):
                 create_data["team_id"] = team_id
 
+        creator = env("SYSTEM_ID") if self.is_system_entity else user_id
         self.tracked_entities[key] = self.sqlalchemy_model.create(
-            env("SYSTEM_ID") if self.is_system_entity else user_id,
+            creator,
             model_registry,
             return_type=return_type,
             **create_data,
         )
+        self._grant_creator_of_team(model_registry, creator, self.tracked_entities[key])
         return self.tracked_entities[key]
+
+    def _grant_creator_of_team(
+        self, model_registry: Any, creator: str, created: Any
+    ) -> None:
+        """A team made at the table layer gets what TeamManager.create gives
+        the app's: its creator as its first admin, written by the server.
+        A record naming a team is made by a live member of it (finding 12),
+        so a child built on a harness team needs that membership."""
+        from zephyrex.database.StaticPermissions import is_root_id, is_system_id
+        from zephyrex.logic.BLL_Auth import TeamModel, UserTeamModel
+
+        if self.class_under_test is not TeamModel:
+            return
+        if is_root_id(creator) or is_system_id(creator):
+            return
+        team_id = created.get("id") if isinstance(created, dict) else created.id
+        UserTeamModel.DB(model_registry.DB.manager.Base).create(
+            requester_id=env("SYSTEM_ID"),
+            model_registry=model_registry,
+            user_id=creator,
+            team_id=str(team_id),
+            role_id=env("ADMIN_ROLE_ID"),
+        )
 
     abstract_creation_method = _CRUD_create
 

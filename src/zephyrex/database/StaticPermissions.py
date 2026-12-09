@@ -184,6 +184,33 @@ def shared_when_system(db_cls: Any) -> bool:
     return bool(getattr(db_cls, "shared_when_system", False))
 
 
+def team_id_names_audience(db_cls: Any) -> bool:
+    """Whether a row's ``team_id`` names who it is for (a grant's grantee)
+    rather than the team it belongs to. Such a model declares it
+    (``team_id_names_audience = True``) and keeps a create rule of its own
+    (``create_validation``; ``TeamAudience_test`` holds every one to it):
+    the membership rule of ``may_name_team`` does not apply to it."""
+    return bool(getattr(db_cls, "team_id_names_audience", False))
+
+
+def may_name_team(user_id: str, db_cls: Any, team_id: Any, db: Session) -> bool:
+    """Whether ``user_id`` may write a row of ``db_cls`` that names
+    ``team_id`` (a create, or an update that sets or changes it): only with
+    a live membership of exactly that team (enabled, unexpired, undeleted,
+    the team live), not of its sub-team or parent team. ROOT and SYSTEM may
+    name any team; a row with no team, a table without ``team_id`` and a
+    model whose ``team_id`` names an audience are not held to it."""
+    if team_id is None or is_root_id(user_id) or is_system_id(user_id):
+        return True
+    if not hasattr(db_cls, "team_id") or team_id_names_audience(db_cls):
+        return True
+    return bool(
+        db.query(
+            _live_membership_in(str(team_id), user_id, declarative_base_of(db_cls))
+        ).scalar()
+    )
+
+
 def server_row_modifiable_by(user_id: str, created_by_user_id: Optional[str]) -> bool:
     """Whether ``user_id`` may change a row ``created_by_user_id`` wrote,
     as far as its author goes: what ROOT wrote is ROOT's, and what SYSTEM

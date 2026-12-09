@@ -44,6 +44,9 @@ class PermissionModel(
     metaclass=ModelMeta,
 ):
     Manager: ClassVar[Type["PermissionManager"]] = None  # type: ignore[assignment]
+    # team_id is the grantee: sharing with a team one is not in is a grant,
+    # held by create_validation to SHARE on the record.
+    team_id_names_audience: ClassVar[bool] = True
     resource_type: str = Field(..., description="Type of resource")
     resource_id: str = Field(..., description="ID of the resource")
     can_view: bool = Field(False, description="Whether user/team can view the resource")

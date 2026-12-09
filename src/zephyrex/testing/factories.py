@@ -245,8 +245,11 @@ def add_user_to_team(server, user_id, team_id, role_id, requester_id=env("SYSTEM
             enabled=True,
         )
     else:
+        # Written by ``requester_id`` (SYSTEM by default), as the app's own
+        # membership writers do: a user is not yet a member of the team
+        # they are being added to, and naming a team takes a membership.
         return UserTeam.create(
-            requester_id=user_id,
+            requester_id=requester_id,
             model_registry=model_registry,
             return_type="dto",
             override_dto=UserTeamModel,
@@ -353,9 +356,11 @@ def make_user_b(server, team_b):
 
 
 def make_mod_b_role(server, admin_a, team_b):
+    # A team's role is made by its admins; admin_a is none of team_b's, so
+    # the fixture role is the server's.
     return create_role(
         server,
-        admin_a.id,
+        env("SYSTEM_ID"),
         team_b.id,
         name="mod_b",
         friendly_name="Moderator B",
