@@ -338,25 +338,45 @@ class TeamManager(AbstractBLLManager, RouterMixin):
         # Create the team first
         team = super().create(**model_fields)
 
-        # Only proceed with metadata and associations if team creation succeeded
-        if team:
-            # Create metadata if provided
-            if metadata_fields:
-                for key, value in metadata_fields.items():
-                    self.team_metadata.create(
-                        team_id=team.id,
-                        key=key,
-                        value=str(value),
-                    )
+        if not team:
+            return team
 
-            # Add the creator as an admin of the team
-            from zephyrex.logic.BLL_Auth.user_team import UserTeamManager
+        from zephyrex.logic.BLL_Auth.user_team import UserTeamManager, UserTeamModel
 
+        # Team, its creator's membership and its metadata are one unit: if a
+        # later write fails, the earlier ones are taken back (as root, which
+        # wrote or may remove them), so no team is left without its metadata
+        # and no membership names a team that failed.
+        membership = None
+        try:
             # A team's creator is its first admin: the server grants that,
-            # as root, since no one administers the team yet.
-            UserTeamManager.as_root(self.model_registry).create(
+            # as root, since no one administers the team yet. It comes
+            # first: the metadata names the team, and a record naming a team
+            # is made by a live member of it.
+            membership = UserTeamManager.as_root(self.model_registry).create(
                 team_id=team.id, user_id=self.requester.id, role_id=env("ADMIN_ROLE_ID")
             )
+            # The metadata is the creator's own, so they may change it.
+            for key, value in metadata_fields.items():
+                self.team_metadata.create(
+                    team_id=team.id,
+                    key=key,
+                    value=str(value),
+                )
+        except BaseException:
+            base = self.model_registry.DB.manager.Base
+            if membership is not None:
+                UserTeamModel.DB(base).delete(
+                    requester_id=env("ROOT_ID"),
+                    model_registry=self.model_registry,
+                    id=membership.id,
+                )
+            self.DB.delete(
+                requester_id=env("ROOT_ID"),
+                model_registry=self.model_registry,
+                id=team.id,
+            )
+            raise
 
         return team
 
