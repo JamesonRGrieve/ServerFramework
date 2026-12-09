@@ -1043,16 +1043,23 @@ def check_permission(
         ):
             return (PermissionResult.GRANTED, None)
 
-        # Check for records created by ROOT_ID - only ROOT_ID can access them
-        elif hasattr(record, "created_by_user_id") and record.created_by_user_id == env(
-            "ROOT_ID"
+        # A record ROOT wrote is ROOT's, except where the filter says
+        # otherwise (generate_permission_filter): a membership, which the
+        # server writes for the team, and a row whose user_id names the
+        # asker, written for them (finding 4). Those are decided below, as
+        # the filter decides them.
+        elif (
+            hasattr(record, "created_by_user_id")
+            and record.created_by_user_id == env("ROOT_ID")
+            and not (
+                record_db_cls.__tablename__ == MEMBERSHIPS_TABLE
+                or str(getattr(record, "user_id", None) or "") == str(user_id)
+            )
         ):
-            if not is_root_id(user_id):
-                return (
-                    PermissionResult.DENIED,
-                    f"User {user_id} cannot access records created by ROOT_ID",
-                )
-            return (PermissionResult.GRANTED, None)
+            return (
+                PermissionResult.DENIED,
+                f"User {user_id} cannot access records created by ROOT_ID",
+            )
 
         # A user record's visibility is the users rule in
         # generate_permission_filter, whoever created it. Each account is
@@ -2013,11 +2020,20 @@ def _build_permission_filter(
     # applied at the end; placing it in ``conditions`` (OR'd) would grant
     # access to every non-deleted record.
 
-    # 1. Direct Ownership Check
-    if hasattr(resource_db_cls, "user_id") and resource_db_cls.__tablename__ not in [
-        "invitations",
-        INVITEES_TABLE,
-    ]:
+    # 1. Direct Ownership Check. A membership's holder views, changes and
+    # leaves it, but does not share it: only the team's admins do (finding 7).
+    if (
+        hasattr(resource_db_cls, "user_id")
+        and resource_db_cls.__tablename__
+        not in [
+            "invitations",
+            INVITEES_TABLE,
+        ]
+        and not (
+            resource_db_cls.__tablename__ == MEMBERSHIPS_TABLE
+            and required_permission_level == PermissionType.SHARE
+        )
+    ):
         conditions.append(resource_db_cls.user_id == user_id)
 
     # Record Creator Check - Grant access to users who created the record
