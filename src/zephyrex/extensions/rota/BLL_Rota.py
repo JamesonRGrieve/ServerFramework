@@ -194,9 +194,9 @@ def members(rota: Any, nights: List[Any]) -> Set[str]:
 
 def _day(value: Any) -> date:
     """A night as a date. The model's own reads give a date; a row read
-    straight from the table gives what the column holds: the builder maps
-    ``date`` to a String column (its ISO text), and a Date column on another
-    schema may come back as midnight's datetime."""
+    straight from the table gives what its column holds: a date from a Date
+    column, ISO text from a String one (as the builder mapped ``date`` before
+    it mapped it to Date), or midnight's datetime from some drivers."""
     if isinstance(value, datetime):
         return value.date()
     if isinstance(value, str):
@@ -272,9 +272,9 @@ def _hand_over(model_registry: Any, rota: Any, swap: Any, requester_id: str) -> 
                     .filter(Night.rota_id == rota.id, Night.deleted_at.is_(None))
                     .all()
                 )
-                # The rota's swaps, not filtered on the night in SQL: the
-                # column holds the night as text (or a datetime), where the
-                # swap holds a date; scheduled() compares them as dates.
+                # The rota's swaps, not filtered on the night in SQL: a raw
+                # read's night may be text or a datetime where the swap holds
+                # a date; scheduled() compares them as dates.
                 swaps = (
                     session.query(Swap)
                     .filter(Swap.rota_id == rota.id, Swap.deleted_at.is_(None))

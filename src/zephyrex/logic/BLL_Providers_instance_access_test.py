@@ -62,6 +62,16 @@ def _refused(status: int, call: Any, *args: Any, **kwargs: Any) -> None:
     assert refused.value.status_code == status, refused.value.detail
 
 
+def named_user(model_registry: Any, instance: Any, user_id: str) -> Any:
+    """``instance`` naming ``user_id`` as its user, written past the manager
+    (which refuses that on an operator-scoped instance), as an older server
+    could have left it."""
+    from zephyrex.logic.RootAccess import root_update
+
+    root_update(ProviderInstanceModel, model_registry, instance.id, user_id=user_id)
+    return instance
+
+
 class TestProviderInstanceChildAccess:
     @pytest.fixture
     def provider_id(self, model_registry) -> str:
@@ -166,7 +176,11 @@ class TestProviderInstanceChildAccess:
         """A root- or system-scoped instance speaks for the operator (an
         extension may trust what it vouches for), so only ROOT and SYSTEM
         configure it, whoever it names as its user."""
-        operator = instance_of(env("ROOT_ID"), scope="system", user_id=admin_a.id)
+        # The manager refuses an operator-scoped instance that names a user
+        # (422); an older server could leave one, so the row is made so.
+        operator = named_user(
+            model_registry, instance_of(env("ROOT_ID"), scope="system"), admin_a.id
+        )
         with self.settings(model_registry, admin_a.id) as settings:
             _refused(
                 403,
@@ -343,7 +357,14 @@ class TestProviderInstanceChildAccess:
         theirs by name (root: 403)."""
         for operator, refused in (
             (instance_of(env("SYSTEM_ID"), scope="system"), 404),
-            (instance_of(env("ROOT_ID"), scope="root", user_id=admin_b.id), 403),
+            (
+                named_user(
+                    model_registry,
+                    instance_of(env("ROOT_ID"), scope="root"),
+                    admin_b.id,
+                ),
+                403,
+            ),
         ):
             planted = self.plant(model_registry, operator.id, admin_b.id, ATTACKER_URL)
             with self.settings(model_registry, admin_b.id) as settings:

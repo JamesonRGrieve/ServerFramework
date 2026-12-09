@@ -49,7 +49,7 @@ from zephyrex.lib.SignedRequests import (
     lower_case_headers,
     unsigned,
 )
-from zephyrex.logic.BLL_Providers import OPERATOR_SCOPES, ProviderInstanceModel
+from zephyrex.logic.BLL_Providers import ProviderInstanceModel, is_operator_instance
 
 RECIPIENTS_HEADER = "X-Zephyrex-Recipients"
 SIGNING_SECRET_SETTING = "inbound_signing_secret"
@@ -141,7 +141,7 @@ def operator_instance(
     if not rows:
         return None
     instance = rows[0]
-    if instance.enabled is False or instance.scope not in OPERATOR_SCOPES:
+    if instance.enabled is False or not is_operator_instance(instance):
         return None
     return instance
 
