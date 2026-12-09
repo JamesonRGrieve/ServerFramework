@@ -37,6 +37,7 @@ from zephyrex.extensions.radius_consumer.RADIUSTestServers import (
 )
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
+from zephyrex.lib.SecretDigest import secret_digest
 from zephyrex.logic.BLL_Auth import UserManager, UserModel
 from zephyrex.testing.factories import INTERNAL_ACCOUNTS, current_if_match
 
@@ -46,6 +47,12 @@ SERVERS = "/v1/radius-consumer/servers"
 IDENTITIES = "/v1/radius-consumer/identities"
 LOGIN = "/v1/auth/radius/login"
 CHALLENGE = "/v1/auth/radius/challenge"
+# A challenge token and the digest the consumer stored for it before it
+# moved onto lib/SecretDigest (hashlib.sha256(token.encode("utf-8"))
+# .hexdigest(), computed from main at 0c5d1dd8). Rows already held keep
+# this digest, so the stored form must never change.
+PINNED_TOKEN = "radius-challenge-ünïcödé-token"
+PINNED_DIGEST = "d6fe7716f86ea291caa21ab9a12cb131222764340fb66766e7cfb45710dbae99"
 CHOICES = "/v1/auth/radius/servers"
 TESTCLIENT_ADDRESS = "testclient"
 
@@ -534,6 +541,36 @@ class TestRadiusSignIn(ExtensionServerMixin):
             CHALLENGE, json={"radius_challenge_token": token, "response": OTP_CODE}
         )
         assert response.status_code == 401
+
+    def test_the_stored_digest_is_the_one_held_rows_carry(self):
+        assert secret_digest(PINNED_TOKEN) == PINNED_DIGEST
+
+    def test_a_challenge_held_with_the_old_digest_is_answered(
+        self, server, model_registry, freeradius
+    ):
+        radius_server = self._udp(server, freeradius.udp_port)
+        self._challenged(server, radius_server)
+        Challenges = RadiusChallengeModel.DB(model_registry.DB.manager.Base)
+        [held] = Challenges.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            radius_server_id=radius_server["id"],
+            return_type="dto",
+            override_dto=RadiusChallengeModel,
+        )
+        # The row as the consumer wrote it before the move.
+        Challenges.update(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            id=held.id,
+            new_properties={"token_hash": PINNED_DIGEST},
+        )
+        answered = server.post(
+            CHALLENGE,
+            json={"radius_challenge_token": PINNED_TOKEN, "response": OTP_CODE},
+        )
+        assert answered.status_code == 200, answered.text
+        assert answered.json()["token"]
 
     def test_a_forged_challenge_token_is_401(self, server):
         response = server.post(
