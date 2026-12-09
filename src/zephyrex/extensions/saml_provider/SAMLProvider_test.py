@@ -414,7 +414,26 @@ class TestSAMLIdentityProvider(ExtensionServerMixin):
             method = signature.find(f"{DS}SignedInfo/{DS}SignatureMethod")
             assert method is not None and method.get("Algorithm") == SIG_RSA_SHA256
 
-    def test_the_assertion_is_valid_for_five_minutes(self, server, make_sp, admin_a):
+    def test_the_assertion_is_valid_for_five_minutes(
+        self, server, make_sp, admin_a, monkeypatch
+    ):
+        # pysaml2 stamps NotBefore with instant() (time.gmtime) and
+        # NotOnOrAfter with in_a_while() (datetime.now): two clock reads, so
+        # a second ticking between them made the window 5:01 (sflogic-79b).
+        # Both read one instant here; the provider is unchanged.
+        import saml2.assertion
+        from saml2.time_util import TIME_FORMAT
+
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+
+        def instant(format: Optional[str] = None, time_stamp: int = 0) -> str:
+            return now.strftime(format or TIME_FORMAT)
+
+        def in_a_while(format: Optional[str] = None, **delta: Any) -> str:
+            return (now + timedelta(**delta)).strftime(format or TIME_FORMAT)
+
+        monkeypatch.setattr(saml2.assertion, "instant", instant)
+        monkeypatch.setattr(saml2.assertion, "in_a_while", in_a_while)
         sp, _ = make_sp()
         request_id, page = self._sign_in(server, sp, admin_a)
         fields, _ = self._delivered(page)
