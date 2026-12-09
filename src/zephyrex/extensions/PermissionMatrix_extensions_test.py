@@ -148,6 +148,9 @@ EXPECTED: Dict[str, Dict[str, Rule]] = {
     "auth_device_pairing": {
         "device_pairing_requests": OWN_RECORD,
     },
+    "auth_email_verification": {
+        "email_verification_tokens": OWN_RECORD,
+    },
     "auth_magic_link": {
         "auth_magic_link_tokens": OWN_RECORD,
     },
@@ -411,7 +414,6 @@ FINDING_8: Tuple[Tuple[str, str], ...] = (
     ("ai_memories", "memories"),
     ("ai_prompts", "prompt_arguments"),
     ("ai_prompts", "prompts"),
-    ("auth_api_keys", "a_p_i_keys"),
     ("auth_notifications", "notifications"),
     ("auth_privacy", "data_residency_preferences"),
     ("book", "books"),
@@ -985,6 +987,7 @@ UNCHECKED_AT_CREATE: Dict[str, Tuple[str, ...]] = {
     "ai_prompts": ("prompts",),
     "ai_tuning": ("tuning_jobs",),
     "auth_api_keys": ("a_p_i_keys",),
+    "auth_email_verification": ("email_verification_tokens",),
     "auth_magic_link": ("auth_magic_link_tokens",),
     "auth_marketplace": (
         "team_payment_portals",
@@ -1217,12 +1220,11 @@ TEAM_KEY_ROUTES: Dict[str, frozenset] = {
     "issue_for_self_on_team": frozenset({"admin", "root"}),
     "rotate_team_key": frozenset({"admin", "root"}),
     "revoke_team_key": frozenset({"admin", "root"}),
-    # A key with a user_id is that user's alone (ROOT aside), before any team
-    # check: a team admin may neither rotate nor revoke a member's own team
-    # key (SF Identity, 2026-12-08: whether they should is a feature question
-    # with Zephyrex Server), and its plain-member holder may not rotate it.
+    # A key with a user_id is that user's (ROOT aside): its plain-member
+    # holder may revoke it but not rotate it, and a team admin may revoke a
+    # member's key on the team but not rotate it (SF Identity, 6b8c4ade).
     "rotate_held_team_key": frozenset({"root"}),
-    "revoke_held_team_key": frozenset({"creator", "root"}),
+    "revoke_held_team_key": frozenset({"admin", "creator", "root"}),
 }
 
 

@@ -18,7 +18,7 @@ down_revision: Union[str, None] = None
 branch_labels: Union[str, Sequence[str], None] = ("ext_auth_email_verification",)
 depends_on: Union[str, Sequence[str], None] = None
 
-TABLE = "auth_email_verification_tokens"
+TABLE = "email_verification_tokens"
 
 
 def upgrade() -> None:
