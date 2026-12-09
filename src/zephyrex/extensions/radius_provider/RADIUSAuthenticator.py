@@ -145,7 +145,6 @@ class PAPAuthenticator:
             model_registry=self.model_registry,
             filters=[
                 or_(User.email == identifier, User.username == identifier),
-                User.deleted_at.is_(None),
             ],
             return_type="dto",
             override_dto=UserModel,

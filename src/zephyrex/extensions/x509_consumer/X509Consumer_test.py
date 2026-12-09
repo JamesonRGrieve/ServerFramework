@@ -605,6 +605,29 @@ class TestCertificateSignIn(ExtensionServerMixin):
         anchor(pki.root)
         assert self.login(proxied).status_code == 401
 
+    def test_a_certificate_header_sent_twice_is_refused(
+        self, server, proxied, pki, anchor
+    ):
+        """A terminator that appends rather than replaces the header puts
+        the client's own value first. A forwarded certificate proves no
+        key (it is public), so the client's copy of someone else's would
+        sign in as them."""
+        anchor(pki.root)
+        victim = self.unique("victim")
+        known = pki.client(victim)
+        assert self.login(proxied, known, pki.issuing).status_code == 200
+        caller = pki.client(self.unique("caller"))
+        response = proxied.post(
+            LOGIN,
+            json={},
+            headers=[
+                (HEADER, forwarded(known, pki.issuing)[HEADER]),
+                (HEADER, forwarded(caller, pki.issuing)[HEADER]),
+            ],
+        )
+        assert response.status_code == 400, response.text
+        assert "token" not in response.json()
+
     def test_a_header_that_is_not_a_certificate_is_a_bad_request(
         self, proxied, pki, anchor
     ):
@@ -738,6 +761,34 @@ class TestCertificateSignIn(ExtensionServerMixin):
         assert self.login(proxied, two, pki.issuing).status_code == 401
 
     # -- revocation -------------------------------------------------------------
+
+    @pytest.fixture(autouse=True)
+    def no_kept_crls(self) -> Iterator[None]:
+        """Each test publishes its own CRLs; none is kept from another."""
+        from zephyrex.extensions.x509_consumer import X509Verification
+
+        forget = getattr(X509Verification, "forget_crls", lambda: None)
+        forget()
+        yield
+        forget()
+
+    def test_a_crl_is_fetched_once_for_many_sign_ins(self, proxied, pki, anchor):
+        """A CRL runs to megabytes and is reissued on a schedule of hours:
+        it is not fetched and parsed again for every sign-in. A revocation
+        published since is in force within the keeping bound."""
+        anchor(pki.root)
+        path = pki.crl_path(pki.issuing)
+        published: Route = pki.routes[path]
+        fetches: List[str] = []
+
+        def counted(request: Any) -> Route:
+            fetches.append(request.path)
+            return published
+
+        pki.routes[path] = counted
+        for name in ("kept-1", "kept-2", "kept-3"):
+            assert self.login(proxied, pki.client(name), pki.issuing).status_code == 200
+        assert len(fetches) == 1
 
     def test_a_revoked_certificate_is_refused(self, server, proxied, pki, anchor):
         anchor(pki.root)
@@ -880,6 +931,11 @@ class TestCertificateSignIn(ExtensionServerMixin):
         assert self.login(proxied, holder, pki.issuing).status_code == 200
         revoked = pki.client("fallback-revoked", with_ocsp=True)
         pki.publish_crl(pki.issuing, [revoked.certificate])
+        # The CRL the first sign-in fetched is kept (at most
+        # CRL_KEEP_SECONDS); the CA's new one is read once it lapses.
+        from zephyrex.extensions.x509_consumer.X509Verification import forget_crls
+
+        forget_crls()
         assert self.login(proxied, revoked, pki.issuing).status_code == 401
 
     def test_no_revocation_check_when_the_anchor_says_none(self, proxied, pki, anchor):
@@ -1070,6 +1126,44 @@ class TestCertificateSignIn(ExtensionServerMixin):
             new_properties={"active": False},
         )
         assert self.login(proxied, pki.client(name), pki.issuing).status_code == 403
+
+    def test_root_does_not_link_a_disabled_account(self, server, pki, anchor):
+        """A link is made only to an account that could sign in: one made
+        to a disabled account would start working, unseen, the day it is
+        re-enabled."""
+        row = anchor(pki.root)
+        user = create_user(server, email=generate_test_email("x509_off"))
+        registry = server.app.state.model_registry
+        UserModel.DB(registry.DB.manager.Base).update(
+            requester_id=env("ROOT_ID"),
+            model_registry=registry,
+            id=user.id,
+            new_properties={"active": False},
+        )
+        name = self.unique("ivan")
+        with pytest.raises(Exception) as refused:
+            self.root_links(server).create(
+                user_id=user.id, trust_anchor_id=str(row.id), identity=name
+            )
+        assert getattr(refused.value, "status_code", None) == 403
+        assert self.links(server, name) == []
+
+    def test_root_does_not_re_point_a_link_at_another_identity(
+        self, server, pki, anchor, user_b
+    ):
+        """A sign-in stamps a link; nothing moves it. Re-pointed at another
+        certificate's identity, it would hand that certificate this
+        account."""
+        row = anchor(pki.root)
+        name = self.unique("judy")
+        link = self.root_links(server).create(
+            user_id=user_b.id, trust_anchor_id=str(row.id), identity=name
+        )
+        with pytest.raises(Exception) as refused:
+            self.root_links(server).update(str(link.id), identity=self.unique("x"))
+        assert getattr(refused.value, "status_code", None) == 403
+        [unchanged] = self.links(server, name)
+        assert unchanged.user_id == user_b.id
 
     def test_a_deleted_account_cannot_sign_in(self, server, proxied, pki, anchor):
         """A deleted account's link still names it; sign-in refuses it."""

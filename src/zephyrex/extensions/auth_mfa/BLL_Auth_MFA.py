@@ -481,6 +481,7 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
     @custom_route(
         method="POST",
         path="/{mfa_method_id}/disable",
+        step_up=True,
         input_model=MFACodeRequest,
         output_model=MFADisabledResponse,
         authentication_type="jwt",
@@ -500,6 +501,7 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
     @custom_route(
         method="POST",
         path="/{mfa_method_id}/delete",
+        step_up=True,
         input_model=MFACodeRequest,
         response_class=Response,
         status_code=204,

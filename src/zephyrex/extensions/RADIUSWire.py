@@ -8,15 +8,23 @@ type-length-value framing, and its Message-Authenticator, the HMAC-MD5 that
 RFC 3579 §3.2 defines and the Blast-RADIUS mitigation (CVE-2024-3596)
 requires. This module is that one reading; every malformed input raises
 :class:`MalformedPacket` and nothing else.
+
+It also holds the attributes both sides read and write
+(:data:`DICTIONARY_TEXT`, FreeRADIUS format; RFC 2865, 2868, 3162, 3579),
+parsed once by :func:`radius_dictionary`. User-Password and CHAP-Password
+are octets: the client hides the password itself before adding it, and the
+server is handed the obfuscated bytes as sent.
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+import io
 import struct
 from dataclasses import dataclass
-from typing import List, Tuple
+from functools import lru_cache
+from typing import Any, List, Tuple
 
 HEADER_LENGTH = 20
 # RFC 2865 §3: the largest packet a RADIUS peer sends or accepts.
@@ -24,6 +32,43 @@ MAX_PACKET_LENGTH = 4096
 AUTHENTICATOR_LENGTH = 16
 ATTRIBUTE_HEADER_LENGTH = 2
 MESSAGE_AUTHENTICATOR = 80
+
+
+DICTIONARY_TEXT = """\
+ATTRIBUTE User-Name 1 string
+ATTRIBUTE User-Password 2 octets
+ATTRIBUTE CHAP-Password 3 octets
+ATTRIBUTE NAS-IP-Address 4 ipaddr
+ATTRIBUTE NAS-Port 5 integer
+ATTRIBUTE Service-Type 6 integer
+ATTRIBUTE Filter-Id 11 string
+ATTRIBUTE Reply-Message 18 string
+ATTRIBUTE State 24 octets
+ATTRIBUTE Class 25 octets
+ATTRIBUTE Session-Timeout 27 integer
+ATTRIBUTE Called-Station-Id 30 string
+ATTRIBUTE Calling-Station-Id 31 string
+ATTRIBUTE NAS-Identifier 32 string
+ATTRIBUTE Proxy-State 33 octets
+ATTRIBUTE NAS-Port-Type 61 integer
+ATTRIBUTE Tunnel-Type 64 integer
+ATTRIBUTE Tunnel-Medium-Type 65 integer
+ATTRIBUTE EAP-Message 79 octets
+ATTRIBUTE Message-Authenticator 80 octets
+ATTRIBUTE Tunnel-Private-Group-Id 81 string
+ATTRIBUTE NAS-IPv6-Address 95 ipv6addr
+VALUE Tunnel-Type VLAN 13
+VALUE Tunnel-Medium-Type IEEE-802 6
+"""
+
+
+@lru_cache(maxsize=1)
+def radius_dictionary() -> Any:
+    """The parsed dictionary (a ``pyrad.dictionary.Dictionary``), built
+    once: packets only read it."""
+    from pyrad.dictionary import Dictionary
+
+    return Dictionary(io.StringIO(DICTIONARY_TEXT))
 
 
 class MalformedPacket(ValueError):

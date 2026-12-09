@@ -107,26 +107,13 @@ class MailgunProvider(AbstractEmailProvider):
                 detail="Mailgun api_key/domain not configured",
             )
         api_url = (cls.setting(None, "api_url") or "").rstrip("/")
-        try:
-            from zephyrex.lib.ProviderHTTPClient import ClientPolicy, get_sync_client
-
-            response = get_sync_client(ClientPolicy(timeout=5.0)).get(
-                f"{api_url}/{domain}/stats/total",
-                headers=basic_auth(api_key),
-                params={"event": "delivered"},
-            )
-            status = response.status_code
-            if 200 <= status < 300:
-                return HealthReport(HealthStatus.OK, detail=f"stats status {status}")
-            if 400 <= status < 500:
-                return HealthReport(
-                    HealthStatus.DEGRADED, detail=f"stats status {status}"
-                )
-            return HealthReport(HealthStatus.DOWN, detail=f"stats status {status}")
-        except Exception as exc:  # noqa: BLE001 — defensive
-            return HealthReport(
-                HealthStatus.DOWN, detail=f"network error: {type(exc).__name__}"
-            )
+        return cls.http_health(
+            "GET",
+            f"{api_url}/{domain}/stats/total",
+            label="stats",
+            headers=basic_auth(api_key),
+            params={"event": "delivered"},
+        )
 
     @classmethod
     def bond_instance(

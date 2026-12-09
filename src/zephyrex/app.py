@@ -587,6 +587,24 @@ def credentials_hash(credential: str) -> str:
     return hashlib.sha256(credential.encode("utf-8")).hexdigest()
 
 
+def _include_extension_routers(app: FastAPI, model_registry: Any) -> None:
+    """Mount what each loaded extension's ``routers()`` hook returns. An
+    extension that is not loaded is never asked, so it serves nothing."""
+    from zephyrex import RouterRegistrationError
+
+    extension_registry = getattr(model_registry, "extension_registry", None)
+    for extension_class in getattr(extension_registry, "extensions", None) or []:
+        name = getattr(extension_class, "name", extension_class)
+        try:
+            for router in extension_class.routers(model_registry=model_registry):
+                app.include_router(router)
+        except Exception as e:
+            logger.error(f"CRITICAL: Failed to include routers of {name}: {e}")
+            raise RouterRegistrationError(
+                f"Critical error loading routers of extension {name}: {e}"
+            ) from e
+
+
 def build_app(model_registry: ModelRegistry):
     """
     FastAPI application factory function with ModelRegistry.
@@ -1206,6 +1224,8 @@ def build_app(model_registry: ModelRegistry):
                     f"Critical error loading router for {manager_name}: {e}"
                 ) from e
 
+        _include_extension_routers(app, model_registry)
+
         @app.get("/health", tags=["Health"])
         async def health():
             return {"status": "UP"}
@@ -1664,10 +1684,13 @@ def build_app(model_registry: ModelRegistry):
 
             from fastapi.openapi.utils import get_openapi
 
+            from zephyrex.lib.CustomRoute import custom_route_openapi
+
             # Try to isolate which part of OpenAPI generation fails
             try:
                 logger.debug("Step 2: Generating full schema...")
-                openapi_schema = get_openapi(
+                # Custom routes say what they take and how they refuse.
+                openapi_schema = custom_route_openapi(
                     title=app.title,
                     version=app.version,
                     openapi_version=app.openapi_version,

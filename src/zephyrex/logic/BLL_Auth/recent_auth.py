@@ -34,6 +34,46 @@ from zephyrex.logic.RequestAuth import in_request, request_authentication
 STEP_UP_REQUIRED = "step_up_required"
 
 
+# How a route that may refuse with ``step_up_refusal`` documents it in
+# OpenAPI (``@custom_route(step_up=True)``).
+STEP_UP_RESPONSE: Dict[str, Any] = {
+    "description": (
+        "Unauthorized: missing or invalid authentication, or (detail.code "
+        "`step_up_required`) this action needs a more recent sign-in: sign "
+        "the user in again (detail.sign_in_methods names their ways) and "
+        "retry with the new token. An API key never satisfies it"
+    ),
+    "headers": {
+        "WWW-Authenticate": {
+            "description": (
+                f'Bearer error="{INSUFFICIENT_USER_AUTHENTICATION}", '
+                'error_description="...", max_age=<seconds> (RFC 9470)'
+            ),
+            "schema": {"type": "string"},
+        }
+    },
+    "content": {
+        "application/json": {
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "detail": {
+                        "type": "object",
+                        "properties": {
+                            "code": {"type": "string", "const": STEP_UP_REQUIRED},
+                            "message": {"type": "string"},
+                            "max_age_seconds": {"type": "integer"},
+                            "sign_in_methods": {"type": "object"},
+                        },
+                        "required": ["code", "message", "max_age_seconds"],
+                    }
+                },
+            }
+        }
+    },
+}
+
+
 def step_up_max_age_seconds() -> int:
     return int(env("STEP_UP_MAX_AGE_SECONDS"))
 

@@ -4,6 +4,8 @@ outbound delivery to endpoints users subscribe."""
 
 from typing import Any, ClassVar, Dict, List, Set
 
+from fastapi import APIRouter
+
 from zephyrex.extensions.AbstractExtensionProvider import AbstractStaticExtension
 from zephyrex.lib.Logging import logger
 
@@ -14,8 +16,8 @@ class EXT_Webhooks(AbstractStaticExtension):
     Inbound: other extensions register handlers via
     ``zephyrex.extensions.webhooks.BLL_Webhooks.webhook_handler``; the router
     from ``zephyrex.extensions.webhooks.EP_Webhooks.create_webhook_router`` is
-    mounted by the host application at ``/webhook`` and verifies every
-    signature.
+    mounted at ``/webhook`` by ``routers()`` wherever this extension is
+    loaded, and verifies every signature before anything is dispatched.
 
     Outbound: users manage their endpoints at ``/v1/webhook-subscription``
     and read what was sent at ``/v1/webhook-delivery``; code raises events
@@ -38,6 +40,13 @@ class EXT_Webhooks(AbstractStaticExtension):
     def on_initialize(cls) -> bool:
         logger.debug("Initializing webhooks extension")
         return True
+
+    @classmethod
+    def routers(cls, model_registry: Any) -> List[APIRouter]:
+        """The inbound ``/webhook`` router: signed bodies only."""
+        from zephyrex.extensions.webhooks.EP_Webhooks import create_webhook_router
+
+        return [create_webhook_router()]
 
     @classmethod
     def register_services(cls, model_registry: Any, requester_id: str) -> List[Any]:

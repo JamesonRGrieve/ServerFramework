@@ -56,7 +56,7 @@ from zephyrex.logic.BLL_Providers import (
 REALM = "MAIN.TEST"
 SERVICE = f"HTTP/svc.test@{REALM}"
 OTHER_SERVICE = f"HTTP/other.test@{REALM}"
-USERS = ("alice", "bob", "carol", "dave", "erin", "frank", "grace", "heidi")
+USERS = ("alice", "bob", "carol", "dave", "erin", "frank", "grace", "heidi", "ivan")
 # The app database outlives a run; fresh principal names keep runs apart.
 RUN = uuid.uuid4().hex[:8]
 
@@ -538,6 +538,19 @@ class TestKerberosNegotiate(ExtensionServerMixin):
         token = client_token(realm.kinit("carol"))
         assert server.get(NEGOTIATE_PATH, headers=token.header).status_code == 403
         assert self.links(server, principal("carol")) == []
+
+    def test_an_unknown_principal_gets_an_account_under_sso(
+        self, server, realm, service, set_env
+    ):
+        """``sso`` turns off local sign-up only: an external identity
+        provider (Kerberos as much as OAuth, SAML or X.509) still makes the
+        account, as IdentityLink.register_external_account does for all."""
+        set_env("REGISTRATION_MODE", "sso")
+        token = client_token(realm.kinit("ivan"))
+        response = server.get(NEGOTIATE_PATH, headers=token.header)
+        assert response.status_code == 200, response.text
+        [link] = self.links(server, principal("ivan"))
+        assert link.user_id == response.json()["user_id"]
 
     def test_a_principal_root_linked_signs_in_while_registration_is_closed(
         self, server, realm, service, set_env
