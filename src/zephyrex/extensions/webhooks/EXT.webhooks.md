@@ -16,13 +16,18 @@ extension is optional.
 - `EP_Webhooks.create_webhook_router()` returns an `APIRouter` with two
   POST routes: `/webhook/{extension}/{provider}` and
   `/webhook/{extension}/{provider}/{event}`. Both are rate-limited to
-  100/min per IP. The host application is responsible for `include_router`.
+  100/min per IP. `EXT_Webhooks.routers()` mounts it wherever `webhooks` is
+  loaded; an app without the extension serves no `/webhook` route. Bodies
+  are held to the app's `MAX_REQUEST_BODY_BYTES` cap (413 over it).
 
 ### Verification and replay protection
 
 For a `(extension, provider)` pair with at least one registered handler,
 the dispatcher requires the provider class to expose
-`verify_signature(headers, body) -> bool`. Missing verification is a 401.
+`verify_signature(headers, body) -> bool`, called before the body is parsed
+or anything dispatched: a body that fails it, or makes it raise, is a 401.
+A provider class with no `verify_signature` is a 503 (a configuration error,
+not a bad signature), and an unknown extension or provider a 404.
 
 A provider may opt into replay protection by exposing both:
 

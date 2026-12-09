@@ -39,6 +39,7 @@ from zephyrex.extensions.ExternalErrors import (
     TransientExternalError,
     fail_fast,
     map_upstream_status,
+    unexpected_failure,
 )
 from zephyrex.extensions.FieldMappings import (
     Compose,
@@ -166,30 +167,12 @@ class Smtp2goProvider(AbstractEmailProvider):
             return HealthReport(
                 HealthStatus.NOT_CONFIGURED, detail="SMTP2go API key not configured"
             )
-        try:
-            from zephyrex.lib.ProviderHTTPClient import ClientPolicy, get_sync_client
-
-            client = get_sync_client(ClientPolicy(timeout=5.0))
-            response = client.post(
-                f"{api_url.rstrip('/')}/stats/email_summary",
-                json={"api_key": api_key},
-            )
-            status = response.status_code
-            if 200 <= status < 300:
-                return HealthReport(
-                    HealthStatus.OK, detail=f"email_summary status {status}"
-                )
-            if 400 <= status < 500:
-                return HealthReport(
-                    HealthStatus.DEGRADED, detail=f"email_summary status {status}"
-                )
-            return HealthReport(
-                HealthStatus.DOWN, detail=f"email_summary status {status}"
-            )
-        except Exception as exc:
-            return HealthReport(
-                HealthStatus.DOWN, detail=f"network error: {type(exc).__name__}"
-            )
+        return cls.http_health(
+            "POST",
+            f"{api_url.rstrip('/')}/stats/email_summary",
+            label="email_summary",
+            json={"api_key": api_key},
+        )
 
     @classmethod
     def bond_instance(
@@ -328,10 +311,8 @@ class Smtp2goProvider(AbstractEmailProvider):
             raise
         except Exception as e:  # noqa: BLE001
             logger.error(f"Error sending SMTP2go email: {e}")
-            # The reason is logged; the answer names only the kind of
-            # failure, never a server's or library's text.
-            raise TransientExternalError(
-                f"Failed to send email: {type(e).__name__}", provider=cls.name
+            raise unexpected_failure(
+                e, "Failed to send email", provider=cls.name
             ) from e
 
     @staticmethod
