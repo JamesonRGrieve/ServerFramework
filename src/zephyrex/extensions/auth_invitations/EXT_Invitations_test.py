@@ -334,6 +334,13 @@ class TestTeamAccessWithoutTheExtension:
         cte = _get_admin_accessible_team_ids_cte("user-1", None, base)
         return str(select(cte.c.id))
 
+    @staticmethod
+    def _invited_sql(base) -> str:
+        from zephyrex.database.StaticPermissions import _invited_team_ids
+
+        invited = _invited_team_ids("user-1", base)
+        return "" if invited is None else str(invited)
+
     def test_hooks_answer_none_where_the_extension_was_not_loaded(self):
         from sqlalchemy.orm import declarative_base
 
@@ -341,22 +348,35 @@ class TestTeamAccessWithoutTheExtension:
         assert BLL_Auth._invitation_hooks["invitation_db_class"](base) is None
         assert BLL_Auth._invitation_hooks["invitee_db_class"](base) is None
 
-    def test_team_access_names_no_invitation_table_without_the_extension(self):
+    def test_invited_teams_name_no_invitation_table_without_the_extension(self):
         from sqlalchemy.orm import declarative_base
 
-        sql = self._team_access_sql(declarative_base())
-        assert "invitations" not in sql.lower()
-        assert "invitees" not in sql.lower()
+        base = declarative_base()
+        assert self._invited_sql(base) == ""
+        sql = self._team_access_sql(base).lower()
+        assert "invitations" not in sql and "invitees" not in sql
 
-    def test_team_access_counts_invitations_where_the_extension_is_loaded(self):
+    def test_invited_teams_read_invitations_where_the_extension_is_loaded(self):
+        from sqlalchemy.orm import declarative_base
+
+        base = declarative_base()
+        InvitationModel.DB(base)
+        InviteeModel.DB(base)
+        sql = self._invited_sql(base).lower()
+        assert "invitations" in sql
+        assert "invitees" in sql
+
+    def test_team_access_counts_no_invitation_even_where_loaded(self):
+        """A pending invitation is not a membership (finding 6): the team set
+        behind every team-scoped record reads memberships alone."""
         from sqlalchemy.orm import declarative_base
 
         base = declarative_base()
         InvitationModel.DB(base)
         InviteeModel.DB(base)
         sql = self._team_access_sql(base).lower()
-        assert "invitations" in sql
-        assert "invitees" in sql
+        assert "invitations" not in sql
+        assert "invitees" not in sql
 
 
 class TestTeamAccessSqlIsStable:

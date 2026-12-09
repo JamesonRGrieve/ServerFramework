@@ -2,8 +2,8 @@
 """A deleted team grants nothing, on a real database.
 
 The hole this closes: the team CTE behind every team-scoped record
-(``_get_admin_accessible_team_ids_cte`` without ``memberships_only``)
-counted memberships in, invitations to and parents of soft-deleted teams,
+(``_get_admin_accessible_team_ids_cte``) counted memberships in,
+invitations to and parents of soft-deleted teams,
 and the EDIT rule's team-admin check did not look at the team at all. So a
 team's members kept reading its records, and its admins kept editing them,
 after the team was deleted."""

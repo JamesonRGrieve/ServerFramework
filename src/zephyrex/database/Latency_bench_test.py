@@ -219,14 +219,8 @@ def _resolve_patches(engine: sa.Engine) -> Dict[str, Any]:
     teams_cte = SP._get_admin_accessible_team_ids_cte
     sub_teams_cte = SP._live_sub_team_ids_cte
 
-    def accessible(user_id, db, declarative_base, max_depth=5, memberships_only=False):
-        cte = teams_cte(
-            user_id,
-            db,
-            declarative_base,
-            max_depth=max_depth,
-            memberships_only=memberships_only,
-        )
+    def accessible(user_id, db, declarative_base, max_depth=5):
+        cte = teams_cte(user_id, db, declarative_base, max_depth=max_depth)
         with engine.connect() as conn:
             rows = conn.execute(sa.select(cte.c.id, cte.c.role_id, cte.c.depth)).all()
         return _literal_cte(

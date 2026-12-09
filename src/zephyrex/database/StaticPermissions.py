@@ -1179,28 +1179,84 @@ def _live_team(team_db_cls: Any, team_id_column: Any) -> Any:
     return exists().where(and_(live.id == team_id_column, live.deleted_at.is_(None)))
 
 
+def _invited_team_ids(user_id: str, declarative_base: Any) -> Any:
+    """The live teams a user holds a live, undeclined invitation to: by the
+    invitation naming them (``invitations.user_id``) or by an invitee row
+    naming them. Only the teams themselves, never their parents: a pending
+    invitation lets its invitee read the invited team's row, to answer it,
+    and nothing else of the team (finding 6).
+
+    None where the app did not load ``auth_invitations`` (no such tables):
+    the hooks are registered whenever the extension's module is imported,
+    so each also answers None for an app without it."""
+    from zephyrex.logic.BLL_Auth import TeamModel
+
+    invitation_db_class_hook = _invitation_hooks["invitation_db_class"]
+    invitee_db_class_hook = _invitation_hooks["invitee_db_class"]
+    invitation_db_cls = (
+        invitation_db_class_hook(declarative_base)
+        if invitation_db_class_hook is not None
+        else None
+    )
+    invitee_db_cls = (
+        invitee_db_class_hook(declarative_base)
+        if invitation_db_cls is not None and invitee_db_class_hook is not None
+        else None
+    )
+    if invitation_db_cls is None or invitee_db_cls is None:
+        return None
+    team_db_cls = TeamModel.DB(declarative_base)
+    invitation_filters = [
+        invitation_db_cls.team_id.isnot(None),
+        _live_team(team_db_cls, invitation_db_cls.team_id),
+    ]
+    if hasattr(invitation_db_cls, "deleted_at"):
+        invitation_filters.append(invitation_db_cls.deleted_at.is_(None))
+    if hasattr(invitation_db_cls, "expires_at"):
+        invitation_filters.append(_active(invitation_db_cls))
+
+    direct = select(invitation_db_cls.team_id.label("id")).where(
+        invitation_db_cls.user_id == user_id, *invitation_filters
+    )
+    by_invitee = (
+        select(invitation_db_cls.team_id.label("id"))
+        .select_from(invitation_db_cls)
+        .join(invitee_db_cls, invitee_db_cls.invitation_id == invitation_db_cls.id)
+        .where(
+            invitee_db_cls.user_id == user_id,
+            invitee_db_cls.declined_at.is_(None),
+            *invitation_filters,
+        )
+    )
+    if hasattr(invitee_db_cls, "deleted_at"):
+        by_invitee = by_invitee.where(invitee_db_cls.deleted_at.is_(None))
+    return union_all(direct, by_invitee)
+
+
 def _get_admin_accessible_team_ids_cte(
     user_id: str,
     db: Optional[Session],
     declarative_base,
     max_depth: int = 5,
-    memberships_only: bool = False,
 ) -> CTE:
     """
-    Generates a recursive CTE to find all team IDs accessible by a user,
-    including teams they are directly a member of and parent teams.
+    Generates a recursive CTE to find all team IDs accessible by a user:
+    the teams they are a live member of, and those teams' parents.
 
     Args:
         user_id: The ID of the user
         db: Database session (the CTE is built without one; may be None)
         declarative_base: The declarative base to use for accessing SQLAlchemy models
         max_depth: Maximum depth for recursion (default: 5)
-        memberships_only: Only the user's live memberships count; a pending
-            invitation is not a membership.
 
-    A deleted team grants nothing either way: no membership in or invitation
-    to one counts, and the walk to parents stops at a deleted one, so its
-    members lose its records with it.
+    Only a live, enabled membership counts. A pending invitation is not a
+    membership (finding 6): the invited team's own row is granted to its
+    invitee by the teams rule (``_invited_team_ids``), and nothing else of
+    the team through this set.
+
+    A deleted team grants nothing: no membership in one counts, and the walk
+    to parents stops at a deleted one, so its members lose its records with
+    it.
 
     Returns:
         CTE: Common table expression with accessible team IDs
@@ -1220,7 +1276,7 @@ def _get_admin_accessible_team_ids_cte(
     team_db_cls = TeamModel.DB(declarative_base)
     user_team_db_cls = UserTeamModel.DB(declarative_base)
 
-    membership_select = (
+    combined_base = (
         select(
             user_team_db_cls.team_id.label("id"),
             user_team_db_cls.role_id.label("role_id"),
@@ -1231,73 +1287,6 @@ def _get_admin_accessible_team_ids_cte(
         .where(_active(user_team_db_cls))
         .where(_live_team(team_db_cls, user_team_db_cls.team_id))
     )
-    base_selects = [membership_select]
-
-    # Invitations that target the user directly should also expose the team
-    # hierarchy. The invitation entity is owned by the ``auth_invitations``
-    # extension; without it, the only path into a team is via UserTeam
-    # rows, which the ``base_selects`` above already cover. The hooks are
-    # registered whenever the module is imported, so each also answers None
-    # for an app that did not load the extension (and has no such tables).
-    invitation_db_class_hook = _invitation_hooks["invitation_db_class"]
-    invitee_db_class_hook = _invitation_hooks["invitee_db_class"]
-    invitation_db_cls = (
-        invitation_db_class_hook(declarative_base)
-        if not memberships_only and invitation_db_class_hook is not None
-        else None
-    )
-    invitee_db_cls = (
-        invitee_db_class_hook(declarative_base)
-        if invitation_db_cls is not None and invitee_db_class_hook is not None
-        else None
-    )
-    if invitation_db_cls is not None and invitee_db_cls is not None:
-        invitation_filters = [
-            invitation_db_cls.team_id.isnot(None),
-            _live_team(team_db_cls, invitation_db_cls.team_id),
-        ]
-        if hasattr(invitation_db_cls, "deleted_at"):
-            invitation_filters.append(invitation_db_cls.deleted_at.is_(None))
-        if hasattr(invitation_db_cls, "expires_at"):
-            invitation_filters.append(_active(invitation_db_cls))
-
-        direct_invitation_query = select(
-            invitation_db_cls.team_id.label("id"),
-            invitation_db_cls.role_id.label("role_id"),
-            func.cast(1, Integer).label("depth"),  # type: ignore[arg-type]
-        ).where(invitation_db_cls.user_id == user_id)
-        for condition in invitation_filters:
-            direct_invitation_query = direct_invitation_query.where(condition)
-        base_selects.append(direct_invitation_query)
-
-        invitee_invitation_query = (
-            select(
-                invitation_db_cls.team_id.label("id"),
-                invitation_db_cls.role_id.label("role_id"),
-                func.cast(1, Integer).label("depth"),  # type: ignore[arg-type]
-            )
-            .select_from(invitation_db_cls)
-            .join(invitee_db_cls, invitee_db_cls.invitation_id == invitation_db_cls.id)
-            .where(invitee_db_cls.user_id == user_id)
-        )
-        for condition in invitation_filters:
-            invitee_invitation_query = invitee_invitation_query.where(condition)
-        if hasattr(invitee_db_cls, "deleted_at"):
-            invitee_invitation_query = invitee_invitation_query.where(
-                invitee_db_cls.deleted_at.is_(None)
-            )
-        invitee_invitation_query = invitee_invitation_query.where(
-            invitee_db_cls.declined_at.is_(None)
-        )
-        base_selects.append(invitee_invitation_query)
-
-    if len(base_selects) == 1:
-        combined_base = base_selects[0]
-    else:
-        base_union = union_all(*base_selects).subquery()
-        combined_base = select(
-            base_union.c.id, base_union.c.role_id, base_union.c.depth
-        )
 
     recursive_cte = combined_base.cte(recursive=True)
 
@@ -1378,7 +1367,6 @@ def _in_live_team_hierarchy(
         None,
         declarative_base,
         max_depth=5,
-        memberships_only=True,
     )
     sub_teams = _live_sub_team_ids_cte(user_id, declarative_base)
     return or_(
@@ -2131,10 +2119,17 @@ def _build_permission_filter(
         # The team's creator holds it at every level.
         created = resource_db_cls.created_by_user_id == user_id
         if required_permission_level == PermissionType.VIEW:
-            # A member sees their teams and the parents of their teams.
-            return or_(
-                resource_db_cls.id.in_(select(accessible_team_ids_cte.c.id)), created
-            )
+            # A member sees their teams and the parents of their teams; a
+            # pending invitee, the invited team alone, to answer it (finding
+            # 6), not its parents.
+            seen = [
+                resource_db_cls.id.in_(select(accessible_team_ids_cte.c.id)),
+                created,
+            ]
+            invited = _invited_team_ids(user_id, declarative_base)
+            if invited is not None:
+                seen.append(resource_db_cls.id.in_(invited))
+            return or_(*seen)
         # Changing a team takes what changing its records takes: a live
         # membership in that team under a role that administers it. Neither
         # a plain membership nor one in a sub-team gives more than VIEW.
@@ -2186,6 +2181,11 @@ def _build_permission_filter(
             resource_cls.created_by_user_id == user_id,  # That they created
         )
         invitation_conditions.append(public_invitations_created_filter)
+
+        # The user an invitation names reads it, as an invitee row naming
+        # them does below: the team set no longer counts invitations
+        # (finding 6), so this is said here.
+        invitation_conditions.append(resource_db_cls.user_id == user_id)
 
         # Users can see invitations if they have an Invitee record for that
         # invitation. The invitee table is owned by ``auth_invitations``;
