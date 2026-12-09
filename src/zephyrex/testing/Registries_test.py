@@ -5,7 +5,7 @@ module-level registry in the source (zephyrex.testing.registries)."""
 import ast
 import importlib
 from pathlib import Path
-from typing import Set
+from typing import Any, Set
 
 from zephyrex.testing import registries
 from zephyrex.testing.registries import compare, fingerprint, leaks
@@ -271,33 +271,62 @@ def test_a_tests_own_manager_is_not_watched() -> None:
     assert not _shipped(Local)
 
 
-def test_a_class_made_at_run_time_is_not_watched() -> None:
-    """Federation makes a manager per remote type with ``type()``, under its
-    own module's name. The class goes when its maker lets it go, so its
-    hook table is never shared state: a test that runs while it is
-    collected is not blamed (sflogic-79)."""
-    import gc
-
+def _made(name: str) -> Any:
     from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
-    from zephyrex.testing import registries
 
-    made = type(
-        "probe_madeManager",
+    return type(
+        name,
         (AbstractBLLManager,),
         {
             "__module__": "zephyrex.extensions.federation.BLL_Federation_Typed",
             "_hook_registry": {"create": {"before": [len]}},
         },
     )
-    assert made not in list(registries._hooked_classes())
+
+
+def test_a_class_made_at_run_time_and_collected_reports_nothing() -> None:
+    """Federation makes a manager per remote type with ``type()``, under its
+    own module's name. One collected between the snapshots has no table
+    left to leak: the test that held the worker is not blamed (sflogic-79)."""
+    import gc
+
+    from zephyrex.testing import registries
+
+    made = _made("probe_collectedManager")
     before = registries.snapshot()
+    assert any("probe_collectedManager#" in name for name in before)
     del made
     gc.collect()
     assert registries.leaks(before, registries.snapshot())[0] == []
 
 
-def test_a_class_its_module_holds_is_watched() -> None:
+def test_a_class_made_at_run_time_and_kept_is_still_watched() -> None:
+    from zephyrex.testing import registries
+
+    kept = {"manager": _made("probe_keptManager")}
+    before = registries.snapshot()
+    kept["manager"]._hook_registry["create"]["before"].clear()
+    leaked, _ = registries.leaks(before, registries.snapshot())
+    assert any("probe_keptManager#" in entry for entry in leaked), leaked
+
+
+def test_a_class_made_again_under_one_name_is_not_its_predecessor() -> None:
+    import gc
+
+    from zephyrex.testing import registries
+
+    first = _made("probe_againManager")
+    before = registries.snapshot()
+    del first
+    gc.collect()
+    second = _made("probe_againManager")
+    second._hook_registry["create"]["before"].clear()
+    assert registries.leaks(before, registries.snapshot())[0] == []
+
+
+def test_a_class_its_module_holds_keeps_its_plain_name() -> None:
     from zephyrex.logic.BLL_Auth import UserManager
-    from zephyrex.testing.registries import _held_by_its_module
+    from zephyrex.testing.registries import _class_key, _held_by_its_module
 
     assert _held_by_its_module(UserManager)
+    assert "#" not in _class_key(UserManager)

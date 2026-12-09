@@ -19,8 +19,10 @@ one cannot go unguarded: each is declared or excluded with its reason.
 """
 
 import dataclasses
+import itertools
 import sys
 import types
+import weakref
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -241,10 +243,37 @@ def snapshot() -> Dict[str, Fingerprint]:
         if module is not None and hasattr(module, registry.attribute):
             taken[registry.name] = fingerprint(getattr(module, registry.attribute))
     for cls in _hooked_classes():
-        taken[f"{cls.__module__}.{cls.__qualname__}._hook_registry"] = fingerprint(
-            cls.__dict__["_hook_registry"]
-        )
+        name = _class_key(cls)
+        _watched[name] = cls
+        taken[name] = fingerprint(cls.__dict__["_hook_registry"])
     return taken
+
+
+# A class made at run time (federation's typed managers,
+# ``type(f"{resource}Manager", ...)``) lives only while something holds it,
+# and ``__subclasses__`` forgets it once it is collected, which can happen
+# during any later test (sflogic-79). Each one is keyed by a number of its
+# own, so a class made again under the same name is never compared with one
+# collected; ``_watched`` holds the keys only while their class lives, so a
+# key whose class is gone is skipped rather than reported as emptied.
+_tokens: "weakref.WeakKeyDictionary[type, int]" = weakref.WeakKeyDictionary()
+_numbers = itertools.count(1)
+_watched: "weakref.WeakValueDictionary[str, type]" = weakref.WeakValueDictionary()
+
+
+def _class_key(cls: type) -> str:
+    name = f"{cls.__module__}.{cls.__qualname__}"
+    if not _held_by_its_module(cls):
+        if cls not in _tokens:
+            _tokens[cls] = next(_numbers)
+        name += f"#{_tokens[cls]}"
+    return f"{name}._hook_registry"
+
+
+def _collected(name: str, after: Dict[str, Fingerprint]) -> bool:
+    """A run-time class's table missing after the test because the class
+    itself was collected: there is no registry left to leak."""
+    return "#" in name and name not in after and name not in _watched
 
 
 def _shipped(cls: type) -> bool:
@@ -260,11 +289,8 @@ def _shipped(cls: type) -> bool:
 
 
 def _held_by_its_module(cls: type) -> bool:
-    """Whether ``cls``'s module holds it under its own name. A class made at
-    run time (federation's typed managers, ``type(f"{resource}Manager", ...)``)
-    lives only while its maker holds it: ``__subclasses__`` forgets it once
-    it is collected, which can happen during any later test, and that test
-    would be blamed for "emptying" its table (sflogic-79)."""
+    """Whether ``cls``'s module holds it under its own name (else it was made
+    at run time and is keyed by a number of its own)."""
     held: Any = sys.modules.get(cls.__module__)
     for part in cls.__qualname__.split("."):
         held = getattr(held, part, None)
@@ -284,11 +310,7 @@ def _hooked_classes() -> Iterable[type]:
     stack = [root]
     while stack:
         cls = stack.pop()
-        if (
-            "_hook_registry" in cls.__dict__
-            and _shipped(cls)
-            and _held_by_its_module(cls)
-        ):
+        if "_hook_registry" in cls.__dict__ and _shipped(cls):
             found.append(cls)
         stack.extend(cls.__subclasses__())
     return found
@@ -302,6 +324,8 @@ def leaks(
     leaked: List[str] = []
     added = 0
     for name in before.keys() | after.keys():
+        if _collected(name, after):
+            continue
         change = compare(before.get(name), after.get(name), "")
         leaked += [f"{name}: removed {entry}" for entry in change.removed]
         leaked += [f"{name}: replaced {entry}" for entry in change.replaced]
