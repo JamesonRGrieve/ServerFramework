@@ -234,7 +234,9 @@ class UserX509LinkModel(
     )
     not_after: Optional[datetime] = Field(None, description="Last certificate's expiry")
     last_login_at: Optional[datetime] = Field(
-        None, description="Last successful certificate sign-in"
+        None,
+        description="Last successful certificate sign-in",
+        json_schema_extra={"bookkeeping": True},
     )
 
     table_comment: ClassVar[str] = "Links a local user to an X.509 certificate identity"

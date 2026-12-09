@@ -124,7 +124,11 @@ class WebAuthnCredentialModel(
         json_schema_extra={"unique": True},
     )
     public_key: str = Field(..., description="Base64url COSE public key")
-    sign_count: int = Field(0, description="Last signature counter seen")
+    sign_count: int = Field(
+        0,
+        description="Last signature counter seen",
+        json_schema_extra={"bookkeeping": True},
+    )
     aaguid: Optional[str] = Field(None, description="Authenticator model GUID")
     attestation_format: str = Field(..., description="Attestation statement format")
     attestation_trust: str = Field(..., description="none, self, unverified or trusted")
@@ -136,9 +140,15 @@ class WebAuthnCredentialModel(
         False, description="A discoverable credential (passkey), per credProps"
     )
     backup_eligible: bool = Field(False, description="May be synced across devices")
-    backed_up: bool = Field(False, description="Is synced, as last asserted")
+    backed_up: bool = Field(
+        False,
+        description="Is synced, as last asserted",
+        json_schema_extra={"bookkeeping": True},
+    )
     last_used_at: Optional[datetime] = Field(
-        None, description="Last successful assertion"
+        None,
+        description="Last successful assertion",
+        json_schema_extra={"bookkeeping": True},
     )
     clone_detected_at: Optional[datetime] = Field(
         None, description="When a non-advancing counter disabled it"
@@ -546,16 +556,23 @@ class WebAuthnCeremonyManager(AbstractBLLManager, RouterMixin):
                 detail="WebAuthn authentication refused: the credential appears "
                 "cloned and has been disabled",
             ) from regression
-        self._credentials.update(
-            requester_id=stored.user_id,
+        # A sign-in is bookkeeping, not an edit: the credential keeps its
+        # version. A counter that advances is written only over a lower one,
+        # in the same statement, so an assertion verified alongside another
+        # with the same or a higher counter is refused rather than recorded.
+        recorded = self._credentials.touch(
+            requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
             id=stored.id,
-            new_properties={
+            values={
                 "sign_count": verified.new_sign_count,
                 "backed_up": verified.backed_up,
                 "last_used_at": utc_now(),
             },
+            increasing="sign_count" if verified.new_sign_count else None,
         )
+        if not recorded:
+            raise refused
         return stored
 
     def _flag_clone(

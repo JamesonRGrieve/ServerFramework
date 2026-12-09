@@ -6,6 +6,8 @@ request's If-Match is stale."""
 
 from typing import Any, Dict, List
 
+import uuid
+
 import pytest
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
@@ -43,6 +45,37 @@ class TestErasureOnAccountDeletion(ExtensionServerMixin):
         Erasure._ERASERS.pop("privacy", None)
         if saved is not None:
             Erasure._ERASERS["privacy"] = saved
+
+    def test_a_failed_eraser_takes_back_its_own_writes(self, server):
+        """Each eraser is a unit of work: one that fails midway leaves its
+        rows as they were."""
+        from zephyrex.lib.Environment import env
+        from zephyrex.logic.BLL_Auth import TeamManager
+
+        registry = server.app.state.model_registry
+        name = f"half-erased-{uuid.uuid4().hex[:8]}"
+
+        def eraser(user_id: str, model_registry: Any) -> None:
+            TeamManager(
+                model_registry=model_registry, requester_id=env("ROOT_ID")
+            ).create(name=name)
+            raise RuntimeError("storage unavailable midway")
+
+        saved = Erasure._ERASERS.get("privacy")
+        Erasure.register_eraser("privacy", eraser)
+        try:
+            user = create_user(server)
+            headers = {
+                **self._headers(user),
+                **current_if_match(server, "/v1/user", self._headers(user)),
+            }
+            assert server.delete("/v1/user", headers=headers).status_code == 500
+        finally:
+            Erasure._ERASERS.pop("privacy", None)
+            if saved is not None:
+                Erasure._ERASERS["privacy"] = saved
+        teams = TeamManager(model_registry=registry, requester_id=env("ROOT_ID"))
+        assert teams.list(name=name) == []
 
     def test_a_failed_eraser_keeps_the_account(self, server, erased):
         calls, state = erased

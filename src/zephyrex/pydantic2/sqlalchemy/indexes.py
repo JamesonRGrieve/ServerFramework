@@ -13,6 +13,8 @@ from typing import Any, Dict, Optional, Tuple
 
 from sqlalchemy import Index, text
 
+from zephyrex.database.IdentifierNames import fit_identifier
+
 
 @dataclass(frozen=True)
 class TableIndex:
@@ -30,5 +32,11 @@ class TableIndex:
             dialect_options = {
                 "sqlite_where": text(self.where),
                 "postgresql_where": text(self.where),
+                "mssql_where": text(self.where),
             }
-        return Index(self.name, *self.columns, unique=self.unique, **dialect_options)
+        return Index(
+            fit_identifier(self.name),
+            *self.columns,
+            unique=self.unique,
+            **dialect_options,
+        )

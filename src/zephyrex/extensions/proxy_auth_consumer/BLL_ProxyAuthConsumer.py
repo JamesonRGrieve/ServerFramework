@@ -125,7 +125,9 @@ class UserProxyAuthLinkModel(
 
     identity: str = Field(..., description="The identity the proxy asserts, exactly")
     last_login_at: Optional[datetime] = Field(
-        None, description="Last successful proxy sign-in"
+        None,
+        description="Last successful proxy sign-in",
+        json_schema_extra={"bookkeeping": True},
     )
 
     table_comment: ClassVar[str] = "Links a local user to a proxy-asserted identity"

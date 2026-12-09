@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import re
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Dict, FrozenSet, Type, TypeVar
 
 from pydantic import BaseModel
-from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String
+from sqlalchemy import JSON, Boolean, Date, DateTime, Float, Integer, String
 
 from zephyrex.lib.Environment import inflection
 
@@ -23,6 +23,9 @@ TYPE_MAPPING: Dict[Type[Any], Type[Any]] = {
     int: Integer,
     bool: Boolean,
     datetime: DateTime,
+    # A date is a DATE: its migrations create one, and a String bound to it
+    # is refused on PostgreSQL (DatatypeMismatch).
+    date: Date,
     uuid.UUID: String,
     float: Float,
     dict: JSON,

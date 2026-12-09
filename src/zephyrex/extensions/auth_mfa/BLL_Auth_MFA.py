@@ -205,7 +205,9 @@ class MultifactorMethodModel(
     )
     always_ask: bool = Field(False, description="Whether to always ask for this method")
     last_used: Optional[datetime] = Field(
-        None, description="When this method was last used"
+        None,
+        description="When this method was last used",
+        json_schema_extra={"bookkeeping": True},
     )
     verification: bool = Field(False, description="Whether this method is verified")
     verification_expires_at: Optional[datetime] = Field(
@@ -553,8 +555,9 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
         return self.list(user_id=self.requester.id, is_enabled=True, verification=True)
 
     def _set_state(self, mfa_method_id: str, **properties: Any) -> None:
-        """Write server-owned method state (verification, is_enabled,
-        last_used): never client-updatable, so it bypasses the Update body."""
+        """Write server-owned method state (verification, is_enabled): never
+        client-updatable, so it bypasses the Update body. ``last_used`` is
+        bookkeeping, written with ``touch``."""
         # Direct write (no manager hooks): state the login and
         # verify paths set; no hook reacts to it.
         self.DB.update(
@@ -817,11 +820,16 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
                 else:
                     _MFA_VERIFY_LOCKOUT.record_failure(actor_key, "mfa_verify")
             if ok:
-                # The first correct code completes enrolment.
-                state: Dict[str, Any] = {"last_used": datetime.now(timezone.utc)}
+                # The first correct code completes enrolment, an edit; every
+                # correct code is a use, bookkeeping that makes no new version.
                 if not method.verification:
-                    state["verification"] = True
-                self._set_state(method_id, **state)
+                    self._set_state(method_id, verification=True)
+                self.DB.touch(
+                    requester_id=env("ROOT_ID"),
+                    model_registry=self.model_registry,
+                    id=method_id,
+                    values={"last_used": datetime.now(timezone.utc)},
+                )
             return ok
         else:
             # For email/SMS, this would verify against stored temporary codes

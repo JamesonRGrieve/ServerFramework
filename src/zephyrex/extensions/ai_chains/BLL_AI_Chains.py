@@ -42,6 +42,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel as RouteModel
 from pydantic import Field, ValidationError
 
+from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
 from zephyrex.extensions.ai_agents.AbilityInvoker import (
     NOT_A_TOOL,
@@ -397,6 +398,15 @@ class ChainRunModel(
     table_comment: ClassVar[str] = (
         "A ChainRun is one execution of a Chain, as its owner: its inputs, "
         "final variables and output, and its lifecycle."
+    )
+    # The list reads this table serves, matched to their filter (SF Data,
+    # created_at index plan); its migration builds them CONCURRENTLY.
+    table_indexes: ClassVar[tuple[TableIndex, ...]] = (
+        TableIndex(
+            name="ix_chain_runs_chain_created_live",
+            columns=("chain_id", "created_at", "id"),
+            where="deleted_at IS NULL",
+        ),
     )
     is_system_entity: ClassVar[bool] = False
     permission_references: ClassVar[List[str]] = ["chain"]

@@ -38,6 +38,7 @@ from pydantic import BaseModel as RouteModel
 from pydantic import ConfigDict, Field
 from sqlalchemy import func, or_
 
+from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.lib.DateTimeUtils import utc_now
 from zephyrex.lib.SecretDigest import secret_digest
 from zephyrex.database.StaticPermissions import is_any_internal_id, is_root_id
@@ -222,6 +223,15 @@ class ScimProvisioningLogModel(
     received_at: datetime = Field(..., description="When the request arrived")
 
     table_comment: ClassVar[str] = "Provisioning requests SCIM connections made"
+    # The list reads this table serves, matched to their filter (SF Data,
+    # created_at index plan); its migration builds them CONCURRENTLY.
+    table_indexes: ClassVar[tuple[TableIndex, ...]] = (
+        TableIndex(
+            name="ix_scim_provisioning_logs_connection_created_live",
+            columns=("scim_connection_id", "created_at", "id"),
+            where="deleted_at IS NULL",
+        ),
+    )
     permission_references: ClassVar[List[str]] = ["scim_connection"]
 
     class Create(BaseModel, ScimConnectionModel.Reference.ID):

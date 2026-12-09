@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import inspect
+from decimal import Decimal
+from enum import Enum
 from typing import (
     Any,
     Dict,
     List,
+    Literal,
     Optional,
     Set,
     Tuple,
@@ -21,12 +24,14 @@ from sqlalchemy import (
     Column,
     ForeignKey,
     ForeignKeyConstraint,
+    Integer,
     String,
 )
 from sqlalchemy.ext.declarative import declared_attr
 from sqlalchemy.orm import relationship
 
 from zephyrex.database.AbstractDatabaseEntity import BaseMixin, ImageMixin, UpdateMixin
+from zephyrex.database.IdentifierNames import fit_identifier
 from zephyrex.lib.AbstractPydantic2 import default_name_processor
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.TypeUnions import is_optional as is_optional_annotation
@@ -272,8 +277,42 @@ def _get_existing_columns(
     return existing_columns
 
 
+# Fields whose type has no column mapping: (model, field, type), recorded
+# before the build refuses them. Every extension's models build without one
+# (ModelColumnTypes_test, on SQLite and PostgreSQL, sf-data-17).
+FELL_THROUGH: List[Tuple[str, str, str]] = []
+
+
+def scalar_column_type(owner: str, name: str, field_type: Any) -> Any:
+    """The column type of a scalar field: TYPE_MAPPING's; Integer for an int
+    subclass (an IntEnum); else String for a value that is text by design (str and its subclasses, an Enum's value,
+    a Literal's choices, a Decimal kept exactly as written). Anything else
+    has no mapping and is refused (TypeError naming the model, field and
+    type): it was stored as String, which is how a ``date`` came to bind
+    VARCHAR against its migration's DATE."""
+    mapped = TYPE_MAPPING.get(field_type)
+    if mapped is not None:
+        return mapped
+    if get_origin(field_type) is Literal:
+        return String
+    # An IntEnum's value is an int, and its migration makes an INTEGER
+    # (ai_agents' activities.state): the model's column must agree.
+    if inspect.isclass(field_type) and issubclass(field_type, int):
+        return Integer
+    if inspect.isclass(field_type) and issubclass(field_type, (str, Enum, Decimal)):
+        return String
+    FELL_THROUGH.append((owner, name, repr(field_type)))
+    raise TypeError(
+        f"{owner or '<model>'}.{name}: no column type for {field_type!r}; "
+        "map it in pydantic2.sqlalchemy._const.TYPE_MAPPING"
+    )
+
+
 def _create_column_from_field(
-    name: str, field_type: Type[Any], field_info: Optional[Any] | None = None
+    name: str,
+    field_type: Type[Any],
+    field_info: Optional[Any] | None = None,
+    owner: str = "",
 ) -> Optional[Column]:
     """
     Create a SQLAlchemy Column from a Pydantic field.
@@ -322,7 +361,7 @@ def _create_column_from_field(
         sa_type = JSON
     else:
         # Get the SQLAlchemy type for regular types
-        sa_type = TYPE_MAPPING.get(actual_field_type, String)
+        sa_type = scalar_column_type(owner, name, actual_field_type)
         if actual_field_type is int and is_big_integer(field_info):
             sa_type = BigInteger  # type: ignore[assignment]
 
@@ -418,6 +457,10 @@ def _create_column_from_field(
         ):
             if field_info.json_schema_extra.get("unique") is True:
                 params["unique"] = True
+            # Usage the server records, written with touch() so it makes no
+            # new version (see AbstractDatabaseEntity.touch).
+            if field_info.json_schema_extra.get("bookkeeping") is True:
+                params["info"] = {"bookkeeping": True}
 
     # Create the column
     return Column(sa_type, **params)
@@ -905,7 +948,9 @@ def create_sqlalchemy_model(
         field_type = pydantic_model.model_fields[field_name].annotation
 
         # Create SQLAlchemy column from field
-        column = _create_column_from_field(field_name, field_type, field_info)  # type: ignore[arg-type]
+        column = _create_column_from_field(
+            field_name, field_type, field_info, owner=pydantic_model.__name__  # type: ignore[arg-type]
+        )
         if column is not None:
             class_dict[_sanitize_field_name(field_name)] = column
 
@@ -992,7 +1037,9 @@ def _ensure_reference_foreign_keys(
                 constraint = ForeignKeyConstraint(
                     [table.c[column_name]],
                     [f"{ref_table_name}.id"],
-                    name=f"fk_{table.name}_{column_name}_{ref_table_name}",
+                    name=fit_identifier(
+                        f"fk_{table.name}_{column_name}_{ref_table_name}"
+                    ),
                 )
                 table.append_constraint(constraint)
             column.nullable = config["is_optional"]

@@ -5,15 +5,15 @@ Provides automatic transaction management with commit-on-success and rollback-on
 Consolidated database configuration and declarative base management.
 """
 
+import importlib.util
 import os
 import tempfile
 import threading
 from contextlib import asynccontextmanager, contextmanager
 from enum import Enum
 from os import makedirs, path
-from dataclasses import dataclass, field
 from threading import local
-from typing import AsyncGenerator, Dict, Generator, Iterator, List, Optional
+from typing import Any, AsyncGenerator, Dict, Generator, Iterator, List, Optional, Tuple
 from weakref import WeakSet
 
 from sqlalchemy import UUID, String, create_engine, event
@@ -37,22 +37,20 @@ from zephyrex.database.ReadReplica import (
     mark_primary_write_seen,
     should_route_to_replica,
 )
+from zephyrex.database.UnitOfWork import (
+    ROLLBACK_SCOPE_INFO as ROLLBACK_SCOPE_INFO,
+    RollbackScope as RollbackScope,
+    UnitOfWork,
+    current_unit,
+    pop_unit,
+    push_unit,
+)
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 
 Operation = Enum("Operation", ["CREATE", "READ", "UPDATE", "DELETE"])
 
 _WORKER_NOT_INITIALIZED = "Session factory not initialized; call init_worker() first"
-
-
-@dataclass
-class RollbackScope:
-    """An open :meth:`DatabaseManager.rollback_scope`: the session factory every
-    sync session binds to while it is open, and the AFTER hooks it kept from
-    running (``Manager.method: hook``), which a dry run reports."""
-
-    session_factory: sessionmaker
-    skipped_hooks: List[str] = field(default_factory=list)
 
 
 def _redact_db_uri(uri: Optional[str]) -> str:
@@ -173,7 +171,7 @@ def get_database_info(db_prefix: str = ""):
 
     Returns:
         dict: A dictionary containing database configuration with keys:
-            - type: Database type (sqlite/postgresql)
+            - type: Database type (one of SUPPORTED_DATABASE_TYPES)
             - name: Database name
             - url: Full database URL
             - file_path: Full path to database file (for SQLite only)
@@ -193,7 +191,8 @@ def get_database_info(db_prefix: str = ""):
         db_name = original_db_name
 
     if db_type != "sqlite":
-        # PostgreSQL connection setup
+        # A server database: the URL takes the type's own scheme
+        # (postgresql://, mysql://, ...), never another engine's.
         db_user = os.getenv("DATABASE_USER") or env("DATABASE_USER")
         db_pass = os.getenv("DATABASE_PASSWORD") or env("DATABASE_PASSWORD")
         db_host = os.getenv("DATABASE_HOST") or env("DATABASE_HOST")
@@ -207,7 +206,7 @@ def get_database_info(db_prefix: str = ""):
                 f"{db_user}:{db_pass}@{db_host}:{db_port}/{db_name}?sslmode={db_ssl}"
             )
 
-        db_url = f"postgresql://{login_uri}"
+        db_url = _sync_driver_url(f"{db_type}://{login_uri}")
         return {"type": db_type, "name": db_name, "url": db_url, "file_path": None}
     else:
         # SQLite connection setup
@@ -262,8 +261,8 @@ def get_database_info(db_prefix: str = ""):
 # ``commit()`` only releases a savepoint, though the Session still fires
 # ``after_commit``, so a listener that announces commits (GraphQL
 # subscription events) skips sessions carrying it, as the hook layer
-# skips AFTER hooks inside a scope.
-ROLLBACK_SCOPE_INFO = "rollback_scope"
+# skips AFTER hooks inside a scope. Defined with the units of work
+# (zephyrex.database.UnitOfWork) and re-exported here.
 
 
 # How long dispose_all waits for an async pool to close from inside a
@@ -316,6 +315,52 @@ def _dispose_async_engine(async_engine: AsyncEngine) -> None:
             logger.debug("async engine dispose failed: %s", exc)
 
 
+SUPPORTED_DATABASE_TYPES = ("sqlite", "postgresql", "mysql", "mariadb", "mssql")
+
+# The drivers a server DATABASE_TYPE's sync and async URLs load, as
+# (import name, package to install). SQLAlchemy picks the sync driver from
+# the bare scheme; _sync_to_async_url names the async one.
+_SERVER_DRIVERS: Dict[str, Tuple[Tuple[str, str], ...]] = {
+    "postgresql": (("psycopg", "psycopg"), ("asyncpg", "asyncpg")),
+    "mysql": (("MySQLdb", "mysqlclient"), ("aiomysql", "aiomysql")),
+    "mariadb": (("MySQLdb", "mysqlclient"), ("aiomysql", "aiomysql")),
+    "mssql": (("pyodbc", "pyodbc"), ("aioodbc", "aioodbc")),
+}
+
+
+def require_database_type(database_type: str) -> None:
+    """Refuse at startup a DATABASE_TYPE the server cannot run on: one it
+    does not know, or a server database whose drivers are not installed
+    (the requirement is named, so the failure says what to install rather
+    than surfacing later as an import error inside a connection)."""
+    if database_type not in SUPPORTED_DATABASE_TYPES:
+        raise ValueError(f"Unsupported database type: {database_type}")
+    missing = [
+        package
+        for module, package in _SERVER_DRIVERS.get(database_type, ())
+        if importlib.util.find_spec(module) is None
+    ]
+    if missing:
+        raise ValueError(
+            f"DATABASE_TYPE={database_type} is not supported: no driver "
+            f"installed (missing {', '.join(missing)})"
+        )
+
+
+# A bare postgresql:// makes SQLAlchemy load psycopg2, which the postgresql
+# extra does not install; it installs psycopg (v3) for sync and asyncpg for
+# async. Every sync Postgres URL the server builds or is given names psycopg.
+_SYNC_DRIVER_SCHEMES = (("postgresql://", "postgresql+psycopg://"),)
+
+
+def _sync_driver_url(url: str) -> str:
+    """``url`` with the sync driver the server installs named in its scheme."""
+    for bare, explicit in _SYNC_DRIVER_SCHEMES:
+        if url.startswith(bare):
+            return explicit + url[len(bare) :]
+    return url
+
+
 def _sync_to_async_url(sync_url: str) -> str:
     """Convert a synchronous SQLAlchemy database URL to its async equivalent.
 
@@ -330,6 +375,7 @@ def _sync_to_async_url(sync_url: str) -> str:
     """
     _SYNC_TO_ASYNC_SCHEMES = (
         ("sqlite://", "sqlite+aiosqlite://"),
+        ("postgresql+psycopg://", "postgresql+asyncpg://"),
         ("postgresql://", "postgresql+asyncpg://"),
         ("mysql://", "mysql+aiomysql://"),
         ("mariadb://", "mariadb+aiomysql://"),
@@ -433,6 +479,7 @@ class DatabaseManager:
         db_info = get_database_info(db_prefix)
         database_uri = db_info["url"]
         database_type = db_info["type"]
+        require_database_type(database_type)
 
         # Store database configuration
         self._database_type = database_type
@@ -481,17 +528,15 @@ class DatabaseManager:
                 "pool_recycle": 3600,
             }
 
-        # Validate database type
-        if database_type not in ["sqlite", "postgresql", "mysql", "mariadb", "mssql"]:
-            raise ValueError(f"Unsupported database type: {database_type}")
-
         # Item 54 — parse DB_REPLICA_URLS into the per-instance replica list.
         # Empty (default) means no replicas; reads always bind primary.
         # Each URL is a complete connection string of the same shape as
         # DATABASE_URI; per-replica engine/session-factory pairs are built
         # in init_worker().
         replica_env = os.getenv("DB_REPLICA_URLS") or env("DB_REPLICA_URLS") or ""
-        self.replica_urls = [u.strip() for u in replica_env.split(",") if u.strip()]
+        self.replica_urls = [
+            _sync_driver_url(u.strip()) for u in replica_env.split(",") if u.strip()
+        ]
 
         self._ping_idle_seconds = ping_idle_seconds()
         for config in (self.engine_config, self.async_engine_config):
@@ -665,11 +710,12 @@ class DatabaseManager:
         been called in the current request context, this method binds
         primary regardless of `@read_only`. The contextvar is set by the
         before-flush event listener registered on every primary session.
-        An open rollback scope wins over both: its writes are visible only
-        on its own connection.
+        An open unit of work (or rollback scope) wins over both: its writes
+        are visible only on its own connection.
         """
-        if self.rollback is not None:
-            return self.rollback.session_factory
+        unit = self.current_unit()
+        if unit is not None:
+            return unit.session_factory
         if (
             should_route_to_replica()
             and self._replica_pool is not None
@@ -683,7 +729,12 @@ class DatabaseManager:
         return self._session_factory
 
     def _select_async_session_factory(self) -> "async_sessionmaker":
-        """Async counterpart of `_select_session_factory`."""
+        """Async counterpart of `_select_session_factory`. An async session
+        cannot join a unit of work's connection, so asking for one while a
+        unit is open is an error, not a silent second transaction."""
+        unit = current_unit(self)
+        if unit is not None and unit.state == "open":
+            raise RuntimeError("Async sessions do not join a unit of work")
         if (
             should_route_to_replica()
             and self._replica_pool is not None
@@ -800,6 +851,7 @@ class DatabaseManager:
         # a misleading no-op there.
         if factory is self._session_factory:
             self._attach_primary_write_listener(session)
+        self._join_unit(session, factory)
 
         # Item 55 — emit `SET LOCAL app.current_<key>` GUCs at every
         # transaction begin. No-op on non-Postgres dialects so SQLite
@@ -820,11 +872,49 @@ class DatabaseManager:
 
         return session  # type: ignore[no-any-return]
 
+    def current_unit(self) -> Optional[UnitOfWork]:
+        """The unit of work sessions bind to now: this context's innermost
+        open one (checked to be on its own thread), else an open rollback
+        scope, else None."""
+        unit = current_unit(self)
+        if unit is not None and unit.state == "open":
+            unit.check_thread()
+            return unit
+        return self.rollback
+
+    def _join_unit(self, session: Session, factory: Any) -> None:
+        """Track a session made from an open unit's factory, so the unit
+        closes it when it ends; a committing unit's sessions also mark the
+        request as having written to primary."""
+        unit = self.current_unit()
+        if unit is None or factory is not unit.session_factory:
+            return
+        unit.track(session)
+        if unit.commits:
+
+            def _wrote(_session, flush_context, instances):
+                if _session.new or _session.dirty or _session.deleted:
+                    unit.wrote = True
+                    mark_primary_write_seen()
+
+            event.listen(session, "before_flush", _wrote)
+
+    @contextmanager
+    def unit_of_work(self) -> Iterator[UnitOfWork]:
+        """One transaction for every sync session of this manager opened in
+        the block: committed on a clean exit, rolled back on an error (see
+        :mod:`zephyrex.database.UnitOfWork`). Nested, it is a savepoint."""
+        with self._unit(commit=True) as unit:
+            yield unit
+
     @contextmanager
     def rollback_scope(self) -> Iterator[RollbackScope]:
         """Run every sync session of this manager inside one outer transaction
         that is rolled back on exit, whatever the sessions commit.
 
+        A unit of work that never commits, held on the manager rather than
+        in a context, so sessions opened on any thread join it (the CLI's
+        dry run drives the app through a client on another thread).
         Sessions join the outer transaction through a savepoint
         (``join_transaction_mode="create_savepoint"``), so a manager's own
         ``commit()`` only releases its savepoint and its writes stay visible
@@ -838,36 +928,93 @@ class DatabaseManager:
         """
         if self.rollback is not None:
             raise RuntimeError("A rollback scope is already open on this database")
+        if current_unit(self) is not None:
+            raise RuntimeError("A rollback scope cannot open inside a unit of work")
+        with self._unit(commit=False, dry_run=True) as scope:
+            yield scope  # type: ignore[misc]
+
+    @contextmanager
+    def _unit(self, *, commit: bool, dry_run: bool = False) -> Iterator[UnitOfWork]:
         if not self._worker_initialized:
             self.init_worker()
         if self.engine is None:
             raise RuntimeError(_WORKER_NOT_INITIALIZED)
-        connection = self.engine.connect()
-        raw = connection.connection.dbapi_connection
+        parent = None if dry_run else self.current_unit()
+        connection: Any = None
+        raw: Any = None
+        previous_isolation = None
         sqlite = self._database_type == "sqlite"
-        previous_isolation = raw.isolation_level if sqlite else None  # type: ignore[union-attr]
-        if sqlite:
-            raw.isolation_level = None  # type: ignore[union-attr]
-        outer = connection.begin()
-        if sqlite:
-            connection.exec_driver_sql("BEGIN")
-        self.rollback = RollbackScope(
-            sessionmaker(
-                bind=connection,
-                join_transaction_mode="create_savepoint",
-                autoflush=False,
-                expire_on_commit=False,
-                info={ROLLBACK_SCOPE_INFO: True},
+        if parent is not None:
+            unit = UnitOfWork(
+                parent.connection,
+                parent.connection.begin_nested(),
+                parent=parent,
+                commit=commit,
             )
-        )
-        try:
-            yield self.rollback
-        finally:
-            self.rollback = None
-            outer.rollback()
+        else:
+            connection = self.engine.connect()
+            raw = connection.connection.dbapi_connection
+            previous_isolation = raw.isolation_level if sqlite else None
             if sqlite:
-                raw.isolation_level = previous_isolation  # type: ignore[union-attr]
-            connection.close()
+                raw.isolation_level = None
+            outer = connection.begin()
+            if sqlite:
+                connection.exec_driver_sql("BEGIN")
+            unit = (
+                RollbackScope(connection, outer)
+                if dry_run
+                else UnitOfWork(connection, outer, commit=commit)
+            )
+
+            def release(connection: Any = connection, raw: Any = raw) -> None:
+                if sqlite:
+                    raw.isolation_level = previous_isolation
+                connection.close()
+
+            unit._release = release
+        token = None
+        if dry_run:
+            self.rollback = unit  # type: ignore[assignment]
+        else:
+            token = push_unit(self, unit)
+            if parent is None:
+                # A unit its request leaves open is rolled back at the
+                # request's end (RequestSessions), never committed.
+                from zephyrex.database.RequestSessions import (
+                    register_request_session,
+                )
+
+                register_request_session(unit)
+        committed = False
+        try:
+            yield unit
+        except BaseException as exc:
+            if unit.state == "open":
+                if isinstance(exc, GeneratorExit):
+                    # Entered and never exited, then collected: as wrong as
+                    # a unit left open at its request's end.
+                    logger.error(
+                        "A unit of work was abandoned without being exited; "
+                        "rolled back, not committed"
+                    )
+                unit._end(commit=False)
+            raise
+        else:
+            if unit.state != "open":
+                raise RuntimeError(
+                    "This unit of work was rolled back when its request ended"
+                )
+            unit._end(commit=True)
+            committed = unit.state == "committed"
+        finally:
+            if token is not None:
+                pop_unit(token)
+            if dry_run:
+                self.rollback = None
+            unit.release()
+        if committed and parent is None:
+            # Outside the unit now: what runs here commits on its own.
+            unit.run_callbacks()
 
     @staticmethod
     def _attach_primary_write_listener(session: Session) -> None:
@@ -910,6 +1057,7 @@ class DatabaseManager:
         session = factory()
         if factory is self._session_factory:
             self._attach_primary_write_listener(session)
+        self._join_unit(session, factory)
 
         # Item 55 — RLS GUC binder (no-op on SQLite).
         from zephyrex.database.TenantScoped import bind_session_tenant_gucs

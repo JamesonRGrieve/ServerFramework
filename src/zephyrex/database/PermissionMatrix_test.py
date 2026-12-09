@@ -173,7 +173,8 @@ EXPECTED: Dict[str, Rule] = {
 
 # The findings (Zephyrex Server's numbering, 2026-12-08), each owned by
 # the model's owner; StaticPermissions' are SF Logic's. Findings 1, 2, 3
-# and 5 are fixed on main (SF Logic, 332afc3c), so their cells are plain.
+# and 5 are fixed on main (SF Logic, 332afc3c), and 8 by SF Data
+# (AbstractDatabaseEntity.delete), so their cells are plain.
 FINDING_TEXT: Dict[int, str] = {
     4: "MEDIUM: check_permission refuses every server-written membership "
     "the filter grants (its ROOT-created branch has no memberships "
@@ -182,11 +183,9 @@ FINDING_TEXT: Dict[int, str] = {
     "(the view-set CTE counts invitations for record VIEW); the team row "
     "alone is theirs to view",
     7: "LOW: a membership's holder SHAREs it (user_id ownership); admins only",
-    8: "MEDIUM: the delete path refuses T's admins DELETE on T's records "
-    "('Only the creator can delete this record'); the rule (Zephyrex "
-    "Server, 2026-12-08) is the filter's: a team's admins soft-delete its "
-    "records, creator-only stays for records in no team; SF Data's "
-    "(AbstractDatabaseEntity.delete)",
+    17: "MEDIUM: revoking a grant on a team record takes SHARE, which a team "
+    "admin lacks, though the admin may delete the record (Zephyrex Server, "
+    "2026-12-09); Zephyrex Server's",
 }
 
 # Cells that disagree on main today, by finding: table-path-level-actor.
@@ -234,17 +233,7 @@ FINDING_CELLS = {
         "user_teams-manager-VIEW-invitee",
     ),
     7: ("user_teams-filter-SHARE-creator",),
-    8: (
-        "metadata-manager-DELETE-admin",
-        "permissions-manager-DELETE-admin",
-        "provider_instance_extension_abilities-manager-DELETE-admin",
-        "provider_instance_settings-manager-DELETE-admin",
-        "provider_instance_usages-manager-DELETE-admin",
-        "provider_instances-manager-DELETE-admin",
-        "roles-manager-DELETE-admin",
-        "rotation_provider_instances-manager-DELETE-admin",
-        "rotations-manager-DELETE-admin",
-    ),
+    17: ("permissions-manager-DELETE-admin",),
 }
 
 

@@ -204,25 +204,25 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
         issued = self._issue(model_registry, admin_a.id)
         KeyDB = APIKeyModel.DB(model_registry.DB.manager.Base)
         stamps = []
-        real_update = KeyDB.update.__func__
+        real_touch = KeyDB.touch.__func__
 
-        def counting_update(cls: Any, *args: Any, **kwargs: Any) -> Any:
-            if "last_used_at" in (kwargs.get("new_properties") or {}):
+        def counting_touch(cls: Any, *args: Any, **kwargs: Any) -> Any:
+            if "last_used_at" in (kwargs.get("values") or {}):
                 stamps.append(kwargs["id"])
-            return real_update(cls, *args, **kwargs)
+            return real_touch(cls, *args, **kwargs)
 
-        monkeypatch.setattr(KeyDB, "update", classmethod(counting_update))
+        monkeypatch.setattr(KeyDB, "touch", classmethod(counting_touch))
         for _ in range(3):
             assert self._is_valid(model_registry, issued.key)
         assert stamps == [issued.id]
 
         # Once the stamp is older than the resolution, a use refreshes it.
-        real_update(
+        real_touch(
             KeyDB,
             requester_id=env("ROOT_ID"),
             model_registry=model_registry,
             id=issued.id,
-            new_properties={
+            values={
                 "last_used_at": datetime.now(timezone.utc)
                 - LAST_USED_RESOLUTION
                 - timedelta(seconds=1)
@@ -230,6 +230,23 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
         )
         assert self._is_valid(model_registry, issued.key)
         assert stamps == [issued.id, issued.id]
+
+    def test_a_use_does_not_make_an_earlier_read_stale(
+        self, server, model_registry, admin_a
+    ):
+        """Using a key is not an edit to it: a page that read the key before
+        it was used rotates it with the If-Match it read (ZC's false 412)."""
+        issued = self._issue(model_registry, admin_a.id)
+        headers = _bearer(admin_a.jwt)
+        read = current_if_match(server, f"{API_KEYS}/{issued.id}", headers)
+        assert self._is_valid(model_registry, issued.key)
+        assert self._stamped_last_used(model_registry, issued.id)
+        rotated = server.post(
+            f"{API_KEYS}/rotate",
+            json={"key_id": issued.id},
+            headers={**headers, **read},
+        )
+        assert rotated.status_code in (200, 201), rotated.text
 
     def test_validate_rejects_unknown_key(self, model_registry):
         assert not self._is_valid(model_registry, "not-an-issued-key")
@@ -438,6 +455,31 @@ class TestAPIKeyEndpoints(ExtensionServerMixin):
         assert rotated.name == "to-rotate"
         assert self._is_valid(model_registry, rotated.key)
         assert not self._is_valid(model_registry, issued.key)
+
+    def test_a_rotation_whose_revoke_fails_leaves_no_second_key(
+        self, model_registry, admin_a, monkeypatch
+    ):
+        """Minting the replacement and revoking the old key are one unit of
+        work: a failed revoke leaves the old key alone and live."""
+        name = "rotate-fails"
+        issued = self._issue(model_registry, admin_a.id, name=name)
+
+        def fail(self: Any, key_id: str) -> None:
+            raise RuntimeError("revoke failed")
+
+        monkeypatch.setattr(APIKeyManager, "revoke_key", fail)
+        with pytest.raises(RuntimeError, match="revoke failed"):
+            self._manager(model_registry, admin_a.id).rotate_key(issued.id)
+        monkeypatch.undo()
+
+        KeyDB = APIKeyModel.DB(model_registry.DB.manager.Base)
+        keys = KeyDB.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            filters=[KeyDB.user_id == admin_a.id, KeyDB.name == name],
+        )
+        assert [k["id"] for k in keys] == [issued.id]
+        assert self._is_valid(model_registry, issued.key)
 
     def test_rotate_preserves_root_assigned_role(self, model_registry, admin_a):
         issued = self._issue(

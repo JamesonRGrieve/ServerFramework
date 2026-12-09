@@ -267,13 +267,12 @@ def _start_of(moment: Union[datetime, date]) -> datetime:
     return datetime.combine(moment, time.min)
 
 
-def _iso_day(field_name: str, value: Any) -> str:
-    """A date field's filter value as the ``YYYY-MM-DD`` text its column
-    holds: a date-time is cut to its (UTC) day, anything unparseable is a
-    422."""
+def _filter_day(field_name: str, value: Any) -> date:
+    """A date field's filter value as the day it names: a date-time is cut
+    to its (UTC) day, anything unparseable is a 422."""
     moment = parse_datetime_filter(field_name, value)
-    day = moment.date() if isinstance(moment, datetime) else moment
-    return day.isoformat()
+    day: date = moment.date() if isinstance(moment, datetime) else moment
+    return day
 
 
 def _escape_like(v: object) -> str:
@@ -854,7 +853,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
 
     def _day_fields(self) -> FrozenSet[str]:
         """The model's ``date`` fields (Optional of one too), not datetimes:
-        their column holds ``YYYY-MM-DD`` text (TYPE_MAPPING has no date)."""
+        their column is a DATE, compared as whole days."""
         hints = _cached_type_hints(self.model_registry.apply(self.Model))
         found = set()
         for name, hint in hints.items():
@@ -1048,9 +1047,9 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                     filters.append(and_(*conditions))
                     continue
 
-            # A date field holds ISO ``YYYY-MM-DD`` text, which sorts as the
-            # days do: compare it as that text. A datetime window against it
-            # missed the day's own row ("2026-06-01" < "2026-06-01 00:00:00").
+            # A date field is a DATE column: compare it with the day itself.
+            # A datetime window against it missed the day's own row (SQLite
+            # keeps it as "2026-06-01", before "2026-06-01 00:00:00").
             elif field_name in date_fields and field_name in self._day_fields():
                 if not isinstance(value, dict):
                     value = {"eq": value}
@@ -1061,7 +1060,7 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
                     "after": field.__gt__,
                 }
                 conditions = [
-                    compare(_iso_day(field_name, value[op]))
+                    compare(_filter_day(field_name, value[op]))
                     for op, compare in day_ops.items()
                     if value.get(op) is not None
                 ]
@@ -1563,7 +1562,20 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         later ``self.db.commit()`` act on one transaction. The session is
         closed when the manager's ``with`` block ends, when the request that
         made it ends (``RequestSessions``), or by :meth:`close_db`; closing
-        rolls back what was not committed."""
+        rolls back what was not committed.
+
+        Inside an open unit of work (``DatabaseManager.unit_of_work``) it is
+        the unit's session for this manager instead, whenever the manager
+        was made: its writes join the unit's transaction."""
+        from zephyrex.database.UnitOfWork import current_unit
+
+        # A registry without a database manager (a bare test double) has
+        # no unit to join.
+        database_manager = getattr(self.model_registry, "database_manager", None)
+        unit = current_unit(database_manager) if database_manager is not None else None
+        if unit is not None and unit.state == "open":
+            unit.check_thread()
+            return unit.session_for(self, self.model_registry.DB.session)
         session = self.__dict__.get("_db_session")
         if session is None:
             session = self.model_registry.DB.session()

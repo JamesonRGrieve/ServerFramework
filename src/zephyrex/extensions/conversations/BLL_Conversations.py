@@ -43,6 +43,7 @@ from pydantic import BaseModel as RouteModel
 from pydantic import Field, model_validator
 from sqlalchemy import select
 
+from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env_int
 from zephyrex.lib.EventStream import event_stream
@@ -721,6 +722,15 @@ class MessageModel(
     table_comment: ClassVar[str] = (
         "Messages represent individual communications within conversations, "
         "supporting threading via parent_id and edit history tracking."
+    )
+    # The list reads this table serves, matched to their filter (SF Data,
+    # created_at index plan); its migration builds them CONCURRENTLY.
+    table_indexes: ClassVar[tuple[TableIndex, ...]] = (
+        TableIndex(
+            name="ix_messages_conversation_created_live",
+            columns=("conversation_id", "created_at", "id"),
+            where="deleted_at IS NULL",
+        ),
     )
     permission_references: ClassVar[List[str]] = ["conversation"]
 

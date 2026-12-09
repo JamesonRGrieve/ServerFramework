@@ -48,6 +48,7 @@ from fastapi import HTTPException, Request, Response
 from pydantic import BaseModel as RouteModel
 from pydantic import Field, ValidationError
 
+from zephyrex.database.AbstractDatabaseEntity import changed_fields
 from zephyrex.extensions.ExternalErrors import BaseExternalError
 from zephyrex.extensions.ldap_consumer.LDAPClient import (
     CredentialsRefused,
@@ -297,7 +298,9 @@ class LdapIdentityModel(
     email: Optional[str] = Field(None, description="Directory email")
     groups: Optional[List[str]] = Field(None, description="Group DNs at last sign-in")
     last_login_at: Optional[datetime] = Field(
-        None, description="Last successful directory sign-in"
+        None,
+        description="Last successful directory sign-in",
+        json_schema_extra={"bookkeeping": True},
     )
 
     table_comment: ClassVar[str] = "Local users' identities in sign-in directories"
@@ -821,17 +824,31 @@ class LdapLoginManager(AbstractBLLManager, RouterMixin):
         )
 
     def _refresh(self, identity: LdapIdentityModel, account: DirectoryAccount) -> None:
-        _identity_db(self.model_registry).update(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            id=identity.id,
-            new_properties={
+        """Record a sign-in: what the directory now says about the account,
+        an edit only where it changed; the sign-in itself is bookkeeping,
+        which leaves the identity's version alone."""
+        IdentityDB = _identity_db(self.model_registry)
+        changed = changed_fields(
+            identity,
+            {
                 "dn": account.dn,
                 "username": account.username,
                 "email": account.email,
                 "groups": list(account.groups),
-                "last_login_at": datetime.now(timezone.utc),
             },
+        )
+        if changed:
+            IdentityDB.update(
+                requester_id=env("ROOT_ID"),
+                model_registry=self.model_registry,
+                id=identity.id,
+                new_properties=changed,
+            )
+        IdentityDB.touch(
+            requester_id=env("ROOT_ID"),
+            model_registry=self.model_registry,
+            id=identity.id,
+            values={"last_login_at": datetime.now(timezone.utc)},
         )
 
     @custom_route(

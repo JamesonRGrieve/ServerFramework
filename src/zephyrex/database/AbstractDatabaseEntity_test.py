@@ -220,8 +220,11 @@ def test_create_foreign_key(mock_server):
 
     assert fk_col.nullable is False
     assert len(fk_col.foreign_keys) == 1
-    # Should use the database manager's PK type
-    assert fk_col.type.__class__.__name__ == model_registry.DB.PK_TYPE.__name__
+    # Every id column is String (the builder forces it on every dialect),
+    # so a reference column is String too; db_manager is not a column
+    # argument and is dropped. This read PK_TYPE before, which is UUID on
+    # PostgreSQL and String on SQLite, so it only held on SQLite.
+    assert fk_col.type.__class__.__name__ == "String"
 
 
 def test_id_column(mock_server):

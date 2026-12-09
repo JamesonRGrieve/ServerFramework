@@ -99,8 +99,8 @@ def _payload(trigger: Any, event: str) -> str:
 
 def count_firing(model_registry: Any, trigger: Any) -> None:
     """Record that an event trigger fired (the server's bookkeeping)."""
-    InvocationTriggerManager.as_root(model_registry).update(
-        id=trigger.id,
+    InvocationTriggerManager.as_root(model_registry).record(
+        trigger.id,
         last_fired_at=datetime.now(timezone.utc),
         fire_count=(trigger.fire_count or 0) + 1,
     )

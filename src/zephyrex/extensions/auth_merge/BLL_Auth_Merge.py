@@ -18,6 +18,7 @@ operator can rerun.
 Pattern reference: ``auth_invitations/BLL_Invitations.py``.
 """
 
+import contextlib
 from datetime import datetime
 from collections.abc import Collection
 from typing import Any, Callable, ClassVar, Dict, List, Optional, Type
@@ -178,11 +179,19 @@ def _run_merge_handlers(
     succeeded). The handler table is process-global; a handler whose
     extension the merging app did not load has no tables there to act on."""
     errors: Dict[str, str] = {}
+    database_manager = getattr(ctx.model_registry, "database_manager", None)
     for name, handler in list(_HANDLERS.items()):
         if name not in loaded_extensions:
             continue
         try:
-            handler(ctx)
+            # Inside the merge's unit of work each handler is a savepoint:
+            # one that fails takes back only its own writes.
+            with (
+                database_manager.unit_of_work()
+                if database_manager is not None
+                else contextlib.nullcontext()
+            ):
+                handler(ctx)
         except Exception as exc:  # pragma: no cover — defensive
             logger.warning(f"Merge handler {name!r} raised: {exc}")
             errors[name] = str(exc)
@@ -379,86 +388,89 @@ class UserMergeManager(AbstractBLLManager, RouterMixin):
         self._assert_can_merge(initiating_user_id, target_user_id, consent_token)
         self._validate(initiating_user_id, target_user_id)
 
-        UserMergeDB = UserMergeModel.DB(self.model_registry.DB.manager.Base)
-        merge = UserMergeDB.create(
-            requester_id=self.requester.id,
-            model_registry=self.model_registry,
-            return_type="dto",
-            override_dto=UserMergeModel,
-            initiating_user_id=initiating_user_id,
-            target_user_id=target_user_id,
-        )
-
-        UserTeamDB = UserTeamModel.DB(self.model_registry.DB.manager.Base)
-        target_memberships = (
-            UserTeamDB.list(
-                requester_id=env("ROOT_ID"),
+        # One unit of work: the audit row, the moved memberships, the
+        # handlers' writes and the deactivation stand or fall together.
+        with self.model_registry.database_manager.unit_of_work():
+            UserMergeDB = UserMergeModel.DB(self.model_registry.DB.manager.Base)
+            merge = UserMergeDB.create(
+                requester_id=self.requester.id,
                 model_registry=self.model_registry,
-                filters=[UserTeamDB.user_id == target_user_id],
                 return_type="dto",
-                override_dto=UserTeamModel,
+                override_dto=UserMergeModel,
+                initiating_user_id=initiating_user_id,
+                target_user_id=target_user_id,
             )
-            or []
-        )
-        initiating_memberships = {
-            m.team_id: m
-            for m in (
+
+            UserTeamDB = UserTeamModel.DB(self.model_registry.DB.manager.Base)
+            target_memberships = (
                 UserTeamDB.list(
                     requester_id=env("ROOT_ID"),
                     model_registry=self.model_registry,
-                    filters=[UserTeamDB.user_id == initiating_user_id],
+                    filters=[UserTeamDB.user_id == target_user_id],
                     return_type="dto",
                     override_dto=UserTeamModel,
                 )
                 or []
             )
-        }
-
-        # The target consented to the merge (their consent token), so the
-        # server carries their memberships over, as root.
-        ut_manager = UserTeamManager(
-            requester_id=env("ROOT_ID"), model_registry=self.model_registry
-        )
-        for membership in target_memberships:
-            if membership.team_id not in initiating_memberships:
-                ut_manager.create(
-                    user_id=initiating_user_id,
-                    team_id=membership.team_id,
-                    role_id=membership.role_id,
+            initiating_memberships = {
+                m.team_id: m
+                for m in (
+                    UserTeamDB.list(
+                        requester_id=env("ROOT_ID"),
+                        model_registry=self.model_registry,
+                        filters=[UserTeamDB.user_id == initiating_user_id],
+                        return_type="dto",
+                        override_dto=UserTeamModel,
+                    )
+                    or []
                 )
+            }
 
-        # Run extension-registered merge handlers. Failures don't abort the
-        # merge — they're recorded so the operator can investigate without
-        # leaving the audit row in an indeterminate state.
-        ctx = MergeContext(
-            initiating_user_id=initiating_user_id,
-            target_user_id=target_user_id,
-            requester_id=self.requester.id,
-            model_registry=self.model_registry,
-        )
-        handler_errors = _run_merge_handlers(
-            ctx, self.model_registry.loaded_extension_names()
-        )
+            # The target consented to the merge (their consent token), so the
+            # server carries their memberships over, as root.
+            ut_manager = UserTeamManager(
+                requester_id=env("ROOT_ID"), model_registry=self.model_registry
+            )
+            for membership in target_memberships:
+                if membership.team_id not in initiating_memberships:
+                    ut_manager.create(
+                        user_id=initiating_user_id,
+                        team_id=membership.team_id,
+                        role_id=membership.role_id,
+                    )
 
-        UserDB = UserModel.DB(self.model_registry.DB.manager.Base)
-        UserDB.update(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            id=target_user_id,
-            new_properties={"active": False},
-        )
+            # Run extension-registered merge handlers. Failures don't abort the
+            # merge — they're recorded so the operator can investigate without
+            # leaving the audit row in an indeterminate state.
+            ctx = MergeContext(
+                initiating_user_id=initiating_user_id,
+                target_user_id=target_user_id,
+                requester_id=self.requester.id,
+                model_registry=self.model_registry,
+            )
+            handler_errors = _run_merge_handlers(
+                ctx, self.model_registry.loaded_extension_names()
+            )
 
-        UserMergeDB.update(
-            requester_id=self.requester.id,
-            model_registry=self.model_registry,
-            id=merge.id,
-            new_properties={
-                "completed_at": datetime.utcnow(),
-                "handler_errors": (
-                    json.dumps(handler_errors) if handler_errors else None
-                ),
-            },
-        )
+            UserDB = UserModel.DB(self.model_registry.DB.manager.Base)
+            UserDB.update(
+                requester_id=env("ROOT_ID"),
+                model_registry=self.model_registry,
+                id=target_user_id,
+                new_properties={"active": False},
+            )
+
+            UserMergeDB.update(
+                requester_id=self.requester.id,
+                model_registry=self.model_registry,
+                id=merge.id,
+                new_properties={
+                    "completed_at": datetime.utcnow(),
+                    "handler_errors": (
+                        json.dumps(handler_errors) if handler_errors else None
+                    ),
+                },
+            )
         return {
             "message": (
                 f"Successfully merged user {target_user_id} into {initiating_user_id}"

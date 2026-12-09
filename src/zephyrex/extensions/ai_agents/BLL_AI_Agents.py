@@ -40,6 +40,7 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel as RouteModel
 from pydantic import ConfigDict, Field
 
+from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
 from zephyrex.extensions.ai_memories.BLL_AI_Memories import MAX_MEMORY_CHARACTERS
 from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptManager, PromptModel
@@ -329,13 +330,19 @@ class InvocationTriggerModel(
         description="1 (most urgent) to 5; due triggers fire most urgent first",
     )
     last_fired_at: Optional[datetime] = Field(
-        None, description="Set by the server: when this trigger last fired"
+        None,
+        description="Set by the server: when this trigger last fired",
+        json_schema_extra={"bookkeeping": True},
     )
     next_fire_at: Optional[datetime] = Field(
-        None, description="Set by the server: the next time it fires"
+        None,
+        description="Set by the server: the next time it fires",
+        json_schema_extra={"bookkeeping": True},
     )
     fire_count: int = Field(
-        0, description="Set by the server: how many times it has fired"
+        0,
+        description="Set by the server: how many times it has fired",
+        json_schema_extra={"bookkeeping": True},
     )
     # Write-only: excluded from every serialization; the endpoint reads it.
     webhook_secret: Optional[str] = Field(
@@ -552,6 +559,27 @@ class InvocationTriggerManager(AbstractBLLManager, RouterMixin):
             if _listens_to(merged, EMAIL) and not current.email_address:
                 kwargs["email_address"] = email_trigger_address()
         return super().update(id, **kwargs)
+
+    def record(self, id: str, **fields: Any) -> None:
+        """The server's record of a trigger firing. ``TRIGGER_BOOKKEEPING``
+        is written with ``touch``, which makes no new version, so a page
+        that read the trigger before it fired still saves it; anything else
+        (a one-shot turned off) is an edit."""
+        if not server_side(self.requester.id):
+            raise HTTPException(
+                status_code=403, detail="Trigger bookkeeping is the server's"
+            )
+        bookkeeping = {k: v for k, v in fields.items() if k in TRIGGER_BOOKKEEPING}
+        edits = {k: v for k, v in fields.items() if k not in TRIGGER_BOOKKEEPING}
+        if bookkeeping:
+            self.DB.touch(
+                requester_id=env("ROOT_ID"),
+                model_registry=self.model_registry,
+                id=id,
+                values=bookkeeping,
+            )
+        if edits:
+            self.update(id, **edits)
 
     def rotate_webhook_secret(self, id: str) -> WebhookSecret:
         """A new signing secret for a webhook trigger, which only someone
@@ -1273,6 +1301,15 @@ class ActivityModel(
         "invocation_instance_id; sub-actions (e.g., steps in a web search) are "
         "indicated with the parent_id field. Activities are typed using "
         "ability_id and can optionally produce an Artifact."
+    )
+    # The list reads this table serves, matched to their filter (SF Data,
+    # created_at index plan); its migration builds them CONCURRENTLY.
+    table_indexes: ClassVar[tuple[TableIndex, ...]] = (
+        TableIndex(
+            name="ix_activities_invocation_created_live",
+            columns=("invocation_instance_id", "created_at", "id"),
+            where="deleted_at IS NULL",
+        ),
     )
     permission_references: ClassVar[List[str]] = ["invocation_instance"]
 

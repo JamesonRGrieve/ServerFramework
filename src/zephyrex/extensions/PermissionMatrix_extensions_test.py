@@ -338,7 +338,6 @@ FINDING_TEXT = {
     4: "check_permission refuses a ROOT-written record's own user what the "
     "filter grants them (its ROOT-created branch reads no user_id ownership)",
     6: "a pending invitee VIEWs the team's records",
-    8: "the delete path refuses a team admin's DELETE of a team record",
     9: "a departed author keeps their grants on a team record",
     12: "a create naming a team needs no membership of it",
     13: "the generic filter and check grant a server-written or admin-only "
@@ -391,42 +390,6 @@ FINDING_6: Dict[Tuple[str, ...], Tuple[Tuple[str, str], ...]] = {
         ("social", "social_publications"),
     ),
 }
-FINDING_8: Tuple[Tuple[str, str], ...] = (
-    ("auth_marketplace", "team_payment_portals"),
-    ("ai_agents", "activities"),
-    ("ai_agents", "agent_abilities"),
-    ("ai_agents", "agent_context_prompts"),
-    ("ai_agents", "agent_memories"),
-    ("ai_agents", "agents"),
-    ("ai_agents", "conversation_agents"),
-    ("ai_agents", "invocation_instances"),
-    ("ai_agents", "invocation_triggers"),
-    ("ai_agents", "project_context_prompts"),
-    ("ai_agents", "project_context_providers"),
-    ("ai_agents", "project_conversations"),
-    ("ai_agents", "projects"),
-    ("ai_agents", "provider_instance_agent_abilities"),
-    ("ai_agents", "provider_instance_agents"),
-    ("ai_chains", "chain_runs"),
-    ("ai_chains", "chain_step_results"),
-    ("ai_chains", "chain_steps"),
-    ("ai_chains", "chains"),
-    ("ai_memories", "memories"),
-    ("ai_prompts", "prompt_arguments"),
-    ("ai_prompts", "prompts"),
-    ("auth_notifications", "notifications"),
-    ("auth_privacy", "data_residency_preferences"),
-    ("book", "books"),
-    ("conversations", "artifacts"),
-    ("conversations", "conversations"),
-    ("conversations", "feedbacks"),
-    ("conversations", "messages"),
-    ("ecommerce", "store_orders"),
-    ("ecommerce", "store_products"),
-    ("ecommerce", "store_returns"),
-    ("scim_provider", "scim_links"),
-    ("scim_provider", "scim_sync_logs"),
-)
 FINDING_9: Tuple[Tuple[str, str], ...] = (
     ("ai_agents", "agents"),
     ("ai_agents", "invocation_instances"),
@@ -514,8 +477,6 @@ def _findings() -> Dict[Tuple[str, ...], str]:
         for extension, table in tables:
             for path in paths:
                 note((extension, table, path, "VIEW"), 6)
-    for extension, table in FINDING_8:
-        note((extension, table, "manager", "DELETE"), 8)
     for extension, table in FINDING_9:
         for path in ("filter", "check"):
             for level in LEVELS:
@@ -558,6 +519,26 @@ MANAGER_STRICTER: Dict[Tuple[str, str, str], Tuple[frozenset, str]] = {
     ("conversations", "feedbacks", "EDIT"): (
         frozenset({"creator", "root"}),
         "feedback is its author's, like a message (Zephyrex Server, 2026-12-08)",
+    ),
+    ("conversations", "conversations", "DELETE"): (
+        frozenset({"creator", "root"}),
+        "only the owner deletes a conversation: a conversation is personal "
+        "(Zephyrex Server, 2026-12-09)",
+    ),
+    ("conversations", "messages", "DELETE"): (
+        frozenset({"creator", "root"}),
+        "the author or the conversation's owner deletes a message, not a team "
+        "admin (Zephyrex Server, 2026-12-09)",
+    ),
+    ("conversations", "feedbacks", "DELETE"): (
+        frozenset({"creator", "root"}),
+        "feedback is its author's to delete (Zephyrex Server, 2026-12-09)",
+    ),
+    ("auth_privacy", "data_residency_preferences", "DELETE"): (
+        frozenset({"admin", "root"}),
+        "where a team's data lives is the team's decision: only a live admin "
+        "of the team deletes it, not its creator (SF Identity's "
+        "_assert_administers)",
     ),
 }
 
