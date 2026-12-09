@@ -34,6 +34,7 @@ import logging
 import os
 import re
 import socket
+import ssl
 import weakref
 from dataclasses import dataclass, field
 from typing import (
@@ -46,6 +47,7 @@ from typing import (
     Optional,
     Tuple,
     Type,
+    Union,
 )
 from urllib.parse import urljoin, urlparse
 from urllib.request import getproxies
@@ -541,7 +543,9 @@ def _pool_limits() -> Dict[str, Any]:
     }
 
 
-def pinned_async_transport(verify: bool = True) -> httpx.AsyncHTTPTransport:
+def pinned_async_transport(
+    verify: Union[bool, ssl.SSLContext] = True,
+) -> httpx.AsyncHTTPTransport:
     """An httpx transport whose connections go only to checked addresses
     (:func:`checked_addresses_async`): for a client built outside this
     module that reaches an address a user may name."""
@@ -576,7 +580,9 @@ def checked_async_backend(core: Any = httpcore) -> Any:
     return _CheckedAsyncBackend(core)
 
 
-def pinned_sync_transport(verify: bool = True) -> httpx.HTTPTransport:
+def pinned_sync_transport(
+    verify: Union[bool, ssl.SSLContext] = True,
+) -> httpx.HTTPTransport:
     """:func:`pinned_async_transport` for a sync client."""
     transport = httpx.HTTPTransport(verify=verify)
     transport._pool = httpcore.ConnectionPool(
@@ -631,7 +637,21 @@ class ClientPolicy:
     max_backoff_ms: int = 5000
     jitter: float = 0.1
     tls_verify: bool = True
+    # A CA bundle (PEM file) the upstream's certificate is checked against,
+    # in place of the system's: a self-hosted upstream's own CA. Better than
+    # turning tls_verify off.
+    ca_bundle: Optional[str] = None
     egress_proxy: Optional[str] = None
+
+
+def tls_verification(policy: ClientPolicy) -> Union[bool, ssl.SSLContext]:
+    """What ``policy``'s clients verify certificates with: the system's CAs,
+    ``ca_bundle``'s, or nothing (``tls_verify`` off)."""
+    if not policy.tls_verify:
+        return False
+    if policy.ca_bundle:
+        return ssl.create_default_context(cafile=policy.ca_bundle)
+    return True
 
 
 # ----- Pooled client cache --------------------------------------------------
@@ -677,6 +697,7 @@ def _policy_pool_key(policy: ClientPolicy) -> Tuple:
     return (
         policy.timeout,
         policy.tls_verify,
+        policy.ca_bundle,
         policy.egress_proxy,
     )
 
@@ -711,11 +732,11 @@ def _build_async_client(policy: ClientPolicy) -> httpx.AsyncClient:
             timeout=policy.timeout,
             follow_redirects=False,
             event_hooks={"request": [_ssrf_static_hook_async]},
-            transport=pinned_async_transport(policy.tls_verify),
+            transport=pinned_async_transport(tls_verification(policy)),
         )
     kwargs: Dict[str, Any] = {
         "timeout": policy.timeout,
-        "verify": policy.tls_verify,
+        "verify": tls_verification(policy),
         # H-2 — disable transparent redirect-following. Each redirect
         # would need its own SSRF check; httpx's default of 20 hops is a
         # large attack surface. Providers that need redirects should
@@ -735,11 +756,11 @@ def _build_sync_client(policy: ClientPolicy) -> httpx.Client:
             timeout=policy.timeout,
             follow_redirects=False,
             event_hooks={"request": [_ssrf_static_hook]},
-            transport=pinned_sync_transport(policy.tls_verify),
+            transport=pinned_sync_transport(tls_verification(policy)),
         )
     kwargs: Dict[str, Any] = {
         "timeout": policy.timeout,
-        "verify": policy.tls_verify,
+        "verify": tls_verification(policy),
         "follow_redirects": False,
         "event_hooks": {"request": [_ssrf_request_hook_sync]},
     }

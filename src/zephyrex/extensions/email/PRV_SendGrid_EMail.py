@@ -59,6 +59,7 @@ from zephyrex.extensions.ExternalErrors import (
     PermanentExternalError,
     TransientExternalError,
     map_upstream_status,
+    unexpected_failure,
 )
 from zephyrex.extensions.email.EXT_EMail import (
     AbstractEmailProvider,
@@ -531,27 +532,12 @@ class SendgridProvider(AbstractEmailProvider):
             return HealthReport(
                 HealthStatus.NOT_CONFIGURED, detail="SendGrid API key not configured"
             )
-        try:
-
-            from zephyrex.lib.ProviderHTTPClient import ClientPolicy, get_sync_client
-
-            client = get_sync_client(ClientPolicy(timeout=5.0))
-            response = client.get(
-                cls.api_endpoint(None, "/v3/scopes"),
-                headers={"Authorization": f"Bearer {api_key}"},
-            )
-            status = response.status_code
-            if 200 <= status < 300:
-                return HealthReport(HealthStatus.OK, detail=f"scopes status {status}")
-            if 400 <= status < 500:
-                return HealthReport(
-                    HealthStatus.DEGRADED, detail=f"scopes status {status}"
-                )
-            return HealthReport(HealthStatus.DOWN, detail=f"scopes status {status}")
-        except Exception as exc:  # noqa: BLE001 — defensive, never raise
-            return HealthReport(
-                HealthStatus.DOWN, detail=f"network error: {type(exc).__name__}"
-            )
+        return cls.http_health(
+            "GET",
+            cls.api_endpoint(None, "/v3/scopes"),
+            label="scopes",
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
 
     @staticmethod
     @ability(name="email_get")
@@ -669,10 +655,8 @@ class SendgridProvider(AbstractEmailProvider):
             raise
         except Exception as e:  # noqa: BLE001
             logger.error(f"Error sending SendGrid email: {str(e)}")
-            # The reason is logged; the answer names only the kind of
-            # failure, never a server's or library's text.
-            raise TransientExternalError(
-                f"Failed to send email: {type(e).__name__}", provider=cls.name
+            raise unexpected_failure(
+                e, "Failed to send email", provider=cls.name
             ) from e
 
     @staticmethod
@@ -1696,21 +1680,3 @@ class SendGrid_CampaignModel(AbstractExternalModel):
             provider_instance,
             lambda api: api.marketing.campaigns._(campaign_id).delete(),
         )
-
-
-# ============================================================================
-# SMTP2go Provider (HTTP API transport)
-# ============================================================================
-
-try:
-    import httpx as _httpx  # noqa: F401
-
-    _httpx_available = True
-except ImportError:
-    _httpx_available = False
-    import warnings
-
-    warnings.warn(
-        "httpx package missing, but in PIP_Dependencies, will likely install on run",
-        ImportWarning,
-    )

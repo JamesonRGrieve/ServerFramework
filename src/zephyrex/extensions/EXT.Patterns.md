@@ -1310,6 +1310,13 @@ Lifecycle section of `docs/EXTENSION_GUIDE.md` for the full contract,
 including idempotency and keeping process-global registrations scoped to the
 apps that loaded the extension.
 
+An extension that serves routes outside its managers' generated ones (an
+inbound callback, an operator's admin route) returns their `APIRouter`s from
+`routers(cls, model_registry)`. The app mounts them only for extensions it
+loaded, after the generated routes and before rate limits are discovered;
+return `[]` when the extension is not configured to serve them. Never
+`include_router` from the extension or leave the mount to the host app.
+
 ### Step 2: Business Logic (Optional)
 ```python
 # BLL_MyExtension.py

@@ -106,6 +106,7 @@ OPERATOR_VARIABLES: Dict[str, Set[str]] = {
         "PMG_API_TOKEN",
         "PMG_API_NODE",
         "PMG_API_TLS_VERIFY",
+        "PMG_API_CA_BUNDLE",
         "PMG_WEBHOOK_SECRET",
     },
 }
