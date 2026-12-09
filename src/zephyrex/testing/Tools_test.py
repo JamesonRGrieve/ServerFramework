@@ -83,7 +83,8 @@ class TestCounting:
         conftest.pytest_terminal_summary(reporter, 0, None)
         assert written == [
             "skipped for missing tool: ldapsearch=1; "
-            "skipped live: credentials not set: none"
+            "skipped live: credentials not set: none",
+            "registry entries added by tests: none",
         ]
 
 
