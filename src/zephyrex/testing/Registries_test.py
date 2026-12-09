@@ -274,14 +274,15 @@ def test_a_tests_own_manager_is_not_watched() -> None:
 def _made(name: str) -> Any:
     from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 
-    return type(
+    made: Any = type(
         name,
         (AbstractBLLManager,),
-        {
-            "__module__": "zephyrex.extensions.federation.BLL_Federation_Typed",
-            "_hook_registry": {"create": {"before": [len]}},
-        },
+        {"__module__": "zephyrex.extensions.federation.BLL_Federation_Typed"},
     )
+    # Its own table, as hook_bll gives it one (a HookRegistry, read by the
+    # guard through its ``hooks``).
+    made._hook_registry.hooks = {"create": {"before": [{"handler": len}]}}
+    return made
 
 
 def test_a_class_made_at_run_time_and_collected_reports_nothing() -> None:
@@ -305,7 +306,7 @@ def test_a_class_made_at_run_time_and_kept_is_still_watched() -> None:
 
     kept = {"manager": _made("probe_keptManager")}
     before = registries.snapshot()
-    kept["manager"]._hook_registry["create"]["before"].clear()
+    kept["manager"]._hook_registry.hooks["create"]["before"].clear()
     leaked, _ = registries.leaks(before, registries.snapshot())
     assert any("probe_keptManager#" in entry for entry in leaked), leaked
 
@@ -320,7 +321,7 @@ def test_a_class_made_again_under_one_name_is_not_its_predecessor() -> None:
     del first
     gc.collect()
     second = _made("probe_againManager")
-    second._hook_registry["create"]["before"].clear()
+    second._hook_registry.hooks["create"]["before"].clear()
     assert registries.leaks(before, registries.snapshot())[0] == []
 
 
