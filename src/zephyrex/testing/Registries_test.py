@@ -21,13 +21,17 @@ def _is_container(value: ast.expr) -> bool:
     if isinstance(value, ast.Call):
         func = value.func
         name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
-        return (
-            name in CONTAINERS
-            or name.endswith("Registry")
-            or name.startswith("ExtensionSlot")
-            or name.endswith("Slots")
-        )
+        return name in CONTAINERS or name.endswith("Registry") or _is_slot(value)
     return False
+
+
+def _is_slot(value: ast.expr) -> bool:
+    """An extension slot, or a group of them, whatever its name."""
+    if not isinstance(value, ast.Call):
+        return False
+    func = value.func
+    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+    return name.startswith("ExtensionSlot") or name.endswith("Slots")
 
 
 def scanned() -> Set[str]:
@@ -49,10 +53,12 @@ def scanned() -> Set[str]:
             else:
                 continue
             for target in targets:
-                if (
-                    isinstance(target, ast.Name)
-                    and any(w in target.id.lower() for w in REGISTRY_WORDS)
-                    and _is_container(value)
+                if isinstance(target, ast.Name) and (
+                    _is_slot(value)
+                    or (
+                        any(w in target.id.lower() for w in REGISTRY_WORDS)
+                        and _is_container(value)
+                    )
                 ):
                     found.add(f"{module}.{target.id}")
     return found

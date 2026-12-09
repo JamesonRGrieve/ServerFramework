@@ -52,7 +52,6 @@ REGISTRIES: Tuple[Registry, ...] = (
     ),
     Registry("zephyrex.logic.BLL_Auth._shared", "_reauthentication_sources", "auth"),
     Registry("zephyrex.logic.BLL_Auth._shared", "_session_hooks", "auth"),
-    Registry("zephyrex.logic.BLL_Auth._shared", "_api_key_hooks", "auth"),
     Registry("zephyrex.logic.BLL_Auth._shared", "_metadata_hooks", "auth"),
     Registry("zephyrex.lib.Hooks", "_pii_hooks", "core"),
     Registry("zephyrex.lib.Hooks", "_registry_hooks", "core"),
