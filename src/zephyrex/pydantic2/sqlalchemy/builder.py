@@ -46,7 +46,12 @@ from zephyrex.pydantic2.sqlalchemy.mixins import ParentRelationshipMixin
 # every user's to view (shared_when_system). (create_permission_reference
 # stays on the Pydantic model; the classes that declare it check creates
 # themselves.)
-PERMISSION_CLASS_ATTRIBUTES = ("permission_references", "shared_when_system")
+PERMISSION_CLASS_ATTRIBUTES = (
+    "permission_references",
+    "shared_when_system",
+    # Written by ROOT and SYSTEM alone; reads as any model's (finding 11b).
+    "server_written",
+)
 
 
 def _sanitize_field_name(field_name: str) -> str:

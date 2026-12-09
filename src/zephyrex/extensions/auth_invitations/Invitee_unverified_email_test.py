@@ -102,8 +102,13 @@ class TestUnverifiedEmail(ExtensionServerMixin):
             requester_id=env("ROOT_ID"), model_registry=model_registry
         ).list(user_id=holder.id, team_id=team.id)
         assert [str(m.role_id) for m in memberships] == [env("USER_ROLE_ID")]
-        row = _root_invitees(model_registry, invitation_id=invitation.id)[0]
-        assert row.user_id is None and row.accepted_at is None
+        rows = _root_invitees(model_registry, invitation_id=invitation.id)
+        # The address's row is left as it is; the acceptance is a row of the
+        # account's own, which records the use it took.
+        address = [r for r in rows if r.user_id is None]
+        assert len(address) == 1 and address[0].accepted_at is None
+        own = [r for r in rows if str(r.user_id or "") == str(holder.id)]
+        assert len(own) == 1 and own[0].accepted_at is not None and own[0].took_use
 
     def test_declining_does_not_answer_the_address(self, server, model_registry):
         _, invitation, holder, code = self._addressed_before_the_account(
