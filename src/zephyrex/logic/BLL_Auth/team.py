@@ -347,6 +347,9 @@ class TeamManager(AbstractBLLManager, RouterMixin):
         # later write fails, the earlier ones are taken back (as root, which
         # wrote or may remove them), so no team is left without its metadata
         # and no membership names a team that failed.
+        # TODO(SF Data unit of work): once the manager unit of work is on
+        # main, make these writes one unit of work instead of compensating
+        # by soft-delete.
         membership = None
         try:
             # A team's creator is its first admin: the server grants that,
