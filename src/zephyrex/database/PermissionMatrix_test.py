@@ -176,13 +176,9 @@ EXPECTED: Dict[str, Rule] = {
 # and 5 are fixed on main (SF Logic, 332afc3c), and 8 by SF Data
 # (AbstractDatabaseEntity.delete), so their cells are plain.
 FINDING_TEXT: Dict[int, str] = {
-    4: "MEDIUM: check_permission refuses every server-written membership "
-    "the filter grants (its ROOT-created branch has no memberships "
-    "exemption); to fix together with 7",
     6: "MEDIUM: a pending invitee VIEWs the team's records and memberships "
     "(the view-set CTE counts invitations for record VIEW); the team row "
     "alone is theirs to view",
-    7: "LOW: a membership's holder SHAREs it (user_id ownership); admins only",
     17: "MEDIUM: revoking a grant on a team record takes SHARE, which a team "
     "admin lacks, though the admin may delete the record (Zephyrex Server, "
     "2026-12-09); Zephyrex Server's",
@@ -190,17 +186,6 @@ FINDING_TEXT: Dict[int, str] = {
 
 # Cells that disagree on main today, by finding: table-path-level-actor.
 FINDING_CELLS = {
-    4: (
-        "user_teams-check-DELETE-admin",
-        "user_teams-check-DELETE-creator",
-        "user_teams-check-EDIT-admin",
-        "user_teams-check-EDIT-creator",
-        "user_teams-check-SHARE-admin",
-        "user_teams-check-VIEW-admin",
-        "user_teams-check-VIEW-creator",
-        "user_teams-check-VIEW-member",
-        "user_teams-check-VIEW-sub_member",
-    ),
     6: (
         "metadata-check-VIEW-invitee",
         "metadata-filter-VIEW-invitee",
@@ -232,7 +217,6 @@ FINDING_CELLS = {
         "user_teams-filter-VIEW-invitee",
         "user_teams-manager-VIEW-invitee",
     ),
-    7: ("user_teams-filter-SHARE-creator",),
     17: ("permissions-manager-DELETE-admin",),
 }
 

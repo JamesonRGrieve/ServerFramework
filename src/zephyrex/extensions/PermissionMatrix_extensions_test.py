@@ -335,8 +335,6 @@ EXPECTED: Dict[str, Dict[str, Rule]] = {
 }
 
 FINDING_TEXT = {
-    4: "check_permission refuses a ROOT-written record's own user what the "
-    "filter grants them (its ROOT-created branch reads no user_id ownership)",
     6: "a pending invitee VIEWs the team's records",
     9: "a departed author keeps their grants on a team record",
     13: "the generic filter and check grant a server-written or admin-only "
@@ -447,10 +445,6 @@ FINDING_13_PASSING = frozenset(
         for level in ("EDIT", "DELETE")
     }
 )
-FINDING_4: Tuple[Tuple[str, str], ...] = (
-    ("ldap_consumer", "ldap_identities"),
-    ("x509_consumer", "user_x509_links"),
-)
 FINDING_13_MANAGER_DELETE: Tuple[Tuple[str, str], ...] = (
     ("webhooks", "webhook_deliveries"),
     ("x509_consumer", "user_x509_links"),
@@ -478,8 +472,6 @@ def _findings() -> Dict[Tuple[str, ...], str]:
             for level in ("EDIT", "DELETE", "SHARE"):
                 if (extension, table, path, level) not in FINDING_13_PASSING:
                     note((extension, table, path, level), 13)
-    for extension, table in FINDING_4:
-        note((extension, table, "check", "VIEW"), 4)
     for extension, table in FINDING_13_MANAGER_DELETE:
         note((extension, table, "manager", "DELETE"), 13)
     return cells
