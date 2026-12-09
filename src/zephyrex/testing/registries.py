@@ -259,6 +259,20 @@ def _shipped(cls: type) -> bool:
     )
 
 
+def _held_by_its_module(cls: type) -> bool:
+    """Whether ``cls``'s module holds it under its own name. A class made at
+    run time (federation's typed managers, ``type(f"{resource}Manager", ...)``)
+    lives only while its maker holds it: ``__subclasses__`` forgets it once
+    it is collected, which can happen during any later test, and that test
+    would be blamed for "emptying" its table (sflogic-79)."""
+    held: Any = sys.modules.get(cls.__module__)
+    for part in cls.__qualname__.split("."):
+        held = getattr(held, part, None)
+        if held is None:
+            return False
+    return held is cls
+
+
 def _hooked_classes() -> Iterable[type]:
     """The framework's classes that hold their own hook table (``hook_bll``)."""
     hooks = sys.modules.get("zephyrex.logic.AbstractLogicManager.hooks")
@@ -270,7 +284,11 @@ def _hooked_classes() -> Iterable[type]:
     stack = [root]
     while stack:
         cls = stack.pop()
-        if "_hook_registry" in cls.__dict__ and _shipped(cls):
+        if (
+            "_hook_registry" in cls.__dict__
+            and _shipped(cls)
+            and _held_by_its_module(cls)
+        ):
             found.append(cls)
         stack.extend(cls.__subclasses__())
     return found

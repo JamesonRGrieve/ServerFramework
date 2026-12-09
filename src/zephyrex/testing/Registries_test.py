@@ -269,3 +269,35 @@ def test_a_tests_own_manager_is_not_watched() -> None:
 
     Local.__module__ = "zephyrex.logic.BLL_Auth.user"
     assert not _shipped(Local)
+
+
+def test_a_class_made_at_run_time_is_not_watched() -> None:
+    """Federation makes a manager per remote type with ``type()``, under its
+    own module's name. The class goes when its maker lets it go, so its
+    hook table is never shared state: a test that runs while it is
+    collected is not blamed (sflogic-79)."""
+    import gc
+
+    from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
+    from zephyrex.testing import registries
+
+    made = type(
+        "probe_madeManager",
+        (AbstractBLLManager,),
+        {
+            "__module__": "zephyrex.extensions.federation.BLL_Federation_Typed",
+            "_hook_registry": {"create": {"before": [len]}},
+        },
+    )
+    assert made not in list(registries._hooked_classes())
+    before = registries.snapshot()
+    del made
+    gc.collect()
+    assert registries.leaks(before, registries.snapshot())[0] == []
+
+
+def test_a_class_its_module_holds_is_watched() -> None:
+    from zephyrex.logic.BLL_Auth import UserManager
+    from zephyrex.testing.registries import _held_by_its_module
+
+    assert _held_by_its_module(UserManager)
