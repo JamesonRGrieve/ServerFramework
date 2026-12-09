@@ -168,9 +168,10 @@ class AbstractGraphQLProvider(AbstractStaticProvider):
         if instance is None:
             return None
         try:
-            return cls.build_auth_strategy(
+            strategy: Optional[AuthStrategy] = cls.build_auth_strategy(
                 instance, getattr(instance, "credentials", None)
             )
+            return strategy
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug(
                 "GraphQL provider %s: auth strategy build failed: %s",
