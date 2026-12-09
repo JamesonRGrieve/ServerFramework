@@ -24,7 +24,7 @@ from zephyrex.lib.DateTimeUtils import ensure_utc
 
 from fastapi import HTTPException, status
 from pydantic import ConfigDict, Field, RootModel, model_validator
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy import update as sa_update
 
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
@@ -225,6 +225,22 @@ def _invitation_by_code(code: str, model_registry: Any) -> "InvitationModel":
         InvitationModel, model_registry, "Invalid invitation code", code=code
     )
     return invitation
+
+
+def _proved_address(user_id: Any, email: Optional[str], model_registry: Any) -> Any:
+    """``email`` as invitee rows store it, when it is the account
+    ``user_id``'s current email and proved its owner's (#94,
+    ``users.email_verified_at``): an address row for it, naming no account,
+    is addressed to the account as a row naming it is. None otherwise: an
+    unproved email claims nothing, and a proof is lost when the email
+    changes."""
+    from zephyrex.logic.BLL_Auth.email_verified import email_is_verified_for
+
+    if not user_id or not email:
+        return None
+    if not email_is_verified_for(str(user_id), email, model_registry):
+        return None
+    return email.lower().strip()
 
 
 def _grant_membership(
@@ -673,9 +689,11 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
 
         The row names an account only when the inviter chose that account
         (``user_id``, a direct invitation). An account whose email matches
-        the address is not bound: the framework does not verify account
-        emails, so whoever registered the address first would become the
-        invitee. An address row is redeemed by the code sent to it."""
+        the address is not bound here: an unproved email would make whoever
+        registered the address first the invitee. An address row is
+        redeemed by the code sent to it, or answered by the account that
+        has proved the address its own (``_proved_address``), when it
+        answers."""
         invitation_id = invitation.id
         invitee = self.invitees.create(
             invitation_id=invitation_id,
@@ -784,18 +802,21 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
         elif patch_data.invitee_id:
             try:
                 # A row naming the caller's account is what entitles them to
-                # answer by its id. A matching email is not: the framework
-                # does not verify account emails, so an address row is
-                # answered with the code that was sent to the address. A row
-                # that does not name the caller is hidden from them, so it is
-                # not found, as for any row they cannot see.
+                # answer by its id, or an address row for the email they
+                # have proved theirs (#94). An unproved matching email is
+                # not: such an address row is answered with the code that
+                # was sent to the address. A row not addressed to the caller
+                # is not found, as for any row they cannot see.
                 invitee = _live(
                     InviteeModel,
                     self.model_registry,
                     "Invitation not found",
                     id=patch_data.invitee_id,
                 )
-                if str(invitee.user_id or "") != str(user_id):
+                if str(invitee.user_id or "") != str(user_id) and not (
+                    invitee.user_id is None
+                    and _proved_address(user_id, invitee.email, self.model_registry)
+                ):
                     raise HTTPException(status_code=404, detail="Invitation not found")
                 if invitee.accepted_at:
                     raise HTTPException(
@@ -1023,21 +1044,32 @@ class InviteeManager(AbstractBLLManager):
             raise HTTPException(status_code=404, detail="User not found")
 
         inviteeDB = InviteeModel.DB(self.model_registry.DB.manager.Base)
+        # Their own row, or the address row for an email they have proved
+        # theirs (#94); an unproved email answers nothing.
+        addressed = inviteeDB.user_id == str(user.id)
+        proved = _proved_address(user.id, user.email, self.model_registry)
+        if proved:
+            addressed = or_(
+                addressed,
+                and_(inviteeDB.email == proved, inviteeDB.user_id.is_(None)),
+            )
         invitees = inviteeDB.list(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
             invitation_id=invitation.id,
-            user_id=user.id,
             override_dto=InviteeModel,
             return_type="dto",
             filters=[
+                addressed,
                 inviteeDB.accepted_at.is_(None),
                 inviteeDB.declined_at.is_(None),
             ],
         )
+        # A row naming them before an address row.
+        invitees.sort(key=lambda row: row.user_id is None)
         if invitees:
             invitee = invitees[0]
-            # Their own row (by user, not email); it is the team's to edit.
+            # Their row, now naming them; it is the team's to edit.
             InviteeManager.as_root(self.model_registry).update(
                 id=invitee.id,
                 declined_at=datetime.now(timezone.utc),
@@ -1087,15 +1119,23 @@ class InviteeManager(AbstractBLLManager):
             override_dto=InviteeModel,
             return_type="dto",
         )
-        # Addressed to them only by a row naming their user: the account's
-        # email is not verified, so a row for the address proves nothing
-        # and is left as it is. The code admits them either way, and the
+        # Addressed to them by a row naming their user, or, once they have
+        # proved the email theirs (#94), by the address's unanswered row,
+        # which they take. An unproved email proves nothing: the address's
+        # row is left as it is. The code admits them either way, and the
         # acceptance is then a row of their own, which records the use.
         invitees = [r for r in for_email if str(r.user_id or "") == str(user_id)]
+        if not invitees and _proved_address(user_id, user.email, self.model_registry):
+            invitees = [
+                r
+                for r in for_email
+                if r.user_id is None and not (r.accepted_at or r.declined_at)
+            ]
         if invitees:
             InviteeManager.as_root(self.model_registry).update(
                 id=invitees[0].id,
                 accepted_at=datetime.now(timezone.utc),
+                user_id=user_id,
             )
             _mark_use_taken(invitees[0].id, self.model_registry)
         else:
@@ -1362,11 +1402,12 @@ def _apply_to_user(invitation, user_id, model_registry, vouched_email=None):
     An invitation is applied to the user it is addressed to, or, named by
     its code (``public_code``), to whoever holds the code, within its uses.
     Addressed means an invitee row naming the account, or a row for
-    ``vouched_email`` when the account carries that address.
-    ``vouched_email`` is for a sign-in whose identity provider vouched for
-    the address (a verified assertion, an operator-trusted certificate or
-    proxy); every other caller leaves it out. A registering email is not
-    verified, so a row for it alone addresses no one; and an id alone
+    ``vouched_email`` when the account carries that address, or a row for
+    the account's email once it is proved its owner's (#94,
+    ``_proved_address``). ``vouched_email`` is for a sign-in whose identity
+    provider vouched for the address (a verified assertion, an
+    operator-trusted certificate or proxy); every other caller leaves it
+    out. An unproved registering email addresses no one; and an id alone
     admits no one, since every member of the team reads it. Raises 410 for
     a code whose uses are spent."""
     user_manager = UserManager.as_root(model_registry)
@@ -1379,6 +1420,10 @@ def _apply_to_user(invitation, user_id, model_registry, vouched_email=None):
     vouched = (vouched_email or "").lower().strip()
     if vouched and vouched == user_email:
         addressed.append(InviteeDB.email == vouched)
+    elif _proved_address(user_id, user_email, model_registry):
+        addressed.append(
+            and_(InviteeDB.email == user_email, InviteeDB.user_id.is_(None))
+        )
     existing_invitees = invitee_manager.list(
         invitation_id=invitation["id"], filters=[or_(*addressed)]
     )
@@ -1454,10 +1499,11 @@ def _pending_invitations_for_user(
     one, direct invitations included).
 
     Who is asking decides which rows count:
-    - an account (``user_id``): only rows naming that account. Its ``email``
-      is ignored, because the framework does not verify account emails, and
-      a match on it would show the team and the inviter to whoever
-      registered the address;
+    - an account (``user_id``): rows naming that account, and the address
+      rows for its ``email`` once the account has proved it its own (#94,
+      ``_proved_address``). An unproved email is ignored: a match on it
+      would show the team and the inviter to whoever registered the
+      address;
     - no account yet (``user_id`` empty), from a sign-in that vouches for
       ``email`` (an identity provider asserted it, or a magic link proved
       the inbox): rows for that address.
@@ -1483,6 +1529,12 @@ def _pending_invitations_for_user(
 
     if user_id:
         addressed = InviteeDB.user_id == user_id
+        proved = _proved_address(user_id, email, model_registry)
+        if proved:
+            addressed = or_(
+                addressed,
+                and_(InviteeDB.email == proved, InviteeDB.user_id.is_(None)),
+            )
     elif email:
         addressed = InviteeDB.email == email.lower().strip()
     else:
