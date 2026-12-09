@@ -339,7 +339,6 @@ FINDING_TEXT = {
     "filter grants them (its ROOT-created branch reads no user_id ownership)",
     6: "a pending invitee VIEWs the team's records",
     9: "a departed author keeps their grants on a team record",
-    12: "a create naming a team needs no membership of it",
     13: "the generic filter and check grant a server-written or admin-only "
     "record's creator EDIT, DELETE and SHARE (SF Logic's server_written "
     "attribute, with owner declarations)",
@@ -411,15 +410,6 @@ FINDING_9: Tuple[Tuple[str, str], ...] = (
     ("radius_provider", "radius_team_policies"),
     ("social", "social_publications"),
 )
-FINDING_12: Tuple[Tuple[str, str], ...] = (
-    ("ai_agents", "agents"),
-    ("ai_agents", "projects"),
-    ("ai_chains", "chains"),
-    ("ai_prompts", "prompts"),
-    ("book", "books"),
-    ("conversations", "conversations"),
-    ("social", "social_publications"),
-)
 
 
 # Seen on more paths once the harness could ask them (sf-tests-37).
@@ -481,8 +471,6 @@ def _findings() -> Dict[Tuple[str, ...], str]:
         for path in ("filter", "check"):
             for level in LEVELS:
                 note((extension, table, f"departed_{path}", level), 9)
-    for extension, table in FINDING_12:
-        note((extension, table, "manager", "CREATE"), 12)
     for extension, table in FINDING_6_MANAGER:
         note((extension, table, "manager", "VIEW"), 6)
     for extension, table in FINDING_13:

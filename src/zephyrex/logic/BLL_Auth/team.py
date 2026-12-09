@@ -341,27 +341,28 @@ class TeamManager(AbstractBLLManager, RouterMixin):
             # Create the team first
             team = super().create(**model_fields)
 
-            # Only proceed with metadata and associations if team creation succeeded
+            # Only proceed with the membership and metadata if team creation
+            # succeeded
             if team:
-                # Create metadata if provided
-                if metadata_fields:
-                    for key, value in metadata_fields.items():
-                        self.team_metadata.create(
-                            team_id=team.id,
-                            key=key,
-                            value=str(value),
-                        )
-
-                # Add the creator as an admin of the team
                 from zephyrex.logic.BLL_Auth.user_team import UserTeamManager
 
                 # A team's creator is its first admin: the server grants that,
-                # as root, since no one administers the team yet.
+                # as root, since no one administers the team yet. It comes
+                # first: the metadata names the team, and a record naming a
+                # team is made by a live member of it (finding 12). A later
+                # failure rolls the whole unit back, this membership included.
                 UserTeamManager.as_root(self.model_registry).create(
                     team_id=team.id,
                     user_id=self.requester.id,
                     role_id=env("ADMIN_ROLE_ID"),
                 )
+                # The metadata is the creator's own, so they may change it.
+                for key, value in metadata_fields.items():
+                    self.team_metadata.create(
+                        team_id=team.id,
+                        key=key,
+                        value=str(value),
+                    )
 
         return team
 
