@@ -2094,6 +2094,7 @@ class UpdateMixin(SoftDeleteMixin):
             PermissionType,
             administers_team,
             is_any_internal_id,
+            referenced_class,
             is_root_id,
             is_system_id,
         )
@@ -2153,18 +2154,45 @@ class UpdateMixin(SoftDeleteMixin):
         _check_version(entity)
 
         # Non-system users can only delete records they created, except
-        # that an admin of a team-scoped record's team may delete it: the
-        # DELETE permission filter already admitted them for that reason.
+        # that an admin of the record's team may delete it: the DELETE
+        # permission filter already admitted them for that reason. The team
+        # is the record's own or, for a child record (an agent's ability, a
+        # provider instance's setting), one its permission_references lead
+        # to, as the filter follows them.
+        def _owning_team_ids() -> List[Any]:
+            seen: List[Any] = []
+            pending: List[Any] = [entity]
+            visited: set = set()
+            while pending:
+                record = pending.pop()
+                key = (type(record).__name__, getattr(record, "id", None))
+                if key in visited:
+                    continue
+                visited.add(key)
+                team_id = getattr(record, "team_id", None)
+                if team_id and team_id not in seen:
+                    seen.append(team_id)
+                refs = list(getattr(record, "permission_references", None) or [])
+                if not refs and getattr(record, "permission_reference", None):
+                    refs = [record.permission_reference]
+                for ref_name in refs:
+                    parent_id = getattr(record, f"{ref_name}_id", None)
+                    parent_cls = referenced_class(type(record), ref_name)
+                    if parent_id is None or parent_cls is None:
+                        continue
+                    parent = db.query(parent_cls).filter_by(id=parent_id).first()
+                    if parent is not None and not getattr(parent, "deleted_at", None):
+                        pending.append(parent)
+            return seen
+
         if hasattr(entity, "created_by_user_id"):
             if (
                 entity.created_by_user_id is not None
                 and entity.created_by_user_id != requester_id
                 and not (is_root_id(requester_id) or is_system_id(requester_id))
-                and not (
-                    getattr(entity, "team_id", None)
-                    and administers_team(
-                        db, declarative_base, requester_id, entity.team_id
-                    )
+                and not any(
+                    administers_team(db, declarative_base, requester_id, team_id)
+                    for team_id in _owning_team_ids()
                 )
             ):
                 raise HTTPException(

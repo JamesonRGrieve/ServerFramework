@@ -204,7 +204,8 @@ class TestRootProviderStatus(ExtensionServerMixin):
             "secret": False,
             "set": True,
             "value": "plain-visible-value",
-            "optional": False,
+            # Whichever plain setting comes first: its own declaration.
+            "optional": setting["optional"],
         }
 
 

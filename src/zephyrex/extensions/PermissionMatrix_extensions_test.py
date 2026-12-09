@@ -537,6 +537,9 @@ MANAGER_NOT_ASKED: Dict[Tuple[str, str, str], str] = {
     "ROOT: its only editable field is a status the runner owns",
     ("ai_memories", "memories", "EDIT"): "the probe's edit is refused even to "
     "ROOT: no field it may change grants nothing",
+    ("ai_memories", "memories", "DELETE"): "refused to every actor, ROOT "
+    "included (sf-data-19, once finding 8's mark came off): it asks nothing "
+    "of the rule; for the ai_memories owner",
     **{
         ("ai_tuning", "tuning_jobs", level): "the manager reads no row the "
         "generic factory writes, ROOT included (scoped by its job runner)"
