@@ -7,21 +7,21 @@ import pytest
 from pydantic import Field
 from pydantic.fields import FieldInfo
 
+from zephyrex.extensions import CollisionDetection
 from zephyrex.extensions.CollisionDetection import (
     FieldCollisionError,
     detect_extension_field_collisions,
     get_registered_fields,
     register_extension_field,
-    reset_registry,
 )
 
 
-def setup_function(_):
-    reset_registry()
-
-
-def teardown_function(_):
-    reset_registry()
+@pytest.fixture(autouse=True)
+def _own_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test gets an empty registry of its own, and the one the worker's
+    apps filled is put back afterwards: clearing it in place removed the
+    fields every later test on the worker relies on (SF Tests, sf-tests-44)."""
+    monkeypatch.setattr(CollisionDetection, "_REGISTRY", {})
 
 
 def _info(default=None, description="x", annotation=str) -> FieldInfo:

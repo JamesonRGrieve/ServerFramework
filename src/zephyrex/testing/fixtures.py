@@ -251,6 +251,40 @@ def _test_leaves_sys_path_alone(request):
         yield
 
 
+REGISTRY_ADDITIONS = "registry_additions"
+
+
+@pytest.fixture(autouse=True)
+def _test_leaves_registries_alone(request):
+    """Fail the test that removes or replaces an entry of a declared
+    registry (see zephyrex.testing.registries) and leaves it so: the next
+    test on the worker, in whatever file, inherits it. Additions are only
+    counted (``registry_additions`` on the report). A test the allowlist
+    names is let through while it leaks, and fails once it stops."""
+    from zephyrex.testing import registries
+    from zephyrex.testing.registry_allowlist import ALLOWED
+
+    before = registries.snapshot()
+    yield
+    leaked, added = registries.leaks(before, registries.snapshot())
+    if added:
+        request.node.user_properties.append((REGISTRY_ADDITIONS, added))
+    allowed = ALLOWED.get(request.node.nodeid)
+    if leaked and allowed is None:
+        pytest.fail(
+            "this test left registries changed (put them back, e.g. "
+            "monkeypatch.setitem / setattr):\n  " + "\n  ".join(leaked),
+            pytrace=False,
+        )
+    if allowed is not None and not leaked:
+        owner, finding, _ = allowed
+        pytest.fail(
+            f"no longer leaks: remove it from zephyrex.testing.registry_allowlist "
+            f"({owner}, {finding})",
+            pytrace=False,
+        )
+
+
 @pytest.fixture(scope="module", autouse=True)
 def _module_leaves_sys_path_alone(request):
     """Fail the module whose module- or class-scoped fixtures leave
