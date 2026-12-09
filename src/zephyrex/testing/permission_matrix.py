@@ -355,6 +355,15 @@ class World:
         return self.model_registry.DB.manager.get_session()
 
 
+def _shipped(model: Any) -> bool:
+    """Whether ``model`` is the framework's own, not one a test module
+    defines (``AbstractLogicManager_test``'s, imported as ``src.zephyrex...``):
+    the registry keeps a test's model once that test ran on the worker, and
+    the matrix never declares it (sf-tests-45)."""
+    parts = model.__module__.split(".")
+    return parts[0] == "zephyrex" and not parts[-1].endswith("_test")
+
+
 def _loaded(model: Any, extensions: Sequence[str]) -> bool:
     """Whether ``model`` is the core's or one of ``extensions``'."""
     parts = model.__module__.split(".")
@@ -379,7 +388,7 @@ def build_world(
     db_models = {
         model: db_cls
         for model, db_cls in model_registry.db_models.items()
-        if extensions is None or _loaded(model, extensions)
+        if _shipped(model) and (extensions is None or _loaded(model, extensions))
     }
     root = env("ROOT_ID")
     factory = RowFactory(
