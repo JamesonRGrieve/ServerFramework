@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Token-budget quota guard for AI inference.
 
-Implements the pre-estimate -> reserve -> call -> true-up flow that the
-framework's AI provider contract (``zephyrex.extensions.PRV_Abstract_AI``)
-declares but leaves unimplemented. It enforces a *nested* budget: one OVERALL
+Implements the pre-estimate -> reserve -> call -> true-up flow for a call
+through an AI provider (``zephyrex.extensions.ai.EXT_AI.AbstractAIProvider``),
+which records usage after the call but budgets nothing before it. It enforces a *nested* budget: one OVERALL
 token budget across all models plus optional PER-MODEL budgets. A call is
 refused before dispatch (``QuotaExhaustedError``) when its conservative
 pre-estimate would exceed EITHER the overall or the model budget; after the
@@ -241,9 +241,8 @@ async def guarded_inference(
     Pre-estimates the call, reserves against the overall + per-model budgets
     (raising :class:`QuotaExhaustedError` *before* dispatch when either would be
     exceeded), invokes the inference, then reconciles the reservation against the
-    actual usage. This is the pre-estimate -> reserve -> call -> true-up flow the
-    framework's ``PRV_Abstract_AI`` contract declares; a provider opts in by
-    calling it with its own ``inference`` coroutine. A call that raises spends
+    actual usage: the pre-estimate -> reserve -> call -> true-up flow. A provider
+    or caller opts in by passing its own ``inference`` coroutine. A call that raises spends
     nothing: its reservation is released before the error propagates.
     """
     estimate = estimate_tokens(prompt, max_tokens, default_ceiling)

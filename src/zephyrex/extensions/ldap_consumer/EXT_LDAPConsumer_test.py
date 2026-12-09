@@ -28,7 +28,7 @@ def test_the_declaration() -> None:
         (d.name, d.optional)
         for d in EXT_LDAPConsumer.dependencies
         if isinstance(d, EXT_Dependency)
-    ) == [("auth_lockout", True), ("auth_session", False)]
+    ) == [("auth_invitations", True), ("auth_lockout", True), ("auth_session", False)]
     assert EXT_LDAPConsumer.get_abilities() >= {
         "list_ldap_directories",
         "check_ldap_directory",

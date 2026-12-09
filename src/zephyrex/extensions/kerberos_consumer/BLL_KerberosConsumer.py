@@ -16,10 +16,11 @@ password login issues: the token in the body and the session cookies.
 The client principal, realm-qualified, must be in the instance's allowed
 realms. It maps to a local user through a :class:`KerberosPrincipalModel`
 link, keyed by the principal. An unknown principal gets a new account
-as ``REGISTRATION_MODE`` allows (``open`` and ``sso``; a principal
-vouches for no email, so ``invite`` cannot admit it); a user's
-links are made only by a proven sign-in or by ROOT/SYSTEM, never claimed
-by a user, which would let them take over another's principal.
+as ``REGISTRATION_MODE`` allows (the one rule of logic/BLL_Auth/admission.py:
+``open`` and ``sso``; a principal vouches for no email, so ``invite`` cannot
+admit it); a user's links are made only by a proven sign-in or by
+ROOT/SYSTEM, never claimed by a user, which would let them take over
+another's principal.
 """
 
 import asyncio
@@ -222,9 +223,9 @@ class KerberosPrincipalManager(ExternalIdentityLinkManager, RouterMixin):
         if link is None:
             user_id = register_external_account(
                 self.model_registry,
+                method="kerberos",
                 source="kerberos_consumer",
                 identity=accepted.principal,
-                refusal="No account is linked to this Kerberos principal",
             )
             link = self._link(
                 user_id, principal=accepted.principal, realm=accepted.realm

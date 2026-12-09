@@ -607,8 +607,30 @@ class TestRadiusSignIn(ExtensionServerMixin):
     def test_invite_registration_does_not_create_accounts(
         self, server, set_env, freeradius
     ):
+        """A RADIUS identity vouches for no email, so no invitation admits
+        it."""
         set_env("REGISTRATION_MODE", "invite")
         radius_server = self._udp(server, freeradius.udp_port)
+        refused = self._login(server, radius_server, "alice", "wonderland")
+        assert refused.status_code == 403
+        assert refused.json()["detail"]["code"] == "invitation_required"
+        assert refused.json()["detail"]["method"] == "radius"
+
+    def test_sso_registration_creates_accounts(self, server, set_env, freeradius):
+        """#90: RADIUS is single sign-on, so ``sso`` creates the account as
+        ``open`` does; before, only ``open`` did."""
+        set_env("REGISTRATION_MODE", "sso")
+        radius_server = self._udp(server, freeradius.udp_port)
+        created = self._login(server, radius_server, "alice", "wonderland")
+        assert created.status_code == 200, created.text
+
+    def test_a_server_that_creates_no_accounts_holds_under_sso(
+        self, server, set_env, freeradius
+    ):
+        """The server's own ``jit_create_users`` stays a stricter rule on
+        top of the shared one."""
+        set_env("REGISTRATION_MODE", "sso")
+        radius_server = self._udp(server, freeradius.udp_port, jit_create_users=False)
         assert (
             self._login(server, radius_server, "alice", "wonderland").status_code == 403
         )

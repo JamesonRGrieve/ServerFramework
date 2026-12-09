@@ -79,6 +79,7 @@ from zephyrex.extensions.x509_consumer.X509Verification import (
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
+from zephyrex.logic.BLL_Auth.email_verified import mark_email_verified
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_AUTH_RATE_LIMIT,
     RepeatedHeader,
@@ -562,10 +563,10 @@ class UserX509LinkManager(ExternalIdentityLinkManager, RouterMixin):
             # Stored emails are normalized at registration; match the same.
             link = self.first_link(
                 key,
+                method="x509",
                 source="x509_consumer",
                 identity=identity,
                 email=UserManager._normalize_identifier(vouched) if vouched else None,
-                refusal="No account is linked to this certificate",
             )
         # A deleted account answers as a disabled one: a different code
         # would tell the caller which state the account is in.
@@ -575,6 +576,9 @@ class UserX509LinkManager(ExternalIdentityLinkManager, RouterMixin):
             status.HTTP_403_FORBIDDEN,
             "The account is disabled",
         )
+        # An anchor trusted for email proves the address the certificate names.
+        if anchor.trusted_for_email:
+            mark_email_verified(str(link.user_id), email_of(leaf), self.model_registry)
         user = self._user(str(link.user_id))
         self.stamp(
             link,

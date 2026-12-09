@@ -93,10 +93,10 @@ from zephyrex.lib.SignedRequests import lower_case_headers, unsigned
 from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.logic.BLL_Providers import (
-    OPERATOR_SCOPES,
     ProviderInstanceManager,
     ProviderInstanceModel,
     ProviderModel,
+    is_operator_instance,
 )
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
 
@@ -358,7 +358,7 @@ def can_use(model_registry: Any, user_id: str, instance: ProviderInstanceModel) 
     framework lets them see it."""
     if instance.enabled is False:
         return False
-    if server_side(user_id) or instance.scope in OPERATOR_SCOPES:
+    if server_side(user_id) or is_operator_instance(instance):
         return True
     try:
         ProviderInstanceManager(
