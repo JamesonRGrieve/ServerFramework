@@ -9,21 +9,33 @@ silent way round that rule: every model that sets it has a manager with its
 own ``create_validation``."""
 
 import importlib
-import pkgutil
+from pathlib import Path
 from typing import List
 
 import zephyrex
 from zephyrex.database.StaticPermissions import team_id_names_audience
 
+_ROOT = Path(next(iter(zephyrex.__path__)))
+
+
+def _business_modules() -> List[str]:
+    """Every ``BLL_*`` module under the package, found by walking the files:
+    the packages have no ``__init__.py``, so ``pkgutil`` does not reach
+    them."""
+    names = []
+    for path in sorted(_ROOT.rglob("BLL_*.py")):
+        if path.stem.endswith("_test"):
+            continue
+        relative = path.relative_to(_ROOT).with_suffix("")
+        names.append(".".join(("zephyrex", *relative.parts)))
+    return names
+
 
 def _flagged_models() -> List[type]:
     found = []
-    for info in pkgutil.walk_packages(zephyrex.__path__, "zephyrex."):
-        leaf = info.name.rsplit(".", 1)[-1]
-        if not leaf.startswith("BLL_") or leaf.endswith("_test"):
-            continue
+    for name in _business_modules():
         try:
-            module = importlib.import_module(info.name)
+            module = importlib.import_module(name)
         except Exception:  # noqa: BLE001 - an optional dependency is missing
             continue
         for value in vars(module).values():
@@ -36,8 +48,15 @@ def _flagged_models() -> List[type]:
     return found
 
 
+def test_the_walk_reaches_the_business_modules() -> None:
+    names = _business_modules()
+    assert "zephyrex.extensions.acl_rbac.BLL_ACL" in names
+    assert len(names) > 20
+
+
 def test_the_flagged_models_are_found() -> None:
     names = {model.__name__ for model in _flagged_models()}
+    assert names, "no model is flagged: the walk found nothing"
     assert "PermissionModel" in names
 
 

@@ -579,9 +579,11 @@ def admin_c(server, team_c):
 @pytest.fixture(scope="session")
 def mod_c_role(server, admin_p, team_c):
     """Create team-scoped moderator role for team_c"""
+    # A team's role is made by its own admins (TeamAuthority is
+    # per team); admin_p administers team_p only, so this is the server's.
     return create_role(
         server,
-        admin_p.id,
+        env("SYSTEM_ID"),
         team_c.id,
         name="moderator_c",
         friendly_name="Child Team Moderator",
@@ -598,7 +600,8 @@ def mod_c(server, admin_p, team_c, mod_c_role):
         first_name="Mod",
         last_name="C",
     )
-    add_user_to_team(server, user.id, team_c.id, mod_c_role.id, requester_id=admin_p.id)
+    # Written by the server: admin_p is no member of team_c.
+    add_user_to_team(server, user.id, team_c.id, mod_c_role.id)
     return user
 
 
@@ -611,7 +614,6 @@ def user_c(server, team_c, admin_p):
         first_name="User",
         last_name="C",
     )
-    add_user_to_team(
-        server, user.id, team_c.id, env("USER_ROLE_ID"), requester_id=admin_p.id
-    )
+    # Written by the server: admin_p is no member of team_c.
+    add_user_to_team(server, user.id, team_c.id, env("USER_ROLE_ID"))
     return user

@@ -356,9 +356,11 @@ def make_user_b(server, team_b):
 
 
 def make_mod_b_role(server, admin_a, team_b):
+    # A team's role is made by its admins; admin_a is none of team_b's, so
+    # the fixture role is the server's.
     return create_role(
         server,
-        admin_a.id,
+        env("SYSTEM_ID"),
         team_b.id,
         name="mod_b",
         friendly_name="Moderator B",
