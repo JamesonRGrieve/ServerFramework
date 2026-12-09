@@ -62,8 +62,11 @@ def test_cost_summary_model_period_literal_rejects_garbage():
         )
 
 
-def test_cost_summary_model_permission_references_classvar():
-    assert CostSummaryModel.permission_references == ["meta_logging"]
+def test_cost_summary_model_is_server_written_and_references_nothing():
+    # Its writes are gated on the requester (ROOT/SYSTEM only), not on a reference:
+    # "meta_logging" named no table, so it was dropped.
+    assert getattr(CostSummaryModel, "permission_references", None) is None
+    assert CostSummaryModel.server_written is True
 
 
 def test_cost_summary_repr_contains_key_fields():
