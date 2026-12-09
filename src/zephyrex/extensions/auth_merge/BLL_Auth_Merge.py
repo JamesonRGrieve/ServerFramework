@@ -504,6 +504,7 @@ class UserMergeManager(AbstractBLLManager, RouterMixin):
     @custom_route(
         method="POST",
         path="/consent",
+        step_up=True,
         input_model=UserMergeConsentRequest,
         output_model=UserMergeConsentResponse,
         authentication_type="jwt",

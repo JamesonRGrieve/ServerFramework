@@ -43,17 +43,17 @@ after them) are otherwise only as stable as the CA's naming: this server's
 CA puts the user id in both CN and UID.
 """
 
-import ipaddress
 from datetime import datetime, timezone
-from typing import Any, ClassVar, Dict, List, Optional, Tuple
+from typing import Any, ClassVar, Dict, FrozenSet, List, Optional, Tuple
 
 from cryptography import x509
 from fastapi import HTTPException, Request, Response, status
 from pydantic import BaseModel as RouteModel
 from pydantic import Field
 
-from zephyrex.database.AbstractDatabaseEntity import changed_fields
 from zephyrex.extensions.IdentityLink import (
+    ExternalIdentityLinkManager,
+    SignInResponse,
     issued_certificate_owner,
     register_identity_link,
     sign_in_answer,
@@ -81,8 +81,10 @@ from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import (
     DEFAULT_AUTH_RATE_LIMIT,
-    _parse_trusted_proxies,
+    RepeatedHeader,
+    peer_is_trusted,
     rate_limit,
+    single_header,
 )
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
@@ -95,11 +97,7 @@ from zephyrex.logic.AbstractLogicManager import (
     UpdateMixinModel,
 )
 from zephyrex.logic.AbstractLogicManager.ownership import server_side
-from zephyrex.logic.BLL_Auth import (
-    UserManager,
-    UserModel,
-    refuse_internal_account,
-)
+from zephyrex.logic.BLL_Auth import UserManager, UserModel
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
 from zephyrex.pydantic2.registry import BaseModel
 
@@ -273,25 +271,13 @@ class X509LoginRequest(RouteModel):
     """Nothing: the credential is the TLS connection's client certificate."""
 
 
-class X509LoginResponse(RouteModel):
-    """The password-login response (``user``, ``token``, ``preferences``,
-    ``teams``, ``session_key``) for the certificate's user or, for a user
-    with a verified second factor, the MFA challenge to complete at POST
-    /v1/user/authorize/mfa, exactly as a password login would."""
+class X509LoginResponse(SignInResponse):
+    """The session password login issues for the certificate's user, or its
+    MFA challenge (see ``SignInResponse``)."""
 
     identity: str
     trust_anchor_id: str
     user_id: str
-    user: Optional[Dict[str, Any]] = None
-    token: Optional[str] = Field(
-        None, description="JWT to present as Authorization: Bearer"
-    )
-    session_key: Optional[str] = None
-    preferences: Optional[Dict[str, Any]] = None
-    teams: Optional[List[Dict[str, Any]]] = None
-    mfa_required: bool = False
-    challenge_token: Optional[str] = None
-    methods: Optional[List[Dict[str, str]]] = None
 
 
 # ---------------------------------------------------------------------------
@@ -302,10 +288,10 @@ class X509LoginResponse(RouteModel):
 def _from_trusted_proxy(request: Request) -> bool:
     """The connection's peer is a configured TLS terminator. A malformed
     allow-list is a misconfiguration that trusts no one (503)."""
-    peer = request.client.host if request.client else None
     try:
-        networks = _parse_trusted_proxies(
-            (env("X509_CONSUMER_TRUSTED_PROXIES") or "").strip()
+        return peer_is_trusted(
+            request.client.host if request.client else None,
+            env("X509_CONSUMER_TRUSTED_PROXIES") or "",
         )
     except ValueError as exc:
         logger.error("x509_consumer: X509_CONSUMER_TRUSTED_PROXIES: %s", exc)
@@ -313,13 +299,6 @@ def _from_trusted_proxy(request: Request) -> bool:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Certificate sign-in is misconfigured",
         ) from None
-    if not peer or not networks:
-        return False
-    try:
-        address = ipaddress.ip_address(peer)
-    except ValueError:
-        return False
-    return any(address in network for network in networks)
 
 
 def presented_chain(request: Request) -> List[x509.Certificate]:
@@ -327,19 +306,25 @@ def presented_chain(request: Request) -> List[x509.Certificate]:
     header when a trusted proxy forwarded the request, else from the ASGI
     TLS extension. 401 when there is none; 400 when it is not one."""
     header = env("X509_CONSUMER_CERT_HEADER") or DEFAULT_CERT_HEADER
-    forwarded = request.headers.get(header)
     tls: Dict[str, Any] = (request.scope.get("extensions") or {}).get(
         _ASGI_TLS_EXTENSION
     ) or {}
     try:
         if _from_trusted_proxy(request):
+            # One value only: a forwarded certificate proves nothing by
+            # itself (it is public), so a terminator that appends instead of
+            # replacing the header would let the client name anyone's.
+            try:
+                forwarded = single_header(request.headers, header)
+            except RepeatedHeader as exc:
+                raise _bad_request(str(exc)) from None
             if not forwarded:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="No client certificate was presented",
                 )
             return parse_forwarded_chain(forwarded)
-        if forwarded:
+        if header in request.headers:
             logger.warning(
                 "x509_consumer: ignored %s from %s, not a trusted proxy",
                 header,
@@ -416,10 +401,7 @@ class X509TrustAnchorManager(AbstractBLLManager, RouterMixin):
         if self.DB.list(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
-            filters=[
-                self.DB.fingerprint_sha256 == fingerprint,
-                self.DB.deleted_at.is_(None),
-            ],
+            filters=[self.DB.fingerprint_sha256 == fingerprint],
         ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -455,7 +437,7 @@ class X509TrustAnchorManager(AbstractBLLManager, RouterMixin):
             model_registry=self.model_registry,
             return_type="dto",
             override_dto=X509TrustAnchorModel,
-            filters=[self.DB.is_enabled.is_(True), self.DB.deleted_at.is_(None)],
+            filters=[self.DB.is_enabled.is_(True)],
         )
         anchors: List[TrustAnchor] = []
         for row in sorted(rows, key=lambda r: r.created_at or _now()):
@@ -466,113 +448,42 @@ class X509TrustAnchorManager(AbstractBLLManager, RouterMixin):
         return anchors
 
 
-class UserX509LinkManager(AbstractBLLManager, RouterMixin):
-    """A user's certificate identities (read and unlink), and the sign-in."""
+class UserX509LinkManager(ExternalIdentityLinkManager, RouterMixin):
+    """A user's certificate identities (read and unlink), and the sign-in.
+    The link rules are ``ExternalIdentityLinkManager``'s; a sign-in stamps
+    the certificate it was made with."""
 
     _model = UserX509LinkModel
     prefix: ClassVar[Optional[str]] = ROUTE_PREFIX
     tags: ClassVar[Optional[List[str]]] = list(X509_TAGS)
-    auth_type: ClassVar[AuthType] = AuthType.JWT
-    # No CREATE or UPDATE: links come from a verified sign-in, or from ROOT
-    # and SYSTEM through ``create``; a user could otherwise claim another's
-    # certificate identity.
-    routes_to_register: ClassVar[Optional[List[RouteType]]] = [
-        RouteType.GET,
-        RouteType.LIST,
-        RouteType.SEARCH,
-        RouteType.DELETE,
-    ]
+    identity_columns: ClassVar[Tuple[str, ...]] = ("trust_anchor_id", "identity")
+    stamp_columns: ClassVar[FrozenSet[str]] = frozenset(
+        {
+            "subject_dn",
+            "issuer_dn",
+            "serial_number",
+            "fingerprint_sha256",
+            "not_after",
+            "last_login_at",
+        }
+    )
+    linked_by_signing_in: ClassVar[str] = (
+        "Certificate identities are linked by signing in with them"
+    )
+    not_edited: ClassVar[str] = "Certificate identity links are not edited"
+    names_required: ClassVar[str] = "A link names its user, trust anchor and identity"
+    already_linked: ClassVar[str] = "That certificate identity is already linked"
 
-    def create(self, **kwargs: Any) -> Any:
-        """Link a certificate identity to a user: ROOT and SYSTEM only. The
-        link is written as its user, so they can see and remove it."""
-        if not server_side(str(self.requester.id)):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Certificate identities are linked by signing in with them",
-            )
-        if isinstance(kwargs.get("entities"), list):
-            return [self.create(**dict(entity)) for entity in kwargs["entities"]]
-        user_id = str(kwargs.get("user_id") or "")
-        trust_anchor_id = str(kwargs.get("trust_anchor_id") or "")
-        identity = str(kwargs.get("identity") or "").strip()
-        if not user_id or not trust_anchor_id or not identity:
-            raise _bad_request("A link names its user, trust anchor and identity")
-        refuse_internal_account(user_id)
-        self._user(user_id)
-        if not self._anchor_exists(trust_anchor_id):
+    def checked_identity(self, key: Dict[str, str]) -> Dict[str, Any]:
+        if not X509TrustAnchorModel.DB(self.model_registry.DB.manager.Base).list(
+            requester_id=env("ROOT_ID"),
+            model_registry=self.model_registry,
+            id=key["trust_anchor_id"],
+        ):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="No such trust anchor"
             )
-        if self.linked(trust_anchor_id, identity) is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="That certificate identity is already linked",
-            )
-        return self._link(trust_anchor_id, identity, user_id)
-
-    def update(self, id: str, **kwargs: Any) -> Any:
-        """Only sign-in stamps a link (its last certificate and login)."""
-        if not server_side(str(self.requester.id)):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Certificate identity links are not edited",
-            )
-        kwargs.pop("user_id", None)
-        return super().update(id, **kwargs)
-
-    def _anchor_exists(self, trust_anchor_id: str) -> bool:
-        return bool(
-            X509TrustAnchorModel.DB(self.model_registry.DB.manager.Base).list(
-                requester_id=env("ROOT_ID"),
-                model_registry=self.model_registry,
-                id=trust_anchor_id,
-            )
-        )
-
-    def _link(self, trust_anchor_id: str, identity: str, user_id: str) -> Any:
-        return self.DB.create(
-            requester_id=user_id,
-            model_registry=self.model_registry,
-            return_type="dto",
-            override_dto=self.model_registry.apply(UserX509LinkModel),
-            trust_anchor_id=trust_anchor_id,
-            identity=identity,
-            user_id=user_id,
-        )
-
-    def linked(self, trust_anchor_id: str, identity: str) -> Optional[Any]:
-        """The live link for ``identity`` under the anchor (exact match)."""
-        links = self.DB.list(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            return_type="dto",
-            override_dto=UserX509LinkModel,
-            filters=[
-                self.DB.trust_anchor_id == trust_anchor_id,
-                self.DB.identity == identity,
-                self.DB.deleted_at.is_(None),
-            ],
-        )
-        return links[0] if links else None
-
-    def _users(self, **filters: Any) -> List[Dict[str, Any]]:
-        UserDB = UserModel.DB(self.model_registry.DB.manager.Base)
-        users: List[Dict[str, Any]] = UserDB.list(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            filters=[UserDB.deleted_at.is_(None)]
-            + [getattr(UserDB, key) == value for key, value in filters.items()],
-        )
-        return users
-
-    def _user(self, user_id: str) -> Dict[str, Any]:
-        users = self._users(id=user_id)
-        if len(users) != 1:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="No such user"
-            )
-        return users[0]
+        return key
 
     # -- signing in ---------------------------------------------------------
 
@@ -616,18 +527,6 @@ class UserX509LinkManager(AbstractBLLManager, RouterMixin):
             detail="The client certificate is not issued by a trusted CA",
         )
 
-    def _registered(self, identity: str, email: Optional[str]) -> Dict[str, Any]:
-        """A new account for ``identity``, as REGISTRATION_MODE allows.
-        ``email`` is one the anchor vouches for, or None."""
-        created = UserManager.provision_external(
-            self.model_registry,
-            email=email,
-            closed_detail="No account is linked to this certificate",
-            display_name=identity,
-        )
-        logger.info("x509_consumer: created user %s for %s", created.id, identity)
-        return self._user(str(created.id))
-
     def resolve_user(
         self, anchor: TrustAnchor, leaf: x509.Certificate
     ) -> Tuple[str, Dict[str, Any]]:
@@ -637,7 +536,8 @@ class UserX509LinkManager(AbstractBLLManager, RouterMixin):
             identity = identity_of(leaf, anchor.identity_attribute)
         except CertificateRefusedError as exc:
             raise _refused(exc) from exc
-        link = self.linked(anchor.id, identity)
+        key = {"trust_anchor_id": anchor.id, "identity": identity}
+        link = self.linked(**key)
         # A certificate this server issued (x509_provider) belongs to the
         # account it was issued to, whatever its names say: a name the user
         # changed and another took must not reach the first one's account.
@@ -657,15 +557,18 @@ class UserX509LinkManager(AbstractBLLManager, RouterMixin):
                 detail="This certificate was issued to another account",
             )
         if link is None and owner is not None:
-            link = self._link(anchor.id, identity, owner)
+            self.link_account(owner)
+            link = self._link(owner, **key)
         elif link is None:
             vouched = email_of(leaf) if anchor.trusted_for_email else None
             # Stored emails are normalized at registration; match the same.
-            email = UserManager._normalize_identifier(vouched) if vouched else None
-            user_id = UserManager.user_id_for_verified_email(email, self.model_registry)
-            if user_id is None:
-                user_id = str(self._registered(identity, email)["id"])
-            link = self._link(anchor.id, identity, user_id)
+            link = self.first_link(
+                key,
+                source="x509_consumer",
+                identity=identity,
+                email=UserManager._normalize_identifier(vouched) if vouched else None,
+                refusal="No account is linked to this certificate",
+            )
         # A deleted account answers as a disabled one: a different code
         # would tell the caller which state the account is in.
         sign_in_user(
@@ -675,31 +578,13 @@ class UserX509LinkManager(AbstractBLLManager, RouterMixin):
             "The account is disabled",
         )
         user = self._user(str(link.user_id))
-        # The presented certificate's details are an edit only where they
-        # changed (a renewal); the sign-in itself is bookkeeping, which
-        # leaves the link's version alone.
-        changed = changed_fields(
+        self.stamp(
             link,
-            {
-                "subject_dn": leaf.subject.rfc4514_string(),
-                "issuer_dn": leaf.issuer.rfc4514_string(),
-                "serial_number": format(leaf.serial_number, "x"),
-                "fingerprint_sha256": fingerprint_sha256(leaf),
-                "not_after": leaf.not_valid_after_utc,
-            },
-        )
-        if changed:
-            self.DB.update(
-                requester_id=env("ROOT_ID"),
-                model_registry=self.model_registry,
-                id=link.id,
-                new_properties=changed,
-            )
-        self.DB.touch(
-            requester_id=env("ROOT_ID"),
-            model_registry=self.model_registry,
-            id=link.id,
-            values={"last_login_at": _now()},
+            subject_dn=leaf.subject.rfc4514_string(),
+            issuer_dn=leaf.issuer.rfc4514_string(),
+            serial_number=format(leaf.serial_number, "x"),
+            fingerprint_sha256=fingerprint_sha256(leaf),
+            not_after=leaf.not_valid_after_utc,
         )
         return identity, user
 

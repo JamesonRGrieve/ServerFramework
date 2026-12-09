@@ -5,10 +5,15 @@ import hashlib
 import hmac
 from typing import Any, Dict, Iterator
 
-import httpx
 import pytest
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
+from zephyrex.extensions.AbstractExtensionProvider import HealthStatus
+from zephyrex.extensions.ExternalErrors import (
+    AuthExternalError,
+    InvalidInputExternalError,
+    NotConfiguredExternalError,
+)
 from zephyrex.extensions.email.EmailTestSupport import email_instance
 from zephyrex.extensions.email.EXT_EMail import (
     EXT_EMail,
@@ -102,8 +107,48 @@ class TestRestApi(ExtensionServerMixin):
         assert gateway.requests[0].path == "/api2/json/quarantine/virus"
 
     def test_list_quarantine_rejects_unknown_kind(self):
-        with pytest.raises(ValueError):
+        with pytest.raises(InvalidInputExternalError, match="kind must be one of"):
             _run(PMG.list_quarantine("nope"))
+
+    def test_an_instance_without_an_api_url_is_not_configured(
+        self, model_registry, set_env
+    ):
+        set_env("PMG_API_URL", "")
+        instance = email_instance(model_registry, PMG.name, {}, api_key=TOKEN)
+        with pytest.raises(NotConfiguredExternalError, match="PMG api_url"):
+            _run(PMG.get_stats(instance))
+
+    def test_the_health_probe_reads_the_version(self, gateway, set_env):
+        set_env("PMG_API_URL", gateway.api_url)
+        set_env("PMG_API_TOKEN", TOKEN)
+        report = PMG.health_check()
+        assert (report.status, report.detail) == (HealthStatus.OK, "version status 200")
+        (request,) = gateway.requests
+        assert request.path == "/api2/json/version"
+        assert request.headers["authorization"] == f"PMGAPIToken={TOKEN}"
+
+    def test_a_refused_token_reads_as_down(self, gateway, set_env):
+        set_env("PMG_API_URL", gateway.api_url)
+        set_env("PMG_API_TOKEN", "root@pam!tok=wrong")
+        report = PMG.health_check()
+        assert (report.status, report.detail) == (
+            HealthStatus.DOWN,
+            "credentials refused",
+        )
+
+    def test_the_api_client_checks_against_the_gateways_ca(self, set_env):
+        set_env("PMG_API_CA_BUNDLE", "")
+        assert PMG.http(None).policy.ca_bundle is None
+        set_env("PMG_API_CA_BUNDLE", "/etc/pmg/ca.pem")
+        policy = PMG.http(None).policy
+        assert (policy.tls_verify, policy.ca_bundle) == (True, "/etc/pmg/ca.pem")
+
+    def test_the_api_client_follows_the_tls_setting(self, set_env):
+        set_env("PMG_API_TLS_VERIFY", "")
+        assert PMG.http(None).policy.tls_verify is True
+        set_env("PMG_API_TLS_VERIFY", "false")
+        assert PMG.http(None).policy.tls_verify is False
+        assert PMG.http(None).policy.timeout == 15.0
 
     def test_release_and_delete_post_content_action(self, model_registry, gateway):
         instance = self._instance(model_registry, gateway)
@@ -143,9 +188,9 @@ class TestRestApi(ExtensionServerMixin):
             requester_id=admin_a.id,
             scope="user",
         )
-        with pytest.raises(httpx.HTTPStatusError) as refused:
+        with pytest.raises(AuthExternalError) as refused:
             _run(PMG.get_stats(instance))
-        assert refused.value.response.status_code == 401
+        assert refused.value.upstream_status == 401
         (request,) = gateway.requests
         assert "authorization" not in request.headers
 

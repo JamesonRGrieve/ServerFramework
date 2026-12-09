@@ -25,7 +25,6 @@ from zephyrex.extensions.ecommerce.EXT_ECommerce import (
     product,
 )
 from zephyrex.extensions.ExternalErrors import (
-    AuthExternalError,
     InvalidInputExternalError,
 )
 from zephyrex.lib.ProviderHTTPClient import path_segment
@@ -136,14 +135,11 @@ class PRV_Walmart_ECommerce(AbstractEcommerceProvider):
     async def _call(
         cls, instance: ProviderInstanceModel, method: str, path: str, **kwargs: Any
     ) -> Any:
-        headers = {**cls._headers(), "WM_SEC.ACCESS_TOKEN": await cls._token(instance)}
-        try:
-            return await cls.http().request(
-                method, f"{API_URL}{path}", headers=headers, **kwargs
-            )
-        except AuthExternalError:
-            cls.drop_token(instance)
-            raise
+        return await cls.api(instance, method, f"{API_URL}{path}", **kwargs)
+
+    @classmethod
+    async def request_headers(cls, instance: ProviderInstanceModel) -> Dict[str, str]:
+        return {**cls._headers(), "WM_SEC.ACCESS_TOKEN": await cls._token(instance)}
 
     @classmethod
     async def orders(

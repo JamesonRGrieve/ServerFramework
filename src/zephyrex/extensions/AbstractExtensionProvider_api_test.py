@@ -1,13 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The base provider's shared call path: ``required``, ``token``,
-``auth_headers``, ``api`` and the default ``bond_instance``, and how
-rotation treats an account that is not configured."""
+``auth_headers``, ``api``, the access-token cache behind
+``request_headers`` and the default ``bond_instance``, and how rotation
+treats an account that is not configured."""
 
+import logging
+import uuid
 from typing import Any, ClassVar, Dict, List, Optional, Tuple
 from unittest.mock import MagicMock
 
 import pytest
 
+import zephyrex.extensions.AbstractExtensionProvider as provider_module
 from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractProviderInstance,
     AbstractStaticProvider,
@@ -15,10 +19,12 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.extensions.ExternalErrors import (
     AuthExternalError,
+    InvalidInputExternalError,
     NotConfiguredExternalError,
     RotationPolicy,
 )
 from zephyrex.lib.Dependencies import Dependencies
+from zephyrex.lib.TokenCache import fingerprint
 from zephyrex.logic.BLL_Providers import reset_auth_cooldowns, reset_sticky_sessions
 from zephyrex.logic.RotationTestDoubles import fake_rotation_manager
 
@@ -28,6 +34,7 @@ class StubInstance:
     its setting rows."""
 
     def __init__(self, api_key: str = "", **settings: str) -> None:
+        self.id = str(uuid.uuid4())
         self.api_key = api_key
         self.settings = settings
 
@@ -195,3 +202,128 @@ class TestRotation:
 
         assert rm.rotate(call) == "k2"
         assert tried == ["unconfigured", "configured"]
+
+
+class OAuthProvider(ApiProvider):
+    """Trades its key for a short-lived token, as eBay, Walmart, Etsy,
+    Amazon and PayPal do."""
+
+    name: ClassVar[str] = "oauth_stub"
+    friendly_name: ClassVar[str] = "OAuth Stub"
+    exchanges: ClassVar[List[str]] = []
+    refuse_exchange: ClassVar[bool] = False
+
+    @classmethod
+    async def request_headers(cls, instance: Any) -> Dict[str, str]:
+        key = cls.token(instance)
+
+        async def fetch() -> Tuple[str, float]:
+            if cls.refuse_exchange:
+                raise InvalidInputExternalError(
+                    "400 from the token endpoint", upstream_status=400
+                )
+            cls.exchanges.append(key)
+            return f"access-{len(cls.exchanges)}", 3600.0
+
+        return {
+            "Authorization": f"Bearer {await cls.access_token(instance, fetch, key)}"
+        }
+
+
+class RefusingHTTP(RecordingHTTP):
+    """Refuses the credential of each call while ``refuse`` is set."""
+
+    refuse = False
+
+    async def request(self, method: str, url: str, **kwargs: Any) -> Any:
+        self.seen.append((method, url, kwargs))
+        if self.refuse:
+            raise AuthExternalError("401", upstream_status=401)
+        return {}
+
+
+class TestAccessToken:
+    @pytest.fixture
+    def http(self, monkeypatch) -> RefusingHTTP:
+        http = RefusingHTTP()
+        monkeypatch.setattr(OAuthProvider, "http", classmethod(lambda cls: http))
+        monkeypatch.setattr(OAuthProvider, "exchanges", [])
+        monkeypatch.setattr(OAuthProvider, "refuse_exchange", False)
+        return http
+
+    @staticmethod
+    def instance() -> StubInstance:
+        return StubInstance(api_key="k1")
+
+    async def test_a_token_is_exchanged_once_and_reused(self, http):
+        instance = self.instance()
+        await OAuthProvider.api(instance, "GET", "/a")
+        await OAuthProvider.api(instance, "GET", "/b")
+        assert OAuthProvider.exchanges == ["k1"]
+        assert [kwargs["headers"] for _, _, kwargs in http.seen] == [
+            {"Authorization": "Bearer access-1"}
+        ] * 2
+
+    async def test_a_refused_call_drops_the_token(self, http):
+        instance = self.instance()
+        await OAuthProvider.api(instance, "GET", "/a")
+        http.refuse = True
+        with pytest.raises(AuthExternalError):
+            await OAuthProvider.api(instance, "GET", "/a")
+        http.refuse = False
+        await OAuthProvider.api(instance, "GET", "/a")
+        assert OAuthProvider.exchanges == ["k1", "k1"]
+        assert http.seen[-1][2]["headers"] == {"Authorization": "Bearer access-2"}
+
+    async def test_a_refused_exchange_is_refused_credentials(self, http):
+        OAuthProvider.refuse_exchange = True
+        with pytest.raises(AuthExternalError, match="OAuth Stub refused") as raised:
+            await OAuthProvider.api(self.instance(), "GET", "/a")
+        assert raised.value.upstream_status == 400
+        assert http.seen == []
+
+    async def test_the_cache_holds_a_digest_of_the_credentials_never_them(self, http):
+        """The cache's key names the provider and the instance; what it
+        keeps of the credentials is their sha256 fingerprint."""
+        secret = f"sk-live-{uuid.uuid4().hex}"
+        instance = StubInstance(api_key=secret)
+        await OAuthProvider.api(instance, "GET", "/a")
+        key = OAuthProvider.token_key(instance)
+        held, token, _ = provider_module._ACCESS_TOKENS._tokens[key]
+        assert held == fingerprint(secret)
+        assert token == "access-1"
+        assert all(
+            secret not in cached_key and secret not in credentials
+            for cached_key, (credentials, _t, _e) in (
+                provider_module._ACCESS_TOKENS._tokens.items()
+            )
+        )
+
+    async def test_no_error_or_log_line_carries_a_credential_or_token(
+        self, http, monkeypatch, caplog
+    ):
+        """An upstream answer that echoes the credential, a refused
+        exchange and a refused call: neither the secret nor an access token
+        reaches an error's text or a log line."""
+        secret = f"sk-live-{uuid.uuid4().hex}"
+        instance = StubInstance(api_key=secret)
+        caplog.set_level(logging.DEBUG)
+        await OAuthProvider.api(instance, "GET", "/a")
+        http.refuse = True
+        with pytest.raises(AuthExternalError) as refused_call:
+            await OAuthProvider.api(instance, "GET", "/a")
+        http.refuse = False
+
+        async def echoing_refusal() -> Tuple[str, float]:
+            raise InvalidInputExternalError(
+                "400", upstream_status=400, upstream_payload=f"bad client {secret}"
+            )
+
+        with pytest.raises(AuthExternalError) as refused_exchange:
+            await OAuthProvider.access_token(instance, echoing_refusal, secret)
+        for raised in (refused_call.value, refused_exchange.value):
+            assert secret not in str(raised) and "access-1" not in str(raised)
+        assert all(
+            secret not in record.getMessage() and "access-1" not in record.getMessage()
+            for record in caplog.records
+        )

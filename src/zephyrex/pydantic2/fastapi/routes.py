@@ -46,6 +46,7 @@ from zephyrex.lib.Preconditions import (
     etag_headers,
     expect_route_version,
     expect_versions,
+    precondition_responses,
 )
 from zephyrex.pydantic2.util import manager_resource_name
 
@@ -556,12 +557,7 @@ def register_route(
     }
     _mutation_responses: Dict[Union[int, str], Dict[str, Any]] = {
         **_common_error_responses,
-        412: {
-            "description": "Precondition Failed — If-Match ETag mismatch (entity modified since last read)"
-        },
-        428: {
-            "description": "Precondition Required — If-Match header required for this resource"
-        },
+        **precondition_responses("PUT"),
     }
     _list_responses: Dict[Union[int, str], Dict[str, Any]] = {
         **_common_error_responses,
@@ -651,6 +647,7 @@ def register_route(
             dependencies=dependencies,
             parent_name=parent_name,
             get_manager=get_manager,
+            _mutation_responses=_mutation_responses,
         )
     elif route_type == RouteType.SEARCH:
         _build_search_route(
@@ -694,6 +691,7 @@ def register_route(
             manager_factory=manager_factory,
             dependencies=dependencies,
             get_manager=get_manager,
+            _mutation_responses=_mutation_responses,
         )
 
 
@@ -1860,6 +1858,7 @@ def _build_delete_route(
     dependencies: Any,
     parent_name: Any,
     get_manager: Any,
+    _mutation_responses: Any,
 ) -> None:
     """Register the DELETE route (extracted from register_route, #226)."""
     path = "/{id}"
@@ -1870,6 +1869,8 @@ def _build_delete_route(
         summary=summary,
         status_code=status.HTTP_204_NO_CONTENT,
         dependencies=dependencies,
+        # FastAPI's own 422 (its validation-error body) stands.
+        responses={k: v for k, v in _mutation_responses.items() if k != 422},
     )
     def delete_resource(
         request: Dict = Depends(get_request_info),
@@ -2368,6 +2369,7 @@ def _build_batch_delete_route(
     manager_factory: Any,
     dependencies: Any,
     get_manager: Any,
+    _mutation_responses: Any,
 ) -> None:
     """Register the BATCH_DELETE route (extracted from register_route, #226)."""
     path = ""
@@ -2378,6 +2380,8 @@ def _build_batch_delete_route(
         summary=summary,
         status_code=status.HTTP_204_NO_CONTENT,
         dependencies=dependencies,
+        # FastAPI's own 422 (its validation-error body) stands.
+        responses={k: v for k, v in _mutation_responses.items() if k != 422},
     )
     def batch_delete_resources(
         request: Dict = Depends(get_request_info),

@@ -757,7 +757,6 @@ def _synthesize_gql_external_model(
         (model_cls, AbstractExternalModel),
         {
             "external_resource": type_name.lower(),
-            "raises_typed_errors": True,
             "create_via_provider": staticmethod(_unsupported_create),
             "get_via_provider": staticmethod(_gql_get),
             "list_via_provider": staticmethod(_gql_list),

@@ -23,7 +23,7 @@ class TestDeclaration:
         assert "x509_linked_identities" in EXT_X509Consumer.get_abilities()
 
     def test_dependencies(self) -> None:
-        assert EXT_X509Consumer.pip_requirements() == ["cryptography>=45.0.0"]
+        assert EXT_X509Consumer.pip_requirements() == ["cryptography>=50.0.0"]
         assert sorted(
             (dep.name, dep.optional) for dep in EXT_X509Consumer.dependencies.ext
         ) == [("auth_invitations", True), ("auth_session", True)]
