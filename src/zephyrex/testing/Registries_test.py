@@ -130,3 +130,48 @@ def test_leaks_name_the_registry_and_count_additions() -> None:
 def test_a_registry_first_imported_by_the_test_is_an_addition() -> None:
     leaked, added = leaks({}, {"x.REG": fingerprint({"a": object()})})
     assert not leaked and added == 1
+
+
+def _handler() -> None:
+    """A registered handler, defined once here."""
+
+
+def _fresh_definition_of_handler():
+    """The same definition run again, as a module loaded afresh does."""
+    namespace: dict = {"__name__": _handler.__module__}
+    exec("def _handler() -> None:\n    pass\n", namespace)
+    fresh = namespace["_handler"]
+    assert fresh is not _handler and fresh.__qualname__ == _handler.__qualname__
+    return fresh
+
+
+def test_the_same_definition_registered_again_is_no_leak() -> None:
+    change = _change({"a": _handler}, {"a": _fresh_definition_of_handler()})
+    assert change == _change({"a": _handler}, {"a": _handler})
+
+
+def test_a_stub_in_place_of_a_handler_is_still_a_leak() -> None:
+    assert _change({"a": _handler}, {"a": lambda: None}).replaced == ["['a']"]
+
+    def stub() -> None:
+        pass
+
+    assert _change({"a": _handler}, {"a": stub}).replaced == ["['a']"]
+
+
+def test_a_bound_method_counts_by_its_function() -> None:
+    class Owner:
+        def handle(self) -> None:
+            pass
+
+    first, second = Owner(), Owner()
+    assert _change([first.handle], [second.handle]) == _change([], [])
+    assert _change({"a": first.handle}, {"a": second.handle}) == _change({}, {})
+
+
+def test_a_list_of_dicts_compares_without_hashing_them() -> None:
+    handler = object()
+    hooks = [{"before": handler}]
+    assert not _change(hooks, hooks + [{"after": handler}]).removed
+    lost = _change([{"before": handler}, {"after": handler}], [{"after": handler}])
+    assert lost.removed

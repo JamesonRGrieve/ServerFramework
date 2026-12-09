@@ -19,6 +19,7 @@ one cannot go unguarded: each is declared or excluded with its reason.
 """
 
 import sys
+import types
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -96,10 +97,22 @@ Fingerprint = Any
 
 def fingerprint(value: Any) -> Fingerprint:
     """A dict as its keys and each value's fingerprint; a list or tuple as
-    its items'; a hook table (``HookRegistry``) as its ``hooks`` dict;
-    anything else by identity (``None`` stays ``None``: an empty slot)."""
+    its items'; a hook table (``HookRegistry``) as its ``hooks`` dict; a
+    function or method as where it is defined; anything else by identity
+    (``None`` stays ``None``: an empty slot).
+
+    A function counts by its module and qualified name, not its identity:
+    every app build runs its extensions' registration again, and an
+    extension module loaded afresh registers a new function object of the
+    same definition (auth_recovery_questions' merge handler, the meta_sdk
+    generators, email's webhook handlers). A test that swaps in a stub, a
+    lambda or a mock still changes the definition named."""
     if value is None:
         return None
+    if isinstance(value, types.MethodType):
+        value = value.__func__
+    if isinstance(value, types.FunctionType):
+        return ("function", value.__module__, value.__qualname__)
     if isinstance(value, dict):
         return {key: fingerprint(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -141,16 +154,44 @@ def compare(before: Fingerprint, after: Fingerprint, where: str = "") -> Change:
             change.replaced += inner.replaced
             change.added += inner.added
         return change
-    if isinstance(before, tuple) and isinstance(after, tuple):
+    if (
+        isinstance(before, tuple)
+        and isinstance(after, tuple)
+        and not _is_function(before)
+        and not _is_function(after)
+    ):
         if before[: len(after)] == after[: len(before)] and len(after) > len(before):
             change.added.append(f"{where}[+{len(after) - len(before)}]")
-        elif set(before) <= set(after):
-            change.added.append(f"{where}[+{len(set(after) - set(before))}]")
+            return change
+        had, has = _items(before), _items(after)
+        if had <= has:
+            change.added.append(f"{where}[+{len(has - had)}]")
         else:
-            change.removed.append(f"{where}[-{len(set(before) - set(after))}]")
+            change.removed.append(f"{where}[-{len(had - has)}]")
         return change
     change.replaced.append(where or "(replaced)")
     return change
+
+
+def _is_function(value: Fingerprint) -> bool:
+    return isinstance(value, tuple) and len(value) == 3 and value[0] == "function"
+
+
+def _hashable(value: Fingerprint) -> Any:
+    """A fingerprint as a set member: a dict (a list of hook tables, say)
+    becomes its sorted items."""
+    if isinstance(value, dict):
+        return (
+            "dict",
+            tuple(sorted(((repr(k), _hashable(v)) for k, v in value.items()))),
+        )
+    if isinstance(value, tuple):
+        return tuple(_hashable(item) for item in value)
+    return value
+
+
+def _items(value: Tuple[Fingerprint, ...]) -> set:
+    return {_hashable(item) for item in value}
 
 
 def snapshot() -> Dict[str, Fingerprint]:
