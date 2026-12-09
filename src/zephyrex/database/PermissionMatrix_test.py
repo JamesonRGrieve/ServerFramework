@@ -304,6 +304,29 @@ def managers(world):
     return managers_by_table(world)
 
 
+def _model_in(module: str) -> type:
+    return type("Model", (), {"__module__": module})
+
+
+@pytest.mark.parametrize(
+    "module, shipped",
+    [
+        ("zephyrex.database.StaticPermissions", True),
+        ("zephyrex.extensions.auth_mfa.BLL_Auth_MFA", True),
+        ("src.zephyrex.logic.AbstractLogicManager_test", False),
+        ("zephyrex.logic.AbstractLogicManager_test", False),
+        ("demo_extension.BLL_Demo", False),
+    ],
+)
+def test_a_model_a_test_module_defines_is_never_in_the_world(module, shipped):
+    """The worker's registry keeps a model any earlier test defined; the
+    world takes only the framework's own (sf-tests-45 saw
+    abstract_db_base_entity_tests)."""
+    from zephyrex.testing.permission_matrix import _shipped
+
+    assert _shipped(_model_in(module)) is shipped
+
+
 class TestCoverage:
     def test_every_governed_table_is_declared(self, world):
         tables = world.factory.classes()
