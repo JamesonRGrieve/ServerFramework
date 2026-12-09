@@ -129,24 +129,12 @@ class MicrosoftProvider(AbstractEmailProvider):
             return HealthReport(
                 HealthStatus.NOT_CONFIGURED, detail="access token not configured"
             )
-        try:
-            from zephyrex.lib.ProviderHTTPClient import ClientPolicy, get_sync_client
-
-            response = get_sync_client(ClientPolicy(timeout=5.0)).get(
-                f"{cls._api_url()}/me", headers=cls._authorization(token)
-            )
-            status = response.status_code
-            if 200 <= status < 300:
-                return HealthReport(HealthStatus.OK, detail=f"/me status {status}")
-            if 400 <= status < 500:
-                return HealthReport(
-                    HealthStatus.DEGRADED, detail=f"/me status {status}"
-                )
-            return HealthReport(HealthStatus.DOWN, detail=f"/me status {status}")
-        except Exception as exc:  # noqa: BLE001 — defensive
-            return HealthReport(
-                HealthStatus.DOWN, detail=f"network error: {type(exc).__name__}"
-            )
+        return cls.http_health(
+            "GET",
+            f"{cls._api_url()}/me",
+            label="/me",
+            headers=cls._authorization(token),
+        )
 
     @classmethod
     def bond_instance(

@@ -42,6 +42,7 @@ from typing import (
     Optional,
     Set,
     Tuple,
+    Union,
 )
 
 from fastapi import HTTPException, status
@@ -194,6 +195,64 @@ class PreconditionRequired(PreconditionError):
     def __init__(self, *, missing_ids: Optional[List[str]] = None) -> None:
         extra = {} if missing_ids is None else {"missing_ids": missing_ids}
         super().__init__(status.HTTP_428_PRECONDITION_REQUIRED, REQUIRED_DETAIL, extra)
+
+
+# How a write that takes If-Match documents its refusals in OpenAPI: the
+# generated CRUD routes and ``@custom_route`` writes alike. The bodies are
+# :meth:`PreconditionError.body`.
+PRECONDITION_FAILED_RESPONSE: Dict[str, Any] = {
+    "description": (
+        "Precondition Failed: the If-Match names a version that is no longer "
+        "current. The body carries `current`, the record as you may see it "
+        "(a batch: `stale_ids` and their records), to merge and retry with "
+        "its ETag"
+    ),
+    "content": {
+        "application/json": {
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "detail": {"type": "string", "example": STALE_DETAIL},
+                    "current": {},
+                    "stale_ids": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["detail"],
+            }
+        }
+    },
+}
+PRECONDITION_REQUIRED_RESPONSE: Dict[str, Any] = {
+    "description": (
+        "Precondition Required: a save must send If-Match (unless the "
+        "deployment set IF_MATCH_REQUIRED=false)"
+    ),
+    "content": {
+        "application/json": {
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "detail": {"type": "string", "example": REQUIRED_DETAIL},
+                    "missing_ids": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["detail"],
+            }
+        }
+    },
+}
+
+
+def precondition_responses(method: str) -> Dict[Union[int, str], Dict[str, Any]]:
+    """The If-Match refusals a ``method`` write can answer with: 412 for any
+    write, and 428 for a save (PUT, PATCH, DELETE). A read has none."""
+    verb = method.upper()
+    responses: Dict[Union[int, str], Dict[str, Any]] = {}
+    if verb in _WRITE_METHODS:
+        responses[status.HTTP_412_PRECONDITION_FAILED] = PRECONDITION_FAILED_RESPONSE
+    if verb in _SAVE_METHODS:
+        responses[status.HTTP_428_PRECONDITION_REQUIRED] = (
+            PRECONDITION_REQUIRED_RESPONSE
+        )
+    return responses
 
 
 @dataclass

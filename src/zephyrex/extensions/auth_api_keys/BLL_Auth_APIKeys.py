@@ -296,6 +296,7 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
     @custom_route(
         method="POST",
         path="/issue",
+        step_up=True,
         input_model=APIKeyIssueRequest,
         output_model=APIKeyIssueResponse,
         authentication_type="jwt",

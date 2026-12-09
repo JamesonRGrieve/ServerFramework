@@ -29,7 +29,6 @@ Failures of the RADIUS servers (none answers, replies fail verification)
 are 502 with a generic message; the reason goes to the log.
 """
 
-import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, ClassVar, Dict, List, Optional, Tuple
@@ -66,6 +65,7 @@ from zephyrex.extensions.IdentityLink import (
 )
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.SecretEncryption import decrypt_secret, encrypt_secret
+from zephyrex.lib.SecretDigest import secret_digest
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -488,10 +488,6 @@ class RadiusLoginResult(SignInResponse):
     reply_message: Optional[str] = None
 
 
-def _token_hash(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
-
-
 def _aware(moment: datetime) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
@@ -642,7 +638,7 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
             radius_server_id=server.id,
-            token_hash=_token_hash(token),
+            token_hash=secret_digest(token),
             host_index=host_index,
             username=username,
             state_hex=state.hex(),
@@ -658,7 +654,7 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
         found = ChallengeDB.list(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
-            filters=[ChallengeDB.token_hash == _token_hash(token)],
+            filters=[ChallengeDB.token_hash == secret_digest(token)],
             return_type="dto",
             override_dto=RadiusChallengeModel,
         )

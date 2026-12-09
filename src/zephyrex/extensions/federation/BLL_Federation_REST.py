@@ -559,7 +559,6 @@ def derive_external_models(
 
         external_attrs = {
             "external_resource": name.lower(),
-            "raises_typed_errors": True,
             **_make_methods(actions),
         }
         # Compose the upstream-bound external model. Inheriting from both

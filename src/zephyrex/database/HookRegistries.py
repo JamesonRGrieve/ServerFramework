@@ -24,6 +24,7 @@ _invitation_hooks: dict = {
     "invitation_manager_factory": None,  # (requester_id, target_team_id, model_registry, **kw) -> manager
     "invitee_manager_factory": None,  # (requester_id, target_id, model_registry, **kw) -> manager
     "pending_invitations_for_user": None,  # (user_id, email, model_registry) -> List[dict]
+    "answer_by_code": None,  # (user_id, code, action, model_registry) -> dict
     # The two below answer None when the app on ``declarative_base`` did not
     # load auth_invitations: importing the module registers every hook, but
     # only a loaded extension has its tables.
@@ -40,6 +41,7 @@ def register_invitation_hooks(
     invitation_manager_factory=None,
     invitee_manager_factory=None,
     pending_invitations_for_user=None,
+    answer_by_code=None,
     invitation_db_class=None,
     invitee_db_class=None,
 ) -> None:
@@ -50,6 +52,7 @@ def register_invitation_hooks(
         ("invitation_manager_factory", invitation_manager_factory),
         ("invitee_manager_factory", invitee_manager_factory),
         ("pending_invitations_for_user", pending_invitations_for_user),
+        ("answer_by_code", answer_by_code),
         ("invitation_db_class", invitation_db_class),
         ("invitee_db_class", invitee_db_class),
     ):

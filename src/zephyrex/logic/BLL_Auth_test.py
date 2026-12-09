@@ -1807,7 +1807,8 @@ class TestInvitationManager(AbstractBLLTest):
         assert team_memberships[0].role_id == env("USER_ROLE_ID")
         assert team_memberships[0].enabled is True
 
-        # The code admitted the account; the address record is left as it was
+        # The code admitted the account: the address record is left as it
+        # was, and the acceptance is the account's own row, which took the use
         invitee_manager = InviteeManager(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
@@ -1815,9 +1816,12 @@ class TestInvitationManager(AbstractBLLTest):
         updated_invitees = invitee_manager.list(
             email=existing_user_email, invitation_id=invitation_id
         )
-        assert len(updated_invitees) == 1
-        assert updated_invitees[0].accepted_at is None
-        assert updated_invitees[0].user_id is None
+        by_owner = {str(row.user_id or ""): row for row in updated_invitees}
+        assert len(updated_invitees) == 2
+        assert set(by_owner) == {"", str(existing_user_id)}
+        assert by_owner[""].accepted_at is None
+        assert by_owner[str(existing_user_id)].accepted_at is not None
+        assert by_owner[str(existing_user_id)].took_use is True
 
     def test_invitation_list_invitees_bad_invitation_id(
         self, admin_a, server, model_registry
@@ -2988,11 +2992,15 @@ class TestInviteeManager(AbstractBLLTest):
             requester_id=env("ROOT_ID"), model_registry=self.model_registry
         )
         # The code admitted the account; the address's record is left as it
-        # was (an account email is not verified, so it names no account).
+        # was (an account email is not verified, so it names no account), and
+        # the acceptance is the account's own row, which took the use.
         invitees = verify_manager.list(email=invitee_email)
-        assert len(invitees) == 1
-        assert invitees[0].accepted_at is None
-        assert invitees[0].user_id is None
+        by_owner = {str(row.user_id or ""): row for row in invitees}
+        assert len(invitees) == 2
+        assert set(by_owner) == {"", str(user_id)}
+        assert by_owner[""].accepted_at is None
+        assert by_owner[str(user_id)].accepted_at is not None
+        assert by_owner[str(user_id)].took_use is True
 
     def test_decline_invitation_user(self, admin_a, team_a, server, model_registry):
         """Test user declining a direct invitation (no code involved)."""

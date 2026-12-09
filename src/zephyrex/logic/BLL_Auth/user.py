@@ -29,7 +29,9 @@ from zephyrex.lib.InboundSecurity import (
     DEFAULT_AUTH_RATE_LIMIT,
     LockoutPolicy,
     LockoutTracker,
+    parse_rate_spec,
     rate_limit,
+    within_limit,
 )
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Preconditions import check_route_record, expect_route_record
@@ -636,6 +638,35 @@ class UserManager(AbstractBLLManager, RouterMixin):
             "to the caller directly or by email, with team and role.",
             "response_model": "Dict[str, Any]",
             "status_code": 200,
+        },
+        {
+            # An action on a code, not an update of a versioned row: POST,
+            # so it is not held to If-Match.
+            "path": "/invitation/answer",
+            "method": "post",
+            "function": "answer_invitation_by_code",
+            # The method authenticates the presented token itself, to refuse
+            # an API key: a code answers for a signed-in person.
+            "auth_type": AuthType.NONE,
+            "is_static": True,
+            "summary": "Answer an invitation by its code",
+            "description": """
+            Posting {invitation_code, action: accept | decline} answers the
+            invitation the code belongs to for the signed-in account: the
+            code from an emailed link is enough. Accepting joins the team at
+            the invitation's role; declining marks the account's own pending
+            invitee row. An unknown, expired, used-up or revoked code is a
+            404 with one body. A member of the team is answered 409. Guesses
+            are limited per address and per account, as sign-ins are.
+            """,
+            "response_model": "Dict[str, Any]",
+            "status_code": 200,
+            "responses": {
+                400: {"description": "Presented with an API key"},
+                404: {"description": "No invitation answerable with this code"},
+                409: {"description": "Already a member of the team"},
+                429: {"description": "Too many attempts"},
+            },
         },
     ]
     nested_resources: ClassVar[Dict[str, Any]] = {
@@ -2172,6 +2203,56 @@ class UserManager(AbstractBLLManager, RouterMixin):
         if challenge is not None:
             return challenge
         return UserManager.renew_session(user, session_key, model_registry, response)
+
+    @staticmethod
+    @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
+    def answer_invitation_by_code(
+        body: Dict[str, Any] | None = None,
+        ip_address: str | None = None,
+        authorization: Optional[str] = None,
+        model_registry: Any = None,
+    ) -> Dict[str, Any]:
+        """Answer the invitation ``invitation_code`` belongs to for the
+        presented session's account (the auth_invitations
+        ``answer_by_code`` hook). A code admits whoever holds it, so it is
+        answered for a signed-in person only, never an API key (400), and
+        attempts are counted per account as well as per address (the
+        route's limit): 429 past them."""
+        if model_registry is None:
+            raise ValueError("model_registry is required to answer an invitation")
+        requester = UserManager.auth(
+            model_registry=model_registry, authorization=authorization
+        )
+        token = (authorization or "").removeprefix("Bearer ").strip()
+        try:
+            UserManager._decode_jwt(token)
+        except jwt.PyJWTError:
+            raise HTTPException(
+                status_code=400,
+                detail="An invitation is answered by a signed-in person, not an API key",
+            )
+        user_id = str(requester.id)
+        count, window = parse_rate_spec(DEFAULT_AUTH_RATE_LIMIT)
+        if not within_limit(
+            f"invitation-answer:user:{user_id}", count, window, fail_closed=True
+        ):
+            raise HTTPException(
+                status_code=429,
+                detail="Too many attempts. Try again later.",
+                headers={"Retry-After": str(window)},
+            )
+        answer = _invitation_hooks["answer_by_code"]
+        if answer is None:
+            raise HTTPException(status_code=404, detail="Invitation not found")
+        fields = body or {}
+        return dict(
+            answer(
+                user_id,
+                str(fields.get("invitation_code") or ""),
+                str(fields.get("action") or "accept"),
+                model_registry,
+            )
+        )
 
     @staticmethod
     def _within_reauthentication_threshold(
