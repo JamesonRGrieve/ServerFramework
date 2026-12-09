@@ -6,6 +6,7 @@ Handles initialization, creation, applying, and management of migrations.
 """
 
 import argparse
+import hashlib
 import os
 import shutil
 import sys
@@ -105,6 +106,17 @@ def _describe_difference(difference: Any) -> str:
         name = getattr(item, "name", None)
         parts.append(str(name) if name is not None else str(item))
     return " ".join([str(op), *parts])
+
+
+def migration_lock_path(src_dir: Path, db_name_safe: str) -> Path:
+    """Where the migration lock for ``db_name_safe`` lives: the system temp
+    directory, never the source tree. It is keyed as before, by the checkout
+    (a digest of ``src_dir``) and the database, so two checkouts never share
+    a lock and a run writes nothing under ``src``."""
+    checkout = hashlib.sha256(str(Path(src_dir).resolve()).encode()).hexdigest()[:16]
+    return Path(tempfile.gettempdir()) / (
+        f"zephyrex.migration.{checkout}.{db_name_safe}.lock"
+    )
 
 
 class MigrationManager:
@@ -1806,7 +1818,7 @@ class {class_name}(Base):
         db_name_safe = (
             self.db_info["name"].replace("/", "_").replace("\\", "_").replace(":", "_")
         )
-        lock_file_path = self.paths["src_dir"] / f".migration.{db_name_safe}.lock"
+        lock_file_path = migration_lock_path(self.paths["src_dir"], db_name_safe)
         lock = FileLock(lock_file_path, timeout=120)  # 120 seconds timeout
 
         try:
