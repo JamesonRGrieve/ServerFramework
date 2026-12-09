@@ -341,8 +341,6 @@ FINDING_TEXT = {
     13: "the generic filter and check grant a server-written or admin-only "
     "record's creator EDIT, DELETE and SHARE (SF Logic's server_written "
     "attribute, with owner declarations)",
-    15: "an admin-only team record is created by plain members (SF "
-    "Identity, privacy)",
 }
 # Finding 6, by the paths it shows on (sf-tests-36).
 FINDING_6: Dict[Tuple[str, ...], Tuple[Tuple[str, str], ...]] = {
@@ -502,9 +500,6 @@ FINDING_13_MANAGER_DELETE: Tuple[Tuple[str, str], ...] = (
     ("webhooks", "webhook_deliveries"),
     ("x509_consumer", "user_x509_links"),
 )
-FINDING_15: Tuple[Tuple[str, str], ...] = (
-    ("auth_privacy", "data_residency_preferences"),
-)
 
 
 def _findings() -> Dict[Tuple[str, ...], str]:
@@ -536,8 +531,6 @@ def _findings() -> Dict[Tuple[str, ...], str]:
         note((extension, table, "check", "VIEW"), 4)
     for extension, table in FINDING_13_MANAGER_DELETE:
         note((extension, table, "manager", "DELETE"), 13)
-    for extension, table in FINDING_15:
-        note((extension, table, "manager", "CREATE"), 15)
     return cells
 
 
