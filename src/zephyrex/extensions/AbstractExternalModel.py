@@ -7,8 +7,6 @@ import inspect
 import json
 import os
 import threading
-import typing
-import warnings
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -24,7 +22,6 @@ from typing import (
     Tuple,
     Type,
     TypeVar,
-    Union,
 )
 
 from fastapi import HTTPException
@@ -35,10 +32,10 @@ from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
     NavigationNotIncludedError,
     PermanentExternalError,
+    unexpected_failure,
 )
 from zephyrex.extensions.FieldMappings import (
     FieldMapping,
-    MappingsLike,
     apply_from_external,
     apply_to_external,
     normalize_mappings,
@@ -65,8 +62,6 @@ def idempotent(fn: Callable) -> Callable:
 
     Usage:
         class Stripe_ChargeModel(AbstractExternalModel):
-            raises_typed_errors: ClassVar[bool] = True
-
             @staticmethod
             @idempotent
             def create_via_provider(provider_instance, **kwargs):
@@ -498,9 +493,9 @@ def _unwrap_provider_call(
     `{success, data, error}` envelope is no longer unwrapped: no provider
     returns it).
 
-    An unknown exception escapes as it is, unless `model_class` opts into
-    `raises_typed_errors`, which surfaces it as a `PermanentExternalError`
-    naming only its kind (its text can carry the request or a credential).
+    An unknown exception surfaces as `unexpected_failure`'s
+    `TransientExternalError`, naming only its kind (its text can carry the
+    request or a credential).
     """
 
     try:
@@ -510,14 +505,12 @@ def _unwrap_provider_call(
     except HTTPException:
         raise
     except Exception as exc:
-        if getattr(model_class, "raises_typed_errors", False):
-            raise PermanentExternalError(
-                f"{method_name} failed: {type(exc).__name__}",
-                provider=getattr(fn, "__qualname__", str(fn)),
-                ability=method_name,
-                cause=exc,
-            ) from exc
-        raise
+        raise unexpected_failure(
+            exc,
+            f"{method_name} failed",
+            provider=getattr(fn, "__qualname__", str(fn)),
+            ability=method_name,
+        ) from exc
 
 
 class AbstractExternalAPIClient(ABC):
@@ -851,16 +844,9 @@ class AbstractExternalModel(BaseModel, ABC):
     # External API resource identifier (e.g., "products", "customers")
     external_resource: ClassVar[str] = ""
 
-    # Field mappings between internal format and external API format.
-    # Accepts either the legacy `Dict[str, str]` rename-only shape (back-compat)
-    # or the new typed `List[FieldMapping]` shape from `extensions.FieldMappings`.
-    # Normalization happens lazily inside `to_external_format`/`from_external_format`.
-    field_mappings: ClassVar[Union[Dict[str, str], List[FieldMapping]]] = {}
-
-    # Item 1: opt-in flag: an unknown exception from this model's
-    # `*_via_provider` methods surfaces as a `PermanentExternalError` (see
-    # `_unwrap_provider_call`) instead of escaping as it is.
-    raises_typed_errors: ClassVar[bool] = False
+    # Field mappings between internal format and external API format, typed
+    # rules from `extensions.FieldMappings` (a `Rename` for a plain rename).
+    field_mappings: ClassVar[List[FieldMapping]] = []
 
     # Provider method mappings for CRUD operations
     provider_methods: ClassVar[Dict[str, str]] = {
@@ -873,57 +859,6 @@ class AbstractExternalModel(BaseModel, ABC):
 
     # External API client instance (set by manager)
     _api_client: ClassVar[Optional[AbstractExternalAPIClient]] = None
-
-    # ------------------------------------------------------------------
-    # Subclass hook (Item 1)
-    # ------------------------------------------------------------------
-
-    def __init_subclass__(cls, **kwargs: Any) -> None:
-        """Warn (do not raise) when a `*_via_provider` method is annotated
-        as returning a `dict`/`Dict`.
-
-        The legacy contract returned envelopes; the new contract returns
-        the unwrapped payload. A `dict` return annotation on a method
-        opted into the new contract (`raises_typed_errors = True` or
-        `@idempotent`) is almost certainly a leftover from migration and
-        deserves a warning.
-        """
-
-        super().__init_subclass__(**kwargs)
-        for name in (
-            "create_via_provider",
-            "get_via_provider",
-            "list_via_provider",
-            "update_via_provider",
-            "delete_via_provider",
-            "batch_create_via_provider",
-            "batch_update_via_provider",
-            "batch_delete_via_provider",
-        ):
-            method = cls.__dict__.get(name)
-            if method is None:
-                continue
-            try:
-                hints = typing.get_type_hints(method)
-            except Exception:
-                continue
-            return_type = hints.get("return")
-            if return_type is dict or (
-                getattr(return_type, "__origin__", None) is dict
-            ):
-                opted_in = getattr(cls, "raises_typed_errors", False) or getattr(
-                    method, "_idempotent", False
-                )
-                if opted_in:
-                    warnings.warn(
-                        f"{cls.__name__}.{name} is annotated as returning `dict`, but "
-                        f"this class opts into the typed-raise contract. The new "
-                        f"contract returns the unwrapped payload (any type) on "
-                        f"success and raises BaseExternalError on failure. Consider "
-                        f"updating the return annotation.",
-                        UserWarning,
-                        stacklevel=2,
-                    )
 
     @property
     def API(self) -> AbstractExternalAPIClient:
