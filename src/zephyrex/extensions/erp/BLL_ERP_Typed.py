@@ -56,11 +56,8 @@ from zephyrex.extensions.federation.BLL_Federation_Typed import (
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Preconditions import IfMatch, PreconditionFailed
-from zephyrex.logic.BLL_Providers import (
-    OPERATOR_SCOPES,
-    ProviderInstanceModel,
-    ProviderModel,
-)
+from zephyrex.logic.BLL_Providers import ProviderModel
+from zephyrex.logic.BLL_Providers import operator_instances as shared_operator_instances
 
 NAMESPACE_ID_DIGITS = 8
 # DocType bundles read at once while the catalogue is read at boot.
@@ -290,46 +287,33 @@ class ERPFederatedSource(AbstractFederatedSource):
 
 
 def operator_instances(model_registry: Any) -> List[ERPInstance]:
-    """The enabled, undeleted root- and system-scoped instances of the
-    extension's providers, oldest first."""
+    """The enabled, live operator's instances (``BLL_Providers.
+    operator_instances``) of the extension's providers, oldest first.
+
+    Read at boot, before the registry is committed: table reads only, no
+    manager."""
     from zephyrex.extensions.erp.EXT_ERP import EXT_ERP
 
-    base, root = model_registry.DB.manager.Base, env("ROOT_ID")
-    provider_db = ProviderModel.DB(base)
     names = [provider.name for provider in EXT_ERP.providers]
-    providers: List[ProviderModel] = provider_db.list(
-        requester_id=root,
-        model_registry=model_registry,
-        return_type="dto",
-        override_dto=ProviderModel,
-        filters=[
-            provider_db.name.in_(names),
-            # A deleted provider serves nothing (ROOT's reads are live;
-            # kept as a guard).
-            provider_db.deleted_at.is_(None),
-        ],
-    )
-    by_id = {str(provider.id): provider for provider in providers}
-    if not by_id:
-        return []
-    instance_db = ProviderInstanceModel.DB(base)
-    instances: List[ProviderInstanceModel] = instance_db.list(
-        requester_id=root,
-        model_registry=model_registry,
-        return_type="dto",
-        override_dto=ProviderInstanceModel,
-        filters=[
-            instance_db.provider_id.in_(list(by_id)),
-            instance_db.scope.in_(sorted(OPERATOR_SCOPES)),
-            instance_db.deleted_at.is_(None),
-        ],
-    )
+    provider_db = ProviderModel.DB(model_registry.DB.manager.Base)
+    by_id = {
+        str(row.id): str(row.name)
+        for row in provider_db.list(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            return_type="dto",
+            override_dto=ProviderModel,
+            filters=[provider_db.name.in_(names), provider_db.deleted_at.is_(None)],
+        )
+        or []
+    }
     found: List[ERPInstance] = []
-    for instance in sorted(
-        instances, key=lambda row: (str(row.created_at), str(row.id))
-    ):
-        provider = _erp_provider_named(by_id[str(instance.provider_id)].name)
-        if instance.enabled is not False and provider is not None:
+    for instance in shared_operator_instances(model_registry, names):
+        if instance.enabled is False:
+            continue
+        name = by_id.get(str(instance.provider_id))
+        provider = _erp_provider_named(name) if name is not None else None
+        if provider is not None:
             found.append(ERPInstance(model=instance, provider=provider))
     return found
 

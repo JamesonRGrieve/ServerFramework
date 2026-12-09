@@ -211,6 +211,14 @@ class TestMeasureMemory:
         assert outer() > 0
         del outer_data, inner_data
 
+    def test_a_nested_block_counts_only_its_own_allocations(self):
+        with measure_memory():
+            held = bytearray(1_000_000)
+            with measure_memory() as inner:
+                small = bytearray(10_000)
+            assert 10_000 <= inner() < 100_000
+        del held, small
+
 
 class TestQueryCounter:
     @pytest.fixture
@@ -496,3 +504,77 @@ class TestProfile:
             profile.threshold_for(ScalingMetric.MEMORY)
             is DEFAULT_THRESHOLDS[ScalingMetric.MEMORY]
         )
+
+
+class NoisyProbe:
+    """A list over n rows that allocates ``BASE`` bytes plus ``per_row`` (n)
+    bytes per row, or n squared with ``quadratic``; ``spike`` adds a one-off
+    1 MB at the largest n on the runs it names, as another thread
+    allocating under tracemalloc did to DB_Auth's session list (n=4 -> 48 kB,
+    n=9 -> 42 kB, n=21 -> 727 kB)."""
+
+    BASE = 45_000
+    SPIKE = 1_000_000
+
+    def __init__(self, quadratic: bool = False, spike=lambda run: False):
+        self.quadratic = quadratic
+        self.spike = spike
+        self.runs = 0
+
+    def operation(self, n: int) -> None:
+        self.runs += 1
+        rows = n * n * 20_000 if self.quadratic else n * 100
+        extra = self.SPIKE if n == 20 and self.spike(self.runs) else 0
+        bytearray(self.BASE + rows + extra)
+
+
+NOISY = ScalabilityProfile(
+    n_values=[3, 8, 20], metrics=[ScalingMetric.MEMORY], repetitions=2
+)
+NOISY_ONCE = ScalabilityProfile(
+    n_values=[3, 8, 20], metrics=[ScalingMetric.MEMORY], repetitions=1
+)
+
+
+class TestMemoryNoise:
+    def test_one_spiky_run_does_not_move_a_sample(self):
+        probe = NoisyProbe(spike=lambda run: run == 5)
+        result = assert_scaling_within_bounds(
+            probe.operation, NOISY, ScalingMetric.MEMORY
+        )
+        assert result.samples[-1].value < NoisyProbe.SPIKE
+        assert probe.runs == 6
+
+    def test_a_planted_quadratic_still_fails_through_the_same_noise(self):
+        probe = NoisyProbe(quadratic=True, spike=lambda run: run == 5)
+        with pytest.raises(AssertionError, match="scaling regressed"):
+            assert_scaling_within_bounds(probe.operation, NOISY, ScalingMetric.MEMORY)
+        # A clean quadratic fit is not measured twice.
+        assert probe.runs == 6
+
+    def test_a_scattered_failing_fit_is_measured_once_more(self):
+        probe = NoisyProbe(spike=lambda run: run == 3)
+        result = assert_scaling_within_bounds(
+            probe.operation, NOISY_ONCE, ScalingMetric.MEMORY
+        )
+        assert result.passed
+        assert probe.runs == 6
+
+    def test_scatter_that_repeats_still_fails(self):
+        probe = NoisyProbe(spike=lambda run: True)
+        with pytest.raises(AssertionError, match="scaling regressed"):
+            assert_scaling_within_bounds(
+                probe.operation, NOISY_ONCE, ScalingMetric.MEMORY
+            )
+        assert probe.runs == 6
+
+    def test_the_scatter_reads_as_unreliable(self):
+        from zephyrex.lib.Scalability import RELIABLE_R_SQUARED
+
+        samples = [
+            MeasurementSample(n, ScalingMetric.MEMORY, value)
+            for n, value in ((4, 48403.5), (9, 42229.5), (21, 727146))
+        ]
+        result = evaluate_scaling(samples, DEFAULT_THRESHOLDS[ScalingMetric.MEMORY])
+        assert not result.passed
+        assert result.fit.r_squared < RELIABLE_R_SQUARED
