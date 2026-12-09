@@ -245,6 +245,16 @@ class UserTeamManager(AbstractBLLManager, RouterMixin):
         """Changing a membership acts on its holder, and a new role is a
         grant: both are TeamAuthority's to allow."""
         membership = self._membership(id)
+        # TeamAuthority judges the stored row, and the write below is the
+        # server's: a membership keeps its team and its member.
+        for fixed in ("team_id", "user_id"):
+            if fixed in kwargs and str(kwargs[fixed] or "") != str(
+                getattr(membership, fixed) or ""
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"A membership's {fixed} cannot be changed",
+                )
         authority = self._authority(membership.team_id)
         authority.assert_may_act_on(membership.role_id)
         if membership.user_id == self.requester.id and not authority.unlimited:
@@ -264,7 +274,13 @@ class UserTeamManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=409, detail="A team must keep at least one admin"
             )
-        return super().update(id, **kwargs)
+        # TeamAuthority has decided. The row is the server's (the creator's
+        # by TeamManager.create, an invitation's by its acceptance, both as
+        # root), so the server writes the change, as delete does; written as
+        # the admin, the table layer refused a row root created.
+        return AbstractBLLManager.update(
+            type(self).as_root(self.model_registry), id, **kwargs
+        )
 
     def delete(self, id: str) -> None:
         """Removing a member acts on them; a member may always leave. A
