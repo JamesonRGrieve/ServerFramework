@@ -39,6 +39,7 @@ from zephyrex.extensions.ExternalErrors import (
     TransientExternalError,
     fail_fast,
     map_upstream_status,
+    unexpected_failure,
 )
 from zephyrex.extensions.FieldMappings import (
     Compose,
@@ -310,10 +311,8 @@ class Smtp2goProvider(AbstractEmailProvider):
             raise
         except Exception as e:  # noqa: BLE001
             logger.error(f"Error sending SMTP2go email: {e}")
-            # The reason is logged; the answer names only the kind of
-            # failure, never a server's or library's text.
-            raise TransientExternalError(
-                f"Failed to send email: {type(e).__name__}", provider=cls.name
+            raise unexpected_failure(
+                e, "Failed to send email", provider=cls.name
             ) from e
 
     @staticmethod

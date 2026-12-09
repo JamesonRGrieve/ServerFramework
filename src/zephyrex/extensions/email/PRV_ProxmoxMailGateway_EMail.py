@@ -48,6 +48,7 @@ from zephyrex.extensions.ExternalErrors import (
     NotConfiguredExternalError,
     TransientExternalError,
     fail_fast,
+    unexpected_failure,
 )
 from zephyrex.extensions.FieldMappings import (
     Compose,
@@ -430,10 +431,8 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
             raise
         except Exception as e:  # noqa: BLE001
             logger.error(f"Error sending PMG email: {e}")
-            # The reason is logged; the answer names only the kind of
-            # failure, never a server's or library's text.
-            raise TransientExternalError(
-                f"Failed to send email: {type(e).__name__}", provider=cls.name
+            raise unexpected_failure(
+                e, "Failed to send email", provider=cls.name
             ) from e
 
     # -------------------------------------------------------------- management

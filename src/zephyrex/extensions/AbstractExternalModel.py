@@ -32,6 +32,7 @@ from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
     NavigationNotIncludedError,
     PermanentExternalError,
+    unexpected_failure,
 )
 from zephyrex.extensions.FieldMappings import (
     FieldMapping,
@@ -492,8 +493,9 @@ def _unwrap_provider_call(
     `{success, data, error}` envelope is no longer unwrapped: no provider
     returns it).
 
-    An unknown exception surfaces as a `PermanentExternalError` naming only
-    its kind (its text can carry the request or a credential).
+    An unknown exception surfaces as `unexpected_failure`'s
+    `TransientExternalError`, naming only its kind (its text can carry the
+    request or a credential).
     """
 
     try:
@@ -503,11 +505,11 @@ def _unwrap_provider_call(
     except HTTPException:
         raise
     except Exception as exc:
-        raise PermanentExternalError(
-            f"{method_name} failed: {type(exc).__name__}",
+        raise unexpected_failure(
+            exc,
+            f"{method_name} failed",
             provider=getattr(fn, "__qualname__", str(fn)),
             ability=method_name,
-            cause=exc,
         ) from exc
 
 

@@ -163,6 +163,27 @@ class NavigationNotIncludedError(InvalidInputExternalError):
     being named in the request's `include` set, while strict mode is on."""
 
 
+def unexpected_failure(
+    exc: BaseException,
+    what: str,
+    *,
+    provider: Optional[str] = None,
+    ability: Optional[str] = None,
+) -> "TransientExternalError":
+    """The typed error for an exception no mapper recognised (a library's or
+    the network's): transient, since it may succeed on a retry or the next
+    provider, and retries are bounded (so is a bug that always raises).
+    Only a typed 4xx or a validation failure is permanent. The message
+    names ``what`` failed and the exception's kind, never its text, which
+    can carry the request, the account's data or a credential."""
+    return TransientExternalError(
+        f"{what}: {type(exc).__name__}",
+        provider=provider,
+        ability=ability,
+        cause=exc,
+    )
+
+
 def map_upstream_status(
     status: int,
     message: str = "",
@@ -475,6 +496,7 @@ class SilentDroppedModel(BaseModel):
 
 
 __all__ = [
+    "unexpected_failure",
     "BaseExternalError",
     "TransientExternalError",
     "AuthExternalError",

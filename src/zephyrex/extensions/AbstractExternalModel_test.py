@@ -275,11 +275,14 @@ class TestUnwrapProviderCall:
         with pytest.raises(TransientExternalError):
             _unwrap_provider_call(_Stub_Model, "create", fake_provider, None)
 
-    def test_an_unknown_exception_is_permanent_naming_only_its_kind(self):
+    def test_an_unknown_exception_is_transient_naming_only_its_kind(self):
+        """One rule with the email send paths (``unexpected_failure``): an
+        unrecognised failure may pass on a retry or the next provider."""
+
         def fake_provider(provider_instance, **kwargs):
             raise RuntimeError("kaboom: token=sk-secret")
 
-        with pytest.raises(PermanentExternalError) as raised:
+        with pytest.raises(TransientExternalError) as raised:
             _unwrap_provider_call(_Stub_Model, "create", fake_provider, None)
         # The kind, never the text: it can carry the request or a credential.
         assert "RuntimeError" in str(raised.value)
