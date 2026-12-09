@@ -6,10 +6,8 @@ These types are the canonical contract between the Provider Rotation system
 (`RotationManager`, `AbstractStaticProvider`) and the rest of the framework
 (`AbstractExternalManager`, `AbstractBLLManager`, FastAPI/Strawberry layers).
 
-A `*_via_provider` method that opts into the typed-raise contract (see
-`AbstractExternalModel.raises_typed_errors` and the `@idempotent` decorator)
-returns the raw payload on success and raises one of the
-`BaseExternalError` subclasses on failure. The rotation system reads
+A `*_via_provider` method returns the raw payload on success and raises
+one of the `BaseExternalError` subclasses on failure. The rotation system reads
 `error.failure_class` (implicit from the type) to decide whether to retry,
 back off, mark the provider unhealthy, or surface the error directly to the
 caller.

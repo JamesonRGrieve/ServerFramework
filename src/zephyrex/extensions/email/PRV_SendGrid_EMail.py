@@ -1681,21 +1681,3 @@ class SendGrid_CampaignModel(AbstractExternalModel):
             provider_instance,
             lambda api: api.marketing.campaigns._(campaign_id).delete(),
         )
-
-
-# ============================================================================
-# SMTP2go Provider (HTTP API transport)
-# ============================================================================
-
-try:
-    import httpx as _httpx  # noqa: F401
-
-    _httpx_available = True
-except ImportError:
-    _httpx_available = False
-    import warnings
-
-    warnings.warn(
-        "httpx package missing, but in PIP_Dependencies, will likely install on run",
-        ImportWarning,
-    )

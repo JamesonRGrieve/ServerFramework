@@ -130,23 +130,9 @@ class AbstractGraphQLProvider(AbstractStaticProvider):
     ) -> ProviderHTTPClient:
         """Build the bound HTTP client used by the federation transport."""
 
-        if instance is None:
-            instance = getattr(cls._instance, "model", None) if cls._instance else None
-        auth_strategy: Optional[AuthStrategy] = None
-        if instance is not None:
-            try:
-                auth_strategy = cls.build_auth_strategy(
-                    instance, getattr(instance, "credentials", None)
-                )
-            except Exception as exc:  # pragma: no cover - defensive
-                logger.debug(
-                    "GraphQL provider %s: auth strategy build failed: %s",
-                    cls.__name__,
-                    exc,
-                )
         return ProviderHTTPClient(
             policy=policy or ClientPolicy(),
-            auth_strategy=auth_strategy,
+            auth_strategy=cls._auth_strategy_for(instance),
             rate_limit=rate_limit or cls.rate_limit,
             provider_name=cls.__name__,
             provider=cls,
@@ -160,23 +146,38 @@ class AbstractGraphQLProvider(AbstractStaticProvider):
         policy: Optional[ClientPolicy] = None,
         rate_limit: Optional[Any] = None,
     ) -> ProviderHTTPClientSync:
-        if instance is None:
-            instance = getattr(cls._instance, "model", None) if cls._instance else None
-        auth_strategy: Optional[AuthStrategy] = None
-        if instance is not None:
-            try:
-                auth_strategy = cls.build_auth_strategy(
-                    instance, getattr(instance, "credentials", None)
-                )
-            except Exception:  # pragma: no cover - defensive
-                auth_strategy = None
+        """:meth:`http_client` for a synchronous caller."""
+
         return ProviderHTTPClientSync(
             policy=policy or ClientPolicy(),
-            auth_strategy=auth_strategy,
+            auth_strategy=cls._auth_strategy_for(instance),
             rate_limit=rate_limit or cls.rate_limit,
             provider_name=cls.__name__,
             provider=cls,
         )
+
+    @classmethod
+    def _auth_strategy_for(
+        cls, instance: Optional[ProviderInstanceModel]
+    ) -> Optional[AuthStrategy]:
+        """The auth strategy for ``instance`` (else the bonded instance's
+        model); None without an instance or when building it fails."""
+
+        if instance is None:
+            instance = getattr(cls._instance, "model", None) if cls._instance else None
+        if instance is None:
+            return None
+        try:
+            return cls.build_auth_strategy(
+                instance, getattr(instance, "credentials", None)
+            )
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.debug(
+                "GraphQL provider %s: auth strategy build failed: %s",
+                cls.__name__,
+                exc,
+            )
+            return None
 
     @classmethod
     def upstream_transport(
@@ -204,40 +205,61 @@ class AbstractGraphQLProvider(AbstractStaticProvider):
         client = cls.http_client(instance=instance)
         if cls.federation_style == "apollo_v2":
             try:
-                response = await client.post(
-                    cls.upstream_url, json={"query": APOLLO_SDL_QUERY}
-                )
-                sdl = (
-                    response.get("data", {}).get("_service", {}).get("sdl")
-                    if isinstance(response, dict)
-                    else None
-                )
-                if sdl:
-                    return ingest_apollo_sdl(sdl)
-                if cls.require_apollo_v2_when_advertised:
-                    raise RuntimeError(
-                        f"{cls.__name__} declared federation_style=apollo_v2 "
-                        f"but upstream {cls.upstream_url!r} did not return "
-                        f"a `_service.sdl`."
+                found = cls._apollo_schema(
+                    await client.post(
+                        cls.upstream_url, json={"query": APOLLO_SDL_QUERY}
                     )
+                )
+                if found is not None:
+                    return found
             except Exception as exc:
                 if cls.require_apollo_v2_when_advertised:
                     raise
-                logger.warning(
-                    "Apollo Federation v2 probe failed for %s; falling back to "
-                    "introspection: %s",
-                    cls.__name__,
-                    exc,
-                )
+                cls._apollo_fallback(exc)
         # Stitching / namespaced path.
-        response = await client.post(
-            cls.upstream_url, json={"query": INTROSPECTION_QUERY}
+        return cls._ingested_from(
+            await client.post(cls.upstream_url, json={"query": INTROSPECTION_QUERY})
         )
-        if not isinstance(response, dict) or "data" not in response:
+
+    @classmethod
+    def _apollo_schema(cls, answer: Any) -> Optional[IngestedSchema]:
+        """The federated schema in an Apollo ``_service { sdl }`` answer;
+        None when it has none (introspection follows), unless the provider
+        requires Apollo Federation v2."""
+
+        sdl = (
+            answer.get("data", {}).get("_service", {}).get("sdl")
+            if isinstance(answer, dict)
+            else None
+        )
+        if sdl:
+            return ingest_apollo_sdl(sdl)
+        if cls.require_apollo_v2_when_advertised:
             raise RuntimeError(
-                f"{cls.__name__}: introspection returned unexpected envelope: {response!r}"
+                f"{cls.__name__} declared federation_style=apollo_v2 "
+                f"but upstream {cls.upstream_url!r} did not return "
+                f"a `_service.sdl`."
             )
-        return ingest_introspection(response["data"])
+        return None
+
+    @classmethod
+    def _apollo_fallback(cls, exc: Exception) -> None:
+        logger.warning(
+            "Apollo Federation v2 probe failed for %s; falling back to "
+            "introspection: %s",
+            cls.__name__,
+            exc,
+        )
+
+    @classmethod
+    def _ingested_from(cls, answer: Any) -> IngestedSchema:
+        """The schema in a standard introspection answer."""
+
+        if not isinstance(answer, dict) or "data" not in answer:
+            raise RuntimeError(
+                f"{cls.__name__}: introspection returned unexpected envelope: {answer!r}"
+            )
+        return ingest_introspection(answer["data"])
 
     @classmethod
     def transformer(cls) -> SchemaTransformer:
@@ -286,37 +308,18 @@ class AbstractGraphQLProvider(AbstractStaticProvider):
         client = cls.http_client_sync(instance=instance)
         if cls.federation_style == "apollo_v2":
             try:
-                response = client.post(
-                    cls.upstream_url, json={"query": APOLLO_SDL_QUERY}
+                found = cls._apollo_schema(
+                    client.post(cls.upstream_url, json={"query": APOLLO_SDL_QUERY})
                 )
-                sdl = (
-                    response.get("data", {}).get("_service", {}).get("sdl")
-                    if isinstance(response, dict)
-                    else None
-                )
-                if sdl:
-                    return ingest_apollo_sdl(sdl)
-                if cls.require_apollo_v2_when_advertised:
-                    raise RuntimeError(
-                        f"{cls.__name__} declared federation_style=apollo_v2 "
-                        f"but upstream {cls.upstream_url!r} did not return "
-                        f"a `_service.sdl`."
-                    )
+                if found is not None:
+                    return found
             except Exception as exc:
                 if cls.require_apollo_v2_when_advertised:
                     raise
-                logger.warning(
-                    "Apollo Federation v2 probe failed for %s; falling back to "
-                    "introspection: %s",
-                    cls.__name__,
-                    exc,
-                )
-        response = client.post(cls.upstream_url, json={"query": INTROSPECTION_QUERY})
-        if not isinstance(response, dict) or "data" not in response:
-            raise RuntimeError(
-                f"{cls.__name__}: introspection returned unexpected envelope: {response!r}"
-            )
-        return ingest_introspection(response["data"])
+                cls._apollo_fallback(exc)
+        return cls._ingested_from(
+            client.post(cls.upstream_url, json={"query": INTROSPECTION_QUERY})
+        )
 
     @classmethod
     def register_with_registry_sync(

@@ -7,10 +7,9 @@ include plumbing, and field-mapping pipeline integration.
 from __future__ import annotations
 
 import os
-import warnings
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, ClassVar, Dict, List
+from typing import Any, ClassVar, List
 
 import pytest
 
@@ -94,33 +93,6 @@ class TestFieldMappingPipelineIntegration:
             "price": Decimal("9.99"),
             "status": "active",
         }
-
-    def test_legacy_dict_field_mappings_still_work(self):
-        class _LegacyModel(AbstractExternalModel):
-            field_mappings: ClassVar[Dict[str, str]] = {"a": "A", "b": "B"}
-
-            @staticmethod
-            def create_via_provider(provider_instance, **kwargs):
-                return kwargs
-
-            @staticmethod
-            def get_via_provider(provider_instance, external_id):
-                return {}
-
-            @staticmethod
-            def list_via_provider(provider_instance, **kwargs):
-                return []
-
-            @staticmethod
-            def update_via_provider(provider_instance, external_id, **kwargs):
-                return {}
-
-            @staticmethod
-            def delete_via_provider(provider_instance, external_id):
-                return None
-
-        out = _LegacyModel.to_external_format({"a": 1, "b": 2})
-        assert out == {"A": 1, "B": 2}
 
 
 class TestIdempotencyDecorator:
@@ -303,45 +275,15 @@ class TestUnwrapProviderCall:
         with pytest.raises(TransientExternalError):
             _unwrap_provider_call(_Stub_Model, "create", fake_provider, None)
 
-    def test_unknown_exception_wrapped_when_opted_in(self):
-        class _Opt(AbstractExternalModel):
-            raises_typed_errors: ClassVar[bool] = True
-
-            @staticmethod
-            def create_via_provider(p, **kw):
-                return None
-
-            @staticmethod
-            def get_via_provider(p, eid):
-                return None
-
-            @staticmethod
-            def list_via_provider(p, **kw):
-                return []
-
-            @staticmethod
-            def update_via_provider(p, eid, **kw):
-                return None
-
-            @staticmethod
-            def delete_via_provider(p, eid):
-                return None
-
+    def test_an_unknown_exception_is_permanent_naming_only_its_kind(self):
         def fake_provider(provider_instance, **kwargs):
             raise RuntimeError("kaboom: token=sk-secret")
 
         with pytest.raises(PermanentExternalError) as raised:
-            _unwrap_provider_call(_Opt, "create", fake_provider, None)
+            _unwrap_provider_call(_Stub_Model, "create", fake_provider, None)
         # The kind, never the text: it can carry the request or a credential.
         assert "RuntimeError" in str(raised.value)
         assert "sk-secret" not in str(raised.value)
-
-    def test_unknown_exception_not_wrapped_when_not_opted_in(self):
-        def fake_provider(provider_instance, **kwargs):
-            raise RuntimeError("kaboom")
-
-        with pytest.raises(RuntimeError):
-            _unwrap_provider_call(_Stub_Model, "create", fake_provider, None)
 
     def test_payload_passthrough_when_not_an_envelope(self):
         def fake_provider(provider_instance, **kwargs):
@@ -549,71 +491,3 @@ class TestBatchedNavigationResolveMany:
         )
         assert again["a"]["name"] == "name_a"
         assert _FakeManager.list_calls == []  # cache hit
-
-
-class TestInitSubclassWarning:
-    def test_warns_on_dict_return_when_opted_in(self):
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-
-            class _Suspect(AbstractExternalModel):
-                raises_typed_errors: ClassVar[bool] = True
-
-                @staticmethod
-                def create_via_provider(provider_instance, **kwargs) -> dict:
-                    return {}
-
-                @staticmethod
-                def get_via_provider(provider_instance, external_id):
-                    return {}
-
-                @staticmethod
-                def list_via_provider(provider_instance, **kwargs):
-                    return []
-
-                @staticmethod
-                def update_via_provider(provider_instance, external_id, **kwargs):
-                    return {}
-
-                @staticmethod
-                def delete_via_provider(provider_instance, external_id):
-                    return None
-
-            suspect_warns = [
-                w
-                for w in caught
-                if "raises_typed_errors" not in str(w.message)
-                and issubclass(w.category, UserWarning)
-            ]
-            # At least one warning should have fired about `dict` return.
-            assert any("dict" in str(w.message) for w in suspect_warns)
-
-    def test_does_not_warn_when_not_opted_in(self):
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-
-            class _LegacyOK(AbstractExternalModel):
-                @staticmethod
-                def create_via_provider(provider_instance, **kwargs) -> dict:
-                    return {}
-
-                @staticmethod
-                def get_via_provider(provider_instance, external_id):
-                    return {}
-
-                @staticmethod
-                def list_via_provider(provider_instance, **kwargs):
-                    return []
-
-                @staticmethod
-                def update_via_provider(provider_instance, external_id, **kwargs):
-                    return {}
-
-                @staticmethod
-                def delete_via_provider(provider_instance, external_id):
-                    return None
-
-            assert not any(
-                "dict" in str(w.message) and issubclass(w.category, UserWarning)
-                for w in caught
-            )
