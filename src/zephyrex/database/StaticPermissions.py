@@ -1045,15 +1045,19 @@ def check_permission(
 
         # A record ROOT wrote is ROOT's, except where the filter says
         # otherwise (generate_permission_filter): a membership, which the
-        # server writes for the team, and a row whose user_id names the
-        # asker, written for them (finding 4). Those are decided below, as
-        # the filter decides them.
+        # server writes for the team, decided below as the filter decides
+        # it; and a row whose user_id names the asker, written for them,
+        # which they view (finding 4). Changing such a row stays ROOT's: the
+        # server wrote it about them, not for them to rewrite.
         elif (
             hasattr(record, "created_by_user_id")
             and record.created_by_user_id == env("ROOT_ID")
             and not (
                 record_db_cls.__tablename__ == MEMBERSHIPS_TABLE
-                or str(getattr(record, "user_id", None) or "") == str(user_id)
+                or (
+                    required_level == PermissionType.VIEW
+                    and str(getattr(record, "user_id", None) or "") == str(user_id)
+                )
             )
         ):
             return (

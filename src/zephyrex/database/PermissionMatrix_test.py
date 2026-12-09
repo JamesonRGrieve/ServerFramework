@@ -214,6 +214,7 @@ FINDING_CELLS = {
         "teams_parent-check-VIEW-invitee",
         "teams_parent-filter-VIEW-invitee",
         "teams_parent-manager-VIEW-invitee",
+        "user_teams-check-VIEW-invitee",
         "user_teams-filter-VIEW-invitee",
         "user_teams-manager-VIEW-invitee",
     ),
