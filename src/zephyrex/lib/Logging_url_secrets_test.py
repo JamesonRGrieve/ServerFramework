@@ -59,3 +59,53 @@ def test_the_uvicorn_access_log_scrubs_a_query_token() -> None:
     assert "GET /v1/auth/email-verification/redeem?token=" in line
     assert "next=/home" in line
     assert SECRET not in line
+
+
+def test_the_access_log_uvicorn_configures_for_run_scrubs_a_query_token() -> None:
+    """As ``zephyrex.run`` starts uvicorn: the framework is imported (so the
+    scrubber is on ``uvicorn.access``) before uvicorn's Config applies its
+    logging dictConfig, which replaces the logger's handlers and levels but
+    never its filters. A record for the redeem URL, formatted by the access
+    handler that configuration installs, carries no token."""
+    uvicorn_config = pytest.importorskip("uvicorn.config")
+    import zephyrex.lib.Logging  # noqa: F401  (installs the access-log filter)
+
+    names = ("uvicorn", "uvicorn.error", "uvicorn.access")
+    saved = {
+        name: (
+            logging.getLogger(name).handlers[:],
+            logging.getLogger(name).level,
+            logging.getLogger(name).propagate,
+        )
+        for name in names
+    }
+    try:
+        # Config applies uvicorn's LOGGING_CONFIG when it is made.
+        uvicorn_config.Config(
+            "zephyrex.app:instance", factory=True, log_level="info", use_colors=False
+        )
+        access = logging.getLogger("uvicorn.access")
+        assert access.handlers, "uvicorn configured no access handler"
+        record = access.makeRecord(
+            access.name,
+            logging.INFO,
+            __file__,
+            0,
+            '%s - "%s %s HTTP/%s" %d',
+            ("10.0.0.1:5000", "GET", PATH, "1.1", 200),
+            None,
+        )
+        assert access.filter(record)
+        lines = [handler.format(record) for handler in access.handlers]
+    finally:
+        for name, (handlers, level, propagate) in saved.items():
+            logger = logging.getLogger(name)
+            for handler in logger.handlers[:]:
+                logger.removeHandler(handler)
+            for handler in handlers:
+                logger.addHandler(handler)
+            logger.setLevel(level)
+            logger.propagate = propagate
+    for line in lines:
+        assert "GET /v1/auth/email-verification/redeem?token=" in line
+        assert SECRET not in line
