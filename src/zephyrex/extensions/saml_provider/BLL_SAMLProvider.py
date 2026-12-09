@@ -154,6 +154,12 @@ def _root() -> str:
 # ---------------------------------------------------------------------------
 
 
+# The SP fields an update clears with an explicit null (a null sent, in the
+# body's model_fields_set); every other null, like an omitted field, keeps
+# the stored value.
+SP_NULL_CLEARS = frozenset({"certificate"})
+
+
 class SamlServiceProviderModel(ApplicationModel, UpdateMixinModel, metaclass=ModelMeta):
     """A Service Provider registered with this IdP."""
 
@@ -165,7 +171,9 @@ class SamlServiceProviderModel(ApplicationModel, UpdateMixinModel, metaclass=Mod
     certificate: Optional[str] = Field(
         None,
         description="The SP's X.509 certificate (PEM): verifies its signed "
-        "AuthnRequests, and encrypts assertions when encrypt_assertions is set",
+        "AuthnRequests, and encrypts assertions when encrypt_assertions is set. "
+        "A REST update (PUT) that sends it as null clears it; one that omits "
+        "it keeps it",
     )
     require_signed_requests: bool = Field(
         False, description="Refuse an AuthnRequest that is not signed"
@@ -202,6 +210,11 @@ class SamlServiceProviderModel(ApplicationModel, UpdateMixinModel, metaclass=Mod
         enabled: bool = True
 
     class Update(BaseModel):
+        """An omitted field keeps its value, and so does a null one, except
+        for the fields in ``SP_NULL_CLEARS`` (the certificate): there a null
+        the update sends (in ``model_fields_set``) clears the stored value.
+        GraphQL drops every null from its input, so it clears nothing."""
+
         name: Optional[str] = None
         entity_id: Optional[str] = None
         acs_urls: Optional[List[str]] = None
@@ -444,17 +457,18 @@ class SamlServiceProviderManager(AbstractBLLManager, RouterMixin):
 
     def update(self, id: str, **kwargs: Any) -> Any:
         stored = self.get(id=id).model_dump()
+        # The route passes only the fields the body set, so a null here was
+        # sent: it clears a field in SP_NULL_CLEARS and is ignored elsewhere.
         changes = {
             k: v
             for k, v in kwargs.items()
             if k in SamlServiceProviderModel.Update.model_fields
+            and (v is not None or k in SP_NULL_CLEARS)
         }
-        checked = checked_registration(
-            {**stored, **{k: v for k, v in changes.items() if v is not None}}
-        )
+        checked = checked_registration({**stored, **changes})
         if checked["entity_id"] != stored["entity_id"]:
             self._refuse_taken_entity_id(checked["entity_id"], own_id=id)
-        normalized = {key: checked[key] for key in changes if changes[key] is not None}
+        normalized = {key: checked[key] for key in changes}
         extra = {
             k: v
             for k, v in kwargs.items()
