@@ -478,16 +478,17 @@ class SignInResponse(RouteModel):
 def register_external_account(
     model_registry: Any,
     *,
+    method: str,
     source: str,
     identity: str,
     email: Optional[str] = None,
     display_name: Optional[str] = None,
-    refusal: str = "No account is linked to this identity",
 ) -> str:
     """The id of a new account for an external ``identity`` seen for the
     first time, as ``REGISTRATION_MODE`` allows
-    (``UserManager.provision_external``: ``closed`` refuses it with 403
-    ``refusal``; ``invite`` makes it only for an ``email`` with a pending
+    (``UserManager.provision_external``, the one rule of
+    logic/BLL_Auth/admission.py: ``closed`` refuses it with the 403 naming
+    ``method``; ``invite`` makes it only for an ``email`` with a pending
     invitation, applied to the account; ``open`` and ``sso`` make it).
 
     ``email`` is one the protocol vouches for, or None: it is stored on the
@@ -497,8 +498,8 @@ def register_external_account(
 
     created = UserManager.provision_external(
         model_registry,
+        method=method,
         email=email,
-        closed_detail=refusal,
         display_name=display_name or identity,
     )
     logger.info("%s: created user %s for %s", source, created.id, identity)
@@ -641,11 +642,11 @@ class ExternalIdentityLinkManager(AbstractBLLManager):
         self,
         key: Dict[str, Any],
         *,
+        method: str,
         source: str,
         identity: str,
         email: Optional[str] = None,
         display_name: Optional[str] = None,
-        refusal: str = "No account is linked to this identity",
     ) -> Any:
         """Link the identity ``key`` names (shown as ``identity``), seen for
         the first time: to the one account holding ``email`` (one the
@@ -658,11 +659,11 @@ class ExternalIdentityLinkManager(AbstractBLLManager):
         else:
             user_id = register_external_account(
                 self.model_registry,
+                method=method,
                 source=source,
                 identity=identity,
                 email=email,
                 display_name=display_name,
-                refusal=refusal,
             )
         return self._link(str(user_id), **key)
 

@@ -115,3 +115,90 @@ class TestRegionCatalog:
             with pytest.raises(HTTPException) as refused:
                 regions.create(name="mine")
         assert refused.value.status_code == 403
+
+
+class TestTeamResidencyIsATeamAdminDecision:
+    """Finding 15: where a team's data lives is decided by a live admin of
+    the team. A plain member reads the team's preferences but neither sets,
+    changes nor removes them; a user's own preference stays their own."""
+
+    @pytest.fixture
+    def setup(self, isolated_extension_server):
+        import uuid
+        from types import SimpleNamespace
+
+        from zephyrex.lib.Environment import env
+        from zephyrex.testing.factories import (
+            add_user_to_team,
+            create_team,
+            create_user,
+        )
+
+        server = isolated_extension_server(REGION_EXTENSIONS)
+        registry = server.app.state.model_registry
+        with DataRegionManager(
+            requester_id=env("ROOT_ID"), model_registry=registry
+        ) as regions:
+            region = regions.create(name=f"eu-{uuid.uuid4().hex[:8]}")
+            other = regions.create(name=f"us-{uuid.uuid4().hex[:8]}")
+        admin = create_user(server)
+        team = create_team(server, admin.id)
+        member = create_user(server)
+        add_user_to_team(server, member.id, team.id, env("USER_ROLE_ID"))
+        return SimpleNamespace(
+            registry=registry,
+            region=region,
+            other=other,
+            admin=admin,
+            member=member,
+            team=team,
+        )
+
+    def _as(self, user, s):
+        return DataResidencyPreferenceManager(
+            requester_id=user.id, model_registry=s.registry
+        )
+
+    def _team_preference(self, s):
+        with self._as(s.admin, s) as prefs:
+            return prefs.create(
+                team_id=s.team.id, data_type="files", region_id=s.region.id
+            )
+
+    def test_a_member_cannot_set_the_teams_residency(self, setup) -> None:
+        with self._as(setup.member, setup) as prefs:
+            with pytest.raises(HTTPException) as refused:
+                prefs.create(
+                    team_id=setup.team.id, data_type="files", region_id=setup.region.id
+                )
+        assert refused.value.status_code == 403
+
+    def test_a_team_admin_sets_changes_and_removes_it(self, setup) -> None:
+        pref = self._team_preference(setup)
+        with self._as(setup.admin, setup) as prefs:
+            changed = prefs.update(id=pref.id, region_id=setup.other.id)
+            assert changed.region_id == setup.other.id
+            prefs.delete(id=pref.id)
+
+    def test_a_member_reads_but_cannot_change_or_remove_it(self, setup) -> None:
+        pref = self._team_preference(setup)
+        with self._as(setup.member, setup) as prefs:
+            assert prefs.get(id=pref.id).region_id == setup.region.id
+            with pytest.raises(HTTPException) as changed:
+                prefs.update(id=pref.id, region_id=setup.other.id)
+            assert changed.value.status_code == 403
+            with pytest.raises(HTTPException) as removed:
+                prefs.delete(id=pref.id)
+            assert removed.value.status_code == 403
+        with self._as(setup.admin, setup) as prefs:
+            assert prefs.get(id=pref.id).region_id == setup.region.id
+
+    def test_a_user_keeps_their_own_preference(self, setup) -> None:
+        with self._as(setup.member, setup) as prefs:
+            own = prefs.create(
+                user_id=setup.member.id, data_type="files", region_id=setup.region.id
+            )
+            assert prefs.update(id=own.id, region_id=setup.other.id).region_id == (
+                setup.other.id
+            )
+            prefs.delete(id=own.id)
