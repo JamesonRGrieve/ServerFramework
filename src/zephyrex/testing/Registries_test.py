@@ -175,3 +175,50 @@ def test_a_list_of_dicts_compares_without_hashing_them() -> None:
     assert not _change(hooks, hooks + [{"after": handler}]).removed
     lost = _change([{"before": handler}, {"after": handler}], [{"after": handler}])
     assert lost.removed
+
+
+def test_an_equal_record_registered_again_is_no_leak() -> None:
+    from dataclasses import dataclass
+
+    @dataclass(frozen=True)
+    class Target:
+        language: str
+        generator: object
+
+    again = _change(
+        {"py": Target("python", _handler)}, {"py": Target("python", _handler)}
+    )
+    assert again == _change({}, {})
+    other = _change(
+        {"py": Target("python", _handler)}, {"py": Target("rust", _handler)}
+    )
+    assert other.replaced == ["['py']"]
+
+
+class HookRegistry:
+    """Stands in for the managers' hook table: the guard knows it by name."""
+
+    def __init__(self) -> None:
+        self.hooks: dict = {}
+
+
+def test_a_hook_added_to_a_managers_table_is_an_addition() -> None:
+    table = HookRegistry()
+    table.hooks["delete"] = {"before": [{"func": _handler}], "after": []}
+    before = fingerprint(table)
+    table.hooks["delete"]["after"].append({"func": lambda: None})
+    change = compare(before, fingerprint(table))
+    assert change.added and not change.removed and not change.replaced
+
+
+def test_a_hook_lost_from_a_managers_table_is_a_leak() -> None:
+    table = HookRegistry()
+    table.hooks["delete"] = {"before": [{"func": _handler}], "after": []}
+    before = fingerprint(table)
+    table.hooks["delete"]["before"].clear()
+    assert compare(before, fingerprint(table)).removed
+
+
+def test_a_managers_table_swapped_for_another_is_a_leak() -> None:
+    first, second = HookRegistry(), HookRegistry()
+    assert compare(fingerprint(first), fingerprint(second)).replaced

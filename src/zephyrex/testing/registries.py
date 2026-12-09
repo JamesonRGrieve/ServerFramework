@@ -18,6 +18,7 @@ The registries are declared here, not found by their names, and
 one cannot go unguarded: each is declared or excluded with its reason.
 """
 
+import dataclasses
 import sys
 import types
 from dataclasses import dataclass
@@ -120,6 +121,12 @@ def fingerprint(value: Any) -> Fingerprint:
     hooks = getattr(value, "hooks", None)
     if isinstance(hooks, dict) and type(value).__name__ == "HookRegistry":
         return ("HookRegistry", id(value), fingerprint(hooks))
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        # A record such as Hooks.SDKTarget, built afresh on each
+        # registration: it counts by its type and what it holds.
+        kind = type(value)
+        fields = {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
+        return ("dataclass", kind.__module__, kind.__qualname__, fingerprint(fields))
     return id(value)
 
 
@@ -154,11 +161,14 @@ def compare(before: Fingerprint, after: Fingerprint, where: str = "") -> Change:
             change.replaced += inner.replaced
             change.added += inner.added
         return change
+    if _is_hook_table(before) and _is_hook_table(after) and before[1] == after[1]:
+        # The same table: what changed is in its hooks.
+        return compare(before[2], after[2], where)
     if (
         isinstance(before, tuple)
         and isinstance(after, tuple)
-        and not _is_function(before)
-        and not _is_function(after)
+        and not _is_leaf(before)
+        and not _is_leaf(after)
     ):
         if before[: len(after)] == after[: len(before)] and len(after) > len(before):
             change.added.append(f"{where}[+{len(after) - len(before)}]")
@@ -173,8 +183,18 @@ def compare(before: Fingerprint, after: Fingerprint, where: str = "") -> Change:
     return change
 
 
-def _is_function(value: Fingerprint) -> bool:
-    return isinstance(value, tuple) and len(value) == 3 and value[0] == "function"
+def _tag(value: Fingerprint) -> Any:
+    return value[0] if isinstance(value, tuple) and value else None
+
+
+def _is_leaf(value: Fingerprint) -> bool:
+    """A fingerprint of one entry, not of a collection: a function, a
+    dataclass record or a hook table, compared whole."""
+    return _tag(value) in ("function", "dataclass", "HookRegistry")
+
+
+def _is_hook_table(value: Fingerprint) -> bool:
+    return _tag(value) == "HookRegistry"
 
 
 def _hashable(value: Fingerprint) -> Any:
