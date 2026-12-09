@@ -4,7 +4,7 @@ import threading
 import weakref
 from collections import OrderedDict
 from enum import Enum as PyEnum  # Import Python Enum
-from typing import Any, Dict, List, Optional, Sequence, Type, TypeVar
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Type, TypeVar
 
 from zephyrex.lib import Naming
 from sqlalchemy import (  # Import inspect and Integer
@@ -121,6 +121,33 @@ def referenced_class(db_cls: Any, ref_name: str) -> Optional[Any]:
         if mapper.local_table.name == target_name:
             return mapper.class_
     return None
+
+
+class DanglingPermissionReference(RuntimeError):
+    """A model's ``permission_references`` names a record it cannot reach."""
+
+
+def dangling_permission_references(db_classes: Iterable[Any]) -> List[str]:
+    """Each declared permission reference among ``db_classes`` that
+    :func:`referenced_class` cannot resolve, described by model, reference
+    and the column it needs. Every check through one is refused, so the
+    registry refuses to build with any (``ModelRegistry.commit``)."""
+    problems: List[str] = []
+    for db_cls in db_classes:
+        for ref_name in getattr(db_cls, "permission_references", None) or ():
+            if referenced_class(db_cls, ref_name) is not None:
+                continue
+            column = f"{ref_name}_id"
+            table = getattr(db_cls, "__table__", None)
+            if table is None or table.c.get(column) is None:
+                reason = f"its table has no {column} column"
+            else:
+                reason = f"its {column} column names no table in this app"
+            problems.append(
+                f"{db_cls.__name__} declares permission reference "
+                f"'{ref_name}', but {reason}"
+            )
+    return problems
 
 
 def declarative_base_of(db_cls: Any) -> Any:
