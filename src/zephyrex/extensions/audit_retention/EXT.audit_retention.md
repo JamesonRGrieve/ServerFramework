@@ -11,6 +11,17 @@ Single-region, low-regulation deployments do not need jurisdictional
 windows or legal holds. The extension makes it opt-in and keeps the core
 free of regulatory assumptions.
 
+## Admin routes
+
+`EXT_AuditRetention.routers()` serves the legal-hold release routes
+(`GET`/`POST /admin/retention/legal-hold/release`,
+`DELETE /admin/retention/legal-hold/release/{registration_name}`) only when
+`AUDIT_RETENTION_SERVICE_ID` is set. Empty, the default, serves none of them.
+Its value is the id of the `ScheduledService` the deployment registers with
+`make_retention_scheduled_service`; the routes look that service up on each
+request and answer 503 until it is registered. They are the operator's:
+401 to an anonymous caller, 403 to any signed-in user but ROOT or SYSTEM.
+
 ## Layout
 
 ```
