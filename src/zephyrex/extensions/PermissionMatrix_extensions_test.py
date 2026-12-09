@@ -1036,10 +1036,15 @@ def test_level(worlds, extension, table, path, level, want):
     got = granted_set(
         held.world, held.managers, table, lambda: held.record(table), path, level
     )
+    why = {
+        actor: held.world.refusals[(table, level, actor)]
+        for actor in sorted(want - got)
+        if (table, level, actor) in held.world.refusals
+    }
     assert got == want, (
         f"{level} on {table} via {path}: granted {sorted(got)}, "
         f"declared {sorted(want)}; extra {sorted(got - want)}, "
-        f"missing {sorted(want - got)}"
+        f"missing {sorted(want - got)}" + (f"; refused with {why}" if why else "")
     )
 
 

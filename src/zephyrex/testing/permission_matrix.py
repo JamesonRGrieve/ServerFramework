@@ -346,6 +346,9 @@ class World:
     sub_team: str
     invitation: Optional[str]
     invitee_row: Optional[str]
+    # Why each manager refusal was a refusal: (table, level, actor) to the
+    # status and detail it answered, for a cell that reads "granted []".
+    refusals: Dict[Tuple[str, str, str], str] = field(default_factory=dict)
 
     @property
     def base(self) -> Any:
@@ -700,6 +703,9 @@ def ask_manager(
             raise LookupError(f"the manager column does not ask {level}")
     except HTTPException as refused:
         if refused.status_code in (403, 404):
+            world.refusals[(table, level, actor)] = (
+                f"{refused.status_code}: {refused.detail}"
+            )
             return REFUSED
         raise AssertionError(
             f"manager {level} answered {refused.status_code}: {refused.detail}"
