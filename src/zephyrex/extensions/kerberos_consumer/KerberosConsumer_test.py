@@ -530,13 +530,20 @@ class TestKerberosNegotiate(ExtensionServerMixin):
 
     # -- registration mode and linking -----------------------------------
 
-    @pytest.mark.parametrize("mode", ["closed", "invite"])
-    def test_an_unknown_principal_is_refused_unless_registration_is_open(
-        self, server, realm, service, set_env, mode
+    @pytest.mark.parametrize(
+        "mode, code",
+        [("closed", "registration_closed"), ("invite", "invitation_required")],
+    )
+    def test_an_unknown_principal_is_refused_unless_registration_admits_it(
+        self, server, realm, service, set_env, mode, code
     ):
+        """A principal vouches for no email, so no invitation admits it."""
         set_env("REGISTRATION_MODE", mode)
         token = client_token(realm.kinit("carol"))
-        assert server.get(NEGOTIATE_PATH, headers=token.header).status_code == 403
+        refused = server.get(NEGOTIATE_PATH, headers=token.header)
+        assert refused.status_code == 403
+        assert refused.json()["detail"]["code"] == code
+        assert refused.json()["detail"]["method"] == "kerberos"
         assert self.links(server, principal("carol")) == []
 
     def test_an_unknown_principal_gets_an_account_under_sso(

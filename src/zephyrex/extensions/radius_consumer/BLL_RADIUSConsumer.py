@@ -21,7 +21,8 @@ this server, which sends the answer to the host that asked.
 The account is the identity (``RadiusIdentityModel``) for the server and
 the username. A first sign-in with no identity creates the account and its
 identity when the server allows it and ``REGISTRATION_MODE`` does
-(``open`` or ``sso``: IdentityLink.register_external_account); under
+(``open`` or ``sso``: the one rule of logic/BLL_Auth/admission.py, through
+IdentityLink.register_external_account); under
 ``invite`` or ``closed`` only identities root has linked sign in.
 
 Failures of the RADIUS servers (none answers, replies fail verification)
@@ -716,14 +717,18 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
             )
             user: Dict[str, Any] = users[0]
             return user
-        refusal = "No account is linked to this RADIUS identity"
+        # The server's jit_create_users is a stricter rule on top of the
+        # shared one (logic/BLL_Auth/admission.py).
         if not server.jit_create_users:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=refusal)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="No account is linked to this RADIUS identity",
+            )
         created_id = register_external_account(
             self.model_registry,
+            method="radius",
             source=f"radius_consumer ({server.id})",
             identity=username,
-            refusal=refusal,
         )
         IdentityDB.create(
             requester_id=root_id,

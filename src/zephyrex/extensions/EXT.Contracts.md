@@ -666,7 +666,7 @@ BLL manager for user creation, login, grants, and erasure.
 ### `UserModel` (class)
 
 - Module: `zephyrex.logic.BLL_Auth`
-- Signature: `UserModel(*, image_url: Optional[str] = None, updated_at: Optional[datetime.datetime] = None, updated_by_user_id: Optional[str] = None, id: Optional[str] = None, created_at: Optional[datetime.datetime] = None, created_by_user_id: Optional[str] = None, email: Optional[str], username: Optional[str], display_name: Optional[str], first_name: Optional[str], last_name: Optional[str], mfa_count: Optional[int], active: Optional[bool] = True, timezone: Optional[str], language: Optional[str]) -> None`
+- Signature: `UserModel(*, image_url: Optional[str] = None, updated_at: Optional[datetime.datetime] = None, updated_by_user_id: Optional[str] = None, id: Optional[str] = None, created_at: Optional[datetime.datetime] = None, created_by_user_id: Optional[str] = None, email: Optional[str], username: Optional[str], display_name: Optional[str], first_name: Optional[str], last_name: Optional[str], mfa_count: Optional[int], active: Optional[bool] = True, timezone: Optional[str], language: Optional[str], email_verified_at: Optional[datetime.datetime] = None) -> None`
 - Live docstring: !!! abstract "Usage Documentation"
 
 Canonical user record (extension-injectable via @extension_model).
