@@ -662,6 +662,52 @@ class TestSAMLIdentityProvider(ExtensionServerMixin):
         response = server.get(forged, headers=session(admin_a), follow_redirects=False)
         assert response.status_code == 403, response.text
 
+    def _put_sp(self, server, registration, fields) -> Any:
+        path = f"{PREFIX}/service_provider/{registration['id']}"
+        return server.put(
+            path,
+            json={"saml_service_provider": fields},
+            headers=root_saving(server, path),
+        )
+
+    def test_an_explicit_null_clears_the_certificate_and_omitting_it_keeps_it(
+        self, server, make_sp
+    ):
+        """ZC: an update that leaves the certificate out keeps it; one that
+        sends it as null clears it, without deleting the SP."""
+        _, registration = make_sp()
+        assert registration is not None and registration["certificate"]
+
+        renamed = self._put_sp(server, registration, {"name": "Renamed SP"})
+        assert renamed.status_code == 200, renamed.text
+        kept = renamed.json()["saml_service_provider"]
+        assert kept["name"] == "Renamed SP"
+        assert kept["certificate"] == registration["certificate"]
+
+        cleared = self._put_sp(server, registration, {"certificate": None})
+        assert cleared.status_code == 200, cleared.text
+        body = cleared.json()["saml_service_provider"]
+        assert body["certificate"] is None
+        assert body["name"] == "Renamed SP"
+
+    def test_clearing_a_certificate_a_flag_needs_is_refused(self, server, make_sp):
+        """A null certificate is checked as any other value: an SP that
+        requires signed requests keeps the certificate that checks them."""
+        _, registration = make_sp(require_signed_requests=True)
+        assert registration is not None
+
+        refused = self._put_sp(server, registration, {"certificate": None})
+        assert refused.status_code == 422, refused.text
+        assert "needs the SP's certificate" in refused.text
+
+        both = self._put_sp(
+            server,
+            registration,
+            {"certificate": None, "require_signed_requests": False},
+        )
+        assert both.status_code == 200, both.text
+        assert both.json()["saml_service_provider"]["certificate"] is None
+
     def test_a_signed_request_from_an_sp_without_a_certificate_is_refused(
         self, server, make_sp, admin_a
     ):
