@@ -44,6 +44,8 @@ from zephyrex.extensions.email.PinnedMail import GUARDED, smtp_target
 from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
     DegradationPolicy,
+    InvalidInputExternalError,
+    NotConfiguredExternalError,
     TransientExternalError,
     fail_fast,
 )
@@ -71,7 +73,6 @@ from zephyrex.extensions.QueryTranslators import (
 from zephyrex.extensions.RateLimit import RateLimit
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
 from zephyrex.lib.Logging import logger
-from zephyrex.lib.ProviderHTTPClient import ClientPolicy, get_async_client
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 try:
@@ -117,6 +118,11 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
     )
 
     default_auth_strategy: ClassVar[str] = "api_key"
+    http_timeout_seconds: ClassVar[float] = 15.0
+    # A gateway on the LAN often has a certificate from its own CA: name
+    # the CA's bundle, or (last resort) turn verification off.
+    tls_verify_setting: ClassVar[Optional[str]] = "api_tls_verify"
+    ca_bundle_setting: ClassVar[Optional[str]] = "api_ca_bundle"
     rate_limit: ClassVar[RateLimit] = RateLimit(rps=20, burst=40)
     degradation_policy: ClassVar[DegradationPolicy] = fail_fast()
     cost_model: ClassVar[ConstantCostModel] = ConstantCostModel(
@@ -221,6 +227,13 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
             env="PMG_API_TLS_VERIFY",
             default="true",
         ),
+        InstanceSetting(
+            "api_ca_bundle",
+            "A CA bundle (PEM file) the API's certificate is checked against: "
+            "for a gateway with its own CA, rather than turning checks off",
+            env="PMG_API_CA_BUNDLE",
+            optional=True,
+        ),
         webhook_secret_setting("PMG_WEBHOOK_SECRET"),
     )
 
@@ -255,21 +268,16 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
         return {"Authorization": f"PMGAPIToken={token}"} if token else {}
 
     @classmethod
-    def _api_client(cls, instance: Optional[ProviderInstanceModel]) -> Any:
-        verify = cls.setting_flag(instance, "api_tls_verify")
-        return get_async_client(ClientPolicy(timeout=15.0, tls_verify=verify))
-
-    @classmethod
     def _api_url(cls, instance: Optional[ProviderInstanceModel], path: str) -> str:
         base = cls._api_base(instance)
         if not base:
-            raise RuntimeError("PMG api_url not configured")
+            raise NotConfiguredExternalError(
+                "PMG api_url not configured", provider=cls.name
+            )
         return f"{base}/{path.lstrip('/')}"
 
     @staticmethod
-    def _api_data(response: Any) -> Any:
-        response.raise_for_status()
-        body = response.json()
+    def _api_data(body: Any) -> Any:
         # PMG wraps payloads in a top-level {"data": ...} envelope.
         return body.get("data", body) if isinstance(body, dict) else body
 
@@ -280,12 +288,12 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
         path: str,
         params: Optional[Dict[str, Any]] = None,
     ) -> Any:
-        response = await cls._api_client(instance).get(
+        body = await cls.http(instance).get(
             cls._api_url(instance, path),
             headers=cls._api_headers(instance),
             params=params,
         )
-        return cls._api_data(response)
+        return cls._api_data(body)
 
     @classmethod
     async def _api_post(
@@ -294,12 +302,12 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
         path: str,
         data: Dict[str, Any],
     ) -> Any:
-        response = await cls._api_client(instance).post(
+        body = await cls.http(instance).post(
             cls._api_url(instance, path),
             headers=cls._api_headers(instance),
             data=data,
         )
-        return cls._api_data(response)
+        return cls._api_data(body)
 
     # --------------------------------------------------------------- lifecycle
     @classmethod
@@ -342,30 +350,12 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
                 HealthStatus.NOT_CONFIGURED,
                 detail="PMG api_url/api_token not configured",
             )
-        try:
-            import asyncio
-
-            async def _probe() -> str:
-                data = await cls._api_get(None, "version")
-                return (
-                    f"version {data.get('version', '?')}"
-                    if isinstance(data, dict)
-                    else "ok"
-                )
-
-            try:
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    return HealthReport(
-                        HealthStatus.OK, detail="skipped: probe inside running loop"
-                    )
-            except RuntimeError:
-                pass
-            return HealthReport(HealthStatus.OK, detail=asyncio.run(_probe()))
-        except Exception as exc:  # noqa: BLE001 — defensive, never raise
-            return HealthReport(
-                HealthStatus.DOWN, detail=f"PMG API error: {type(exc).__name__}"
-            )
+        return cls.http_health(
+            "GET",
+            cls._api_url(None, "version"),
+            label="version",
+            headers=cls._api_headers(None),
+        )
 
     # -------------------------------------------------------------------- send
     @classmethod
@@ -495,7 +485,9 @@ class ProxmoxMailGatewayProvider(AbstractEmailProvider):
         """List quarantined mail. ``kind`` is ``spam``/``virus``/``attachment``
         (``GET /quarantine/<kind>``)."""
         if kind not in ("spam", "virus", "attachment"):
-            raise ValueError("kind must be one of: spam, virus, attachment")
+            raise InvalidInputExternalError(
+                "kind must be one of: spam, virus, attachment", provider=cls.name
+            )
         params = {"starttime": starttime} if starttime is not None else None
         data = await cls._api_get(provider_instance, f"quarantine/{kind}", params)
         return list(data) if isinstance(data, list) else []
