@@ -15,12 +15,17 @@ from typing import Any, List
 from filelock import Timeout
 
 import zephyrex.database.migrations.Migration as migration_module
-from zephyrex.database.migrations.Migration import migration_lock_path
+
+
+def _lock_path(src: Path, db_name: str) -> Path:
+    """``migration_lock_path``, looked up at call time: on a checkout without
+    it, only the tests that name it fail, not the whole module."""
+    return Path(getattr(migration_module, "migration_lock_path")(src, db_name))
 
 
 def test_the_lock_is_in_the_temp_dir_and_not_the_source_tree(tmp_path):
     src = tmp_path / "checkout" / "src"
-    path = migration_lock_path(src, "test.payment.gw0.database")
+    path = _lock_path(src, "test.payment.gw0.database")
     assert path.parent == Path(tempfile.gettempdir())
     assert not path.is_relative_to(src)
     assert path.name.endswith(".test.payment.gw0.database.lock")
@@ -28,14 +33,15 @@ def test_the_lock_is_in_the_temp_dir_and_not_the_source_tree(tmp_path):
 
 def test_the_lock_is_keyed_by_checkout_and_database(tmp_path):
     one, other = tmp_path / "one" / "src", tmp_path / "other" / "src"
-    assert migration_lock_path(one, "db") == migration_lock_path(one, "db")
-    assert migration_lock_path(one, "db") != migration_lock_path(other, "db")
-    assert migration_lock_path(one, "db") != migration_lock_path(one, "db2")
+    assert _lock_path(one, "db") == _lock_path(one, "db")
+    assert _lock_path(one, "db") != _lock_path(other, "db")
+    assert _lock_path(one, "db") != _lock_path(one, "db2")
 
 
 class _RecordingLock:
-    """Records where the run takes its lock, then refuses it: the run
-    returns before it migrates anything."""
+    """Creates the lock file where the run asks for it, as a real FileLock
+    does, records the place, then refuses the lock: the run returns before
+    it migrates anything."""
 
     taken: List[Path] = []
 
@@ -43,6 +49,7 @@ class _RecordingLock:
         self.path = Path(path)
 
     def acquire(self) -> None:
+        self.path.touch()
         _RecordingLock.taken.append(self.path)
         raise Timeout(str(self.path))
 
@@ -56,7 +63,11 @@ def test_a_run_takes_its_lock_outside_the_source_tree(migration_manager, monkeyp
     assert migration_manager.run_all_migrations("upgrade") is False
 
     (taken,) = _RecordingLock.taken
-    db_name = migration_manager.db_info["name"]
-    assert taken == migration_lock_path(src, db_name)
-    assert not taken.is_relative_to(src)
-    assert set(src.glob(".migration.*")) == before
+    try:
+        # The observable fact first: the source tree gains no lock file,
+        # and the lock the run takes is not in it.
+        assert set(src.glob(".migration.*")) == before
+        assert not taken.is_relative_to(src), f"the run locks inside src: {taken}"
+        assert taken == _lock_path(src, migration_manager.db_info["name"])
+    finally:
+        taken.unlink(missing_ok=True)
