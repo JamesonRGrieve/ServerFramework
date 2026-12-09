@@ -70,7 +70,7 @@ class EXT_X509Provider(AbstractStaticExtension):
             PIP_Dependency(
                 name="cryptography",
                 friendly_name="cryptography",
-                semver=">=45.0.0",
+                semver=">=50.0.0",
                 reason="CSR checks, certificate issuance and CRL signing",
             ),
         ]
