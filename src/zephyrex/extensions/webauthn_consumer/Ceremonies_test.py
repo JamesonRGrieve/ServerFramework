@@ -539,6 +539,50 @@ class TestSignIn:
         # Not even the genuine authenticator signs in with it now.
         assert sign_in(server, authenticator).status_code == 401
 
+    def test_a_sign_in_leaves_the_credentials_version_alone(self, server) -> None:
+        """A sign-in records the counter and the time without making the
+        credential a new version: a page that read it before renames it
+        with the If-Match it read."""
+        owner = new_user(server)
+        authenticator = SoftwareAuthenticator()
+        registered = register(server, owner, authenticator)
+        path = f"{CREDENTIALS}/{registered['id']}"
+        read = current_if_match(server, path, bearer(owner.jwt))
+        assert sign_in(server, authenticator).status_code == 200
+        assert stored_credential(server, registered["id"]).sign_count == 1
+        renamed = server.put(
+            path,
+            json={"web_authn_credential": {"device_name": "Laptop"}},
+            headers={**bearer(owner.jwt), **read},
+        )
+        assert renamed.status_code == 200, renamed.text
+
+    def test_the_counter_write_refuses_a_lower_or_equal_value(self, server) -> None:
+        """The write itself refuses a counter that does not advance (WHERE
+        sign_count < :new), so two assertions verified against the same
+        stored counter cannot both be recorded."""
+        owner = new_user(server)
+        registered = register(server, owner, SoftwareAuthenticator())
+        CredentialDB = WebAuthnCredentialModel.DB(registry(server).DB.manager.Base)
+
+        def record(count: int) -> bool:
+            return bool(
+                CredentialDB.touch(
+                    requester_id=env("ROOT_ID"),
+                    model_registry=registry(server),
+                    id=registered["id"],
+                    values={"sign_count": count},
+                    increasing="sign_count",
+                )
+            )
+
+        assert record(5)
+        assert not record(5)
+        assert not record(3)
+        assert stored_credential(server, registered["id"]).sign_count == 5
+        assert record(6)
+        assert stored_credential(server, registered["id"]).sign_count == 6
+
     def test_a_disabled_account_cannot_sign_in(self, server) -> None:
         user = new_user(server)
         authenticator = SoftwareAuthenticator()

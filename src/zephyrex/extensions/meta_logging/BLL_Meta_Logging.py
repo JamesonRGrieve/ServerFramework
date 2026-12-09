@@ -21,6 +21,7 @@ from typing import Any, ClassVar, Dict, List, Optional, Self
 from fastapi import HTTPException
 from pydantic import Field, model_validator
 
+from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.lib.InboundSecurity import within_limit
 from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.lib.Logging import logger
@@ -91,6 +92,15 @@ class AuditLogModel(ApplicationModel, UpdateMixinModel, metaclass=ModelMeta):
     table_comment: ClassVar[str] = (
         "Audit log entries for security and compliance tracking"
     )
+    # The list reads this table serves, matched to their filter (SF Data,
+    # created_at index plan); its migration builds them CONCURRENTLY.
+    table_indexes: ClassVar[tuple[TableIndex, ...]] = (
+        TableIndex(
+            name="ix_audit_logs_created_live",
+            columns=("created_at", "id"),
+            where="deleted_at IS NULL",
+        ),
+    )
 
     class Create(_LogEntryCreate):
         user_id: Optional[str] = None
@@ -140,6 +150,15 @@ class SystemLogModel(ApplicationModel, UpdateMixinModel, metaclass=ModelMeta):
     )
 
     table_comment: ClassVar[str] = "General system logs for debugging and monitoring"
+    # The list reads this table serves, matched to their filter (SF Data,
+    # created_at index plan); its migration builds them CONCURRENTLY.
+    table_indexes: ClassVar[tuple[TableIndex, ...]] = (
+        TableIndex(
+            name="ix_system_logs_created_live",
+            columns=("created_at", "id"),
+            where="deleted_at IS NULL",
+        ),
+    )
 
     class Create(_LogEntryCreate):
         level: str = Field(..., description="Log level")

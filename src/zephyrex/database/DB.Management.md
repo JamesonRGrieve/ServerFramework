@@ -90,7 +90,9 @@ Consolidated database connectivity and engine setup. SQLite is the production-re
 - Support for manual transaction control
 - Thread-local session cleanup via cleanup_thread()
 
-**Rollback scope (`rollback_scope()`):** a context manager yielding a `RollbackScope`. While it is open, every sync session (`get_session`, `_get_db_session`) binds to one connection whose outer transaction is rolled back on exit, even when the body raises. Sessions join it with `join_transaction_mode="create_savepoint"`, so their own `commit()` releases only a savepoint and later reads in the scope see the writes. On SQLite the connection goes into driver autocommit and `BEGIN` is emitted explicitly (pysqlite doesn't begin it), and its isolation level is restored afterwards. An open scope wins over replica routing. Scopes don't nest (`RuntimeError`), and async sessions aren't covered. Managers skip AFTER hooks while it is open, recording each as `Manager.method: hook` in `scope.skipped_hooks`. Used by the admin CLI's `--dry-run` (`cli/CLI.md`).
+**Unit of work (`unit_of_work()`):** a context manager yielding a `UnitOfWork` (`database/UnitOfWork.py`) that makes several manager writes one transaction: committed when the block exits cleanly, rolled back (and re-raised) when it raises. While it is open, every sync session (`get_session`, `_get_db_session`, and `manager.db`, which returns the unit's session for that manager whenever the manager was made) binds to one primary connection, joining with `join_transaction_mode="create_savepoint"` so a manager's own `commit()` releases only a savepoint and later reads in the unit see the writes. Reads never go to a replica inside a unit, and a unit that wrote marks the request `primary_write_seen`. A unit opened inside another is a SAVEPOINT: if its block raises, its writes roll back and the outer unit carries on when the caller catches the error; only the outermost commits. The unit lives in a context variable and belongs to the thread that opened it (a session requested from another thread raises). Async sessions cannot join, so asking for one while a unit is open raises. AFTER hooks, and `unit.after_commit(fn)` callbacks, run in order after the outermost commit; a rollback drops them (`unit.dropped`), and one that fails after the commit is logged as an error and can't undo it. A unit left open when its HTTP request ends is rolled back and logged as an ERROR, never committed. A unit open longer than `DATABASE_UNIT_OF_WORK_WARN_SECONDS` logs a warning.
+
+**Rollback scope (`rollback_scope()`):** a unit of work that always rolls back, yielding a `RollbackScope`. It is held on the database manager rather than in a context variable, so sessions opened on any thread join it (the admin CLI drives the app through a client on another thread). Even when the body raises, its outer transaction is rolled back on exit. On SQLite the connection goes into driver autocommit and `BEGIN` is emitted explicitly (pysqlite doesn't begin it), and its isolation level is restored afterwards. An open scope wins over replica routing. Scopes don't nest, and one can't open inside a unit of work (`RuntimeError`); a unit opened inside a scope is a savepoint of it and rolls back with it. Async sessions aren't covered. Managers skip AFTER hooks while it is open, recording each as `Manager.method: hook` in `scope.skipped_hooks`. Used by the admin CLI's `--dry-run` (`cli/CLI.md`).
 
 ### Isolated Instance Support
 **Testing and Multi-Database Support:**
@@ -132,7 +134,7 @@ Database type determined by `DATABASE_TYPE` environment variable:
 ### Connection Strings
 - **SQLite**: `sqlite:///path/to/database.db` (always uses forward slashes, even on Windows)
 - **SQLite Async**: `sqlite+aiosqlite:///path/to/database.db`
-- **PostgreSQL**: `postgresql://user:pass@host:port/dbname`
+- **PostgreSQL**: `postgresql+psycopg://user:pass@host:port/dbname` (psycopg v3, which the `postgresql` extra installs; a bare `postgresql://` in `DB_REPLICA_URLS` is given the same driver)
 - **PostgreSQL Async**: `postgresql+asyncpg://user:pass@host:port/dbname`
 - **MySQL**: `mysql://user:pass@host:port/dbname`
 - **MySQL Async**: `mysql+aiomysql://user:pass@host:port/dbname`
@@ -150,6 +152,9 @@ Database type determined by `DATABASE_TYPE` environment variable:
 - `DATABASE_HOST`: Database host
 - `DATABASE_PORT`: Database port
 - `DATABASE_SSL`: SSL mode for PostgreSQL
+- `DATABASE_UNIT_OF_WORK_WARN_SECONDS`: a unit of work open longer than this (default 5) logs a warning when it ends
+
+A server type whose drivers aren't installed fails at startup, naming the package to install (`require_database_type`).
 
 ### Database Properties
 Each `DatabaseManager` instance provides access to:
@@ -320,7 +325,7 @@ This consolidated approach provides a robust, scalable database management syste
 
 ## Backup, Restore, Point-in-Time Recovery
 
-Each table declares `backup_class: ClassVar[BackupClass]`: `critical` (data loss unacceptable; nightly snapshots plus continuous WAL archiving), `recoverable` (recoverable from upstream federation; nightly snapshots only), `ephemeral` (cache, session, sticky-routing state; excluded from backups). A scheduled `BackupService` runs nightly and drives the underlying engine's snapshot/dump command (`pg_dump` for Postgres) into a configured `BackupTarget` (the object-storage abstract; S3/GCS/local-filesystem). PITR is supported for engines with WAL streaming via a separate continuous-archive job.
+Each table declares `backup_class: ClassVar[BackupClass]`: `critical` (data loss unacceptable; nightly snapshots plus continuous WAL archiving), `recoverable` (recoverable from upstream federation; nightly snapshots only), `ephemeral` (cache, session, sticky-routing state; excluded from backups). A scheduled `BackupService` runs nightly and drives the underlying engine's snapshot/dump command (`pg_dump` for Postgres) into a configured `BackupTarget`, an abstract destination. The framework ships one implementation, `LocalFilesystemBackupTarget`; a deployment that archives to its own object storage supplies its own `BackupTarget`. PITR is supported for engines with WAL streaming via a separate continuous-archive job.
 
 A monthly automated CI job restores the latest backup into a scratch DB, runs a smoke test, and discards. Restore drills run on isolated infrastructure, not against the live DB. RTO/RPO targets are declared per deployment and tracked as `backup_age_seconds` and `last_successful_restore_drill_age_seconds` metrics. A documented runbook describes the manual restore procedure.
 

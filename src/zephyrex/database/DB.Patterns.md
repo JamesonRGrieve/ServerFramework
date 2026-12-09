@@ -803,6 +803,38 @@ Soft-delete is a `SoftDeleteMixin` on `AbstractDatabaseEntity` that adds the `de
 
 The bypass flag uses a session-scoped marker so admin queries are explicit. BLL authors do not write `if user["deleted_at"]:` checks by hand — those leak across BLL and a single missed filter is a tombstoned-record bug, security-relevant in cases like login. The DB-layer enforcement is defense-in-depth alongside RLS for tenant isolation: RLS filters cross-tenant access, soft-delete filters tombstoned rows, and both apply at the query-compile layer rather than relying on author discipline.
 
+## Bookkeeping Writes (`touch`)
+
+A record's version is its `updated_at`: every `update` moves it, and a
+client's If-Match names it. What the server records about a row's *use* is
+not an edit to it, so it must not move the version, or an active row goes
+stale by itself (an API key used every few minutes made every rotate from an
+open page a 412).
+
+- **Declare** such a column on the model with
+  `json_schema_extra={"bookkeeping": True}` (carried to `Column.info`).
+- **Write** it with `Model.DB(Base).touch(requester_id, model_registry, id,
+  values, increasing=None)`: one `UPDATE` that keeps `updated_at` and
+  `updated_by_user_id`, runs no hooks and checks no If-Match. ROOT or SYSTEM
+  only; a column not declared bookkeeping is refused (`ValueError`), so it
+  cannot be used to dodge versioning on a real field. `increasing` names a
+  column the write may only raise (a WebAuthn signature counter), checked in
+  the same statement. It returns whether the row was written.
+- **Only client-versioned rows**: convert a column only where its row can be
+  edited by a client through an If-Match route. A row only workers write
+  (a mail poller's cursor, delivery and outbox state) keeps plain updates: a
+  moving `updated_at` harms nothing there.
+- **Mixed writes**: when a sign-in re-asserts real fields alongside a stamp,
+  stamp with `touch` and update the real fields only where they changed
+  (`changed_fields(record, fields)`), so an unchanged re-assertion makes no
+  new version.
+- **Secrets**: `touch` runs no hooks, and nothing in the framework encrypts
+  in a hook or a column type; a secret column is encrypted by its caller
+  (`encrypt_secret`) before any write, `update` or `touch` alike.
+- **Caching**: a touched row keeps its ETag, so a GET with If-None-Match can
+  answer 304 over a newer bookkeeping value. That is accepted: bookkeeping is
+  not the record's content.
+
 ## Read-Replica Routing
 
 Two complementary opt-in mechanisms route read-only operations to a replica without each extension reaching into the session-management layer.

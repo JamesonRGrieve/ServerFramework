@@ -668,13 +668,26 @@ class ExternalIdentityLinkManager(AbstractBLLManager):
         return self._link(str(user_id), **key)
 
     def stamp(self, link: Any, **columns: Any) -> None:
-        """Record a sign-in on ``link``: ``last_login_at`` now, and any
-        other ``stamp_columns`` given."""
-        self.DB.update(
+        """Record a sign-in on ``link``: ``last_login_at`` now, as
+        bookkeeping that leaves the link's version alone (a client holding
+        the link is not made stale by signing in). Any other ``columns``
+        given are an edit only where they changed (a renewed certificate's
+        details, say)."""
+        from zephyrex.database.AbstractDatabaseEntity import changed_fields
+
+        changed = changed_fields(link, columns)
+        if changed:
+            self.DB.update(
+                requester_id=env("ROOT_ID"),
+                model_registry=self.model_registry,
+                id=link.id,
+                new_properties=changed,
+            )
+        self.DB.touch(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
             id=link.id,
-            new_properties={"last_login_at": datetime.now(timezone.utc), **columns},
+            values={"last_login_at": datetime.now(timezone.utc)},
         )
 
 

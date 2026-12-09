@@ -182,10 +182,15 @@ def erase_user(user_id: str, model_registry: Any) -> ErasureReport:
 def _bound(
     fn: Callable[[str, Any], None], model_registry: Any
 ) -> Callable[[str], None]:
-    """``fn`` for one app: the orchestrator calls erasers with the user id alone."""
+    """``fn`` for one app: the orchestrator calls erasers with the user id
+    alone. Each eraser runs in a unit of work of its own: one that fails
+    leaves its extension's rows as they were, and never undoes another
+    extension's finished erasure (one unit around the whole erase would also
+    hold SQLite's only write lock for all of it)."""
 
     def erase(user_id: str) -> None:
-        fn(user_id, model_registry)
+        with model_registry.database_manager.unit_of_work():
+            fn(user_id, model_registry)
 
     return erase
 

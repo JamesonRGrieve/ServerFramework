@@ -74,7 +74,9 @@ class APIKeyModel(
         None, exclude=True, description="SHA-256 hex digest of the issued key"
     )
     last_used_at: Optional[datetime] = Field(
-        None, description="When the key was most recently presented and accepted"
+        None,
+        description="When the key was most recently presented and accepted",
+        json_schema_extra={"bookkeeping": True},
     )
     expires_at: Optional[datetime] = Field(
         None, description="When the key stops being honoured. None = no expiry."
@@ -404,15 +406,18 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
         self._assert_can_act_on(existing.user_id, existing.team_id)
         # The replacement carries the existing key's scope unchanged, so a
         # role that root bound at issuance survives an owner's rotation
-        # without the owner being able to choose a role themselves.
-        new = self._mint_key(
-            name=existing.name,
-            user_id=existing.user_id,
-            team_id=existing.team_id,
-            role_id=existing.role_id,
-            expires_at=existing.expires_at,
-        )
-        self.revoke_key(key_id)
+        # without the owner being able to choose a role themselves. Minting
+        # and revoking are one unit of work: a failed revoke leaves no
+        # second live key behind.
+        with self.model_registry.database_manager.unit_of_work():
+            new = self._mint_key(
+                name=existing.name,
+                user_id=existing.user_id,
+                team_id=existing.team_id,
+                role_id=existing.role_id,
+                expires_at=existing.expires_at,
+            )
+            self.revoke_key(key_id)
         return new
 
 
@@ -512,11 +517,13 @@ def validate_api_key(raw: str, model_registry: Any) -> Optional[APIKeyModel]:
             record.key_hash, candidate_hash
         ):
             if _stamp_due(record.last_used_at, now):
-                KeyDB.update(
+                # Bookkeeping, not an edit: the key keeps its version, so a
+                # page that read it before this use can still rotate it.
+                KeyDB.touch(
                     requester_id=env("ROOT_ID"),
                     model_registry=model_registry,
                     id=record.id,
-                    new_properties={"last_used_at": now},
+                    values={"last_used_at": now},
                 )
             return record
     return None

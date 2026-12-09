@@ -109,7 +109,9 @@ class KerberosPrincipalModel(
     )
     realm: str = Field(..., description="The principal's realm")
     last_login_at: Optional[datetime] = Field(
-        None, description="When the principal last signed in"
+        None,
+        description="When the principal last signed in",
+        json_schema_extra={"bookkeeping": True},
     )
 
     table_comment: ClassVar[str] = "Kerberos principals linked to local users"

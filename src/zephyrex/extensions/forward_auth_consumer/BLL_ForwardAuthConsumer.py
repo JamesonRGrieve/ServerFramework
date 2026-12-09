@@ -117,7 +117,9 @@ class ForwardAuthIdentityModel(
         ..., description="The user the verifier names, as its user header gives it"
     )
     last_login_at: Optional[datetime] = Field(
-        None, description="When the identity last signed in"
+        None,
+        description="When the identity last signed in",
+        json_schema_extra={"bookkeeping": True},
     )
 
     table_comment: ClassVar[str] = "Forward-auth identities linked to local users"

@@ -335,51 +335,34 @@ class TeamManager(AbstractBLLManager, RouterMixin):
             else:
                 metadata_fields[key] = value
 
-        # Create the team first
-        team = super().create(**model_fields)
+        # The team, its metadata and its creator's admin membership are one
+        # unit of work: a team is never left without its first admin.
+        with self.model_registry.database_manager.unit_of_work():
+            # Create the team first
+            team = super().create(**model_fields)
 
-        if not team:
-            return team
+            # Only proceed with the membership and metadata if team creation
+            # succeeded
+            if team:
+                from zephyrex.logic.BLL_Auth.user_team import UserTeamManager
 
-        from zephyrex.logic.BLL_Auth.user_team import UserTeamManager, UserTeamModel
-
-        # Team, its creator's membership and its metadata are one unit: if a
-        # later write fails, the earlier ones are taken back (as root, which
-        # wrote or may remove them), so no team is left without its metadata
-        # and no membership names a team that failed.
-        # TODO(SF Data unit of work): once the manager unit of work is on
-        # main, make these writes one unit of work instead of compensating
-        # by soft-delete.
-        membership = None
-        try:
-            # A team's creator is its first admin: the server grants that,
-            # as root, since no one administers the team yet. It comes
-            # first: the metadata names the team, and a record naming a team
-            # is made by a live member of it.
-            membership = UserTeamManager.as_root(self.model_registry).create(
-                team_id=team.id, user_id=self.requester.id, role_id=env("ADMIN_ROLE_ID")
-            )
-            # The metadata is the creator's own, so they may change it.
-            for key, value in metadata_fields.items():
-                self.team_metadata.create(
+                # A team's creator is its first admin: the server grants that,
+                # as root, since no one administers the team yet. It comes
+                # first: the metadata names the team, and a record naming a
+                # team is made by a live member of it (finding 12). A later
+                # failure rolls the whole unit back, this membership included.
+                UserTeamManager.as_root(self.model_registry).create(
                     team_id=team.id,
-                    key=key,
-                    value=str(value),
+                    user_id=self.requester.id,
+                    role_id=env("ADMIN_ROLE_ID"),
                 )
-        except BaseException:
-            base = self.model_registry.DB.manager.Base
-            if membership is not None:
-                UserTeamModel.DB(base).delete(
-                    requester_id=env("ROOT_ID"),
-                    model_registry=self.model_registry,
-                    id=membership.id,
-                )
-            self.DB.delete(
-                requester_id=env("ROOT_ID"),
-                model_registry=self.model_registry,
-                id=team.id,
-            )
-            raise
+                # The metadata is the creator's own, so they may change it.
+                for key, value in metadata_fields.items():
+                    self.team_metadata.create(
+                        team_id=team.id,
+                        key=key,
+                        value=str(value),
+                    )
 
         return team
 
@@ -416,28 +399,30 @@ class TeamManager(AbstractBLLManager, RouterMixin):
                     raise ValueError("Team name cannot be empty")
                 model_fields["name"] = normalized_name
 
-        # Update the team
-        team = super().update(id, **model_fields)
+        # The team and its metadata change together or not at all.
+        with self.model_registry.database_manager.unit_of_work():
+            # Update the team
+            team = super().update(id, **model_fields)
 
-        # Update metadata if provided
-        if metadata_fields and team:
-            existing_metadata = self.team_metadata.list(team_id=id)
-            existing_metadata_dict = {item.key: item for item in existing_metadata}
+            # Update metadata if provided
+            if metadata_fields and team:
+                existing_metadata = self.team_metadata.list(team_id=id)
+                existing_metadata_dict = {item.key: item for item in existing_metadata}
 
-            for key, value in metadata_fields.items():
-                if key in existing_metadata_dict:
-                    # Update existing metadata
-                    self.team_metadata.update(
-                        id=existing_metadata_dict[key].id,
-                        value=str(value),
-                    )
-                else:
-                    # Create new metadata
-                    self.team_metadata.create(
-                        team_id=id,
-                        key=key,
-                        value=str(value),
-                    )
+                for key, value in metadata_fields.items():
+                    if key in existing_metadata_dict:
+                        # Update existing metadata
+                        self.team_metadata.update(
+                            id=existing_metadata_dict[key].id,
+                            value=str(value),
+                        )
+                    else:
+                        # Create new metadata
+                        self.team_metadata.create(
+                            team_id=id,
+                            key=key,
+                            value=str(value),
+                        )
 
         return team
 

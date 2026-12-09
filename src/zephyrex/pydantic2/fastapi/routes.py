@@ -298,7 +298,8 @@ def _refuse_oversized_batch(count: int) -> None:
 
 def _plain_filter_value(value: Any) -> Any:
     """A parsed ``?<field>=`` value as the database compares it: an enum by
-    its value, a UUID or date as the string a String column holds. A Decimal
+    its value, a UUID as the string a String column holds, a date as a date
+    (its column is a DATE: ISO text is refused against it on PostgreSQL). A Decimal
     goes as an ``eq`` criterion, which the manager compares as a number
     (``1.50`` finds a stored ``1.5``). A datetime stays one (its column is a
     DateTime), in UTC without a zone as the column holds it: ``...Z`` and
@@ -315,7 +316,7 @@ def _plain_filter_value(value: Any) -> Any:
     if isinstance(value, (str, int, float)):
         return value
     if isinstance(value, date):
-        return value.isoformat()
+        return value
     return str(value)
 
 

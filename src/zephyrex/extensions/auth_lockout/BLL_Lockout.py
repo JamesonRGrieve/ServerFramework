@@ -12,6 +12,7 @@ from typing import ClassVar, List, Optional, Type
 from fastapi import HTTPException
 from pydantic import Field
 
+from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.pydantic2.registry import BaseModel
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.logic.AbstractLogicManager import (
@@ -36,6 +37,14 @@ class FailedLoginAttemptModel(
 
     table_comment: ClassVar[str] = (
         "Records of failed login attempts for security monitoring and lockout enforcement"
+    )
+    # The per-user count of recent failures (count_recent and the login
+    # threshold) reads this range; auth_lockout 001 builds it.
+    table_indexes: ClassVar[tuple[TableIndex, ...]] = (
+        TableIndex(
+            name="ix_failed_login_attempts_user_created",
+            columns=("user_id", "created_at"),
+        ),
     )
 
     class Create(BaseModel, UserModel.Reference.ID):

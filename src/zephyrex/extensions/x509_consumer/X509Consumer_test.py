@@ -519,6 +519,34 @@ class TestCertificateSignIn(ExtensionServerMixin):
         assert first.json()["user_id"] == renewed.json()["user_id"]
         assert len(self.links(server, name)) == 1
 
+    def test_a_sign_in_moves_only_last_login_and_a_renewal_is_an_edit(
+        self, server, proxied, pki, anchor
+    ):
+        """``IdentityLink.stamp``: signing in again with the same
+        certificate is bookkeeping, so the link keeps its version (a client
+        holding it is not made stale) while ``last_login_at`` moves; a
+        renewed certificate has a new serial, an edit, so the
+        version moves with it."""
+        anchor(pki.root)
+        name = self.unique("erin")
+        held = pki.client(name)
+        assert self.login(proxied, held, pki.issuing).status_code == 200
+        [first] = self.links(server, name)
+
+        assert self.login(proxied, held, pki.issuing).status_code == 200
+        [again] = self.links(server, name)
+        assert again.updated_at == first.updated_at
+        assert again.last_login_at > first.last_login_at
+        assert again.serial_number == first.serial_number
+
+        renewed = pki.client(name)
+        assert renewed.certificate.serial_number != held.certificate.serial_number
+        assert self.login(proxied, renewed, pki.issuing).status_code == 200
+        [after] = self.links(server, name)
+        assert after.id == first.id
+        assert after.serial_number == format(renewed.certificate.serial_number, "x")
+        assert after.updated_at > again.updated_at
+
     def test_a_certificate_the_root_issued_directly_signs_in(
         self, proxied, pki, anchor
     ):

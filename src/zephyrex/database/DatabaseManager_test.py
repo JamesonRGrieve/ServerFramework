@@ -190,7 +190,7 @@ class TestGetDatabaseInfo:
             )  # No prefix applied when called without prefix
             assert (
                 db_info["url"]
-                == f"postgresql://user:pass@localhost:5432/{TEST_STATIC_DB_NAME}"
+                == f"postgresql+psycopg://user:pass@localhost:5432/{TEST_STATIC_DB_NAME}"
             )
             assert db_info["file_path"] is None
 
@@ -280,24 +280,12 @@ class TestDatabaseManager:
             assert manager.engine_config is not None
             assert manager.async_engine_config is not None
 
-    @pytest.mark.xfail(
-        reason=(
-            "Item 77 — PostgreSQL engine config is wired (see DatabaseManager."
-            "init_engine_config Postgres branch) but the asyncpg/psycopg "
-            "driver is not pinned in requirements.lock and CI does not "
-            "provision a live Postgres, so create_engine() fails at module "
-            "import resolution time. Production-ready support remains "
-            "blocked on driver pinning + CI provisioning + items 49/53/55/69."
-        ),
-        strict=False,
-    )
     def test_init_engine_config_postgresql(self):
         """Test engine configuration initialization for PostgreSQL.
 
-        Item 77 — when this test xpasses, the framework's multi-DB claim
-        in Framework.md should be promoted from "in progress" to
-        production-ready, and Items 49/53/55/69 unblock from honest
-        end-to-end testing on Postgres.
+        Builds the engine config only; it opens no live Postgres
+        connection. It needs the asyncpg and psycopg drivers that the
+        postgresql extra pins in requirements.lock.
         """
         env = {
             "DATABASE_TYPE": "postgresql",
@@ -314,10 +302,109 @@ class TestDatabaseManager:
 
             assert manager.DATABASE_TYPE == "postgresql"
             assert manager.DATABASE_NAME == "test.static.db"
-            assert manager.DATABASE_URI.startswith("postgresql://")
+            assert (
+                manager.DATABASE_URI
+                == "postgresql+psycopg://user:pass@localhost:5432/test.static.db"
+            )
             from sqlalchemy import UUID
 
             assert manager.PK_TYPE == UUID
+
+    @pytest.mark.parametrize("database_type", ["mysql", "mariadb", "mssql"])
+    def test_a_server_database_url_takes_its_own_scheme(self, database_type):
+        """Every non-SQLite type had a postgresql:// URL, so DATABASE_TYPE=mysql
+        connected to whatever spoke Postgres on that host and port."""
+        env = {
+            "DATABASE_TYPE": database_type,
+            "DATABASE_NAME": "app",
+            "DATABASE_USER": "user",
+            "DATABASE_PASSWORD": "pass",
+            "DATABASE_HOST": "db.example",
+            "DATABASE_PORT": "3306",
+            "DATABASE_SSL": "disable",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            info = get_database_info()
+        assert info["url"] == f"{database_type}://user:pass@db.example:3306/app"
+
+    def test_postgres_urls_name_the_installed_drivers(self, monkeypatch):
+        """A bare postgresql:// loads psycopg2, which the postgresql extra does
+        not install: the sync URL names psycopg (v3), the async one asyncpg,
+        and a bare replica URL is given psycopg too."""
+        from sqlalchemy.engine import make_url
+
+        from zephyrex.database.DatabaseManager import _sync_to_async_url
+
+        env = {
+            "DATABASE_TYPE": "postgresql",
+            "DATABASE_NAME": "app",
+            "DATABASE_USER": "user",
+            "DATABASE_PASSWORD": "pass",
+            "DATABASE_HOST": "db.example",
+            "DATABASE_PORT": "5432",
+            "DATABASE_SSL": "disable",
+            "DB_REPLICA_URLS": "postgresql://user:pass@replica.example:5432/app",
+            # The pool plan reads no limit from a server that isn't there.
+            "DATABASE_MAX_CONNECTIONS": "100",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            sync_url = get_database_info()["url"]
+            # A prefix builds the config without the startup connection test.
+            manager = DatabaseManager("test.urls")
+        assert make_url(sync_url).get_driver_name() == "psycopg"
+        assert make_url(_sync_to_async_url(sync_url)).get_driver_name() == "asyncpg"
+        assert manager.replica_urls == [
+            "postgresql+psycopg://user:pass@replica.example:5432/app"
+        ]
+
+    @pytest.mark.parametrize(
+        "database_type, packages",
+        [
+            ("mysql", "mysqlclient, aiomysql"),
+            ("mariadb", "mysqlclient, aiomysql"),
+            ("mssql", "pyodbc, aioodbc"),
+            ("postgresql", "psycopg, asyncpg"),
+        ],
+    )
+    def test_a_server_database_without_its_drivers_fails_at_startup(
+        self, database_type, packages, monkeypatch
+    ):
+        """No driver installed: startup refuses and names what to install,
+        before any engine is built."""
+        import importlib.util
+
+        from zephyrex.database import DatabaseManager as module
+
+        real_find_spec = importlib.util.find_spec
+        drivers = {m for m, _ in module._SERVER_DRIVERS[database_type]}
+        monkeypatch.setattr(
+            module.importlib.util,
+            "find_spec",
+            lambda name, *a: None if name in drivers else real_find_spec(name, *a),
+        )
+        env = {
+            "DATABASE_TYPE": database_type,
+            "DATABASE_NAME": "app",
+            "DATABASE_USER": "user",
+            "DATABASE_PASSWORD": "pass",
+            "DATABASE_HOST": "db.example",
+            "DATABASE_PORT": "5432",
+            "DATABASE_SSL": "disable",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            with pytest.raises(ValueError) as raised:
+                DatabaseManager("test.static")
+        assert str(raised.value) == (
+            f"DATABASE_TYPE={database_type} is not supported: no driver "
+            f"installed (missing {packages})"
+        )
+
+    def test_an_unknown_database_type_still_fails_at_startup(self):
+        with patch.dict(
+            os.environ, {"DATABASE_TYPE": "oracle", "DATABASE_NAME": "app"}, clear=True
+        ):
+            with pytest.raises(ValueError, match="Unsupported database type: oracle"):
+                DatabaseManager("test.static")
 
     def test_declarative_base_creation(self):
         """Test that declarative base is created properly."""
@@ -873,6 +960,8 @@ def test_a_test_run_keeps_its_databases_to_itself():
     shared temp dir a run reopened an earlier run's file and inherited its
     rows (an OAuth identity a previous run linked to ROOT failed a check
     that none exists). Each run's files live in a directory of its own."""
+    if os.environ.get("DATABASE_TYPE", "sqlite") != "sqlite":
+        pytest.skip("a server database has no file in the run directory")
     run_dir = Path(os.environ["ZEPHYREX_TEST_RUN_DIR"])
     assert run_dir.is_dir()
     assert run_dir != Path(tempfile.gettempdir())

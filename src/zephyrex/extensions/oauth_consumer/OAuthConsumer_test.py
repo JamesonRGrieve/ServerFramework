@@ -988,6 +988,26 @@ class TestAbilities(OAuthCase):
         assert refreshed["access_token"] != current["access_token"]
         assert idp.token_forms[-1]["grant_type"] == "refresh_token"
 
+    def test_a_sign_in_refreshes_the_tokens_encrypted_and_keeps_the_version(
+        self, flow, idp
+    ):
+        """The refreshed tokens are bookkeeping, written with touch(): no
+        hook runs there, so they must arrive encrypted exactly as an update
+        would store them; and the identity keeps its version, so an unlink
+        from a page read before the sign-in is not refused."""
+        name = flow.oidc(idp)
+        user_id = flow.sign_in(idp, name).json()["user_id"]
+        first = flow.identities(user_id)[0]
+        assert flow.sign_in(idp, name).json()["user_id"] == user_id
+        again = flow.identities(user_id)[0]
+        assert again.id == first.id
+        plain = decrypt_secret(again.access_token)
+        assert again.access_token != plain  # stored as ciphertext
+        assert plain in idp._access  # the token the provider just issued
+        assert plain != decrypt_secret(first.access_token)
+        assert decrypt_secret(again.refresh_token) in idp._refresh
+        assert again.updated_at == first.updated_at
+
     def test_another_user_cannot_take_the_token(self, flow, idp, user_b):
         name = flow.oidc(idp)
         user_id = flow.sign_in(idp, name).json()["user_id"]

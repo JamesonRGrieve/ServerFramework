@@ -298,7 +298,9 @@ class RadiusIdentityModel(
 
     username: str = Field(..., description="User-Name the RADIUS server knows")
     last_login_at: Optional[datetime] = Field(
-        None, description="Last sign-in through this identity"
+        None,
+        description="Last sign-in through this identity",
+        json_schema_extra={"bookkeeping": True},
     )
 
     table_comment: ClassVar[str] = "Accounts RADIUS usernames sign in to"
@@ -709,11 +711,12 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail=INVALID_CREDENTIALS,
                 )
-            IdentityDB.update(
+            # A sign-in is bookkeeping, not an edit: the link keeps its version.
+            IdentityDB.touch(
                 requester_id=root_id,
                 model_registry=self.model_registry,
                 id=identity.id,
-                new_properties={"last_login_at": now},
+                values={"last_login_at": now},
             )
             user: Dict[str, Any] = users[0]
             return user

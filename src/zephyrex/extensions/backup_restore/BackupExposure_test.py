@@ -55,6 +55,17 @@ class TestThePassword:
         url, _ = libpq_connection("postgresql://u:p@[::1]:5432/app")
         assert url == "postgresql://u@[::1]:5432/app"
 
+    def test_the_sqlalchemy_driver_suffix_is_taken_off_the_scheme(self) -> None:
+        """The server's own URL reads postgresql+psycopg://, which libpq
+        (pg_dump, psql) refuses."""
+        url, environment = libpq_connection(
+            "postgresql+psycopg://backup:s3cr%40t@db.internal:5433/app"
+        )
+        assert url == "postgresql://backup@db.internal:5433/app"
+        assert environment["PGPASSWORD"] == "s3cr@t"
+        url, _ = libpq_connection("postgresql+psycopg://db.internal/app")
+        assert url == "postgresql://db.internal/app"
+
     def test_no_command_gets_it_in_argv(self, recorded: _Recorded) -> None:
         command = PgDumpBackupCommand(URL)
         command.dump()

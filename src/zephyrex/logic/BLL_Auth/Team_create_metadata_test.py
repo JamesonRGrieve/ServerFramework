@@ -85,9 +85,9 @@ def test_a_failed_metadata_write_leaves_no_team(server, model_registry, monkeypa
     assert _live(model_registry, TeamModel, name=name) == []
     assert _live(model_registry, UserTeamModel, user_id=creator.id) == []
 
-    # What was taken back is soft-deleted; it holds no name (no unique index
-    # or live row stands in the way): the same team is made once the
-    # metadata can be written.
+    # The unit of work rolled the team and the membership back; nothing
+    # stands in the way: the same team is made once the metadata can be
+    # written.
     monkeypatch.undo()
     remade = TeamManager(requester_id=creator.id, model_registry=model_registry).create(
         name=name, colour="teal"

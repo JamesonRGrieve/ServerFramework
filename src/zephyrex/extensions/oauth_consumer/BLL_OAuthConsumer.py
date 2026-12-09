@@ -56,6 +56,7 @@ from fastapi import HTTPException, Request, Response
 from pydantic import BaseModel as RouteModel
 from pydantic import Field
 
+from zephyrex.database.AbstractDatabaseEntity import changed_fields
 from zephyrex.lib.PendingRows import claim_once, register_lapsed_rows, sweep_if_due
 from zephyrex.lib.DateTimeUtils import utc_now
 from zephyrex.lib.SecretDigest import digest_matches, secret_digest
@@ -155,18 +156,35 @@ class OAuthIdentityModel(
         False, description="Whether the provider said it verified the email"
     )
     display_name: Optional[str] = Field(None, description="Name the provider reported")
+    # The tokens are the server's bookkeeping (touch): a sign-in refreshes
+    # them without making the identity a new version. Encrypted by the
+    # caller with encrypt_secret before any write, update or touch alike.
     access_token: Optional[str] = Field(
-        None, exclude=True, description="The provider's access token (encrypted)"
+        None,
+        exclude=True,
+        description="The provider's access token (encrypted)",
+        json_schema_extra={"bookkeeping": True},
     )
     refresh_token: Optional[str] = Field(
-        None, exclude=True, description="The provider's refresh token (encrypted)"
+        None,
+        exclude=True,
+        description="The provider's refresh token (encrypted)",
+        json_schema_extra={"bookkeeping": True},
     )
     token_expires_at: Optional[datetime] = Field(
-        None, description="When the access token expires"
+        None,
+        description="When the access token expires",
+        json_schema_extra={"bookkeeping": True},
     )
-    scopes: Optional[str] = Field(None, description="Scopes the provider granted")
+    scopes: Optional[str] = Field(
+        None,
+        description="Scopes the provider granted",
+        json_schema_extra={"bookkeeping": True},
+    )
     last_login_at: Optional[datetime] = Field(
-        None, description="When it last signed in"
+        None,
+        description="When it last signed in",
+        json_schema_extra={"bookkeeping": True},
     )
 
     table_comment: ClassVar[str] = (
@@ -743,17 +761,23 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(status_code=400, detail="Issuer mismatch")
 
     @staticmethod
-    def _stored_tokens(identity: Identity, tokens: TokenSet) -> Dict[str, Any]:
-        """The identity's fields a sign-in refreshes. A refresh token is
-        kept until the provider issues another."""
-        fields: Dict[str, Any] = {
+    def _reported(identity: Identity) -> Dict[str, Any]:
+        """What the provider says about the account: an edit when it
+        changes."""
+        return {
             "email": identity.email,
             "email_verified": identity.email_verified,
             "display_name": identity.display_name,
+        }
+
+    @staticmethod
+    def _stored_tokens(tokens: TokenSet) -> Dict[str, Any]:
+        """The tokens a sign-in refreshes, encrypted: bookkeeping. A refresh
+        token is kept until the provider issues another."""
+        fields: Dict[str, Any] = {
             "access_token": encrypt_secret(tokens.access_token),
             "token_expires_at": tokens.expires_at,
             "scopes": tokens.scope,
-            "last_login_at": utc_now(),
         }
         if tokens.refresh_token is not None:
             fields["refresh_token"] = encrypt_secret(tokens.refresh_token)
@@ -775,7 +799,9 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
             provider=configured.provider.public_name,
             issuer=identity.issuer,
             subject=identity.subject,
-            **self._stored_tokens(identity, tokens),
+            last_login_at=utc_now(),
+            **self._reported(identity),
+            **self._stored_tokens(tokens),
         )
         return created
 
@@ -846,9 +872,7 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
         linked = self._identities.find(str(configured.instance.id), identity.subject)
         if linked is not None:
             assert_may_sign_in(self._user(linked.user_id))
-            self._identities.update(
-                id=str(linked.id), **self._stored_tokens(identity, tokens)
-            )
+            self._signed_in(linked, identity, tokens)
             return str(linked.user_id), False
         if identity.email is None or not identity.email_verified:
             raise HTTPException(status_code=403, detail=_UNVERIFIED_EMAIL)
@@ -907,10 +931,26 @@ class OAuthConsumerManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=409, detail="This identity is linked to another account"
             )
-        updated: OAuthIdentityModel = self._identities.update(
-            id=str(linked.id), **self._stored_tokens(identity, tokens)
+        self._signed_in(linked, identity, tokens)
+        refreshed: OAuthIdentityModel = self._identities.get(id=str(linked.id))
+        return refreshed
+
+    def _signed_in(
+        self, linked: OAuthIdentityModel, identity: Identity, tokens: TokenSet
+    ) -> None:
+        """Record a sign-in through ``linked``: the new tokens and the time
+        are bookkeeping, which makes no new version, so an open page can
+        still unlink it; what the provider reports is an edit only where it
+        changed."""
+        self._identities.DB.touch(
+            requester_id=env("ROOT_ID"),
+            model_registry=self.model_registry,
+            id=str(linked.id),
+            values={"last_login_at": utc_now(), **self._stored_tokens(tokens)},
         )
-        return updated
+        changed = changed_fields(linked, self._reported(identity))
+        if changed:
+            self._identities.update(id=str(linked.id), **changed)
 
     def providers_list(self) -> OAuthProviderList:
         configured = configured_providers(self.model_registry)

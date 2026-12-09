@@ -42,6 +42,7 @@ from fastapi import HTTPException
 from pydantic import Field
 from sqlalchemy import literal, or_, update
 
+from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
@@ -289,6 +290,20 @@ class WebhookDeliveryModel(
 
     table_comment: ClassVar[str] = (
         "Outbound webhook deliveries: queued, sent, or dead-lettered"
+    )
+    # The list reads this table serves, matched to their filter (SF Data,
+    # created_at index plan); its migration builds them CONCURRENTLY.
+    table_indexes: ClassVar[tuple[TableIndex, ...]] = (
+        TableIndex(
+            name="ix_webhook_deliveries_subscription_created_live",
+            columns=("webhook_subscription_id", "created_at", "id"),
+            where="deleted_at IS NULL",
+        ),
+        TableIndex(
+            name="ix_webhook_deliveries_pending_due",
+            columns=("next_attempt_at",),
+            where=f"status = '{PENDING}' AND deleted_at IS NULL",
+        ),
     )
     is_system_entity: ClassVar[bool] = False
     permission_references: ClassVar[List[str]] = ["webhook_subscription"]

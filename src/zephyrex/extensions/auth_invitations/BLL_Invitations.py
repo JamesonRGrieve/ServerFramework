@@ -121,12 +121,11 @@ def _take_use(invitation_id: str, model_registry: Any, *, limited: bool) -> None
     code): only while ``uses < max_uses``, as one conditional UPDATE, so two
     redemptions of a last use cannot both pass a count and both win; 410
     when none is left. An acceptance addressed to the user counts without
-    the limit, as it always has. Give it back with ``_give_back_use`` when
-    the acceptance then fails.
+    the limit, as it always has.
 
-    The use is committed before the membership is written: the two are not
-    one transaction until the manager unit of work lands (SF Data), so a
-    failed acceptance returns its use instead."""
+    Every caller takes the use inside the acceptance's unit of work, so a
+    failed acceptance rolls its use back with the rest (and a redemption
+    holds the invitation's row until it commits)."""
     InvitationDB = InvitationModel.DB(model_registry.DB.manager.Base)
     where = (
         [
@@ -140,12 +139,6 @@ def _take_use(invitation_id: str, model_registry: Any, *, limited: bool) -> None
     )
     if _change_uses(invitation_id, model_registry, 1, *where) != 1:
         raise HTTPException(status_code=410, detail=_USES_SPENT)
-
-
-def _give_back_use(invitation_id: str, model_registry: Any) -> None:
-    """Undo ``_take_use`` for an acceptance that failed after taking it."""
-    InvitationDB = InvitationModel.DB(model_registry.DB.manager.Base)
-    _change_uses(invitation_id, model_registry, -1, InvitationDB.uses > 0)
 
 
 def _mark_use_taken(invitee_id: Any, model_registry: Any) -> None:
@@ -848,22 +841,25 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
                         "role_id": invitation.role_id,
                     }
 
-                _take_use(invitation.id, self.model_registry, limited=False)
-                answer.update(
-                    id=invitee.id,
-                    accepted_at=datetime.now(timezone.utc),
-                    user_id=user_id,
-                )
-                _mark_use_taken(invitee.id, self.model_registry)
-
-                user_team_id = None
-                if invitation.team_id and invitation.role_id:
-                    user_team_id = _grant_membership(
+                # The use, the acceptance and the membership are one unit of
+                # work: a failure anywhere rolls all three back.
+                with self.model_registry.database_manager.unit_of_work():
+                    _take_use(invitation.id, self.model_registry, limited=False)
+                    answer.update(
+                        id=invitee.id,
+                        accepted_at=datetime.now(timezone.utc),
                         user_id=user_id,
-                        team_id=invitation.team_id,
-                        role_id=invitation.role_id,
-                        model_registry=self.model_registry,
                     )
+                    _mark_use_taken(invitee.id, self.model_registry)
+
+                    user_team_id = None
+                    if invitation.team_id and invitation.role_id:
+                        user_team_id = _grant_membership(
+                            user_id=user_id,
+                            team_id=invitation.team_id,
+                            role_id=invitation.role_id,
+                            model_registry=self.model_registry,
+                        )
 
                 return {
                     "success": True,
@@ -1091,12 +1087,11 @@ class InviteeManager(AbstractBLLManager):
             raise HTTPException(
                 status_code=409, detail="Invitation grants no team membership"
             )
-        _take_use(str(invitation.id), self.model_registry, limited=True)
-        try:
+        # The use, the acceptance and the membership are one unit of work:
+        # a failure anywhere rolls all three back.
+        with self.model_registry.database_manager.unit_of_work():
+            _take_use(str(invitation.id), self.model_registry, limited=True)
             return self._accept_with_use(invitation, user_id)
-        except BaseException:
-            _give_back_use(str(invitation.id), self.model_registry)
-            raise
 
     def _accept_with_use(self, invitation: Any, user_id: str) -> Dict[str, Any]:
         """``accept_invitation`` once its use is taken."""
@@ -1442,8 +1437,10 @@ def _apply_to_user(invitation, user_id, model_registry, vouched_email=None):
             InvitationModel, model_registry, "Invitation not found", id=invitation["id"]
         )
     )
-    _take_use(invitation["id"], model_registry, limited=not existing_invitees)
-    try:
+    # The use, the acceptance and the membership are one unit of work: a
+    # failure anywhere rolls all three back.
+    with model_registry.database_manager.unit_of_work():
+        _take_use(invitation["id"], model_registry, limited=not existing_invitees)
         if existing_invitees:
             invitee_manager.update(
                 id=existing_invitees[0].id,
@@ -1470,9 +1467,6 @@ def _apply_to_user(invitation, user_id, model_registry, vouched_email=None):
                 model_registry=model_registry,
                 direct=bool(existing_invitees),
             )
-    except BaseException:
-        _give_back_use(invitation["id"], model_registry)
-        raise
 
 
 def _invitation_manager_factory(requester_id, target_team_id, model_registry, **kw):

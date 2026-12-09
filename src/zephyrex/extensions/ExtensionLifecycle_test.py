@@ -266,6 +266,47 @@ class TestMergeParticipationIsRegisteredByTheBuild:
         assert len(target_questions) == 1
         assert target_questions[0]["deleted_at"] is not None
 
+    def test_a_merge_that_fails_midway_leaves_nothing_behind(
+        self, build_app, isolated_merge_handlers, monkeypatch
+    ):
+        """The audit row, moved memberships, handler writes and deactivation
+        are one unit of work: a failure after the audit row leaves none."""
+        from zephyrex.extensions.auth_merge import BLL_Auth_Merge as merge_module
+        from zephyrex.extensions.auth_merge.BLL_Auth_Merge import (
+            UserMergeManager,
+            UserMergeModel,
+        )
+        from zephyrex.lib.Environment import env
+        from zephyrex.logic.BLL_Auth import UserModel
+
+        extensions = ",".join(self.MERGE_EXTENSIONS + CORE_COMPANION_EXTENSIONS)
+        registry = build_app(extensions).state.model_registry
+        root_id = env("ROOT_ID")
+        initiating_id = self._register_user(registry)
+        target_id = self._register_user(registry)
+
+        def fail(*args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("the merge failed midway")
+
+        monkeypatch.setattr(merge_module, "_run_merge_handlers", fail)
+        with pytest.raises(RuntimeError, match="failed midway"):
+            UserMergeManager(requester_id=root_id, model_registry=registry).merge_users(
+                initiating_user_id=initiating_id, target_user_id=target_id
+            )
+        monkeypatch.undo()
+
+        MergeDB = UserMergeModel.DB(registry.DB.manager.Base)
+        audits = MergeDB.list(
+            requester_id=root_id,
+            model_registry=registry,
+            filters=[MergeDB.target_user_id == target_id],
+            include_deleted=True,
+        )
+        assert audits == []
+        UserDB = UserModel.DB(registry.DB.manager.Base)
+        target = UserDB.get(requester_id=root_id, model_registry=registry, id=target_id)
+        assert target["active"] is not False
+
 
 class TestSdkGenerationIsPerApp:
     def test_app_without_meta_sdk_py_generates_nothing_after_one_that_did(
