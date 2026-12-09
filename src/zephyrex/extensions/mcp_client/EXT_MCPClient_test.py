@@ -136,7 +136,13 @@ def mcp_hosts() -> Iterator[Dict[str, str]]:
                 allowed_origins=[],
             )
         )
-        port = free_port()
+        # The socket is bound and listening before the server starts, so
+        # a connection waits in its backlog rather than being refused, and
+        # no other process can take the port between a probe and the bind.
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(64)
+        port = int(listener.getsockname()[1])
         server = uvicorn.Server(
             uvicorn.Config(
                 requiring(wrap, app) if wrap else app,
@@ -146,12 +152,17 @@ def mcp_hosts() -> Iterator[Dict[str, str]]:
                 lifespan="on",
             )
         )
-        threading.Thread(target=server.run, daemon=True).start()
+        threading.Thread(
+            target=server.run, kwargs={"sockets": [listener]}, daemon=True
+        ).start()
         servers.append(server)
         hosts[label] = f"127.0.0.1:{port}"
-    deadline = time.monotonic() + 10
+    # A loaded runner can be slow to start them; a server that never starts
+    # is the fixture's failure, not a ConnectError in every test.
+    deadline = time.monotonic() + 120
     while not all(s.started for s in servers) and time.monotonic() < deadline:
         time.sleep(0.05)
+    assert all(s.started for s in servers), "the MCP test servers did not start"
     yield hosts
     for server in servers:
         server.should_exit = True
