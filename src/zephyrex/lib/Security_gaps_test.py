@@ -11,9 +11,15 @@ Tests that need a running server use per-entity abstract bases instead.
 from __future__ import annotations
 
 import os
+import ast
+import hmac
+import inspect
 import json
-import time
+import sys
+import textwrap
+import types
 import uuid
+from typing import Callable
 
 import pytest
 
@@ -23,6 +29,51 @@ os.environ.setdefault("SEED_DATA", "false")
 
 from zephyrex.testing.factories import TEST_PASSWORD  # noqa: E402 (env first)
 from zephyrex.testing.factories import current_if_match  # noqa: E402 (env first)
+
+
+def assert_compares_in_constant_time(compare: Callable[..., bool], monkeypatch) -> None:
+    """``compare`` (a key comparison whose module imports ``hmac as _hmac``)
+    answers with hmac.compare_digest's verdict over the two encoded keys,
+    and compares them with no ``==`` or ``!=`` besides."""
+    module = sys.modules[compare.__module__]
+    calls = []
+    real = hmac.compare_digest
+
+    def compare_digest(a, b):
+        calls.append((a, b))
+        return real(a, b)
+
+    monkeypatch.setattr(
+        module, "_hmac", types.SimpleNamespace(compare_digest=compare_digest)
+    )
+    assert compare("a" * 64, "a" * 64) is True
+    assert compare("a" * 64, "a" * 63 + "b") is False
+    assert calls == [
+        (b"a" * 64, b"a" * 64),
+        (b"a" * 64, b"a" * 63 + b"b"),
+    ], f"{compare.__name__} does not decide through hmac.compare_digest"
+    tree = ast.parse(textwrap.dedent(inspect.getsource(compare)))
+    compared = [
+        ast.unparse(node)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Compare)
+        and any(isinstance(op, (ast.Eq, ast.NotEq)) for op in node.ops)
+    ]
+    assert not compared, f"keys compared with == or != too: {compared}"
+
+
+_hmac = hmac  # what the planted comparisons below look up, as InboundSecurity does
+
+
+def _planted_equals(submitted: str, expected: str) -> bool:
+    """A non-constant-time comparison, for the check to catch."""
+    return submitted.encode() == expected.encode()
+
+
+def _planted_both(submitted: str, expected: str) -> bool:
+    """compare_digest called, then short-circuited by an ``==`` anyway."""
+    s, e = submitted.encode(), expected.encode()
+    return s == e and _hmac.compare_digest(s, e)
 
 
 def _saving(server, url: str, headers: dict) -> dict:
@@ -169,26 +220,20 @@ class TestCryptographyGaps:
         assert len(secret) >= 32, f"JWT_SECRET is {len(secret)} chars; minimum is 32"
 
     @pytest.mark.security
-    def test_constant_time_comparison(self):
-        """API key comparison must use constant-time comparison."""
+    def test_constant_time_comparison(self, monkeypatch):
+        """API key comparison must use constant-time comparison: its answer
+        is hmac.compare_digest's over the two keys, and it compares them no
+        other way. Asserted on the code, not timed: a wall-clock ratio fails
+        on a loaded runner (sflogic-72)."""
         from zephyrex.lib.InboundSecurity import compare_api_key
 
-        t1 = []
-        t2 = []
-        for _ in range(100):
-            t0 = time.perf_counter()
-            compare_api_key("a" * 64, "b" * 64)
-            t1.append(time.perf_counter() - t0)
-            t0 = time.perf_counter()
-            compare_api_key("a" * 64, "a" * 63 + "b")
-            t2.append(time.perf_counter() - t0)
+        assert_compares_in_constant_time(compare_api_key, monkeypatch)
 
-        avg1, avg2 = sum(t1) / len(t1), sum(t2) / len(t2)
-        if avg1 > 0 and avg2 > 0:
-            ratio = max(avg1, avg2) / min(avg1, avg2)
-            assert (
-                ratio < 5
-            ), f"Non-constant-time comparison suspected: ratio={ratio:.1f}x"
+    @pytest.mark.security
+    @pytest.mark.parametrize("planted", [_planted_equals, _planted_both])
+    def test_a_planted_equals_comparison_is_caught(self, planted, monkeypatch):
+        with pytest.raises(AssertionError):
+            assert_compares_in_constant_time(planted, monkeypatch)
 
 
 # ------------------------------------------------------------------ #
