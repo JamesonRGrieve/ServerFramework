@@ -2,7 +2,7 @@
 """provider_instance_operator_unowned
 
 Revision ID: provider_instance_operator_unowned
-Revises: provider_extensions_dedup
+Revises: users_email_verified_at
 
 An operator's provider instance is root- or system-scoped, owned by no user
 or team, and created by ROOT or SYSTEM (``BLL_Providers.is_operator_instance``).
@@ -31,7 +31,7 @@ from alembic import op
 from zephyrex.lib.Environment import env
 
 revision: str = "provider_instance_operator_unowned"
-down_revision: Union[str, None] = "provider_extensions_dedup"
+down_revision: Union[str, None] = "users_email_verified_at"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
