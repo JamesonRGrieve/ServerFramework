@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import gc
 import os
 import shutil
 import sys
@@ -652,6 +653,21 @@ def sandbox_credentials_for():
         return {v: os.environ.get(v, "") for v in env_vars}
 
     return _get
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _module_collects_its_cycles():
+    """Run the cyclic collector once a module's fixtures are torn down.
+
+    The collector runs by allocation counts, not module boundaries, so
+    garbage held in reference cycles can outlive its module on a worker.
+    On land/harness 68b75449, shard b climbed about 1.1G a minute to
+    14.29G and was OOM-killed (sf-tests-61); the same tree plus only a
+    memory trace that collects after every module held at 7.3G
+    (sf-tests-62). An autouse module fixture is set up before the
+    module's own fixtures, so this runs after they are torn down."""
+    yield
+    gc.collect()
 
 
 from conftest_http import local_http_server  # noqa: F401
