@@ -281,6 +281,23 @@ def test_a_model_a_test_module_defines_is_never_in_the_world(module, shipped):
     assert _shipped(_model_in(module)) is shipped
 
 
+def test_a_manager_a_test_module_defines_is_never_the_tables(world):
+    """A test's own subclass of a real manager (a fake requester, say) is
+    on the worker once its module is imported; the matrix asks the real
+    manager (sf-tests-59: EmbeddingAttribution_test's Memories and
+    ChainOffLoop_test's Runs answered as "user-7" and "user-1")."""
+    from zephyrex.logic.BLL_Auth import UserManager
+    from zephyrex.testing.permission_matrix import _shipped, managers_by_table
+
+    probe = type(
+        "AaProbeUsers",
+        (UserManager,),
+        {"__module__": "src.zephyrex.logic.BLL_Auth.Probe_test"},
+    )
+    chosen = managers_by_table(world)["users"]
+    assert chosen is not probe and _shipped(chosen), chosen
+
+
 class TestCoverage:
     def test_every_governed_table_is_declared(self, world):
         tables = world.factory.classes()

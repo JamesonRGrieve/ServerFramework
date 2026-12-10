@@ -359,8 +359,8 @@ class World:
 
 
 def _shipped(model: Any) -> bool:
-    """Whether ``model`` is the framework's own, not one a test module
-    defines (``AbstractLogicManager_test``'s, imported as ``src.zephyrex...``):
+    """Whether ``model`` (or a manager) is the framework's own, not one a
+    test module defines (``AbstractLogicManager_test``'s, imported as ``src.zephyrex...``):
     the registry keeps a test's model once that test ran on the worker, and
     the matrix never declares it (sf-tests-45)."""
     parts = model.__module__.split(".")
@@ -583,7 +583,12 @@ def managers_by_table(world: World) -> Dict[str, Any]:
     """Each table's manager: the ``AbstractBLLManager`` subclass whose
     ``Model`` maps to it (the router scan misses package BLLs such as
     BLL_Auth). Where several do, the one that declares a router wins, then
-    the first by name."""
+    the first by name. A manager a test module defines is never one: shard
+    b's collection imports EmbeddingAttribution_test's ``Memories`` and
+    ChainOffLoop_test's ``Runs``, whose requester is always a fake user, and
+    they sorted ahead of the real managers (``src.`` before ``zephyrex.``),
+    so ROOT's DELETE on memories and chain_runs was asked as "user-7" and
+    "user-1" and refused (sf-tests-59)."""
     from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 
     def subclasses(cls: Any) -> List[Any]:
@@ -595,6 +600,8 @@ def managers_by_table(world: World) -> Dict[str, Any]:
 
     candidates: Dict[str, List[Any]] = {}
     for manager in subclasses(AbstractBLLManager):
+        if not _shipped(manager):
+            continue
         model = manager.__dict__.get("Model") or getattr(manager, "_model", None)
         if model is None:
             try:
