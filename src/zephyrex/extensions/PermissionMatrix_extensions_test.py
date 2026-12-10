@@ -335,59 +335,13 @@ EXPECTED: Dict[str, Dict[str, Rule]] = {
 }
 
 FINDING_TEXT = {
-    4: "check_permission refuses a ROOT-written record's own user what the "
-    "filter grants them (its ROOT-created branch reads no user_id ownership)",
-    6: "a pending invitee VIEWs the team's records",
     9: "a departed author keeps their grants on a team record",
     13: "the generic filter and check grant a server-written or admin-only "
     "record's creator EDIT, DELETE and SHARE (SF Logic's server_written "
     "attribute, with owner declarations)",
-}
-# Finding 6, by the paths it shows on (sf-tests-36).
-FINDING_6: Dict[Tuple[str, ...], Tuple[Tuple[str, str], ...]] = {
-    ("check", "filter"): (
-        ("ai_agents", "invocation_triggers"),
-        ("ai_chains", "chain_steps"),
-        ("auth_marketplace", "team_payment_portals"),
-        ("quota", "quotas"),
-        ("radius_provider", "radius_team_policies"),
-    ),
-    ("check", "filter", "manager"): (
-        ("ai_agents", "activities"),
-        ("ai_agents", "agent_abilities"),
-        ("ai_agents", "agent_context_prompts"),
-        ("ai_agents", "agent_memories"),
-        ("ai_agents", "agents"),
-        ("ai_agents", "conversation_agents"),
-        ("ai_agents", "invocation_instances"),
-        ("ai_agents", "project_context_prompts"),
-        ("ai_agents", "project_context_providers"),
-        ("ai_agents", "project_conversations"),
-        ("ai_agents", "projects"),
-        ("ai_agents", "provider_instance_agent_abilities"),
-        ("ai_agents", "provider_instance_agents"),
-        ("ai_chains", "chain_runs"),
-        ("ai_chains", "chain_step_results"),
-        ("ai_chains", "chains"),
-        ("ai_memories", "memories"),
-        ("ai_prompts", "prompt_arguments"),
-        ("ai_prompts", "prompts"),
-        ("auth_api_keys", "a_p_i_keys"),
-        ("auth_notifications", "notifications"),
-        ("auth_privacy", "data_residency_preferences"),
-        ("book", "books"),
-        ("conversations", "artifacts"),
-        ("conversations", "conversation_users"),
-        ("conversations", "conversations"),
-        ("conversations", "feedbacks"),
-        ("conversations", "messages"),
-        ("ecommerce", "store_orders"),
-        ("ecommerce", "store_products"),
-        ("ecommerce", "store_returns"),
-        ("scim_provider", "scim_links"),
-        ("scim_provider", "scim_sync_logs"),
-        ("social", "social_publications"),
-    ),
+    18: "a sub-team's member VIEWs a parent team's payment portal through "
+    "the team walk; TEAM_ADMIN_RECORD declares only the team's own members "
+    "(Zephyrex Server's)",
 }
 FINDING_9: Tuple[Tuple[str, str], ...] = (
     ("ai_agents", "agents"),
@@ -412,11 +366,6 @@ FINDING_9: Tuple[Tuple[str, str], ...] = (
 )
 
 
-# Seen on more paths once the harness could ask them (sf-tests-37).
-FINDING_6_MANAGER: Tuple[Tuple[str, str], ...] = (
-    ("ai_agents", "invocation_triggers"),
-    ("ai_chains", "chain_steps"),
-)
 # Finding 13: the creator's generic grants on server-written and admin-only
 # records, and the manager's DELETE where it agrees with them.
 FINDING_13: Tuple[Tuple[str, str], ...] = (
@@ -447,13 +396,14 @@ FINDING_13_PASSING = frozenset(
         for level in ("EDIT", "DELETE")
     }
 )
-FINDING_4: Tuple[Tuple[str, str], ...] = (
-    ("ldap_consumer", "ldap_identities"),
-    ("x509_consumer", "user_x509_links"),
-)
 FINDING_13_MANAGER_DELETE: Tuple[Tuple[str, str], ...] = (
     ("webhooks", "webhook_deliveries"),
     ("x509_consumer", "user_x509_links"),
+)
+# Finding 18: shown once finding 6's whole-cell mark went (sflogic-80).
+FINDING_18: Tuple[Tuple[str, str, str], ...] = (
+    ("auth_marketplace", "team_payment_portals", "filter"),
+    ("auth_marketplace", "team_payment_portals", "check"),
 )
 
 
@@ -463,25 +413,19 @@ def _findings() -> Dict[Tuple[str, ...], str]:
     def note(key: Tuple[str, ...], number: int) -> None:
         cells[key] = f"finding {number}: {FINDING_TEXT[number]}"
 
-    for paths, tables in FINDING_6.items():
-        for extension, table in tables:
-            for path in paths:
-                note((extension, table, path, "VIEW"), 6)
     for extension, table in FINDING_9:
         for path in ("filter", "check"):
             for level in LEVELS:
                 note((extension, table, f"departed_{path}", level), 9)
-    for extension, table in FINDING_6_MANAGER:
-        note((extension, table, "manager", "VIEW"), 6)
     for extension, table in FINDING_13:
         for path in ("filter", "check"):
             for level in ("EDIT", "DELETE", "SHARE"):
                 if (extension, table, path, level) not in FINDING_13_PASSING:
                     note((extension, table, path, level), 13)
-    for extension, table in FINDING_4:
-        note((extension, table, "check", "VIEW"), 4)
     for extension, table in FINDING_13_MANAGER_DELETE:
         note((extension, table, "manager", "DELETE"), 13)
+    for extension, table, path in FINDING_18:
+        note((extension, table, path, "VIEW"), 18)
     return cells
 
 

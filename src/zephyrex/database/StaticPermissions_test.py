@@ -1547,8 +1547,10 @@ class TestResourceTypeValidation:
 
 
 @pytest.mark.parametrize("use_invitee", [False, True])
-def test_invited_user_sees_child_and_parent_team(model_registry, use_invitee):
-    """Ensure invitations expose both the child team and its parent in team listings."""
+def test_invited_user_sees_the_invited_team_not_its_parent(model_registry, use_invitee):
+    """A pending invitation shows its invitee the invited team, to answer it,
+    and not the team's parent: an invitation is not a membership (finding
+    6), so it does not walk the hierarchy as one does."""
 
     from zephyrex.extensions.auth_invitations.BLL_Invitations import (
         InvitationModel,
@@ -1628,7 +1630,7 @@ def test_invited_user_sees_child_and_parent_team(model_registry, use_invitee):
     team_names = {team.name for team in teams}
 
     assert "Invitation Child" in team_names
-    assert "Invitation Parent" in team_names
+    assert "Invitation Parent" not in team_names
 
 
 # ----------------------------------------------------------------------
