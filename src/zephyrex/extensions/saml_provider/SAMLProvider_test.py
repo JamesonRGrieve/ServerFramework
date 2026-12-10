@@ -427,10 +427,10 @@ class TestSAMLIdentityProvider(ExtensionServerMixin):
         now = datetime.now(timezone.utc).replace(microsecond=0)
 
         def instant(format: Optional[str] = None, time_stamp: int = 0) -> str:
-            return now.strftime(format or TIME_FORMAT)
+            return str(now.strftime(format or TIME_FORMAT))
 
         def in_a_while(format: Optional[str] = None, **delta: Any) -> str:
-            return (now + timedelta(**delta)).strftime(format or TIME_FORMAT)
+            return str((now + timedelta(**delta)).strftime(format or TIME_FORMAT))
 
         monkeypatch.setattr(saml2.assertion, "instant", instant)
         monkeypatch.setattr(saml2.assertion, "in_a_while", in_a_while)
