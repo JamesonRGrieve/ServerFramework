@@ -339,6 +339,9 @@ FINDING_TEXT = {
     13: "the generic filter and check grant a server-written or admin-only "
     "record's creator EDIT, DELETE and SHARE (SF Logic's server_written "
     "attribute, with owner declarations)",
+    18: "a sub-team's member VIEWs a parent team's payment portal through "
+    "the team walk; TEAM_ADMIN_RECORD declares only the team's own members "
+    "(Zephyrex Server's)",
 }
 FINDING_9: Tuple[Tuple[str, str], ...] = (
     ("ai_agents", "agents"),
@@ -397,6 +400,11 @@ FINDING_13_MANAGER_DELETE: Tuple[Tuple[str, str], ...] = (
     ("webhooks", "webhook_deliveries"),
     ("x509_consumer", "user_x509_links"),
 )
+# Finding 18: shown once finding 6's whole-cell mark went (sflogic-80).
+FINDING_18: Tuple[Tuple[str, str, str], ...] = (
+    ("auth_marketplace", "team_payment_portals", "filter"),
+    ("auth_marketplace", "team_payment_portals", "check"),
+)
 
 
 def _findings() -> Dict[Tuple[str, ...], str]:
@@ -416,6 +424,8 @@ def _findings() -> Dict[Tuple[str, ...], str]:
                     note((extension, table, path, level), 13)
     for extension, table in FINDING_13_MANAGER_DELETE:
         note((extension, table, "manager", "DELETE"), 13)
+    for extension, table, path in FINDING_18:
+        note((extension, table, path, "VIEW"), 18)
     return cells
 
 
