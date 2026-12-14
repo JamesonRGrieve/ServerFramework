@@ -55,6 +55,18 @@ from zephyrex.logic.AbstractBLLTest import AbstractBLLTest
 from zephyrex.pydantic2.fastapi.limits import MAX_PAGE_SIZE
 from zephyrex.testing.factories import create_team, create_user, generate_test_email
 from zephyrex.testing.scalability import assert_list_scaling
+from zephyrex.testing.QueryProbes import (
+    PROBE_COPIES,
+    ProbeContext,
+    QueryProbe,
+    extension_of,
+    growth,
+    measure,
+    pending_for,
+    routes_of,
+    unprobed,
+)
+from zephyrex.testing.WorldCopy import copy_world, extension_tables
 
 # Using shared inflection instance from Environment
 
@@ -6311,6 +6323,88 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
             list_rows=list_response,
             engine=server.app.state.model_registry.database_manager.engine,
         )
+
+    # ------------------------------------------------------------------ #
+    # Query probes: custom routes do the same work however much unrelated
+    # data there is (zephyrex.testing.QueryProbes)
+    # ------------------------------------------------------------------ #
+
+    # "Manager.method" -> a call of that custom route (see ProbeContext).
+    query_probes: Dict[str, QueryProbe] = {}
+    # "Manager.method" -> why that custom route has no probe yet.
+    query_probes_pending: Dict[str, str] = {}
+
+    def test_query_probes_cover_custom_routes(self, server: Any) -> None:
+        """Every custom route of the class under test has a query probe or a
+        recorded reason it has none: none is left out in silence."""
+        routes = routes_of(server.app, self.class_under_test)
+        problems = unprobed(
+            routes, self.query_probes, pending_for(routes, self.query_probes_pending)
+        )
+        assert not problems, "Query probes:\n- " + "\n- ".join(problems)
+
+    def test_query_probes_flat_with_unrelated_data(self, server: Any) -> None:
+        """Each probed custom route runs the same statements and reads the
+        same rows when the database holds PROBE_COPIES more copies of the
+        extension's data (the same people with more of everything): a route
+        that reads a whole table, or a row per unrelated record, grows."""
+        routes = [
+            route
+            for route in routes_of(server.app, self.class_under_test)
+            if route.key in self.query_probes
+        ]
+        if not routes:
+            return  # no probes declared; the coverage test holds the rest
+        prober = create_user(server, email=generate_test_email("queryprobe"))
+        team = create_team(server, prober.id, name=f"Probe {uuid.uuid4().hex}")
+        entity = self._create(
+            server, prober.jwt, prober.id, team_id=team.id, key="query_probe"
+        )
+        context = ProbeContext(
+            server=server,
+            user=prober,
+            team=team,
+            entity=entity,
+            headers=self._get_appropriate_headers(prober.jwt, None),
+        )
+        before = {
+            route.key: measure(self.query_probes[route.key], context, route)
+            for route in routes
+        }
+        database = server.app.state.model_registry.database_manager
+        tables = self._query_probe_tables(server)
+        copied = copy_world(database.engine, tables, PROBE_COPIES)
+        assert copied.copied, (
+            f"Copying {[t.name for t in tables]} added nothing "
+            f"(skipped: {copied.skipped}); the probes would measure nothing"
+        )
+        failures = []
+        for route in routes:
+            after = measure(self.query_probes[route.key], context, route)
+            failures += [
+                f"{route.name}: {problem}"
+                for problem in growth(before[route.key], after, PROBE_COPIES)
+            ]
+        assert not failures, (
+            "\n".join(failures) + f"\n(copied: {copied.copied}; "
+            f"not copied: {copied.skipped})"
+        )
+
+    def _query_probe_tables(self, server: Any) -> List[Any]:
+        """The tables a probe grows: every table of the class's extension,
+        or the class's own table for a core model."""
+        registry = server.app.state.model_registry
+        metadata = registry.database_manager.Base.metadata
+        extension = extension_of(self.class_under_test)
+        if extension is not None:
+            return extension_tables(metadata, extension)
+        own = [
+            db.__table__
+            for model, db in registry.db_models.items()
+            if model is self.class_under_test
+            or (getattr(model, "__name__", None) == self.class_under_test.__name__)
+        ]
+        return own[:1]
 
 
 # ---------------------------------------------------------------------------

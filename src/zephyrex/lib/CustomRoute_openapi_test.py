@@ -31,67 +31,29 @@ from __future__ import annotations
 import ast
 import importlib
 import inspect
-import os
 import textwrap
-from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Dict, FrozenSet, Iterable, List, Set
 
 import pytest
-from fastapi.routing import iter_route_contexts
 
-from zephyrex.cli.OpenAPI import every_extension
-from zephyrex.lib.CustomRoute import CustomRouteSpec
+from zephyrex.testing.QueryProbes import CustomRoute as _Route
+from zephyrex.testing.QueryProbes import iter_custom_routes
+from zephyrex.testing.apps import build_every_extension
 from zephyrex.pydantic2.fastapi.types import AuthType
 
 _WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _SAVE_METHODS = frozenset({"PUT", "PATCH", "DELETE"})
 _STEP_UP_CALLS = frozenset({"require_recent_authentication", "step_up_refusal"})
-_ENDPOINT_QUALNAME = "_make_rest_endpoint.<locals>.endpoint"
-
-
-@dataclass(frozen=True)
-class _Route:
-    path: str
-    method: str
-    manager: type
-    method_name: str
-    spec: CustomRouteSpec
-    binding: Any
-
-    @property
-    def name(self) -> str:
-        return f"{self.method} {self.path} ({self.manager.__name__}.{self.method_name})"
 
 
 @pytest.fixture(scope="module")
 def app(request, tmp_path_factory):
     """An app with every in-framework extension, as ``zephyrex openapi``
     builds it, its environment kept for the module."""
-    from zephyrex.lib.Environment import refresh_settings
-    from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
-    from zephyrex.testing.apps import build_for
-
-    worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
-    patch = pytest.MonkeyPatch()
-    # Last in, first out: the environment is restored, then the settings
-    # read again from it, so no later module sees this one's.
-    request.addfinalizer(refresh_settings)
-    request.addfinalizer(patch.undo)
-    patch.setenv("DATABASE_TYPE", "sqlite")
-    patch.setenv("SEED_DATA", "false")
-    patch.setenv("VALKEY_URI", "")
-    patch.setenv("DATABASE_NAME", f"openapi_custom_{worker}_{os.getpid()}")
-    patch.setenv("DATABASE_PATH", str(tmp_path_factory.mktemp("openapi_custom")))
-    refresh_settings()
-    prepare_test_registry()
-    return build_for(
-        request,
-        extensions=",".join(every_extension()),
-        db_prefix=f"openapi_custom.{worker}.{os.getpid()}",
-    )
+    return build_every_extension(request, tmp_path_factory, "openapi_custom")
 
 
 @pytest.fixture(scope="module")
@@ -104,29 +66,7 @@ def document(app) -> Dict[str, Any]:
 def custom_routes(app) -> List[_Route]:
     """Every custom route the app mounts in its schema, read from the
     handler ``register_custom_routes`` built for it."""
-    found: List[_Route] = []
-    for context in iter_route_contexts(app.routes):
-        route = context.original_route
-        endpoint = getattr(route, "endpoint", None)
-        if endpoint is None or getattr(endpoint, "__qualname__", "") != (
-            _ENDPOINT_QUALNAME
-        ):
-            continue
-        if not getattr(route, "include_in_schema", True):
-            continue
-        captured = inspect.getclosurevars(endpoint).nonlocals
-        for method in sorted(getattr(route, "methods", None) or ()):
-            found.append(
-                _Route(
-                    path=str(context.path_format),
-                    method=method,
-                    manager=captured["manager_cls"],
-                    method_name=captured["method_name"],
-                    spec=captured["spec"],
-                    binding=captured["binding"],
-                )
-            )
-    return found
+    return iter_custom_routes(app)
 
 
 def _operation(document: Dict[str, Any], route: _Route) -> Dict[str, Any]:

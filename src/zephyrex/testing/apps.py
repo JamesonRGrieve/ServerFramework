@@ -48,6 +48,39 @@ def build_for(request: pytest.FixtureRequest, **kwargs: Any) -> Any:
     return app
 
 
+def build_every_extension(
+    request: pytest.FixtureRequest, tmp_path_factory: Any, name: str
+) -> Any:
+    """An app with every in-framework extension, as ``zephyrex openapi``
+    builds it, on a SQLite database of its own named ``name``, for a
+    module-scoped fixture. Its environment is kept until ``request`` tears
+    down, then restored and the settings read again from it."""
+    import os
+
+    from zephyrex.cli.OpenAPI import every_extension
+    from zephyrex.lib.Environment import refresh_settings
+    from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
+
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
+    patch = pytest.MonkeyPatch()
+    # Last in, first out: the environment is restored, then the settings
+    # read again from it, so no later module sees this one's.
+    request.addfinalizer(refresh_settings)
+    request.addfinalizer(patch.undo)
+    patch.setenv("DATABASE_TYPE", "sqlite")
+    patch.setenv("SEED_DATA", "false")
+    patch.setenv("VALKEY_URI", "")
+    patch.setenv("DATABASE_NAME", f"{name}_{worker}_{os.getpid()}")
+    patch.setenv("DATABASE_PATH", str(tmp_path_factory.mktemp(name)))
+    refresh_settings()
+    prepare_test_registry()
+    return build_for(
+        request,
+        extensions=",".join(every_extension()),
+        db_prefix=f"{name}.{worker}.{os.getpid()}",
+    )
+
+
 def boot(
     extension: str, tmp_path: Path, prefix: str, *, migrated_only: bool = False
 ) -> Any:
