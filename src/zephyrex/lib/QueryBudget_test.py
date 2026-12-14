@@ -106,9 +106,7 @@ def test_rows_past_the_budget_name_the_tables() -> None:
         with query_scope("roll", Budget(max_rows=100), mode="raise"):
             record_read("traits", 90)
             record_read("person_traits", 20)
-    assert "read 110 rows (budget 100): traits 90, person_traits 20" in str(
-        broke.value
-    )
+    assert "read 110 rows (budget 100): traits 90, person_traits 20" in str(broke.value)
 
 
 def test_a_nested_scope_records_on_its_own(engine: Any) -> None:

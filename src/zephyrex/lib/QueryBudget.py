@@ -180,9 +180,7 @@ class QueryReport:
             tables = ", ".join(
                 f"{table} {rows}" for table, rows in self.rows_by_table.most_common(5)
             )
-            found.append(
-                f"read {self.rows} rows (budget {budget.max_rows}): {tables}"
-            )
+            found.append(f"read {self.rows} rows (budget {budget.max_rows}): {tables}")
         if budget.unfiltered_lists:
             for table, count in self.unfiltered.most_common():
                 found.append(
