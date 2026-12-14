@@ -75,6 +75,7 @@ from abc import ABC, abstractmethod
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Optional, TypeVar
 
 from pydantic import BaseModel
@@ -89,6 +90,12 @@ _E = TypeVar("_E")
 # with every event a long-running server publishes.
 PUBLISHED_HISTORY_SIZE = 1000
 EventHandler = Callable[[BaseModel], Awaitable[None] | None]
+
+# Set inside publish_soon's last resort, a loop made for one publish, so that
+# loop is never taken for the bus's home.
+_on_a_passing_loop: ContextVar[bool] = ContextVar(
+    "event_bus_on_a_passing_loop", default=False
+)
 
 
 def _without(entries: list[_E], matches: Callable[[_E], bool], once: bool) -> list[_E]:
@@ -154,11 +161,21 @@ class AbstractEventBus(ABC):
     _home_loop: Optional[asyncio.AbstractEventLoop] = None
     _soon: Optional[set] = None
 
+    def note_home_loop(self) -> None:
+        """Record the running loop as this bus's home, if it has no live one.
+
+        The app's lifespan calls this on the active bus once startup is done,
+        so a worker whose first publish comes from a thread (a sync route, a
+        hook run off the loop) still finds the loop the transport belongs to.
+        Every publish and subscribe on a loop calls it too."""
+        self._note_home_loop()
+
     def _note_home_loop(self) -> None:
-        """Record the running loop as this bus's home, if it has no live one."""
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
+            return
+        if _on_a_passing_loop.get():
             return
         home = self._home_loop
         if home is None or home.is_closed():
@@ -194,7 +211,16 @@ class AbstractEventBus(ABC):
             future = asyncio.run_coroutine_threadsafe(self.publish(event), home)
             future.add_done_callback(self._published_soon)
             return
-        asyncio.run(self.publish(event))
+        asyncio.run(self._publish_on_a_passing_loop(event))
+
+    async def _publish_on_a_passing_loop(self, event: BaseModel) -> None:
+        """Publish on a loop made for this one call. That loop closes when
+        the call ends, so it is never recorded as the bus's home: recorded,
+        every later publish would find a dead home and take this path again,
+        and a thread publishing meanwhile would hand its event to a loop
+        about to close (rpg-ai dev, 2026-12-14: 278 room events lost)."""
+        _on_a_passing_loop.set(True)
+        await self.publish(event)
 
     def _published_soon(self, done: Any) -> None:
         if self._soon is not None:

@@ -108,3 +108,23 @@ async def test_an_app_that_did_not_swap_leaves_the_other_apps_bus_alone():
         assert va_transport._closed
     finally:
         set_event_bus(previous)
+
+
+@pytest.mark.asyncio
+async def test_startup_homes_the_bus_it_ends_with_on_its_loop():
+    """After the Valkey swap the lifespan records its loop as the active
+    bus's home, so publishes from threads reach the transport's loop."""
+    import asyncio
+
+    from zephyrex.app import _home_event_bus_here
+
+    previous = set_event_bus(InMemoryEventBus())
+    started, _transport = _streams_bus()
+    try:
+        installed = _start(started)
+        assert started._home_loop is None
+        _home_event_bus_here()
+        assert started._home_loop is asyncio.get_running_loop()
+        await _close_started_event_bus(installed)
+    finally:
+        set_event_bus(previous)

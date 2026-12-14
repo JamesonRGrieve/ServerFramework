@@ -554,6 +554,21 @@ def _bus_installed_by_startup(bus_before_startup: Any) -> Any:
     return None if active is bus_before_startup else active
 
 
+def _home_event_bus_here() -> None:
+    """Record this worker's loop as the active event bus's home, once startup
+    has installed the bus it will use (Valkey's, when configured).
+
+    A publish from a thread (a sync route, a manager hook run off the loop)
+    goes to the bus's home loop, the one its transport belongs to. Without
+    this, the home was only learned from a publish or subscribe on the loop,
+    and a worker whose routes all run off the loop never made one: its
+    publishes fell back to a short-lived loop the transport refused, and the
+    events were lost (rpg-ai dev, 2026-12-14: 278 room events in an hour)."""
+    from zephyrex.logic.EventBus import get_event_bus
+
+    get_event_bus().note_home_loop()
+
+
 async def _close_started_event_bus(installed: Any) -> None:
     """Close the event bus this app's startup installed, whether or not it is
     still the active one. If it is, a fresh in-memory bus takes its place
@@ -718,6 +733,7 @@ def build_app(model_registry: ModelRegistry):
         if extension_registry is not None:
             extension_registry.start_extensions()
         installed_bus = _bus_installed_by_startup(bus_before_startup)
+        _home_event_bus_here()
 
         # Opt-in background services (Item: agent invocation monitor et al.).
         # Off by default so existing deployments are unaffected; when
