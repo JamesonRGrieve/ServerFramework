@@ -149,6 +149,67 @@ class AbstractEventBus(ABC):
     @abstractmethod
     async def close(self) -> None: ...
 
+    # The loop this bus was first used on from async code (its transport's
+    # connections belong to it), and publishes in flight on it.
+    _home_loop: Optional[asyncio.AbstractEventLoop] = None
+    _soon: Optional[set] = None
+
+    def _note_home_loop(self) -> None:
+        """Record the running loop as this bus's home, if it has no live one."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        home = self._home_loop
+        if home is None or home.is_closed():
+            self._home_loop = loop
+
+    def publish_soon(self, event: BaseModel) -> None:
+        """Publish from synchronous code (a manager hook), without waiting.
+
+        On a thread running an event loop the publish is a task there. From
+        any other thread (a sync route on the threadpool, a job) it runs on
+        the bus's home loop, the one its transport's connections belong to.
+        With no loop at all (a script, the CLI) it runs here to completion.
+
+        Never on a loop of its own: a broker's connections belong to the
+        loop they opened on, so a publish driven on a short-lived loop (as
+        ``_cache_sync_run`` drives one) failed with "Event loop is closed"
+        and left its wiring tasks pending, and the change was lost (rooms on
+        rpg-ai dev, 2026-12-14: 91 room events lost in 33 minutes)."""
+        try:
+            loop: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is not None:
+            self._note_home_loop()
+            task = loop.create_task(self.publish(event))
+            if self._soon is None:
+                self._soon = set()
+            self._soon.add(task)
+            task.add_done_callback(self._published_soon)
+            return
+        home = self._home_loop
+        if home is not None and home.is_running() and not home.is_closed():
+            future = asyncio.run_coroutine_threadsafe(self.publish(event), home)
+            future.add_done_callback(self._published_soon)
+            return
+        asyncio.run(self.publish(event))
+
+    def _published_soon(self, done: Any) -> None:
+        if self._soon is not None:
+            self._soon.discard(done)
+        if done.cancelled():
+            return
+        error = done.exception()
+        if error is not None:
+            _logger.error(
+                "Event bus: a publish from synchronous code failed, and the "
+                "event is lost: %s: %s",
+                type(error).__name__,
+                error,
+            )
+
 
 class InMemoryEventBus(AbstractEventBus):
     """In-process default; subscribers run on the publishing event loop.
@@ -167,6 +228,7 @@ class InMemoryEventBus(AbstractEventBus):
         self._closed = False
 
     async def publish(self, event: BaseModel) -> None:
+        self._note_home_loop()
         if self._closed:
             raise RuntimeError("Event bus is closed; cannot publish")
         self._published_events.append(event)
@@ -354,6 +416,7 @@ class _BrokerEventBus(AbstractEventBus):
         return f"{event_class.__module__}.{event_class.__name__}"
 
     async def publish(self, event: BaseModel) -> None:
+        self._note_home_loop()
         if self._unwired or self._wiring:
             await self._wire_unwired()
         topic = self._topic_for(event.__class__)
@@ -380,6 +443,7 @@ class _BrokerEventBus(AbstractEventBus):
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
+        self._note_home_loop()
         for wire in self._take_unwired():
             task = loop.create_task(wire)
             self._wiring.add(task)

@@ -59,7 +59,6 @@ from zephyrex.logic.AbstractLogicManager import (
     ModelMeta,
     StringSearchModel,
     UpdateMixinModel,
-    _cache_sync_run,
 )
 from zephyrex.logic.EventBus import Following, follow, get_event_bus
 from zephyrex.pydantic2.fastapi import RouterMixin
@@ -262,7 +261,7 @@ def record_change(manager: Any, room: tuple[str, str], record: Any, op: str) -> 
         etag=entity_etag(record) if op != "deleted" else None,
     )
     _prune(registry, room, row.created_at)
-    _cache_sync_run(get_event_bus().publish(_change(row)))
+    get_event_bus().publish_soon(_change(row))
 
 
 def _forget_stale(clock: Dict[tuple[str, str], Any], now: Any) -> None:
