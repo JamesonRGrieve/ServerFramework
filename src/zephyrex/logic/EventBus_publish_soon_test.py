@@ -196,9 +196,7 @@ def test_the_last_resort_loop_is_never_taken_for_home() -> None:
     bus = InMemoryEventBus()
     received: List[str] = []
     bus.subscribe(RoomChanged, lambda e: received.append(_room(e)))
-    first = threading.Thread(
-        target=bus.publish_soon, args=(RoomChanged(room_id="r1"),)
-    )
+    first = threading.Thread(target=bus.publish_soon, args=(RoomChanged(room_id="r1"),))
     first.start()
     first.join()
     assert received == ["r1"]
