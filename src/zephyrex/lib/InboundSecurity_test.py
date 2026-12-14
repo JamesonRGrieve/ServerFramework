@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import sys
 import time
 from typing import Iterator
 
@@ -1627,26 +1628,36 @@ class TestJSONDepthMiddleware:
 
     def test_a_large_flat_body_is_scanned_quickly(self):
         """A 4 MB body of strings with a few thousand brackets is judged
-        without a Python-level pass over every byte: at least twice as
-        fast as the byte-at-a-time scanner it replaced, timed on the same
-        body under the same load (a fixed bound fails on a loaded runner;
-        the margin measured 3.6x on 58138's cores, and a return to a
-        per-byte pass would be about 1x)."""
+        without a Python-level pass over every byte: the lines the guard runs
+        are counted, so a loaded runner cannot fail it (a wall-clock ratio
+        against the byte-at-a-time scanner fell to 1.3x under load on 58137,
+        zxs-full-8). Walking only the brackets runs a few lines per bracket,
+        about 16k here; a return to a per-byte pass would run millions."""
         guard = JSONDepthMiddleware(app=None, max_depth=32)
         record = b'{"name": "' + b"x" * 4000 + b'", "tags": ["a", "b"]}'
         body = b"[" + b",".join([record] * 1000) + b"]"
+        scanner = type(guard)._exceeds_depth.__code__
+        lines = 0
 
-        def best_of_three(scan) -> float:
-            timings = []
-            for _ in range(3):
-                start = time.perf_counter()
-                assert not scan()
-                timings.append(time.perf_counter() - start)
-            return min(timings)
+        def count_lines(frame, event, arg):
+            nonlocal lines
+            if event == "line":
+                lines += 1
+            return count_lines
 
-        fast = best_of_three(lambda: guard._exceeds_depth(body))
-        reference = best_of_three(lambda: self._reference_exceeds_depth(body, 32))
-        assert fast * 2 < reference, (fast, reference)
+        def only_the_scanner(frame, event, arg):
+            return count_lines if frame.f_code is scanner else None
+
+        previous = sys.gettrace()
+        sys.settrace(only_the_scanner)
+        try:
+            refused = guard._exceeds_depth(body)
+        finally:
+            sys.settrace(previous)
+
+        assert not refused
+        assert not self._reference_exceeds_depth(body, 32)
+        assert 0 < lines < len(body) // 50, (lines, len(body))
 
 
 class TestRateLimitAsyncCounter:
