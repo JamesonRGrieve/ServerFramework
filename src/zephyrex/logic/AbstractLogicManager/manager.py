@@ -49,6 +49,7 @@ from zephyrex.database.AbstractDatabaseEntity import (
     db_to_return_type,
     get_dto_class,
 )
+from zephyrex.lib.QueryBudget import record_unfiltered
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Preconditions import (
     PreconditionFailed,
@@ -1873,7 +1874,21 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         rows per value of ``field`` (each parent's children, for a batch
         loader), in id order after the first ``offset``, counted among the
         rows this read returns: one the requester may not see takes no slot.
+
+        A call with no filter, no keyword criteria and no limit or page reads
+        the whole table: inside a query scope it is reported
+        (``zephyrex.lib.QueryBudget``).
         """
+        if (
+            not filters
+            and not kwargs
+            and limit is None
+            and page is None
+            and page_size is None
+            and pageSize is None
+            and per_partition is None
+        ):
+            record_unfiltered(self.DB.__tablename__)
         return self._query(
             include=include,
             fields=fields,

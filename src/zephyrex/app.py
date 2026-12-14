@@ -920,6 +920,7 @@ def build_app(model_registry: ModelRegistry):
     # ------------------------------------------------------------------
 
     from zephyrex.database.RequestSessions import RequestSessionScope
+    from zephyrex.lib.QueryBudget import QueryBudgetMiddleware
     from zephyrex.lib.ContentNegotiation import ContentNegotiationMiddleware
     from zephyrex.lib.Provenance import SourceHeadersMiddleware
     from zephyrex.lib.RequestContextMiddleware import RequestContextMiddleware
@@ -930,6 +931,8 @@ def build_app(model_registry: ModelRegistry):
     app.add_middleware(RateLimitMiddleware)
     app.add_middleware(RequestContextMiddleware)
     app.add_middleware(SessionCookieMiddleware)
+    # One query budget per request (zephyrex.lib.QueryBudget).
+    app.add_middleware(QueryBudgetMiddleware)
     app.add_middleware(RequestSessionScope)
     app.add_middleware(BodySizeLimitMiddleware)
     app.add_middleware(PathSanitizationMiddleware)

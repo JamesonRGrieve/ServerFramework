@@ -62,6 +62,7 @@ from zephyrex.database.StaticPermissions import (
     user_has_permission,
     validate_columns,
 )
+from zephyrex.lib.QueryBudget import record_read
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Preconditions import (
     PreconditionError,
@@ -1660,6 +1661,7 @@ class BaseMixin:
 
         # Fetch records based on filtered query
         to_return = query.all()
+        record_read(db_cls.__tablename__, len(to_return))
         load_visible_includes(db, db_manager, requester_id, to_return, include)
 
         return db_to_return_type(  # type: ignore[return-value]

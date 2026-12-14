@@ -22,6 +22,7 @@ The `src/lib` directory contains foundational utilities and abstractions that po
 ### System Utilities
 - **[LIB.Logging.md](./LIB.Logging.md)**: Centralized logging system with custom levels, environment configuration, and structured output
 - **[LIB.RequestContext.md](./LIB.RequestContext.md)**: Context variable management for storing request-specific user information, timezone data, per-request deadline budget, `correlation_id`, `traceparent`, and `read_only` flag
+- **[LIB.QueryBudget.md](./LIB.QueryBudget.md)**: per-call query budget (one per HTTP request and agent ability call) that reports an N+1, too many rows read, or a whole-table `list()`
 - **[LIB.Scalability.md](./LIB.Scalability.md)**: Big-O assertion utilities (power-law fit, time/query/memory measurement context managers) consumed by per-layer scalability tests to keep the framework's n-factor within bounds
 - **[LIB.Localization.md](./LIB.Localization.md)**: Locale-aware metadata layer (singleton + `@localized_model` decorator) for translating user-facing copy, table comments, and relationship names from `docs.<locale>.json` files
 

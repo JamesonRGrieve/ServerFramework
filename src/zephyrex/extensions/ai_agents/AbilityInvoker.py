@@ -54,6 +54,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.database.StaticPermissions import is_root_id, is_system_id
 from zephyrex.extensions.ExternalErrors import BaseExternalError
+from zephyrex.lib.QueryBudget import query_scope
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
 
@@ -298,7 +299,10 @@ class AbilityInvoker:
         try:
             # A synchronous ability (its manager work is blocking) runs on a
             # worker thread, never on the loop; a coroutine one is awaited.
-            result = await call_off_loop(method, **call)
+            # One query budget per ability call, as per HTTP request: an
+            # ability that reads a table per item is the N+1 to catch.
+            with query_scope(f"ability {grant.extension}.{grant.name}"):
+                result = await call_off_loop(method, **call)
         except HTTPException as refused:
             raise ToolInvocationError(f"{tool!r} refused: {refused.detail}") from None
         except BaseExternalError as failed:
