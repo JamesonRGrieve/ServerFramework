@@ -355,24 +355,10 @@ class DetachedStreams:
     async def _connection(self, client: Any) -> AsyncIterator[Any]:
         """The shared client on its home loop; elsewhere a one-off client
         with its settings, closed afterwards (``ValkeyHomeLoop``)."""
-        from zephyrex.extensions.database_memory.ValkeyHomeLoop import (
-            _close,
-            _one_off_client,
-            get_home_loop,
-        )
+        from zephyrex.extensions.database_memory.ValkeyHomeLoop import client_here
 
-        home = get_home_loop()
-        if home is None or home is asyncio.get_running_loop() or home.is_closed():
-            yield client
-            return
-        one_off = _one_off_client(client)
-        if one_off is None:
-            yield client
-            return
-        try:
-            yield one_off
-        finally:
-            await _close(one_off)
+        async with client_here(client) as here:
+            yield here
 
     def _prefix(self) -> str:
         return f"zx:detached:{self.namespace}"

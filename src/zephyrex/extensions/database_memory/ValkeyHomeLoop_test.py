@@ -212,3 +212,54 @@ class TestWiring:
 
         loop = asyncio.run(wire())
         assert home_module.get_home_loop() is loop
+
+
+class _StreamsClient(_Client):
+    async def xadd(self, topic: str, fields: dict) -> None:
+        self.loops.append(asyncio.get_running_loop())
+
+    async def publish(self, channel: str, payload: bytes) -> None:
+        self.loops.append(asyncio.get_running_loop())
+
+
+class TestStreamsTransportOffItsHomeLoop:
+    """rpg-ai dev, 2026-12-14: an event published from a passing loop left a
+    pooled connection on it, collected after the loop closed ("Event loop is
+    closed" in StreamWriter.__del__)."""
+
+    def _transport(self, client: _Client) -> Any:
+        from zephyrex.extensions.database_memory.PRV_Valkey import (
+            _ValkeyStreamsTransport,
+        )
+
+        provider = SimpleNamespace(connect=lambda instance: client)
+        return _ValkeyStreamsTransport(provider, object(), "group")
+
+    def test_a_send_on_a_passing_loop_uses_a_one_off_client(self, home_loop):
+        _Client.made.clear()
+        shared = _StreamsClient()
+        transport = self._transport(shared)
+
+        async def publish() -> None:
+            await transport.send("topic", b"{}")
+            await transport.broadcast("topic", b"{}")
+
+        asyncio.run(publish())
+
+        assert shared.loops == []
+        one_offs = [made for made in _Client.made if made is not shared]
+        assert len(one_offs) == 2
+        assert all(made.closed for made in one_offs)
+
+    def test_a_send_on_the_home_loop_uses_the_shared_client(self, home_loop):
+        _Client.made.clear()
+        shared = _StreamsClient()
+        transport = self._transport(shared)
+
+        sent = asyncio.run_coroutine_threadsafe(
+            transport.send("topic", b"{}"), home_loop
+        )
+        sent.result(5)
+
+        assert shared.loops == [home_loop]
+        assert [made for made in _Client.made if made is not shared] == []

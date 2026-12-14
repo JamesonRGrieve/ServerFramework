@@ -27,6 +27,7 @@ from typing import Any, Awaitable, Callable, ClassVar, Dict, List, Optional
 from zephyrex.extensions.database_memory.EXT_DatabaseMemory import (
     AbstractDatabaseMemoryProvider,
 )
+from zephyrex.extensions.database_memory.ValkeyHomeLoop import client_here
 from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
     PermanentExternalError,
@@ -271,8 +272,10 @@ class _ValkeyStreamsTransport:
     async def send(self, topic: str, payload: bytes) -> None:
         if self._closed:
             raise RuntimeError("Valkey streams transport is closed")
-        client = await self._client()
-        await client.xadd(topic, {"data": payload})
+        # Off the client's home loop (a publish bridged from sync code) a
+        # one-off client is used and closed: rpg-ai dev, 2026-12-14.
+        async with client_here(await self._client()) as client:
+            await client.xadd(topic, {"data": payload})
 
     async def subscribe(
         self, topic: str, handler: Callable[[bytes], Awaitable[None]]
@@ -332,8 +335,8 @@ class _ValkeyStreamsTransport:
         a live stream that needs catch-up keeps its own log (rooms)."""
         if self._closed:
             raise RuntimeError("Valkey streams transport is closed")
-        client = await self._client()
-        await client.publish(f"{BROADCAST_PREFIX}{topic}", payload)
+        async with client_here(await self._client()) as client:
+            await client.publish(f"{BROADCAST_PREFIX}{topic}", payload)
 
     async def subscribe_broadcast(
         self, topic: str, handler: Callable[[bytes], Awaitable[None]]

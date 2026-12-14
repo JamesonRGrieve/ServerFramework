@@ -27,7 +27,16 @@ import concurrent.futures
 import copy
 import functools
 import logging
-from typing import Any, Awaitable, Callable, Coroutine, Optional, TypeVar
+from contextlib import asynccontextmanager
+from typing import (
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Optional,
+    TypeVar,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -68,6 +77,26 @@ async def _close(client: Any) -> None:
         await closer()
     except Exception as exc:  # noqa: BLE001
         _logger.debug("Valkey one-off client close failed: %s", exc)
+
+
+@asynccontextmanager
+async def client_here(client: Any) -> AsyncIterator[Any]:
+    """The client to use on the running loop: the shared one on its home loop
+    (or with no home recorded), elsewhere a one-off client with its settings,
+    closed before this loop ends. A pooled connection opened on a passing loop
+    would outlive it and fail when collected ("Event loop is closed")."""
+    home = _home_loop
+    if home is None or home is asyncio.get_running_loop() or home.is_closed():
+        yield client
+        return
+    one_off = _one_off_client(client)
+    if one_off is None:
+        yield client
+        return
+    try:
+        yield one_off
+    finally:
+        await _close(one_off)
 
 
 def on_home_loop(
