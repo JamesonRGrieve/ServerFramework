@@ -73,3 +73,21 @@ task or thread the request started) stops counting when the scope closes.
   `per_partition=` for each parent's children, then group in Python.
 - No filter at all: say what you want, or page with `limit`.
 - On the loop: `def` instead of `async def`, or `call_off_loop`.
+
+## Tests that hold every app to it
+
+- **Query probes** (`zephyrex.testing.QueryProbes`, in `AbstractEPTest`):
+  each custom route of the class under test has a probe in
+  `query_probes = {"Manager.method": lambda ctx: ctx.server.get(...)}` or a
+  reason in `query_probes_pending`. A route with neither fails. Each probe is
+  called, then the extension's tables are copied six times
+  (`zephyrex.testing.WorldCopy`: new ids, references remapped, same owners),
+  and it is called again. Its statements and rows read must not grow by one
+  per copy. The framework's routes start in
+  `testing/query_probes_pending.json`, which only shrinks.
+- **Query lint** (`zephyrex.testing.QueryLint`, in `AbstractEXTTest`): reads
+  the extension's source for `list()` with no arguments, listed rows
+  filtered in Python by an attribute, and `list()` once per loop item. A
+  finding that is fine says why on its line, `# query-lint: <reason>`. The
+  framework's own modules are held to `testing/query_lint_baseline.json`,
+  which only goes down.

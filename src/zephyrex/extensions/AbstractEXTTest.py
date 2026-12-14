@@ -252,6 +252,30 @@ class AbstractEXTTest(AbstractTest, ExtensionServerMixin):
         for dep_name, satisfied in final_status.items():
             assert satisfied, f"PIP dependency {dep_name} not satisfied after install"
 
+    def test_query_lint(self) -> None:
+        """The extension's modules read no whole table, filter no listed rows
+        in Python by an attribute, and list nothing once per loop item
+        (``zephyrex.testing.QueryLint``; rpg-ai, 2026-12-10). A finding that
+        is fine says why on its line: ``# query-lint: <reason>``.
+
+        The framework's own extensions are held by a shrinking baseline
+        instead (``QueryLint_test``)."""
+        import inspect
+        from pathlib import Path
+
+        from zephyrex.testing.QueryLint import lint_paths, source_files
+
+        assert self.extension_class is not None, "extension_class is not set"
+        if self.extension_class.__module__.startswith("zephyrex."):
+            return
+        source = inspect.getsourcefile(self.extension_class)
+        assert source is not None, f"no source for {self.extension_class!r}"
+        root = Path(source).parent
+        files = list(source_files(root))
+        assert files, f"query lint read no modules under {root}"
+        found = lint_paths(files, root.parent)
+        assert not found, "Query lint:\n" + "\n".join(str(f) for f in found)
+
     def _should_run_test(self, test_type: ExtensionTestType) -> bool:
         """Check if a test type should be run based on configuration."""
         return test_type in self.test_config.test_types
