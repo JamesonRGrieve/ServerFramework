@@ -136,7 +136,8 @@ def test_a_file_black_cannot_parse_fails_the_gate(tmp_path):
         text=True,
     )
     assert result.returncode == 123
-    with pytest.raises(ratchet_check.ToolFailed, match="cannot format"):
+    # black says "cannot format" (older) or "cannot parse" (26.x).
+    with pytest.raises(ratchet_check.ToolFailed, match="cannot (format|parse)"):
         ratchet_check.counted("black", result, 0)
 
 
