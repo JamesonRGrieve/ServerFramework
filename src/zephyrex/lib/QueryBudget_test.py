@@ -17,6 +17,7 @@ from zephyrex.lib.QueryBudget import (
     Budget,
     QueryBudgetExceeded,
     budget_mode,
+    collect_reports,
     current_report,
     query_scope,
     record_read,
@@ -129,6 +130,53 @@ def test_work_after_the_scope_closed_is_not_counted(engine: Any) -> None:
     assert report.statements == 0 and report.rows == 0
 
 
+def test_reports_closed_on_another_thread_are_collected(engine: Any) -> None:
+    """A test client serves requests on its own thread: the test's context
+    never reaches the request's scope, so its report comes by collection."""
+    import threading
+
+    def request() -> None:
+        with query_scope("GET /x", mode="log"):
+            _select_each(engine, 2)
+
+    with collect_reports() as reports:
+        worker = threading.Thread(target=request)
+        worker.start()
+        worker.join()
+    with query_scope("after", mode="log"):
+        _select_each(engine, 1)
+    assert [r.label for r in reports] == ["GET /x"]
+    assert reports[0].statements == 2
+
+
+def test_a_statement_on_the_event_loop_names_its_caller(engine: Any) -> None:
+    """rpg-ai dev (2026-12-14): async abilities read through managers on the
+    loop, and every request on the worker waited for each read."""
+    import asyncio
+
+    async def ability() -> None:
+        with query_scope("ability rpg.roll", Budget(), mode="raise"):
+            _select_each(engine, 2)
+
+    with pytest.raises(QueryBudgetExceeded) as broke:
+        asyncio.run(ability())
+    message = str(broke.value)
+    assert "ran 2 statement(s) on the event loop's thread" in message
+    assert "QueryBudget_test.py" in message and "_select_each" in message
+
+
+def test_a_statement_run_off_the_loop_is_not_reported(engine: Any) -> None:
+    import asyncio
+
+    async def ability() -> Any:
+        with query_scope("ability rpg.roll", Budget(), mode="raise") as report:
+            await asyncio.to_thread(_select_each, engine, 2)
+        return report
+
+    report = asyncio.run(ability())
+    assert report.statements == 2 and not report.on_loop
+
+
 def test_mode_defaults_to_log_outside_production_and_off_in_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -147,10 +195,12 @@ def test_settings_set_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QUERY_BUDGET_MAX_REPEATS", "7")
     monkeypatch.setenv("QUERY_BUDGET_MAX_ROWS", "not a number")
     monkeypatch.setenv("QUERY_BUDGET_UNFILTERED", "false")
+    monkeypatch.setenv("QUERY_BUDGET_ON_LOOP", "off")
     budget = Budget.from_settings()
     assert budget.max_repeats == 7
     assert budget.max_rows == Budget().max_rows
     assert budget.unfiltered_lists is False
+    assert budget.loop_statements is False
 
 
 # --- real managers -------------------------------------------------------
