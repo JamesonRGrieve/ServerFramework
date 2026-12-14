@@ -81,6 +81,12 @@ def _settle(loop: asyncio.AbstractEventLoop) -> None:
     _on(loop, tick())
 
 
+def _room(event: BaseModel) -> str:
+    """subscribe hands handlers a BaseModel; these tests only send RoomChanged."""
+    assert isinstance(event, RoomChanged)
+    return event.room_id
+
+
 def test_a_publish_from_a_worker_thread_runs_on_the_home_loop() -> None:
     transport = LoopBoundTransport()
     bus = RedisStreamsEventBus(transport=transport)
@@ -88,7 +94,7 @@ def test_a_publish_from_a_worker_thread_runs_on_the_home_loop() -> None:
     with HomeLoop() as home:
 
         async def start() -> None:
-            bus.subscribe(RoomChanged, lambda e: received.append(e.room_id))
+            bus.subscribe(RoomChanged, lambda e: received.append(_room(e)))
             await bus.publish(RoomChanged(room_id="warmup"))
 
         _on(home, start())
@@ -118,7 +124,7 @@ def test_a_publish_on_the_loop_thread_does_not_wait() -> None:
     returns before it runs."""
     bus = InMemoryEventBus()
     received: List[str] = []
-    bus.subscribe(RoomChanged, lambda e: received.append(e.room_id))
+    bus.subscribe(RoomChanged, lambda e: received.append(_room(e)))
 
     async def hook() -> List[str]:
         bus.publish_soon(RoomChanged(room_id="r1"))
@@ -135,7 +141,7 @@ def test_with_no_loop_anywhere_it_publishes_at_once() -> None:
     """A script or the CLI: no loop to hand the publish to."""
     bus = InMemoryEventBus()
     received: List[str] = []
-    bus.subscribe(RoomChanged, lambda e: received.append(e.room_id))
+    bus.subscribe(RoomChanged, lambda e: received.append(_room(e)))
     bus.publish_soon(RoomChanged(room_id="r1"))
     assert received == ["r1"]
 
