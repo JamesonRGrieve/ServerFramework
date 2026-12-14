@@ -27,7 +27,8 @@ from zephyrex.extensions.database_memory.PRV_Valkey import (
 
 VALKEY_SERVER = os.environ.get("ZEPHYREX_TEST_VALKEY_SERVER", "")
 DELIVERY_TIMEOUT_SECONDS = 5.0
-START_TIMEOUT_SECONDS = 10.0
+START_TIMEOUT_SECONDS = 30.0
+START_ATTEMPTS = 3
 
 pytestmark = pytest.mark.skipif(
     not VALKEY_SERVER, reason="ZEPHYREX_TEST_VALKEY_SERVER names no valkey-server"
@@ -40,26 +41,41 @@ def _free_port() -> int:
         return int(probe.getsockname()[1])
 
 
+def _start_valkey() -> tuple[subprocess.Popen, int]:
+    """A valkey-server on a free port, once it accepts connections. A server
+    that exits lost its port to another process between the probe and its
+    bind (xdist workers start them at once): it is tried again on a new port.
+    The start allowance is generous for a loaded runner (58133, zxs-full-9)."""
+    reasons: list[str] = []
+    for _ in range(START_ATTEMPTS):
+        port = _free_port()
+        server = subprocess.Popen(
+            [VALKEY_SERVER, "--port", str(port), "--bind", "127.0.0.1"]
+            + ["--save", "", "--appendonly", "no"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        deadline = time.monotonic() + START_TIMEOUT_SECONDS
+        while server.poll() is None and time.monotonic() < deadline:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+            except OSError:
+                time.sleep(0.1)
+                continue
+            if server.stderr is not None:
+                server.stderr.close()
+            return server, port
+        server.kill()
+        _, err = server.communicate(timeout=10)
+        exited = "exited" if server.returncode not in (None, -9) else "timed out"
+        reasons.append(f"{port} {exited}: {err.decode(errors='replace')[-300:]}")
+    raise RuntimeError(f"valkey-server did not start: {reasons}")
+
+
 @pytest.fixture
 def valkey_url() -> Iterator[str]:
     """A fresh, empty Valkey for one test."""
-    port = _free_port()
-    server = subprocess.Popen(
-        [VALKEY_SERVER, "--port", str(port), "--bind", "127.0.0.1"]
-        + ["--save", "", "--appendonly", "no"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    deadline = time.monotonic() + START_TIMEOUT_SECONDS
-    while True:
-        try:
-            socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
-            break
-        except OSError:
-            if time.monotonic() > deadline or server.poll() is not None:
-                server.kill()
-                raise RuntimeError(f"valkey-server did not start on {port}")
-            time.sleep(0.1)
+    server, port = _start_valkey()
     url = f"redis://127.0.0.1:{port}/0"
     try:
         yield url
