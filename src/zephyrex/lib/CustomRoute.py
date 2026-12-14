@@ -495,8 +495,11 @@ def _make_rest_endpoint(
                 getattr(request.app.state, "model_registry", None),
                 auth_type,
             )
+            # The manager's setup reads the database (a JWT's user, an API
+            # key's principal): always on a worker thread, even when the
+            # method itself is a coroutine run on the loop.
             if on_loop:
-                manager = factory(request=request)
+                manager = await run_in_threadpool(factory, request=request)
                 arguments = await binding.arguments(request, response)
                 with expect_route_version(
                     manager,
@@ -845,14 +848,18 @@ def _build_graphql_resolver(
 
     on_loop = runs_on_loop(bound_method)
 
+    def _build(info: Any) -> Any:
+        return manager_factory(info=info, auth_type=spec.auth_type)
+
     def _build_and_call(info: Any, kwargs: Dict[str, Any]) -> Any:
-        manager = manager_factory(info=info, auth_type=spec.auth_type)
-        return getattr(manager, method_name)(**kwargs)
+        return getattr(_build(info), method_name)(**kwargs)
 
     async def _invoke(info: Any, kwargs: Dict[str, Any]) -> Any:
-        # As on REST: a synchronous method runs on a worker thread.
+        # As on REST: a synchronous method runs on a worker thread, and the
+        # manager's setup (which reads the database) always does.
         if on_loop:
-            result = _build_and_call(info, kwargs)
+            manager = await run_in_threadpool(_build, info)
+            result = getattr(manager, method_name)(**kwargs)
         else:
             result = await run_in_threadpool(_build_and_call, info, kwargs)
         if inspect.isawaitable(result):

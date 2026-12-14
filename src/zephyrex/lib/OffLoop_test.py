@@ -31,9 +31,15 @@ SLOW_SECONDS = 1.0
 
 class Reply(BaseModel):
     thread: str
+    built: str = ""
 
 
 class SlowAndFastManager(AbstractBLLManager):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        # Setup reads the database (a JWT's user, an API key's principal).
+        self.built_on = threading.current_thread().name
+        super().__init__(*args, **kwargs)
+
     @custom_route(
         method="GET", path="/slow", output_model=Reply, authentication_type="none"
     )
@@ -51,7 +57,7 @@ class SlowAndFastManager(AbstractBLLManager):
         method="GET", path="/coroutine", output_model=Reply, authentication_type="none"
     )
     async def coroutine(self) -> Reply:
-        return Reply(thread=threading.current_thread().name)
+        return Reply(thread=threading.current_thread().name, built=self.built_on)
 
 
 class TestCallOffLoop:
@@ -113,6 +119,15 @@ class TestCustomRoutes:
             response = await c.get("/v1/off-loop/coroutine")
         assert response.status_code == 200, response.text
         assert response.json()["thread"] == threading.current_thread().name
+
+    async def test_a_coroutine_routes_manager_is_built_off_the_loop(self, app):
+        """Building the manager authenticates the caller (a database read):
+        it runs on a worker thread even when the method runs on the loop."""
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            response = await c.get("/v1/off-loop/coroutine")
+        assert response.status_code == 200, response.text
+        assert response.json()["built"] not in ("", threading.current_thread().name)
 
 
 CRUD_HANDLERS = {
