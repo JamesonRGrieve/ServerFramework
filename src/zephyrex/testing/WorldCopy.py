@@ -21,7 +21,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Sequence, Set
 
-from sqlalchemy import String, Table, insert, select
+from sqlalchemy import String, Table, UniqueConstraint, insert, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -55,7 +55,7 @@ def _string_key(table: Table) -> str | None:
 def _unique_strings(table: Table) -> Set[str]:
     names = {c.name for c in table.columns if c.unique and isinstance(c.type, String)}
     for constraint in table.constraints:
-        if constraint.__class__.__name__ == "UniqueConstraint":
+        if isinstance(constraint, UniqueConstraint):
             names |= {c.name for c in constraint.columns if isinstance(c.type, String)}
     for index in table.indexes:
         if index.unique:
