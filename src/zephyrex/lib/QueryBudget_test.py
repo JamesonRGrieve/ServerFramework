@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import create_engine, text
+from sqlalchemy.pool import StaticPool
 
 from zephyrex.lib.QueryBudget import (
     Budget,
@@ -29,7 +30,13 @@ from zephyrex.testing.factories import create_user
 
 @pytest.fixture
 def engine() -> Any:
-    engine = create_engine("sqlite://")
+    # One in-memory database for every thread (the default pool gives each
+    # thread its own, empty one).
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
     with engine.begin() as conn:
         conn.execute(text("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"))
         for i in range(10):
