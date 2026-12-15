@@ -232,8 +232,12 @@ class TestStreamsTransportOffItsHomeLoop:
             _ValkeyStreamsTransport,
         )
 
-        provider = SimpleNamespace(connect=lambda instance: client)
-        return _ValkeyStreamsTransport(provider, object(), "group")
+        class Provider:
+            @staticmethod
+            def connect(instance: Any) -> Any:
+                return client
+
+        return _ValkeyStreamsTransport(Provider, object(), "group")
 
     def test_a_send_on_a_passing_loop_uses_a_one_off_client(self, home_loop):
         _Client.made.clear()
