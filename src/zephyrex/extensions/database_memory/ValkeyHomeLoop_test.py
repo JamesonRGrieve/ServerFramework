@@ -26,29 +26,40 @@ class _Pool:
 
     def __init__(self, connection_class: Any = None, **kwargs: Any) -> None:
         self.connection_kwargs = dict(kwargs)
+        self.closed = False
+
+    async def aclose(self) -> None:
+        self.closed = True
 
 
 class _Client:
-    """Records the loop each call ran on, like a loop-bound redis client."""
+    """Records the loop each call ran on, like a loop-bound redis client.
+
+    Closes its pool as redis-py 8 does: a client given a pool never closes it
+    unless ``aclose(close_connection_pool=True)`` says so."""
 
     made: list["_Client"] = []
 
-    def __init__(
-        self,
-        connection_pool: Optional[_Pool] = None,
-        auto_close_connection_pool: bool = False,
-    ) -> None:
+    def __init__(self, connection_pool: Optional[_Pool] = None) -> None:
+        self.auto_close_connection_pool = connection_pool is None
         self.connection_pool = connection_pool or _Pool(host="valkey")
         self.loops: list[asyncio.AbstractEventLoop] = []
-        self.closed = False
         _Client.made.append(self)
+
+    @property
+    def closed(self) -> bool:
+        """Whether its pool's connections are closed, not just released."""
+        return self.connection_pool.closed
 
     async def get(self, key: str) -> str:
         self.loops.append(asyncio.get_running_loop())
         return key
 
-    async def aclose(self) -> None:
-        self.closed = True
+    async def aclose(self, close_connection_pool: Optional[bool] = None) -> None:
+        if close_connection_pool or (
+            close_connection_pool is None and self.auto_close_connection_pool
+        ):
+            await self.connection_pool.aclose()
 
 
 class _Backend:

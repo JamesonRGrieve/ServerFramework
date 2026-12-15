@@ -196,3 +196,49 @@ def test_cli_clears_only_the_touched_tables_keys(valkey_url: str, monkeypatch) -
     assert generation is not None
     assert int(generation) == 1
     client.close()
+
+
+def test_a_publish_off_the_home_loop_leaves_no_connection_open(
+    valkey_url: str,
+) -> None:
+    """rpg-ai dev at cb76a343, 2026-12-15: a send from a passing loop used a
+    one-off client whose pool was never closed, so its socket stayed open
+    until collected after the loop closed ("Event loop is closed" in
+    StreamWriter.__del__). With collection off, any socket left open shows
+    on the server."""
+    import gc
+    import threading
+
+    from redis import asyncio as redis_asyncio
+
+    import zephyrex.extensions.database_memory.ValkeyHomeLoop as home_module
+
+    async def clients() -> int:
+        probe = redis_asyncio.from_url(valkey_url)
+        try:
+            return len(await probe.client_list()) - 1
+        finally:
+            await probe.aclose(close_connection_pool=True)
+
+    home = asyncio.new_event_loop()
+    thread = threading.Thread(target=home.run_forever, daemon=True)
+    thread.start()
+    home_module.set_home_loop(home)
+    transport = _transport(valkey_url)
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        before = asyncio.run(clients())
+        for _ in range(3):
+            asyncio.run(transport.send("topic", b"{}"))
+            asyncio.run(transport.broadcast("topic", b"{}"))
+        after = asyncio.run(clients())
+    finally:
+        if was_enabled:
+            gc.enable()
+        home_module.set_home_loop(None)
+        asyncio.run_coroutine_threadsafe(transport.close(), home).result(10)
+        home.call_soon_threadsafe(home.stop)
+        thread.join(timeout=5)
+        home.close()
+    assert after == before

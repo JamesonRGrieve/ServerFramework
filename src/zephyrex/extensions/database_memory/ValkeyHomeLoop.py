@@ -65,16 +65,23 @@ def _one_off_client(client: Any) -> Any:
         return None
     try:
         pool_copy = type(pool)(connection_class=pool.connection_class, **kwargs)
-        return type(client)(connection_pool=pool_copy, auto_close_connection_pool=True)
+        return type(client)(connection_pool=pool_copy)
     except Exception as exc:  # noqa: BLE001
         _logger.debug("Valkey one-off client unavailable: %s", exc)
         return None
 
 
 async def _close(client: Any) -> None:
+    """Close a one-off client and its pool's connections on the running loop.
+
+    A client handed its own pool never closes that pool (redis-py: "If a pool
+    is passed in, do not close it"), so a plain ``aclose()`` only returned the
+    connection to the pool and the socket stayed open until collected, after
+    its loop had closed ("Event loop is closed" in StreamWriter.__del__,
+    rpg-ai dev at cb76a343, 2026-12-15)."""
     try:
         closer = getattr(client, "aclose", None) or client.close
-        await closer()
+        await closer(close_connection_pool=True)
     except Exception as exc:  # noqa: BLE001
         _logger.debug("Valkey one-off client close failed: %s", exc)
 
