@@ -1441,9 +1441,12 @@ def _reach_listen() -> None:
 @contextmanager
 def team_reach_scope() -> Iterator[None]:
     """Resolve each requester's team reach once in this context (one
-    request, one ability call). A scope inside another shares the outer
-    one's reaches."""
-    if _reach_memo.get() is not None:
+    request, one ability call, one long task). A scope inside an open one
+    shares its reaches. A task a request spawned inherits the request's
+    scope, closed once the request ends; opened in the task, this scope is
+    the task's own (rpg-ai's turn body, which reads long after its 204)."""
+    outer = _reach_memo.get()
+    if outer is not None and outer.open:
         yield
         return
     _reach_listen()

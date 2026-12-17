@@ -157,6 +157,26 @@ def test_a_task_outliving_its_request_walks_again(model_registry, family):
         SP._reach_memo.reset(token)
 
 
+def test_a_task_outliving_its_request_can_open_its_own_scope(model_registry, family):
+    """rpg-ai's turn body runs as a task long after its request's 204: it
+    wraps its run in a scope of its own, which must not be the request's
+    closed one."""
+    base = model_registry.DB.manager.Base
+    member = family["member"].id
+    with SP.team_reach_scope():
+        memo = SP._reach_memo.get()
+    token = SP._reach_memo.set(memo)
+    session = model_registry.DB.session()
+    try:
+        with SP.team_reach_scope():
+            assert SP._reach_memo.get() is not memo
+            assert SP._team_reach(member, session, base).ids is not None
+        assert SP._reach_memo.get() is memo
+    finally:
+        session.close()
+        SP._reach_memo.reset(token)
+
+
 def test_a_reach_resolved_in_a_scope_names_the_teams_found(model_registry, family):
     base = model_registry.DB.manager.Base
     session = model_registry.DB.session()
