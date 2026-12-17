@@ -1,15 +1,30 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import contextvars
 import inspect
+import re
 import threading
+import time
 import weakref
 from collections import OrderedDict
+from contextlib import contextmanager
 from enum import Enum as PyEnum  # Import Python Enum
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Type, TypeVar
+from typing import (
+    Any,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Type,
+    TypeVar,
+)
 
 from zephyrex.lib import Naming
 from sqlalchemy import (  # Import inspect and Integer
     Integer,
     and_,
+    event,
     exists,
     false,
     func,
@@ -19,6 +34,7 @@ from sqlalchemy import (  # Import inspect and Integer
     true,
     union_all,
 )
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.sql.expression import CTE
 
@@ -1350,8 +1366,190 @@ def _live_sub_team_ids_cte(user_id: str, declarative_base: Any) -> CTE:
     )
 
 
+# ----- The requester's team reach, resolved once per request ---------------
+#
+# Every permission filter carries the recursive team walks above, so a
+# request that reads 30 times walked the hierarchy 30 times (rpg-ai,
+# 2026-12-16: 30 of 41 statements of one chat prompt, 147 ms each under
+# load). Inside a request (``team_reach_scope``, opened by
+# ``TeamReachMiddleware`` and around each ability call) the two walks run
+# once, as one statement, and every filter names the ids it found as a
+# literal IN list. Outside one (a job, the CLI, a test) the filters keep
+# the walks.
+#
+# A resolved reach is dropped when anything writes ``teams`` or
+# ``user_teams`` (and again when that write commits, so a reader on
+# another session sees it), when it is TEAM_REACH_TTL_SECONDS old, and
+# when its request ends: a task the request started (a streamed reply)
+# outlives it and walks the hierarchy again rather than keep a reach no
+# write can correct.
+TEAM_REACH_TTL_SECONDS = 5.0
+_REACH_TABLES = ("teams", MEMBERSHIPS_TABLE)
+_REACH_WRITE = re.compile(
+    r'^\s*(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:[`"]?\w+[`"]?\.)?[`"]?('
+    + "|".join(_REACH_TABLES)
+    + r')[`"]?(?:\s|\(|$)',
+    re.IGNORECASE,
+)
+
+
+class _ReachMemo:
+    """One request's resolved reaches, by declarative base and requester."""
+
+    def __init__(self) -> None:
+        self.open = True
+        self.wrote = False
+        self.reaches: Dict[tuple, tuple] = {}
+
+    def forget(self) -> None:
+        self.reaches = {}
+
+
+_reach_memo: contextvars.ContextVar[Optional[_ReachMemo]] = contextvars.ContextVar(
+    "zephyrex_team_reach", default=None
+)
+_reach_listening = False
+_reach_listen_lock = threading.Lock()
+
+
+def _reach_on_execute(conn, cursor, statement, parameters, context, executemany):
+    memo = _reach_memo.get()
+    if memo is not None and _REACH_WRITE.match(statement):
+        memo.forget()
+        memo.wrote = True
+
+
+def _reach_on_commit(conn) -> None:
+    memo = _reach_memo.get()
+    if memo is not None and memo.wrote:
+        memo.forget()
+        memo.wrote = False
+
+
+def _reach_listen() -> None:
+    """Watch every engine for team and membership writes, once per process."""
+    global _reach_listening
+    if _reach_listening:
+        return
+    with _reach_listen_lock:
+        if not _reach_listening:
+            event.listen(Engine, "after_cursor_execute", _reach_on_execute)
+            event.listen(Engine, "commit", _reach_on_commit)
+            _reach_listening = True
+
+
+@contextmanager
+def team_reach_scope() -> Iterator[None]:
+    """Resolve each requester's team reach once in this context (one
+    request, one ability call). A scope inside another shares the outer
+    one's reaches."""
+    if _reach_memo.get() is not None:
+        yield
+        return
+    _reach_listen()
+    memo = _ReachMemo()
+    token = _reach_memo.set(memo)
+    try:
+        yield
+    finally:
+        memo.open = False
+        memo.forget()
+        _reach_memo.reset(token)
+
+
+class TeamReachMiddleware:
+    """ASGI middleware: one :func:`team_reach_scope` per HTTP request."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        with team_reach_scope():
+            await self.app(scope, receive, send)
+
+
+class _TeamReach:
+    """The teams a requester reaches through live memberships: ``up``, each
+    team they belong to and its live parents (up to 5 levels), and
+    ``down``, each team they belong to and its live sub-teams. Either a
+    pair of literal id tuples resolved in this request, or (``ids`` None)
+    the recursive walks themselves."""
+
+    def __init__(
+        self, user_id: str, declarative_base: Any, ids: Optional[tuple] = None
+    ) -> None:
+        self.user_id = user_id
+        self.declarative_base = declarative_base
+        self.ids = ids
+        # Each walk is built once and shared by every use in a filter, so
+        # the statement carries it once (one WITH), as before.
+        self._parents: Optional[CTE] = None
+        self._sub_teams: Optional[CTE] = None
+
+    @property
+    def key(self) -> Optional[tuple]:
+        return self.ids
+
+    def up(self, column: Any) -> Any:
+        """``column`` names a team the requester belongs to or a live
+        parent of one."""
+        if self.ids is not None:
+            return column.in_(self.ids[0])
+        if self._parents is None:
+            self._parents = _get_admin_accessible_team_ids_cte(
+                self.user_id, None, self.declarative_base, max_depth=5
+            )
+        return column.in_(select(self._parents.c.id))
+
+    def down(self, column: Any) -> Any:
+        """``column`` names a team the requester belongs to or a live
+        sub-team of one."""
+        if self.ids is not None:
+            return column.in_(self.ids[1])
+        if self._sub_teams is None:
+            self._sub_teams = _live_sub_team_ids_cte(
+                self.user_id, self.declarative_base
+            )
+        return column.in_(select(self._sub_teams.c.id))
+
+
+def _team_reach(user_id: str, db: Any, declarative_base: Any) -> _TeamReach:
+    """``user_id``'s reach: resolved once in a request scope (with a session
+    to read it on), the recursive walks anywhere else."""
+    memo = _reach_memo.get()
+    if memo is None or not memo.open or not isinstance(db, Session):
+        return _TeamReach(user_id, declarative_base)
+    key = (id(declarative_base), user_id)
+    now = time.monotonic()
+    found = memo.reaches.get(key)
+    if found is not None and now - found[0] < TEAM_REACH_TTL_SECONDS:
+        return _TeamReach(user_id, declarative_base, found[1])
+    parents = _get_admin_accessible_team_ids_cte(
+        user_id, None, declarative_base, max_depth=5
+    )
+    sub_teams = _live_sub_team_ids_cte(user_id, declarative_base)
+    walk = union_all(
+        select(parents.c.id, literal(0).label("down")),
+        select(sub_teams.c.id, literal(1).label("down")),
+    )
+    up: set = set()
+    down: set = set()
+    for team_id, is_down in db.execute(walk):
+        if team_id is not None:
+            (down if is_down else up).add(team_id)
+    ids = (tuple(sorted(up)), tuple(sorted(down)))
+    memo.reaches[key] = (now, ids)
+    return _TeamReach(user_id, declarative_base, ids)
+
+
 def _in_live_team_hierarchy(
-    team_id_column: Any, user_id: str, declarative_base: Any
+    team_id_column: Any,
+    user_id: str,
+    declarative_base: Any,
+    reach: Optional[_TeamReach] = None,
 ) -> Any:
     """Whether ``team_id_column`` names a team the user reaches through their
     live memberships, in either direction: a team they belong to, its live
@@ -1361,21 +1559,19 @@ def _in_live_team_hierarchy(
 
     This is the reach the users rule gives a requester, kept in one place so
     every read of team members (the users rule, a team's member list) names
-    exactly the people that rule shows."""
-    parents = _get_admin_accessible_team_ids_cte(
-        user_id,
-        None,
-        declarative_base,
-        max_depth=5,
-    )
-    sub_teams = _live_sub_team_ids_cte(user_id, declarative_base)
-    return or_(
-        team_id_column.in_(select(parents.c.id)),
-        team_id_column.in_(select(sub_teams.c.id)),
-    )
+    exactly the people that rule shows. ``reach`` is the requester's, when
+    already found (``_team_reach``); the walks otherwise."""
+    if reach is None:
+        reach = _TeamReach(user_id, declarative_base)
+    return or_(reach.up(team_id_column), reach.down(team_id_column))
 
 
-def _shares_live_team(users_db_cls: Any, user_id: str, declarative_base: Any) -> Any:
+def _shares_live_team(
+    users_db_cls: Any,
+    user_id: str,
+    declarative_base: Any,
+    reach: Optional[_TeamReach] = None,
+) -> Any:
     """The users rule's shared-team grant: the users with an enabled,
     unexpired, undeleted membership in a team the requester reaches through
     their own live memberships (``_in_live_team_hierarchy``).
@@ -1392,7 +1588,7 @@ def _shares_live_team(users_db_cls: Any, user_id: str, declarative_base: Any) ->
     return users_db_cls.id.in_(
         select(user_team_db_cls.user_id).where(
             _in_live_team_hierarchy(
-                user_team_db_cls.team_id, user_id, declarative_base
+                user_team_db_cls.team_id, user_id, declarative_base, reach
             ),
             user_team_db_cls.enabled == True,
             _active(user_team_db_cls),
@@ -1609,7 +1805,7 @@ def _resolve_db_class(resource_cls: Type[Any], declarative_base) -> Type[Any]:
 def _build_direct_permission_filter(
     user_id: str,
     resource_cls: Type[Any],
-    accessible_team_ids_cte: CTE,
+    reach: _TeamReach,
     db: Session,
     required_permission_level: "PermissionType",
     declarative_base,
@@ -1621,7 +1817,7 @@ def _build_direct_permission_filter(
     Args:
         user_id: The ID of the user requesting access
         resource_cls: The model class being accessed
-        accessible_team_ids_cte: CTE with accessible team IDs (from _get_admin_accessible_team_ids_cte)
+        reach: The requester's team reach (``_team_reach``)
         db: Database session
         required_permission_level: Required permission type
         declarative_base: The declarative base to use for accessing SQLAlchemy models
@@ -1670,7 +1866,7 @@ def _build_direct_permission_filter(
 
     # 2. Team Permission (on a team accessible to the user)
     by_team = select(permission_db_cls.resource_id).where(
-        permission_db_cls.team_id.in_(select(accessible_team_ids_cte.c.id)),
+        reach.up(permission_db_cls.team_id),
         *granted,
     )
 
@@ -1679,10 +1875,7 @@ def _build_direct_permission_filter(
     user_roles_on_accessible_teams = (
         select(user_team_db_cls.role_id)
         .distinct()
-        .join(
-            accessible_team_ids_cte,
-            user_team_db_cls.team_id == accessible_team_ids_cte.c.id,
-        )
+        .where(reach.up(user_team_db_cls.team_id))
         .where(user_team_db_cls.user_id == user_id)
         .where(user_team_db_cls.enabled == True)
         .where(_active(user_team_db_cls))
@@ -1705,7 +1898,7 @@ def _inherited_permission_filter(
     user_id: str,
     resource_cls: Type[Any],
     resource_db_cls: Type[Any],
-    accessible_team_ids_cte: CTE,
+    reach: _TeamReach,
     db: Session,
     declarative_base: Any,
     required_permission_level: PermissionType,
@@ -1724,7 +1917,7 @@ def _inherited_permission_filter(
         _build_direct_permission_filter(
             user_id,
             resource_cls,
-            accessible_team_ids_cte,
+            reach,
             db,
             required_permission_level,
             declarative_base,
@@ -1830,9 +2023,12 @@ def _permission_filter_key(
     required_permission_level: "PermissionType",
     minimum_role: Optional[str],
     include_deleted: bool,
+    reach_key: Optional[tuple] = None,
 ) -> tuple:
     """The key of a filter in its base's cache (the base itself is not in
-    it: each base has its own cache)."""
+    it: each base has its own cache). ``reach_key`` is the requester's
+    resolved team reach, which a filter built in a request names literally
+    (None for one built on the walks)."""
     metadata = getattr(declarative_base, "metadata", None)
     return (
         user_id,
@@ -1845,6 +2041,7 @@ def _permission_filter_key(
         _invitation_hooks["invitee_db_class"],
         len(metadata.tables) if metadata is not None else None,
         env("ADMIN_ROLE_ID"),
+        reach_key,
     )
 
 
@@ -1878,7 +2075,9 @@ def generate_permission_filter(
     Args:
         user_id: The ID of the user requesting access
         resource_cls: The resource class being queried
-        db: Database session (unused by the filter, which reads no row)
+        db: Database session. Inside a request scope (``team_reach_scope``) the
+            requester's team reach is read on it once, and the filter names those
+            teams literally; elsewhere the filter reads no row
         declarative_base: The declarative base to use for accessing SQLAlchemy models
         required_permission_level: The permission level required (default: PermissionType.VIEW)
         _visited_classes: Internal tracking of visited classes to prevent infinite recursion
@@ -1892,6 +2091,11 @@ def generate_permission_filter(
     """
     if required_permission_level is None:
         required_permission_level = PermissionType.VIEW
+    reach = (
+        None
+        if is_root_id(user_id) or is_system_id(user_id)
+        else _team_reach(user_id, db, declarative_base)
+    )
     cache = (
         None
         if _visited_classes is not None
@@ -1906,6 +2110,7 @@ def generate_permission_filter(
             required_permission_level,
             minimum_role,
             include_deleted,
+            reach.key if reach is not None else None,
         )
         built = cache.get(key)
         if built is not None:
@@ -1920,6 +2125,7 @@ def generate_permission_filter(
         minimum_role,
         db_manager,
         include_deleted,
+        reach,
     )
     return cache.put(key, built) if cache is not None else built
 
@@ -1934,9 +2140,10 @@ def _build_permission_filter(
     minimum_role: Optional[str] | None = None,
     db_manager=None,
     include_deleted: bool = False,
+    reach: Optional[_TeamReach] = None,
 ):
     """``generate_permission_filter``'s filter, built afresh (the arguments
-    are documented there)."""
+    are documented there; ``reach`` is the requester's, when found)."""
     if required_permission_level is None:
         required_permission_level = PermissionType.VIEW
 
@@ -1986,20 +2193,17 @@ def _build_permission_filter(
             required_permission_level,
         )
 
-    # Get accessible teams CTE with depth limit
-    accessible_team_ids_cte = _get_admin_accessible_team_ids_cte(
-        user_id,
-        db,
-        declarative_base,
-        max_depth=5,
-    )
+    # The teams the requester reaches (resolved once per request, when
+    # generate_permission_filter found them; the walks otherwise).
+    if reach is None:
+        reach = _team_reach(user_id, db, declarative_base)
 
     if inherits_access(resource_db_cls):
         return _inherited_permission_filter(
             user_id,
             resource_cls,
             resource_db_cls,
-            accessible_team_ids_cte,
+            reach,
             db,
             declarative_base,
             required_permission_level,
@@ -2039,7 +2243,7 @@ def _build_permission_filter(
         "invitations",
         INVITEES_TABLE,
     ]:
-        team_filter = resource_db_cls.team_id.in_(select(accessible_team_ids_cte.c.id))
+        team_filter = reach.up(resource_db_cls.team_id)
 
         # For VIEW level, team membership alone grants visibility on team-scoped
         # records. For modifying levels, an additional admin-role check is layered
@@ -2110,7 +2314,7 @@ def _build_permission_filter(
 
         if required_permission_level == PermissionType.VIEW:
             conditions.append(
-                _shares_live_team(resource_db_cls, user_id, declarative_base)
+                _shares_live_team(resource_db_cls, user_id, declarative_base, reach)
             )
 
     # Special Table Logic for Teams
@@ -2123,7 +2327,7 @@ def _build_permission_filter(
             # pending invitee, the invited team alone, to answer it (finding
             # 6), not its parents.
             seen = [
-                resource_db_cls.id.in_(select(accessible_team_ids_cte.c.id)),
+                reach.up(resource_db_cls.id),
                 created,
             ]
             invited = _invited_team_ids(user_id, declarative_base)
@@ -2171,7 +2375,7 @@ def _build_permission_filter(
             resource_db_cls.team_id.isnot(
                 None
             ),  # Only team invitations, not public ones
-            resource_db_cls.team_id.in_(select(accessible_team_ids_cte.c.id)),
+            reach.up(resource_db_cls.team_id),
         )
         invitation_conditions.append(team_invitations_filter)
 
@@ -2262,7 +2466,7 @@ def _build_permission_filter(
         direct_permissions = _build_direct_permission_filter(
             user_id,
             resource_cls,
-            accessible_team_ids_cte,
+            reach,
             db,
             required_permission_level,
             declarative_base,

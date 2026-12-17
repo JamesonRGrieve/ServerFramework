@@ -217,11 +217,17 @@ def _old_live_membership_in(
 def _old_build_direct_permission_filter(
     user_id: str,
     resource_cls: Type[Any],
-    accessible_team_ids_cte: CTE,
+    accessible_team_ids_cte: Any,
     db: Session,
     required_permission_level: PermissionType,
     declarative_base: Any,
 ) -> Any:
+    # Today's callers pass the requester's reach; the old builder took the
+    # walk itself.
+    if isinstance(accessible_team_ids_cte, SP._TeamReach):
+        accessible_team_ids_cte = _old_get_admin_accessible_team_ids_cte(
+            user_id, None, declarative_base
+        )
     permission_db_class_hook = _acl_hooks["permission_db_class"]
     if permission_db_class_hook is None:
         return literal(False)
@@ -273,7 +279,7 @@ def _old_build_direct_permission_filter(
 
 
 def _old_shares_live_team(
-    users_db_cls: Any, user_id: str, declarative_base: Any
+    users_db_cls: Any, user_id: str, declarative_base: Any, reach: Any = None
 ) -> Any:
     """The users rule's shared-team grant as it stood inline in
     ``_build_permission_filter``."""
@@ -672,6 +678,27 @@ def test_the_rewrite_admits_exactly_what_the_old_filter_did(world, model_registr
     assert roles["dead"] not in new[("roles", "gone", "VIEW")]
 
 
+def test_a_reach_resolved_per_request_admits_exactly_what_the_walks_do(
+    world, model_registry
+):
+    """Inside a request scope each requester's team reach is read once and
+    every filter names those teams literally (rpg-ai, 2026-12-16: the walks
+    were 30 of one prompt's 41 statements). Every table, viewer and level
+    must give the same ids as the walks."""
+    walks = _visible(model_registry, world)
+    with SP.team_reach_scope():
+        resolved = _visible(model_registry, world)
+        # The scoped side really named the teams (it was not the walks again).
+        session = model_registry.DB.session()
+        try:
+            nested = world["users"]["nested"]
+            assert SP._team_reach(nested, session, world["base"]).ids is not None
+        finally:
+            session.close()
+    SP.clear_permission_filter_cache(world["base"])
+    assert _differences(walks, resolved) == {}
+
+
 def test_team_member_lists_are_unchanged(world, model_registry):
     new = _members(world)
     with _old_builders(world["base"]):
@@ -709,15 +736,24 @@ def test_the_grants_are_uncorrelated_in_subqueries(world, model_registry):
     session = model_registry.DB.session()
     try:
         cte = SP._get_admin_accessible_team_ids_cte(viewer, session, base)
-        grants = SP._build_direct_permission_filter(
-            viewer, instances, cte, session, PermissionType.VIEW, base
+        # On the walks (outside a request) and on a reach resolved in one.
+        reaches = (
+            SP._TeamReach(viewer, base),
+            SP._TeamReach(viewer, base, (("t-up",), ("t-down",))),
         )
+        built = [
+            SP._build_direct_permission_filter(
+                viewer, instances, reach, session, PermissionType.VIEW, base
+            )
+            for reach in reaches
+        ]
     finally:
         session.close()
-    branches = list(grants.clauses)
-    assert len(branches) == 3
-    for branch in branches:
-        assert not _correlated_to(branch, instances.__table__), str(branch)
+    for grants in built:
+        branches = list(grants.clauses)
+        assert len(branches) == 3
+        for branch in branches:
+            assert not _correlated_to(branch, instances.__table__), str(branch)
 
     users = UserModel.DB(base)
     shared = SP._shares_live_team(users, viewer, base)

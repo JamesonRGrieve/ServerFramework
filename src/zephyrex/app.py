@@ -936,6 +936,7 @@ def build_app(model_registry: ModelRegistry):
     # ------------------------------------------------------------------
 
     from zephyrex.database.RequestSessions import RequestSessionScope
+    from zephyrex.database.StaticPermissions import TeamReachMiddleware
     from zephyrex.lib.QueryBudget import QueryBudgetMiddleware
     from zephyrex.lib.ContentNegotiation import ContentNegotiationMiddleware
     from zephyrex.lib.Provenance import SourceHeadersMiddleware
@@ -949,6 +950,9 @@ def build_app(model_registry: ModelRegistry):
     app.add_middleware(SessionCookieMiddleware)
     # One query budget per request (zephyrex.lib.QueryBudget).
     app.add_middleware(QueryBudgetMiddleware)
+    # Each requester's team reach resolved once per request
+    # (zephyrex.database.StaticPermissions.team_reach_scope).
+    app.add_middleware(TeamReachMiddleware)
     app.add_middleware(RequestSessionScope)
     app.add_middleware(BodySizeLimitMiddleware)
     app.add_middleware(PathSanitizationMiddleware)
