@@ -2583,7 +2583,12 @@ def register_custom_route(
 
         async def endpoint(request: Request, response: Response):
             request_info = await get_request_info(request)
-            manager = await run_in_threadpool(manager_factory, request=request_info)
+            # The live request too: the factory reuses the requester its auth
+            # dependency already resolved (kept on the request's state), not
+            # a second auth read of the user row.
+            manager = await run_in_threadpool(
+                manager_factory, request=request_info, http_request=request
+            )
             method_func: Callable = getattr(manager, custom_route.function)
 
             method_args = {

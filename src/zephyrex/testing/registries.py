@@ -100,6 +100,10 @@ EXCLUDED: Dict[str, str] = {
     "zephyrex.pydantic2.sqlalchemy.extensions._EXTENSION_REGISTRY_COMPAT": (
         "reset_extension_system() rebinds it on every test app build"
     ),
+    "zephyrex.lib.PoolSlots._LOCAL": (
+        "slots held for a call: each is given back when its block ends and"
+        " lapses with its lease, so none outlives the test that took it"
+    ),
 }
 
 # A registry's fingerprint: what is in it, by identity.
