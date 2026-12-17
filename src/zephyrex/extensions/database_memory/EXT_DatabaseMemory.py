@@ -260,6 +260,14 @@ class EXT_DatabaseMemory(AbstractStaticExtension):
         set_replay_cache(ValkeyReplayCache(client))
         _wire_logger.info("Valkey: replay cache wired")
 
+        from zephyrex.extensions.database_memory.ValkeyPoolSlots import (
+            ValkeyPoolSlots,
+        )
+        from zephyrex.lib.PoolSlots import set_pool_slots
+
+        set_pool_slots(ValkeyPoolSlots(client))
+        _wire_logger.info("Valkey: pool slots wired")
+
         import asyncio
 
         from zephyrex.extensions.database_memory.ValkeyHomeLoop import set_home_loop

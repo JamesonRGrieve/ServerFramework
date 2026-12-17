@@ -23,7 +23,7 @@ def _make_mock_client():
 
 @pytest.fixture(autouse=True)
 def _restore_framework_backend_globals():
-    """``wire_framework_backends()`` sets five process-global backends at once,
+    """``wire_framework_backends()`` sets six process-global backends at once,
     but each test here patches only the one setter it asserts on — so the others
     leak a Mock-backed backend (e.g. a ``ValkeyEntityCache`` wrapping an
     ``AsyncMock``) into module globals and contaminate later tests sharing the
@@ -33,6 +33,7 @@ def _restore_framework_backend_globals():
     unrelated tests. Snapshot and restore every global these tests can touch — by
     raw module attribute, so no getter lazy-init or setter side effect fires."""
     import zephyrex.lib.InboundSecurity as _inbound
+    import zephyrex.lib.PoolSlots as _pool_slots
     import zephyrex.lib.ReplayCache as _replay
     import zephyrex.lib.ResponseCache as _response
     import zephyrex.logic.AbstractLogicManager as _alm
@@ -44,6 +45,7 @@ def _restore_framework_backend_globals():
         (_response, "_response_cache", _response._response_cache),
         (_inbound, "_rate_limit_counter", _inbound._rate_limit_counter),
         (_inbound, "_lockout_backend", _inbound._lockout_backend),
+        (_pool_slots, "_POOL_SLOTS", _pool_slots._POOL_SLOTS),
     )
     # The wiring swaps the event bus and closes the in-memory one it replaced:
     # each test gets a bus of its own, and the real one comes back through
@@ -81,6 +83,18 @@ class TestWireFrameworkBackends:
         )
 
         assert isinstance(mock_set.call_args[0][0], ValkeyReplayCache)
+
+    def test_wires_pool_slots(self):
+        client = _make_mock_client()
+        with patch("zephyrex.lib.PoolSlots.set_pool_slots") as mock_set:
+            EXT_DatabaseMemory.wire_framework_backends(client)
+
+        mock_set.assert_called_once()
+        from zephyrex.extensions.database_memory.ValkeyPoolSlots import (
+            ValkeyPoolSlots,
+        )
+
+        assert isinstance(mock_set.call_args[0][0], ValkeyPoolSlots)
 
     def test_wires_entity_cache(self):
         client = _make_mock_client()
