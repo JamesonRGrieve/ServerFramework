@@ -48,6 +48,13 @@ def test_manifest_entries_resolve(entry):
     assert hasattr(module, name), f"{module_name} does not export {name}"
 
 
+# The per-test hang guard (300 s) must sit above the probe's own limit,
+# or a probe slowed by a loaded runner is failed as a hang before its
+# timeout can speak (zxs-full-17).
+_CHECK_TIMEOUT_SECONDS = 300
+
+
+@pytest.mark.timeout(_CHECK_TIMEOUT_SECONDS + 60)
 def test_markdown_is_in_sync():
     """`build_contracts_md.main(['--check'])` must succeed against the committed file.
 
@@ -65,7 +72,7 @@ def test_markdown_is_in_sync():
         # The check imports every extension: about 22s alone on the build
         # runner, and past 30s while the suite's own workers fill its cores.
         # The limit only stops a hang.
-        timeout=300,
+        timeout=_CHECK_TIMEOUT_SECONDS,
     )
     assert result.returncode == 0, (
         "EXT.Contracts.md is stale; rerun build_contracts_md to regenerate.\n"

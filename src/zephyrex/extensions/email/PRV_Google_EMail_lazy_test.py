@@ -22,6 +22,10 @@ from zephyrex.extensions.email.PRV_Google_EMail import (
 )
 
 SRC = Path(__file__).resolve().parents[3]
+_PROBE_TIMEOUT_SECONDS = 600
+# The per-test hang guard (300 s) must sit above the probe's own limit,
+# or a probe slowed by a loaded runner is failed as a hang before its
+# timeout can speak (zxs-full-17).
 
 PROBE = """
 import sys
@@ -35,6 +39,7 @@ print("googleapiclient loaded:", "googleapiclient" in sys.modules)
 """
 
 
+@pytest.mark.timeout(_PROBE_TIMEOUT_SECONDS + 60)
 def test_discovery_does_not_import_the_gmail_client(tmp_path):
     pytest.importorskip("googleapiclient")
     script = tmp_path / "zx_gmail_probe.py"
@@ -44,7 +49,7 @@ def test_discovery_does_not_import_the_gmail_client(tmp_path):
         [sys.executable, str(script)],
         capture_output=True,
         text=True,
-        timeout=600,
+        timeout=_PROBE_TIMEOUT_SECONDS,
         cwd=tmp_path,
         env=env,
     )

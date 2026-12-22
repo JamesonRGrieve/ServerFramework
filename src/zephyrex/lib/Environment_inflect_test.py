@@ -83,6 +83,12 @@ def test_the_detector_sees_real_instrumentation():
     assert _instrumented(sample)
 
 
+# The per-test hang guard (300 s) must sit above the probe's own limit,
+# or a probe slowed by a loaded runner is failed as a hang before its
+# timeout can speak (zxs-full-17).
+_SCRIPT_TIMEOUT_SECONDS = 600
+
+
 def _run_script(tmp_path: Path, code: str) -> "subprocess.CompletedProcess[str]":
     """Run ``code`` as a script file: typeguard instruments from source, and
     a ``python -c`` program has none (it would decline to check at all)."""
@@ -92,11 +98,12 @@ def _run_script(tmp_path: Path, code: str) -> "subprocess.CompletedProcess[str]"
         [sys.executable, str(script)],
         capture_output=True,
         text=True,
-        timeout=600,
+        timeout=_SCRIPT_TIMEOUT_SECONDS,
         cwd=tmp_path,
     )
 
 
+@pytest.mark.timeout(_SCRIPT_TIMEOUT_SECONDS + 60)
 def test_typeguard_is_left_as_it_was(tmp_path):
     """A fresh process: the decorator is the original after the import, and
     still type-checks."""
@@ -121,6 +128,7 @@ def test_typeguard_is_left_as_it_was(tmp_path):
     assert result.stdout.strip().endswith("checked")
 
 
+@pytest.mark.timeout(_SCRIPT_TIMEOUT_SECONDS + 60)
 def test_an_inflect_imported_earlier_is_used_as_it_is(tmp_path):
     code = (
         "import sys; sys.path.insert(0, %r)\n"

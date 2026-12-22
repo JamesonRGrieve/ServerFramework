@@ -15,9 +15,16 @@ import sys
 from pathlib import Path
 from typing import Dict, Optional
 
+import pytest
+
 import zephyrex
 
 NAME = "ZX_DOTENV_TEST_VALUE"
+_IMPORT_TIMEOUT_SECONDS = 300
+# The per-test hang guard (300 s) must sit above the probe's own limit,
+# or a probe slowed by a loaded runner is failed as a hang before its
+# timeout can speak (zxs-full-17).
+pytestmark = pytest.mark.timeout(_IMPORT_TIMEOUT_SECONDS + 60)
 PACKAGE_DIR = Path(zephyrex.__file__).resolve().parent
 
 
@@ -44,7 +51,7 @@ def _imported_value(
             env=environ,
             capture_output=True,
             text=True,
-            timeout=300,
+            timeout=_IMPORT_TIMEOUT_SECONDS,
         )
     finally:
         script.unlink()

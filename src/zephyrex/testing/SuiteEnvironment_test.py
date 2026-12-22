@@ -34,6 +34,7 @@ def test_lowest_cost_hash_still_verifies() -> None:
 _IMPORT_TIMEOUT_SECONDS = 300
 
 
+@pytest.mark.timeout(_IMPORT_TIMEOUT_SECONDS + 60)  # above the import's own limit
 def test_dummy_hash_is_at_production_cost_without_the_suite_setting() -> None:
     """The timing defence holds where nothing sets BCRYPT_ROUNDS: the
     unknown-user dummy is hashed at the production cost."""

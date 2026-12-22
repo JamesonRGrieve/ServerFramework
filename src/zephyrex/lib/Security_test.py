@@ -38,6 +38,8 @@ class TestJWTSecretAutoGeneration:
         s2 = AppSettings.model_validate({"JWT_SECRET": ""})
         assert s1.JWT_SECRET == s2.JWT_SECRET
 
+    # Two imports, each bounded at 300 s; the hang guard sits above both.
+    @pytest.mark.timeout(2 * 300 + 60)
     def test_auto_generated_secrets_differ_between_processes(self):
         import subprocess
         import sys

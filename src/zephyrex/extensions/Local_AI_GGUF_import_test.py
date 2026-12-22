@@ -17,7 +17,14 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 _SRC = Path(__file__).resolve().parents[2]
+_PROBE_TIMEOUT_SECONDS = 300
+# The per-test hang guard (300 s) must sit above the probe's own limit,
+# or a probe slowed by a loaded runner is failed as a hang before its
+# timeout can speak (zxs-full-17).
+pytestmark = pytest.mark.timeout(_PROBE_TIMEOUT_SECONDS + 60)
 
 
 def _run_without_llama_cpp(body: str) -> subprocess.CompletedProcess:
@@ -29,7 +36,7 @@ def _run_without_llama_cpp(body: str) -> subprocess.CompletedProcess:
         capture_output=True,
         text=True,
         env=env,
-        timeout=300,
+        timeout=_PROBE_TIMEOUT_SECONDS,
     )
 
 

@@ -11,6 +11,7 @@ import subprocess
 import sys
 from typing import Any, List
 
+import pytest
 from fastapi import FastAPI
 
 from zephyrex.pydantic2.fastapi import ExampleGenerator, create_router_from_manager
@@ -66,6 +67,13 @@ def test_examples_are_made_at_the_first_document_not_at_registration(monkeypatch
     ExampleGenerator.clear_cache()
 
 
+# The per-test hang guard (300 s) must sit above the probe's own limit,
+# or a probe slowed by a loaded runner is failed as a hang before its
+# timeout can speak (zxs-full-17).
+_BOOT_TIMEOUT_SECONDS = 300
+
+
+@pytest.mark.timeout(_BOOT_TIMEOUT_SECONDS + 60)
 def test_building_the_app_imports_no_faker_and_the_document_has_examples():
     """In a fresh interpreter: a whole app boots without importing faker;
     its /openapi.json then carries generated examples (importing faker)."""
@@ -99,7 +107,10 @@ def test_building_the_app_imports_no_faker_and_the_document_has_examples():
         "                  'faker_after_document': 'faker' in sys.modules}))\n"
     )
     done = subprocess.run(
-        [sys.executable, "-c", script], capture_output=True, text=True, timeout=300
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=_BOOT_TIMEOUT_SECONDS,
     )
     assert done.returncode == 0, done.stderr[-4000:]
     result = json.loads(done.stdout.strip().splitlines()[-1])
