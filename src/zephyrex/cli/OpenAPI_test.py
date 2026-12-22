@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+import pytest
+
 from zephyrex.cli.OpenAPI import every_extension, render
 
 SRC = Path(__file__).resolve().parents[2]
@@ -35,6 +37,12 @@ def _clean_environment(seed: str) -> Dict[str, str]:
     return env
 
 
+# Each export boots every extension in a fresh process. On a loaded runner
+# (load 50-70 on four pinned cores) the two took past the default 300 s hang
+# limit (zxs-full-16); the limit covers both, each with its own timeout.
+_EXPORT_TIMEOUT_SECONDS = 600
+
+
 def _export(tmp_path: Path, name: str, seed: str) -> bytes:
     """Run ``zephyrex openapi`` in a fresh process with a clean environment."""
     out = tmp_path / name
@@ -45,7 +53,7 @@ def _export(tmp_path: Path, name: str, seed: str) -> bytes:
         env=env,
         capture_output=True,
         text=True,
-        timeout=600,
+        timeout=_EXPORT_TIMEOUT_SECONDS,
     )
     assert done.returncode == 0, done.stderr[-4000:]
     return out.read_bytes()
@@ -74,6 +82,7 @@ def _first_difference(a: Any, b: Any, where: str = "$") -> Optional[str]:
     return None if a == b else f"{where}: {a!r} != {b!r}"
 
 
+@pytest.mark.timeout(2 * _EXPORT_TIMEOUT_SECONDS + 60)
 def test_two_runs_are_byte_identical(tmp_path: Path) -> None:
     first = _export(tmp_path, "first.json", "1")
     second = _export(tmp_path, "second.json", "2")
