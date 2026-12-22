@@ -124,6 +124,90 @@ def test_another_thread_cannot_join_the_unit(model_registry):
     assert len(errors) == 1 and "bound to the thread" in str(errors[0])
 
 
+# Work the sync bridge drives while its caller waits joins the caller's unit
+# (2026-12-22, Zephyreader via card 255): an eraser awaiting an ability
+# whose steps run on worker threads raised "bound to the thread".
+
+
+def _create_on_another_thread(model_registry: Any, name: str) -> Any:
+    async def work() -> None:
+        await asyncio.to_thread(_teams(model_registry).create, name=name)
+
+    return work()
+
+
+def test_bridged_work_joins_the_unit_on_the_callers_thread(model_registry):
+    from zephyrex.logic.AbstractLogicManager.manager import _cache_sync_run
+
+    name = _name()
+    with pytest.raises(RuntimeError, match="after the bridge"):
+        with model_registry.database_manager.unit_of_work():
+            _cache_sync_run(_create_on_another_thread(model_registry, name))
+            assert len(_teams(model_registry).list(name=name)) == 1
+            raise RuntimeError("after the bridge")
+    assert _named(model_registry, name) == []  # rolled back with the unit
+
+
+def test_unbounded_bridged_work_from_a_running_loop_joins_the_unit(model_registry):
+    from zephyrex.logic.AbstractLogicManager.manager import _cache_sync_run
+
+    name = _name()
+
+    async def caller() -> None:
+        # Sync code on the loop's own thread: the bridge's worker drives it.
+        with model_registry.database_manager.unit_of_work():
+            _cache_sync_run(
+                _create_on_another_thread(model_registry, name), timeout=None
+            )
+            assert len(_teams(model_registry).list(name=name)) == 1
+            raise RuntimeError("after the bridge")
+
+    with pytest.raises(RuntimeError, match="after the bridge"):
+        asyncio.run(caller())
+    assert _named(model_registry, name) == []
+
+
+def test_a_bridge_with_a_timeout_runs_outside_the_unit(model_registry):
+    from zephyrex.logic.AbstractLogicManager.manager import _cache_sync_run
+
+    db_manager = model_registry.database_manager
+
+    async def unit_seen() -> Any:
+        return uow.current_unit(db_manager)
+
+    async def caller() -> Any:
+        with db_manager.unit_of_work() as unit:
+            assert unit.lent == 0
+            return _cache_sync_run(unit_seen(), timeout=30)
+
+    assert asyncio.run(caller()) is None
+
+
+def test_the_loan_ends_with_the_bridge(model_registry):
+    from zephyrex.logic.AbstractLogicManager.manager import _cache_sync_run
+
+    db_manager = model_registry.database_manager
+    errors: List[BaseException] = []
+
+    async def keep_context() -> contextvars.Context:
+        return contextvars.copy_context()
+
+    with db_manager.unit_of_work() as unit:
+        context = _cache_sync_run(keep_context())
+        assert unit.lent == 0
+
+        def later() -> None:
+            try:
+                context.run(db_manager.get_session)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        thread = threading.Thread(target=later)
+        thread.start()
+        thread.join()
+    assert len(errors) == 1 and "bound to the thread" in str(errors[0])
+
+
 def test_async_sessions_are_refused_inside_a_unit(model_registry):
     db_manager = model_registry.database_manager
     with db_manager.unit_of_work():

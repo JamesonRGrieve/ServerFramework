@@ -24,6 +24,17 @@ same connection, so they see its writes, and never to a read replica.
   see it, and it belongs to the thread that opened it: a session requested
   from another thread while it is open (a context copied into a thread pool)
   raises rather than putting two threads on one connection.
+- **Lent to bridged work.** While the thread that opened a unit is blocked
+  driving a coroutine to its end (``_cache_sync_run`` with no timeout, or
+  run on that thread itself), the unit is lent (:func:`lent_units`): the
+  coroutine, and the threads it hands work to with a copied context, join
+  the unit from any thread, as one sync caller's work would. An eraser that
+  awaits an ability inside its unit is the case: without the loan its first
+  session on a provider's worker thread raised. The bridged work runs one
+  step at a time, as the caller would; work it leaves running after it
+  returns (a task it spawned) is refused again once the loan ends. A bridge
+  with a timeout lends nothing, since its caller may go on without it: its
+  work runs outside the unit.
 - **After commit only.** AFTER hooks, and any ``after_commit`` callback, run
   once the outermost unit has committed, in order; a rollback drops them
   (listed in ``dropped``). A nested unit's callbacks pass to its parent when
@@ -47,10 +58,20 @@ recorded in ``skipped_hooks`` and never run.
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+)
 
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -102,6 +123,9 @@ class UnitOfWork:
         self.parent = parent
         self.commits: bool = commit and (parent is None or parent.commits)
         self.thread_id = threading.get_ident()
+        # Bridges this unit is lent to (:func:`lent_units`): while above
+        # zero, sessions for it may be opened from any thread.
+        self.lent = 0
         self.opened_at = time.monotonic()
         info = {ROLLBACK_SCOPE_INFO: True} if not self.commits else {}
         info[UNIT_OF_WORK_INFO] = True
@@ -126,7 +150,7 @@ class UnitOfWork:
     # -- sessions ---------------------------------------------------------
 
     def check_thread(self) -> None:
-        if threading.get_ident() != self.thread_id:
+        if self.lent == 0 and threading.get_ident() != self.thread_id:
             raise RuntimeError(
                 f"A unit of work is bound to the thread that opened it "
                 f"({self.thread_id}); a session cannot be opened for it "
@@ -237,6 +261,20 @@ def current_unit(manager: Any) -> Optional[UnitOfWork]:
     """The innermost unit of work this context has open on ``manager``."""
     units = _units.get()
     return units.get(id(manager)) if units else None
+
+
+@contextlib.contextmanager
+def lent_units() -> Iterator[None]:
+    """Lend this context's open units for the block (see the module doc):
+    for a caller that stays blocked until the work it drives has ended."""
+    units = [unit for unit in (_units.get() or {}).values() if unit.state == "open"]
+    for unit in units:
+        unit.lent += 1
+    try:
+        yield
+    finally:
+        for unit in units:
+            unit.lent -= 1
 
 
 def push_unit(manager: Any, unit: UnitOfWork) -> "contextvars.Token[Any]":

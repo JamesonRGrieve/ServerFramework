@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import base64
 import binascii
+import contextvars
 import json
 import re
 import threading
@@ -359,8 +360,17 @@ def _cache_sync_run(coro, timeout: float | None = 2):
     when ``timeout`` is ``None`` — so it never re-enters the running loop
     (which ``asyncio.run`` forbids); otherwise it runs directly via
     ``asyncio.run``. Returns whatever the coroutine returns.
+
+    A unit of work the caller has open is lent to the coroutine while the
+    caller is sure to wait for its end (run here, or on the worker with no
+    timeout; ``UnitOfWork.lent_units``): its sessions, on whichever thread,
+    join the caller's transaction. With a timeout the worker runs in a
+    context of its own, outside the unit, since the caller may go on
+    without it.
     """
     import asyncio
+
+    from zephyrex.database.UnitOfWork import lent_units
 
     try:
         loop = asyncio.get_running_loop()
@@ -370,11 +380,16 @@ def _cache_sync_run(coro, timeout: float | None = 2):
     if loop is not None and loop.is_running():
         from zephyrex.logic.BackgroundWork import run_bounded
 
+        if timeout is None:
+            context = contextvars.copy_context()
+            with lent_units():
+                return run_bounded(_bridged(coro, loop), None, context)
         # On a timeout the worker keeps running as tracked unowned work
         # (BackgroundWork), which shutdown waits for or counts: never waited
         # for here, or the bounded call becomes an unbounded one on this loop.
         return run_bounded(_bridged(coro, loop), timeout)
-    return asyncio.run(coro)
+    with lent_units():
+        return asyncio.run(coro)
 
 
 #: The entity-cache table the requester row is kept under (manager

@@ -77,6 +77,49 @@ class TestErasureOnAccountDeletion(ExtensionServerMixin):
         teams = TeamManager(model_registry=registry, requester_id=env("ROOT_ID"))
         assert teams.list(name=name) == []
 
+    def test_an_eraser_that_awaits_an_ability_erases(self, server):
+        """An eraser driving an async call through the sync bridge, whose
+        database work runs on another thread (as a provider's steps do),
+        after a write of its own: both join its unit and commit. It answered
+        500 and kept the account (Zephyreader's recordings, payment's
+        end_billing): the worker's first session raised, bound to the thread."""
+        import asyncio
+
+        from zephyrex.logic.AbstractLogicManager.manager import _cache_sync_run
+        from zephyrex.logic.BLL_Auth import TeamManager
+
+        registry = server.app.state.model_registry
+        own, bridged = (f"eraser-{uuid.uuid4().hex[:8]}" for _ in range(2))
+
+        def teams(model_registry: Any) -> Any:
+            return TeamManager(
+                model_registry=model_registry, requester_id=env("ROOT_ID")
+            )
+
+        async def ability(model_registry: Any) -> None:
+            await asyncio.to_thread(teams(model_registry).create, name=bridged)
+
+        def eraser(user_id: str, model_registry: Any) -> None:
+            teams(model_registry).create(name=own)
+            _cache_sync_run(ability(model_registry), timeout=None)
+
+        saved = Erasure._ERASERS.get("privacy")
+        Erasure.register_eraser("privacy", eraser)
+        try:
+            user = create_user(server)
+            headers = {
+                **self._headers(user),
+                **current_if_match(server, "/v1/user", self._headers(user)),
+            }
+            response = server.delete("/v1/user", headers=headers)
+        finally:
+            Erasure._ERASERS.pop("privacy", None)
+            if saved is not None:
+                Erasure._ERASERS["privacy"] = saved
+        assert response.status_code in (200, 204), response.text
+        assert len(teams(registry).list(name=own)) == 1
+        assert len(teams(registry).list(name=bridged)) == 1
+
     def test_a_failed_eraser_keeps_the_account(self, server, erased):
         calls, state = erased
         user = create_user(server)

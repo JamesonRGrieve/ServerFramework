@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextvars
 import logging
 import math
 import threading
@@ -108,17 +109,22 @@ def drain_timeout() -> float:
 
 
 def _spawn(
-    coro: Coroutine[Any, Any, Any], owner: Any, *, report_errors: bool
+    coro: Coroutine[Any, Any, Any],
+    owner: Any,
+    *,
+    report_errors: bool,
+    context: Optional[contextvars.Context] = None,
 ) -> Optional[_Job]:
-    """Start ``coro`` on a tracked daemon thread with its own loop; None, with
-    ``coro`` closed unrun, when ``owner`` is shut down."""
+    """Start ``coro`` on a tracked daemon thread with its own loop, in
+    ``context`` (default: the thread's own, empty one); None, with ``coro``
+    closed unrun, when ``owner`` is shut down."""
     name = getattr(coro, "__qualname__", None) or repr(coro)
     loop = asyncio.new_event_loop()
 
     def _run() -> None:
         try:
             with asyncio.Runner(loop_factory=lambda: loop) as runner:
-                job.result.set_result(runner.run(coro))
+                job.result.set_result(runner.run(coro, context=context))
         except asyncio.CancelledError as cancelled:
             job.result.set_exception(cancelled)
             logger.warning("Background coroutine %s was cancelled at shutdown", name)
@@ -155,12 +161,16 @@ def fire_and_forget(coro: Coroutine[Any, Any, Any], owner: Any = None) -> bool:
     return _spawn(coro, owner, report_errors=True) is not None
 
 
-def run_bounded(coro: Coroutine[Any, Any, Any], timeout: Optional[float]) -> Any:
-    """Run ``coro`` on a thread of its own and wait up to ``timeout`` seconds
-    (None: no bound) for its result, which is returned or raised. On a
-    timeout (``TimeoutError``) the job keeps running as unowned work, which
-    :func:`drain` waits for or counts."""
-    job = _spawn(coro, None, report_errors=False)
+def run_bounded(
+    coro: Coroutine[Any, Any, Any],
+    timeout: Optional[float],
+    context: Optional[contextvars.Context] = None,
+) -> Any:
+    """Run ``coro`` on a thread of its own, in ``context`` if given, and wait
+    up to ``timeout`` seconds (None: no bound) for its result, which is
+    returned or raised. On a timeout (``TimeoutError``) the job keeps running
+    as unowned work, which :func:`drain` waits for or counts."""
+    job = _spawn(coro, None, report_errors=False, context=context)
     assert job is not None  # unowned work is never refused
     return job.result.result(timeout=timeout)
 
