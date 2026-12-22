@@ -27,6 +27,17 @@ from zephyrex.logic.BackgroundJob import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_remembered_suspects() -> Iterator[None]:
+    """A stale check remembers, per process, the rows it proved writable;
+    tests reuse row ids, so each starts with none."""
+    from zephyrex.logic import BackgroundJob
+
+    BackgroundJob._suspects.clear()
+    yield
+    BackgroundJob._suspects.clear()
+
+
 class _Row:
     def __init__(self) -> None:
         self.fields: Dict[str, Any] = {"state": RUNNING}
@@ -264,7 +275,7 @@ def test_nothing_is_decided_while_writes_are_stalled():
         assert not check_stale(store.read(), store, undone.append, heartbeat_seconds=0)
     assert (store.fields["state"], undone) == (RUNNING, [])
     store.blocked = False
-    assert _settle(store, undone.append)
+    assert _settle(store, lambda r: undone.append(r.id))
     assert undone == ["dead"]
 
 
