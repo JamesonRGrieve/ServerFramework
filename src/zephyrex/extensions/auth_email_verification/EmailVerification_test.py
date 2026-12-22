@@ -185,6 +185,34 @@ class TestEmailVerification(ExtensionServerMixin):
         assert server.post(SEND).status_code == 401
         assert inbox == []
 
+    def test_a_client_page_link_takes_the_fragment_when_on(
+        self, server, inbox, set_env
+    ) -> None:
+        """Card 253: ``#token=`` for a client page once the flag is on."""
+        page = "https://app.example/user/verify-email"
+        set_env("EMAIL_VERIFICATION_BASE_URL", page)
+        set_env("LINK_TOKEN_IN_FRAGMENT", "true")
+        user = _user(server)
+
+        server.post(SEND, headers=_bearer(user.jwt))
+
+        assert inbox[0]["verify_url"] == f"{page}#token={inbox[0]['token']}"
+
+    def test_the_server_redeem_link_keeps_the_query_when_on(
+        self, server, inbox, set_env
+    ) -> None:
+        """The server never sees a fragment, so its own GET redeem link keeps
+        ``?token=`` whatever the flag says."""
+        set_env("LINK_TOKEN_IN_FRAGMENT", "true")
+        user = _user(server)
+
+        server.post(SEND, headers=_bearer(user.jwt))
+
+        url = inbox[0]["verify_url"]
+        assert url.endswith(f"/redeem?token={inbox[0]['token']}")
+        redeemed = server.get(REDEEM, params={"token": inbox[0]["token"]})
+        assert redeemed.status_code == 200, redeemed.text
+
     def test_sending_is_limited_per_user(self, server, inbox, set_env) -> None:
         set_env("EMAIL_VERIFICATION_MAX_PER_HOUR", "2")
         user = _user(server)

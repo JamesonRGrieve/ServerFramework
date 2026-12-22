@@ -25,6 +25,7 @@ class EXT_Auth_MagicLink(AbstractStaticExtension):
     _env: ClassVar[Dict[str, Any]] = {
         "MAGIC_LINK_TTL_MINUTES": "15",
         "MAGIC_LINK_BASE_URL": "",
+        "LINK_TOKEN_IN_FRAGMENT": "false",
     }
 
     dependencies: ClassVar[Dependencies] = Dependencies(

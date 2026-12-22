@@ -20,6 +20,7 @@ from zephyrex.extensions.IdentityLink import register_authenticator
 from zephyrex.lib.CustomRoute import custom_route
 from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
+from zephyrex.lib.LinkToken import token_link
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.AbstractLogicManager import (
@@ -190,10 +191,9 @@ class EmailVerificationManager(AbstractBLLManager, RouterMixin):
     def _send(self, email: str, raw_token: str) -> None:
         """Email the link through the email extension (when loaded) and
         notify any registered listeners, the test seam."""
-        base = env("EMAIL_VERIFICATION_BASE_URL") or (
-            f"{env('APP_URI')}{self.prefix}/redeem"
-        )
-        verify_url = f"{base}?token={raw_token}"
+        client_page = env("EMAIL_VERIFICATION_BASE_URL")
+        base = client_page or f"{env('APP_URI')}{self.prefix}/redeem"
+        verify_url = token_link(base, raw_token, to_server=not client_page)
         for listener in list(_send_listeners):
             listener(email=email, verify_url=verify_url, raw_token=raw_token)
         if "email" not in self.model_registry.loaded_extension_names():

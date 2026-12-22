@@ -19,6 +19,7 @@ from zephyrex.extensions.IdentityLink import register_authenticator
 from zephyrex.lib.CustomRoute import custom_route
 from zephyrex.lib import Environment
 from zephyrex.lib.Environment import env
+from zephyrex.lib.LinkToken import token_link
 from zephyrex.logic.BLL_Auth.email_verified import mark_email_verified
 from zephyrex.logic.BLL_Auth.admission import admit_new_account, apply_admission
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
@@ -242,7 +243,7 @@ class MagicLinkManager(AbstractBLLManager, RouterMixin):
         Mail goes out in the background, so the request never waits on (or
         fails with) the mail provider, and the response stays identical
         whether or not the address has an account."""
-        magic_link_url = f"{self._base_url()}?token={raw_token}"
+        magic_link_url = token_link(self._base_url(), raw_token)
         for listener in list(_send_listeners):
             listener(email=email, magic_link_url=magic_link_url, raw_token=raw_token)
         if "email" not in self.model_registry.loaded_extension_names():

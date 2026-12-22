@@ -180,6 +180,20 @@ class TestMagicLink(ExtensionServerMixin):
         assert subject.startswith("Sign in to ")
         assert captured_emails[-1]["magic_link_url"] in body
 
+    @pytest.mark.parametrize("fragment, marker", [("false", "?"), ("true", "#")])
+    def test_the_link_carries_the_token_where_configured(
+        self, captured_emails, admin_a, model_registry, set_env, fragment, marker
+    ):
+        """Card 253: ``#token=`` once the client page reads the fragment."""
+        base = "https://app.example/user/magic"
+        set_env("MAGIC_LINK_BASE_URL", base)
+        set_env("LINK_TOKEN_IN_FRAGMENT", fragment)
+
+        self._manager(model_registry).request_magic_link(email=admin_a.email)
+
+        sent = captured_emails[-1]
+        assert sent["magic_link_url"] == f"{base}{marker}token={sent['raw_token']}"
+
     # ------------------------------------------------------------------
     # verify: replay rejected
     # ------------------------------------------------------------------

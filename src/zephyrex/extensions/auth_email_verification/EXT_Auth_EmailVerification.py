@@ -26,6 +26,7 @@ class EXT_Auth_EmailVerification(AbstractStaticExtension):
         "EMAIL_VERIFICATION_TTL_MINUTES": "60",
         "EMAIL_VERIFICATION_MAX_PER_HOUR": "5",
         "EMAIL_VERIFICATION_BASE_URL": "",
+        "LINK_TOKEN_IN_FRAGMENT": "false",
     }
 
     dependencies: ClassVar[Dependencies] = Dependencies(

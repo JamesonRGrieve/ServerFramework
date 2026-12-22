@@ -23,6 +23,7 @@ class EXT_Auth_DevicePairing(AbstractStaticExtension):
     _env: ClassVar[Dict[str, Any]] = {
         "PAIRING_TTL_SECONDS": "300",
         "PAIRING_BASE_URL": "",
+        "LINK_TOKEN_IN_FRAGMENT": "false",
     }
 
     dependencies: ClassVar[Dependencies] = Dependencies([])

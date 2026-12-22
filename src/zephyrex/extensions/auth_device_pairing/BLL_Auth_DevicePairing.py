@@ -15,7 +15,8 @@ client that asked for one with ``token_in_body``. Every other read, including
 any that knows only the pairing id, reports state and nothing else.
 
 ``PAIRING_BASE_URL`` is the client page that approves a scanned code
-(``<app>/user/pair``); the QR payload is ``<base>/approve?token=<code>``.
+(``<app>/user/pair``); the QR payload is ``<base>/approve?token=<code>``,
+or ``<base>/approve#token=<code>`` with ``LINK_TOKEN_IN_FRAGMENT`` on.
 """
 
 import secrets
@@ -32,6 +33,7 @@ from zephyrex.extensions.IdentityLink import register_authenticator
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
+from zephyrex.lib.LinkToken import token_link
 from zephyrex.lib.EventStream import event_stream
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
 from zephyrex.lib.OffLoop import call_off_loop
@@ -317,7 +319,7 @@ class DevicePairingManager(AbstractBLLManager, RouterMixin):
         )
 
         base = self._base_url()
-        qr_payload = f"{base}/approve?token={raw_code}" if base else raw_code
+        qr_payload = token_link(f"{base}/approve", raw_code) if base else raw_code
 
         return PairingResponse(
             pairing_id=created.id,

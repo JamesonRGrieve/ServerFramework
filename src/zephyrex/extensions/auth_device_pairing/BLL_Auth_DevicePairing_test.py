@@ -36,9 +36,11 @@ def _ensure_grant_registered():
 
 
 def _extract_raw_token_from_payload(payload: str) -> str:
-    """The QR payload is either a deep-link URL with ?token= or the raw token."""
-    if "?token=" in payload:
-        return payload.split("?token=", 1)[1]
+    """The QR payload is a deep-link URL with ?token= or #token=, or the raw
+    token."""
+    for marker in ("?token=", "#token="):
+        if marker in payload:
+            return payload.split(marker, 1)[1]
     return payload
 
 
@@ -49,6 +51,27 @@ class TestDevicePairing(ExtensionServerMixin):
         return DevicePairingManager(
             requester_id=env("ROOT_ID"), model_registry=model_registry
         )
+
+    # ------------------------------------------------------------------
+    # The QR link (card 253: #token= once the client reads the fragment)
+    # ------------------------------------------------------------------
+
+    @pytest.mark.parametrize(
+        "fragment, marker", [("false", "/approve?token="), ("true", "/approve#token=")]
+    )
+    def test_the_qr_link_carries_the_token_where_configured(
+        self, model_registry, set_env, fragment, marker
+    ):
+        base = "https://app.example/user/pair"
+        set_env("PAIRING_BASE_URL", base)
+        set_env("LINK_TOKEN_IN_FRAGMENT", fragment)
+
+        result = self._manager(model_registry).request_pairing(
+            device_type="mobile", device_name="phone"
+        )
+
+        assert result.qr_payload.startswith(base + marker)
+        assert result.qr_payload.count("token=") == 1
 
     # ------------------------------------------------------------------
     # Token expiry
