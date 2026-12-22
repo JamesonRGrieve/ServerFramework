@@ -2877,10 +2877,6 @@ class RotationManager(AbstractBLLManager, RouterMixin):
                     _sticky_invalidate(sticky_key, ability)
 
         attempted_providers: List[Dict[str, Any]] = []
-        # The last attempt's failure, as a caller may see it (_last_error_of):
-        # busy, unreachable and refused are told apart by it on exhaustion.
-        last_error: Optional[Dict[str, Any]] = None
-        once = _ASK_ONCE.get()
         attempted_provider_instances: List[Any] = []
         policy_mod = self._load_rotation_policy_module()
 
@@ -2943,6 +2939,10 @@ class RotationManager(AbstractBLLManager, RouterMixin):
         from fastapi import HTTPException
 
         attempt_index = -1
+        # The last attempt's failure, as a caller may see it (_last_error_of):
+        # busy, unreachable and refused are told apart by it on exhaustion.
+        last_error: Optional[Dict[str, Any]] = None
+        once = _ASK_ONCE.get()
 
         for rpi in ordered_chain:
             # Item 2: skip providers still inside their auth cooldown window.

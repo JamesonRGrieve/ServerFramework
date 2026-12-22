@@ -945,7 +945,8 @@ def _exhausted_detail(rm: Any, call: Any) -> Dict[str, Any]:
 
     with pytest.raises(HTTPException) as ei:
         rm.rotate(call)
-    detail: Dict[str, Any] = ei.value.detail
+    detail: Any = ei.value.detail  # an object, though typed as text
+    assert isinstance(detail, dict)
     return detail
 
 
