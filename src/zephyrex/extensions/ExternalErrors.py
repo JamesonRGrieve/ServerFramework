@@ -241,7 +241,8 @@ class RotationPolicy:
     - `RateLimitExternalError`: honor `error.retry_after_seconds` if
       present, else fall back to exponential backoff between
       `rate_limit_base_ms` and `rate_limit_max_ms`. Stay on the same
-      provider; do not advance the chain.
+      provider for up to `rate_limit_max_retries` waits, then advance (a
+      provider that answers 429 forever must not hold its caller forever).
     - `AuthExternalError`: mark the provider unhealthy for
       `auth_cooldown_seconds`, advance to the next provider, do not
       consume the retry budget.
@@ -260,6 +261,7 @@ class RotationPolicy:
     transient_jitter: float = 0.1
     rate_limit_base_ms: int = 1000
     rate_limit_max_ms: int = 60000
+    rate_limit_max_retries: int = 5
     auth_cooldown_seconds: int = 300
     header_parser: Optional[Callable[[Any], dict]] = field(default=None, repr=False)
 

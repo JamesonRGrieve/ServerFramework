@@ -9,6 +9,7 @@ import random
 import time
 import uuid
 import warnings
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from types import SimpleNamespace
@@ -155,6 +156,41 @@ class _Wait:
 
 
 RotationSteps = Generator[Union[_CallProvider, _Wait], Any, Any]
+
+# A caller that wants one answer or the error, now (a person waiting on a
+# turn): inside ask_once(), an instance that fails transiently or is rate
+# limited is asked no second time and the rotation moves on at once, with no
+# backoff wait. The rotation's other instances are still tried, once each:
+# name one instance (instance_ids) to ask exactly once.
+_ASK_ONCE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "zephyrex_rotation_ask_once", default=False
+)
+
+
+@contextmanager
+def ask_once() -> Iterator[None]:
+    """Within the block, every rotation asks each instance once: no retry
+    of a transient failure, no wait on a rate limit (rpg-ai, 2026-12-21)."""
+    token = _ASK_ONCE.set(True)
+    try:
+        yield
+    finally:
+        _ASK_ONCE.reset(token)
+
+
+def _last_error_of(exc: BaseException) -> Dict[str, Any]:
+    """What a caller may learn of an attempt's failure: its kind, the
+    upstream's status and its retry-after, never its text (which can name an
+    internal host or carry the upstream's body)."""
+    from zephyrex.extensions.ExternalErrors import BaseExternalError
+
+    if not isinstance(exc, BaseExternalError):
+        return {"error_class": "UnexpectedError"}
+    return {
+        "error_class": type(exc).__name__,
+        "upstream_status": getattr(exc, "upstream_status", None),
+        "retry_after_seconds": getattr(exc, "retry_after_seconds", None),
+    }
 
 
 def _drive_rotation(steps: RotationSteps, callable_func: Callable[..., Any]) -> Any:
@@ -2141,6 +2177,45 @@ class RotationModel(
 # follow the same swallow-and-log pattern inline.
 
 
+def _retry_cap(policy: Any, name: str, default: int, once: bool) -> int:
+    """How many more times an instance is asked after a failure of one kind:
+    the policy's ``name`` (``default`` without a policy), none inside
+    :func:`ask_once`."""
+    if once:
+        return 0
+    value = getattr(policy, name, default) if policy else default
+    return value if isinstance(value, int) else default
+
+
+def _note_failed_attempt(
+    metrics: Any,
+    attempted: List[Dict[str, Any]],
+    rpi: Any,
+    provider_instance: Any,
+    ability: Optional[str],
+    exc: BaseException,
+    error: str,
+) -> None:
+    """Record an attempt that failed for good on its instance: in the
+    rotation's attempts, and as a ``rotation.attempt.failure``."""
+    attempted.append(
+        {
+            "provider_instance_id": rpi.provider_instance_id,
+            "provider_name": provider_instance.name,
+            "error": error,
+        }
+    )
+    _safe_metric(
+        metrics.counter,
+        "rotation.attempt.failure",
+        labels={
+            "provider": str(getattr(provider_instance, "name", "unknown")),
+            "ability": str(ability or "unknown"),
+            "error_class": type(exc).__name__,
+        },
+    )
+
+
 def _safe_metric(fn, *args, **kwargs):
     """Invoke ``fn(*args, **kwargs)``; log-and-swallow any exception."""
     try:
@@ -2802,6 +2877,10 @@ class RotationManager(AbstractBLLManager, RouterMixin):
                     _sticky_invalidate(sticky_key, ability)
 
         attempted_providers: List[Dict[str, Any]] = []
+        # The last attempt's failure, as a caller may see it (_last_error_of):
+        # busy, unreachable and refused are told apart by it on exhaustion.
+        last_error: Optional[Dict[str, Any]] = None
+        once = _ASK_ONCE.get()
         attempted_provider_instances: List[Any] = []
         policy_mod = self._load_rotation_policy_module()
 
@@ -3015,6 +3094,7 @@ class RotationManager(AbstractBLLManager, RouterMixin):
                         _sticky_set(sticky_key, ability, str(rpi.provider_instance_id))
                     return result
                 except Exception as exc:
+                    last_error = _last_error_of(exc)
                     # A failed attempt gives back what it held (nothing, when
                     # the cap itself refused it).
                     self._release_usd_hold(usd_quota)
@@ -3049,6 +3129,23 @@ class RotationManager(AbstractBLLManager, RouterMixin):
 
                         if isinstance(exc, RateLimit):
                             rate_limit_attempt += 1
+                            rate_limit_cap = _retry_cap(
+                                policy, "rate_limit_max_retries", 5, once
+                            )
+                            if rate_limit_attempt > rate_limit_cap:
+                                # Waited as long as it may: move on.
+                                _note_failed_attempt(
+                                    metrics,
+                                    attempted_providers,
+                                    rpi,
+                                    provider_instance,
+                                    ability,
+                                    exc,
+                                    f"rate limited (exhausted): {exc}",
+                                )
+                                _failure_already_counted = True
+                                advance_after_loop = True
+                                break
                             base = (
                                 getattr(policy, "rate_limit_base_ms", 1000)
                                 if policy
@@ -3108,11 +3205,7 @@ class RotationManager(AbstractBLLManager, RouterMixin):
 
                         if isinstance(exc, Transient):
                             transient_attempt += 1
-                            mr = (
-                                getattr(policy, "transient_max_retries", 3)
-                                if policy
-                                else 3
-                            )
+                            mr = _retry_cap(policy, "transient_max_retries", 3, once)
                             if transient_attempt <= mr:
                                 base = (
                                     getattr(policy, "transient_base_ms", 100)
@@ -3206,7 +3299,7 @@ class RotationManager(AbstractBLLManager, RouterMixin):
             len(attempted_providers),
             attempted_providers,
         )
-        error_detail = {
+        error_detail: Dict[str, Any] = {
             "message": "No provider instance could serve the call",
             "attempted_providers": [
                 {"provider_instance_id": str(attempt.get("provider_instance_id"))}
@@ -3214,6 +3307,8 @@ class RotationManager(AbstractBLLManager, RouterMixin):
             ],
             "total_attempts": len(attempted_providers),
         }
+        if last_error is not None:
+            error_detail["last_error"] = last_error
 
         # Item 34 — chain-exhaustion counter. Always emit on full
         # exhaustion regardless of degradation policy so on-call sees

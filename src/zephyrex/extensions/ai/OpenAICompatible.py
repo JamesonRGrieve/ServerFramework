@@ -149,6 +149,12 @@ class OpenAICompatibleProvider(AbstractAIProvider):
         return {"Authorization": f"Bearer {key}"} if key else {}
 
     @classmethod
+    def request_headers(cls, instance: ProviderInstanceModel) -> dict[str, str]:
+        """The headers of every request on ``instance``: its ``extra_headers``
+        setting, then its credential (:meth:`auth_headers`)."""
+        return {**cls.extra_headers(instance), **cls.auth_headers(instance)}
+
+    @classmethod
     def required_model(cls, instance: ProviderInstanceModel) -> str:
         model = cls.model(instance)
         if not model:
@@ -163,7 +169,7 @@ class OpenAICompatibleProvider(AbstractAIProvider):
     ) -> Any:
         """POST ``path``; a refused key is an auth failure whatever status
         the server answers it with."""
-        headers = {**cls.auth_headers(instance), **kwargs.pop("headers", {})}
+        headers = {**cls.request_headers(instance), **kwargs.pop("headers", {})}
         try:
             return await cls.http().post(
                 f"{cls.base(instance)}{path}", headers=headers, **kwargs
@@ -207,7 +213,7 @@ class OpenAICompatibleProvider(AbstractAIProvider):
                 "POST",
                 f"{cls.base(instance)}{path}",
                 json=body,
-                headers=cls.auth_headers(instance),
+                headers=cls.request_headers(instance),
             ):
                 data = sse_data(line)
                 if data:
@@ -324,7 +330,7 @@ class OpenAICompatibleProvider(AbstractAIProvider):
     async def list_models(cls, instance: ProviderInstanceModel) -> list[str]:
         """GET ``/models``: the ids of its model list."""
         answer = await cls.http().get(
-            f"{cls.base(instance)}/models", headers=cls.auth_headers(instance)
+            f"{cls.base(instance)}/models", headers=cls.request_headers(instance)
         )
         ids = model_ids(answer)
         if ids is None:
@@ -340,7 +346,7 @@ class OpenAICompatibleProvider(AbstractAIProvider):
         """The server's own count (:mod:`zephyrex.extensions.ai.Tokenize`):
         llama.cpp's, vLLM's or KoboldCpp's tokenize route at the server's
         root, the first that answers a count; None when none does."""
-        headers = cls.auth_headers(instance)
+        headers = cls.request_headers(instance)
         for request in tokenize_requests(cls.base(instance), cls.model(instance), text):
             try:
                 answer = await cls.http().post(

@@ -93,6 +93,19 @@ EXTRA_BODY_SETTING = InstanceSetting(
     "Extra fields sent with every chat request, as a JSON object",
     multiline=True,
 )
+# An instance's own request headers, sent with every call it serves (a gateway
+# that acts on a field only when a header says so: Bifrost passes
+# stop_token_ids on with ``x-bf-passthrough-extra-params: true``).
+EXTRA_HEADERS_SETTING = InstanceSetting(
+    "extra_headers",
+    "Extra headers sent with every request, as a JSON object of name to text",
+    multiline=True,
+)
+# Headers an instance never sets: the credential and the framing are the
+# provider's and the HTTP client's.
+REFUSED_EXTRA_HEADERS = frozenset(
+    {"authorization", "content-type", "content-length", "host", "x-api-key"}
+)
 
 
 def checked_params(params: Any) -> dict[str, Any] | None:
@@ -548,6 +561,37 @@ class AbstractAIProvider(AbstractStaticProvider):
                 merged.update(extra)
         merged.update(params or {})
         return {k: v for k, v in merged.items() if k not in PROTECTED_REQUEST_FIELDS}
+
+    @classmethod
+    def extra_headers(cls, instance: ProviderInstanceModel) -> dict[str, str]:
+        """The instance's ``extra_headers`` setting (when the provider
+        declares it): name to text. A malformed one, or one naming a header
+        of :data:`REFUSED_EXTRA_HEADERS`, is the instance's fault, so the
+        rotation moves on (transient)."""
+        if not any(s.key == EXTRA_HEADERS_SETTING.key for s in cls.instance_settings):
+            return {}
+        raw = cls.setting(instance, EXTRA_HEADERS_SETTING.key)
+        if not raw or not raw.strip():
+            return {}
+        try:
+            headers = json.loads(raw)
+        except ValueError:
+            headers = None
+        if not isinstance(headers, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in headers.items()
+        ):
+            raise TransientExternalError(
+                f"{cls.friendly_name} extra_headers is not a JSON object of"
+                " name to text",
+                provider=cls.name,
+            )
+        refused = sorted(k for k in headers if k.lower() in REFUSED_EXTRA_HEADERS)
+        if refused:
+            raise TransientExternalError(
+                f"{cls.friendly_name} extra_headers may not set {', '.join(refused)}",
+                provider=cls.name,
+            )
+        return dict(headers)
 
     @classmethod
     async def chat(

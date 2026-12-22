@@ -120,6 +120,7 @@ class TestRotationPolicy:
         assert p.transient_jitter == 0.1
         assert p.rate_limit_base_ms == 1000
         assert p.rate_limit_max_ms == 60000
+        assert p.rate_limit_max_retries == 5
         assert p.auth_cooldown_seconds == 300
         assert p.header_parser is None
 

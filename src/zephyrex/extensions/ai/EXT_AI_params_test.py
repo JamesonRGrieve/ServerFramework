@@ -147,6 +147,52 @@ class TestRequests:
             await PRV_OpenAICompatible_AI.chat(instance, HI)
         assert server.requests == []
 
+    async def test_an_instances_extra_headers_go_with_every_request(
+        self, server, provider_instance
+    ):
+        """Bifrost passes stop_token_ids on only when a header says so
+        (rpg-ai, 2026-12-21)."""
+        instance = provider_instance(
+            PRV_OpenAICompatible_AI,
+            api_key="k",
+            model_name="m",
+            settings={
+                "base_url": server.base_url,
+                "extra_headers": json.dumps({"x-bf-passthrough-extra-params": "true"}),
+            },
+        )
+        await PRV_OpenAICompatible_AI.chat(instance, HI)
+        [request] = server.requests
+        assert request.headers["x-bf-passthrough-extra-params"] == "true"
+        assert request.headers["authorization"] == "Bearer k"
+
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            "[1, 2]",
+            json.dumps({"x-n": 1}),
+            json.dumps({"Authorization": "Bearer other"}),
+            json.dumps({"Content-Type": "text/plain"}),
+            json.dumps({"x-api-key": "other"}),
+            json.dumps({"Host": "elsewhere"}),
+            json.dumps({"content-length": "1"}),
+        ],
+    )
+    async def test_a_malformed_or_refused_extra_header_moves_the_rotation_on(
+        self, server, provider_instance, headers
+    ):
+        """The credential and the framing are the provider's: an instance
+        that sets them is misconfigured, and nothing is sent."""
+        instance = provider_instance(
+            PRV_OpenAICompatible_AI,
+            api_key="k",
+            model_name="m",
+            settings={"base_url": server.base_url, "extra_headers": headers},
+        )
+        with pytest.raises(TransientExternalError, match="extra_headers"):
+            await PRV_OpenAICompatible_AI.chat(instance, HI)
+        assert server.requests == []
+
     async def test_anthropic_sends_the_models_maximum_when_uncapped(
         self, server, provider_instance
     ):

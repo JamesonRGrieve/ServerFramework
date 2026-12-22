@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import warnings
+from typing import Any, Dict, List
 from unittest.mock import MagicMock
 
 import pytest
@@ -54,6 +55,7 @@ from zephyrex.logic.BLL_Providers import (
     ManagerContractError,
     RotationManager,
     RoutingHint,
+    ask_once,
     reset_auth_cooldowns,
     reset_sticky_sessions,
     validate_manager_constructors,
@@ -911,3 +913,180 @@ def test_arotate_accepts_a_sync_callable(monkeypatch):
     a, _ = _two_providers()
     rm = fake_rotation_manager(monkeypatch, [a])
     assert asyncio.run(rm.arotate(lambda inst: inst.name)) == "prov-A"
+
+
+# Asking once, the rate-limit cap and the cause on exhaustion (rpg-ai,
+# 2026-12-21: a person waiting on a turn wants one ask, then the error, and
+# needs to tell busy from unreachable from refused).
+
+
+def _with_policy(name: str, **policy: Any) -> MagicMock:
+    instance = MagicMock()
+    instance.name = name
+    instance.provider_class = type(
+        "P",
+        (),
+        {
+            "rotation_policy": RotationPolicy(
+                transient_base_ms=1,
+                transient_max_ms=1,
+                transient_jitter=0.0,
+                rate_limit_base_ms=1,
+                rate_limit_max_ms=1,
+                **policy,
+            )
+        },
+    )
+    return instance
+
+
+def _exhausted_detail(rm: Any, call: Any) -> Dict[str, Any]:
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as ei:
+        rm.rotate(call)
+    detail: Dict[str, Any] = ei.value.detail
+    return detail
+
+
+@pytest.mark.unit
+def test_a_provider_rate_limited_forever_is_left_after_its_cap(monkeypatch):
+    """A 429 on every ask once held its caller for ever (no cap)."""
+    a = _with_policy("prov-A", rate_limit_max_retries=2)
+    b = _with_policy("prov-B")
+    rm = fake_rotation_manager(monkeypatch, [a, b])
+    calls = {"prov-A": 0, "prov-B": 0}
+
+    def call(inst: Any) -> str:
+        calls[inst.name] += 1
+        if inst.name == "prov-A":
+            raise RateLimitExternalError("429", retry_after_seconds=0)
+        return "B-ok"
+
+    assert rm.rotate(call) == "B-ok"
+    assert calls == {"prov-A": 3, "prov-B": 1}  # the ask and its 2 retries
+
+
+@pytest.mark.unit
+def test_ask_once_asks_a_failing_instance_once(monkeypatch):
+    a = _with_policy("prov-A", transient_max_retries=3)
+    rm = fake_rotation_manager(monkeypatch, [a])
+    calls = {"n": 0}
+
+    def call(_inst: Any) -> str:
+        calls["n"] += 1
+        raise TransientExternalError("503", upstream_status=503)
+
+    with ask_once():
+        detail = _exhausted_detail(rm, call)
+    assert calls["n"] == 1
+    assert detail["last_error"] == {
+        "error_class": "TransientExternalError",
+        "upstream_status": 503,
+        "retry_after_seconds": None,
+    }
+
+
+@pytest.mark.unit
+def test_ask_once_does_not_wait_on_a_rate_limit(monkeypatch):
+    waits: List[float] = []
+    monkeypatch.setattr(_bll_mod.time, "sleep", lambda s: waits.append(s))
+    a = _with_policy("prov-A")
+    rm = fake_rotation_manager(monkeypatch, [a])
+    calls = {"n": 0}
+
+    def call(_inst: Any) -> str:
+        calls["n"] += 1
+        raise RateLimitExternalError("429", retry_after_seconds=30)
+
+    with ask_once():
+        detail = _exhausted_detail(rm, call)
+    assert calls["n"] == 1 and waits == []
+    assert detail["last_error"]["error_class"] == "RateLimitExternalError"
+    assert detail["last_error"]["retry_after_seconds"] == 30
+
+
+@pytest.mark.unit
+def test_ask_once_still_tries_the_other_instances_once_each(monkeypatch):
+    a = _with_policy("prov-A", transient_max_retries=3)
+    b = _with_policy("prov-B")
+    rm = fake_rotation_manager(monkeypatch, [a, b])
+    calls = {"prov-A": 0, "prov-B": 0}
+
+    def call(inst: Any) -> str:
+        calls[inst.name] += 1
+        if inst.name == "prov-A":
+            raise TransientExternalError("503")
+        return "B-ok"
+
+    with ask_once():
+        assert rm.rotate(call) == "B-ok"
+    assert calls == {"prov-A": 1, "prov-B": 1}
+
+
+@pytest.mark.unit
+def test_ask_once_ends_with_its_block(monkeypatch):
+    a = _with_policy("prov-A", transient_max_retries=2)
+    rm = fake_rotation_manager(monkeypatch, [a])
+    with ask_once():
+        pass
+    calls = {"n": 0}
+
+    def call(_inst: Any) -> str:
+        calls["n"] += 1
+        raise TransientExternalError("503")
+
+    _exhausted_detail(rm, call)
+    assert calls["n"] == 3
+
+
+@pytest.mark.unit
+def test_exhaustion_names_the_last_errors_kind_but_never_its_text(monkeypatch):
+    a = _with_policy("prov-A")
+    rm = fake_rotation_manager(monkeypatch, [a])
+
+    def call(_inst: Any) -> str:
+        raise AuthExternalError(
+            "key refused by http://10.0.0.5:8000", upstream_status=401
+        )
+
+    detail = _exhausted_detail(rm, call)
+    assert detail["last_error"] == {
+        "error_class": "AuthExternalError",
+        "upstream_status": 401,
+        "retry_after_seconds": None,
+    }
+    assert "10.0.0.5" not in repr(detail)
+
+
+@pytest.mark.unit
+def test_an_untyped_failure_is_named_only_as_unexpected(monkeypatch):
+    a = _with_policy("prov-A")
+    rm = fake_rotation_manager(monkeypatch, [a])
+
+    def call(_inst: Any) -> str:
+        raise KeyError("internal")
+
+    detail = _exhausted_detail(rm, call)
+    assert detail["last_error"] == {"error_class": "UnexpectedError"}
+
+
+@pytest.mark.unit
+def test_ask_once_holds_for_an_awaited_rotation(monkeypatch):
+    a = _with_policy("prov-A", transient_max_retries=3)
+    rm = fake_rotation_manager(monkeypatch, [a])
+    calls = {"n": 0}
+
+    async def call(_inst: Any) -> str:
+        calls["n"] += 1
+        raise TransientExternalError("503")
+
+    from fastapi import HTTPException
+
+    async def run() -> None:
+        with ask_once():
+            with pytest.raises(HTTPException):
+                await rm.arotate(call)
+
+    asyncio.run(run())
+    assert calls["n"] == 1

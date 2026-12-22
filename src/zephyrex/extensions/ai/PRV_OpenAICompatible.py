@@ -11,6 +11,7 @@ from zephyrex.extensions.ai.EXT_AI import (
     CHAT,
     EMBEDDINGS,
     EXTRA_BODY_SETTING,
+    EXTRA_HEADERS_SETTING,
     TEXT_COMPLETION,
     TOKEN_COUNT,
 )
@@ -29,4 +30,5 @@ class PRV_OpenAICompatible_AI(OpenAICompatibleProvider):
         InstanceSetting("model", "Chat model", field="model_name"),
         InstanceSetting("embedding_model", "Embedding model"),
         EXTRA_BODY_SETTING,
+        EXTRA_HEADERS_SETTING,
     )
