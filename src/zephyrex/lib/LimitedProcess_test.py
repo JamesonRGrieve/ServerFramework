@@ -16,8 +16,16 @@ from zephyrex.lib.LimitedProcess import (
     run_limited,
 )
 
+# Wall time where a test checks some other limit: only a backstop. A
+# runner at load 79 took more than 20 s to start and run a bare interpreter
+# (zxs-full-20), and a backstop that fires first fails the wrong test.
+_WALL_BACKSTOP_SECONDS = 120
+
 GENEROUS = Limits(
-    memory_bytes=1024**3, cpu_seconds=10, file_bytes=1024**2, wall_seconds=20
+    memory_bytes=1024**3,
+    cpu_seconds=10,
+    file_bytes=1024**2,
+    wall_seconds=_WALL_BACKSTOP_SECONDS,
 )
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX limits")
 
@@ -68,13 +76,13 @@ async def test_what_the_spawn_adds_never_reaches_the_program(tmp_path):
 
 
 async def test_memory_is_capped(tmp_path):
-    limits = Limits(256 * 1024**2, 10, 1024**2, 20)
+    limits = Limits(256 * 1024**2, 10, 1024**2, _WALL_BACKSTOP_SECONDS)
     done = await python("bytearray(1024 ** 3)", limits, tmp_path)
     assert done.returncode != 0 and "MemoryError" in done.stderr
 
 
 async def test_cpu_time_is_capped(tmp_path):
-    limits = Limits(1024**3, 1, 1024**2, 20)
+    limits = Limits(1024**3, 1, 1024**2, _WALL_BACKSTOP_SECONDS)
     done = await python("while True: pass", limits, tmp_path)
     assert done.returncode != 0  # SIGXCPU
 
@@ -82,7 +90,7 @@ async def test_cpu_time_is_capped(tmp_path):
 async def test_file_size_is_capped(tmp_path):
     """Python ignores SIGXFSZ and takes the short write; a C program such
     as openscad is killed by it. Either way nothing passes the cap."""
-    limits = Limits(1024**3, 10, 1000, 20)
+    limits = Limits(1024**3, 10, 1000, _WALL_BACKSTOP_SECONDS)
     await python("open('big', 'wb').write(b'x' * 5000)", limits, tmp_path)
     assert (tmp_path / "big").stat().st_size <= 1000
 

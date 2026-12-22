@@ -16,6 +16,13 @@ import pytest
 
 from zephyrex.testing import hangguard
 
+# A nested pytest session at runner load 79 took over 120 s to start its
+# workers and finish (zxs-full-20). The bound only stops a wedged session;
+# what a test checks is that its guard ended the session long before any
+# bound (the stall it prevents went on for 45 minutes).
+_SESSION_BOUND_SECONDS = 300
+_ENDED_FAST_SECONDS = 240
+
 _SRC = Path(__file__).resolve().parents[2]
 
 _HUNG_MODULE = textwrap.dedent("""
@@ -72,12 +79,12 @@ def _run_hung_module(tmp_path: Path, limit: str) -> subprocess.CompletedProcess:
         env=env,
         capture_output=True,
         text=True,
-        timeout=110,
+        timeout=_SESSION_BOUND_SECONDS,
     )
 
 
 @pytest.mark.skipif(hangguard._SIGNAL is None, reason="needs SIGUSR2 (POSIX)")
-@pytest.mark.timeout(120)
+@pytest.mark.timeout(_SESSION_BOUND_SECONDS + 60)
 def test_a_hung_test_fails_at_its_limit_and_the_next_one_runs(tmp_path):
     started = time.monotonic()
     result = _run_hung_module(tmp_path, "2")
@@ -86,8 +93,8 @@ def test_a_hung_test_fails_at_its_limit_and_the_next_one_runs(tmp_path):
 
     assert "2 failed, 1 passed" in out, out[-4000:]
     # The sleep (limit 2 s from the environment) and the event wait (1 s
-    # from the marker) both ended at their limits, far short of 120 s.
-    assert took < 60, out[-4000:]
+    # from the marker) both ended at their limits, not at the session bound.
+    assert took < _ENDED_FAST_SECONDS, out[-4000:]
     assert "ran past its 2 s hang limit" in out
     assert "ran past its 1 s hang limit" in out
     # Each failure names where the test was stuck and dumps every thread.
@@ -154,7 +161,7 @@ def _processes_in(directory: Path) -> List[int]:
 
 @pytest.mark.skipif(not os.path.isdir("/proc"), reason="reads /proc")
 @pytest.mark.skipif(not hasattr(signal, "SIGSTOP"), reason="POSIX only")
-@pytest.mark.timeout(150)
+@pytest.mark.timeout(_SESSION_BOUND_SECONDS + 60)
 def test_a_stalled_session_ends_fast_and_takes_its_workers_with_it(tmp_path):
     """sf-cli-118c: after a worker crashed and was replaced, the controller
     and every worker waited for 45 minutes with no test running, where no
@@ -184,7 +191,7 @@ def test_a_stalled_session_ends_fast_and_takes_its_workers_with_it(tmp_path):
             env=env,
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=_SESSION_BOUND_SECONDS,
         )
     finally:
         # A worker the guard did not end is still stopped: never leave one.
@@ -197,7 +204,7 @@ def test_a_stalled_session_ends_fast_and_takes_its_workers_with_it(tmp_path):
     assert result.returncode == hangguard.STALLED_EXIT, out[-4000:]
     assert "+++ stall guard: no test has reported for 6 s" in out
     assert "frozen_test.py::test_freezes_its_worker" in out
-    assert took < 90, out[-4000:]
+    assert took < _ENDED_FAST_SECONDS, out[-4000:]
     assert leftover == [], f"workers left behind: {leftover}"
 
 
