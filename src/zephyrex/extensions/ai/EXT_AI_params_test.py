@@ -193,6 +193,22 @@ class TestRequests:
             await PRV_OpenAICompatible_AI.chat(instance, HI)
         assert server.requests == []
 
+    async def test_anthropic_sends_an_instances_extra_headers_under_its_own(
+        self, server, provider_instance
+    ):
+        instance = provider_instance(
+            PRV_Anthropic_AI,
+            api_key="k",
+            settings={
+                "base_url": server.base_url,
+                "extra_headers": json.dumps({"anthropic-beta": "b1"}),
+            },
+        )
+        await PRV_Anthropic_AI.chat(instance, HI)
+        [request] = server.requests
+        assert request.headers["anthropic-beta"] == "b1"
+        assert request.headers["x-api-key"] == "k"
+
     async def test_anthropic_sends_the_models_maximum_when_uncapped(
         self, server, provider_instance
     ):

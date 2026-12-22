@@ -10,6 +10,7 @@ from zephyrex.extensions.ai.EXT_AI import (
     CHAT,
     EMBEDDINGS,
     EXTRA_BODY_SETTING,
+    EXTRA_HEADERS_SETTING,
     IMAGES,
     SPEECH,
     TIMED_TRANSCRIPTION,
@@ -49,4 +50,5 @@ class PRV_AGInYourPC_AI(OpenAICompatibleProvider):
         ),
         InstanceSetting("speech_model", "Speech model"),
         EXTRA_BODY_SETTING,
+        EXTRA_HEADERS_SETTING,
     )

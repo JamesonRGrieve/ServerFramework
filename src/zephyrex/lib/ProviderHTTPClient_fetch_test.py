@@ -6,7 +6,10 @@ errors."""
 
 import pytest
 
-from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
+from zephyrex.extensions.ExternalErrors import (
+    InvalidInputExternalError,
+    RateLimitExternalError,
+)
 from zephyrex.lib.ProviderHTTPClient import ClientPolicy, ProviderHTTPClient
 
 BIG_BYTES = 2 * 1024 * 1024
@@ -22,6 +25,7 @@ ROUTES = {
     ),
     "/loop": (302, {"Location": "/loop"}, b""),
     "/missing": (404, {"Content-Type": "text/plain"}, b"no such page"),
+    "/busy": (429, {"Retry-After": "7"}, b"slow down"),
 }
 
 
@@ -65,6 +69,12 @@ async def test_an_error_status_is_typed(client, base):
     with pytest.raises(InvalidInputExternalError) as raised:
         await client.fetch(f"{base}/missing", max_bytes=CAP)
     assert raised.value.upstream_status == 404
+
+
+async def test_a_rate_limit_carries_its_retry_after(client, base):
+    with pytest.raises(RateLimitExternalError) as raised:
+        await client.fetch(f"{base}/busy", max_bytes=CAP)
+    assert raised.value.retry_after_seconds == 7
 
 
 async def test_a_private_address_is_refused_without_an_allowance(

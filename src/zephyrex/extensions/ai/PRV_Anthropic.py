@@ -19,6 +19,7 @@ from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ai.EXT_AI import (
     CHAT,
     EXTRA_BODY_SETTING,
+    EXTRA_HEADERS_SETTING,
     AbstractAIProvider,
     chat_answer,
     model_ids,
@@ -205,6 +206,7 @@ class PRV_Anthropic_AI(AbstractAIProvider):
             "limit (needed for a model Anthropic's list here doesn't know)",
         ),
         EXTRA_BODY_SETTING,
+        EXTRA_HEADERS_SETTING,
     )
 
     @classmethod
@@ -261,7 +263,9 @@ class PRV_Anthropic_AI(AbstractAIProvider):
 
     @classmethod
     def headers(cls, instance: ProviderInstanceModel) -> Dict[str, str]:
+        """The instance's ``extra_headers``, then the key and API version."""
         return {
+            **cls.extra_headers(instance),
             "x-api-key": str(cls.setting(instance, "api_key") or ""),
             "anthropic-version": API_VERSION,
         }

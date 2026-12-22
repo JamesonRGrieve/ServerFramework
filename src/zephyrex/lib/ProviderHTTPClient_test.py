@@ -225,6 +225,24 @@ async def test_429_raises_rate_limit_with_retry_after(monkeypatch):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_a_streamed_429_carries_its_retry_after(monkeypatch):
+    """A stream's rate limit says when to come back, as a call's does
+    (rpg-ai, 2026-12-21: last_error.retry_after_seconds was always null for
+    a streamed chat)."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"Retry-After": "12"}, text="slow down")
+
+    _patch_client_with_handler(monkeypatch, handler)
+    c = ProviderHTTPClient(provider_name="test")
+    with pytest.raises(RateLimitExternalError) as ei:
+        async for _ in c.stream_lines("POST", "https://api.example/x", json={}):
+            pass
+    assert ei.value.retry_after_seconds == 12
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_401_raises_auth(monkeypatch):
     _patch_client_with_handler(monkeypatch, lambda r: httpx.Response(401))
     c = ProviderHTTPClient(provider_name="test")

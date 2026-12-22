@@ -1068,6 +1068,9 @@ class ProviderHTTPClient:
                     upstream_payload=_redact_secret(
                         bytes(body[:ERROR_BODY_BYTES]).decode("utf-8", "replace")
                     ),
+                    retry_after_seconds=parse_retry_after(
+                        response.headers.get("Retry-After")
+                    ),
                 )
             return FetchedResource(
                 url=current,
@@ -1174,6 +1177,9 @@ class ProviderHTTPClient:
                         provider=self.provider_name,
                         upstream_payload=_redact_secret(
                             raw[:ERROR_BODY_BYTES].decode("utf-8", "replace")
+                        ),
+                        retry_after_seconds=parse_retry_after(
+                            response.headers.get("Retry-After")
                         ),
                     )
                 async for line in response.aiter_lines():
