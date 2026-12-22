@@ -38,7 +38,11 @@ from cryptography.x509.oid import NameOID
 
 LOOPBACK = "127.0.0.1"
 CERTIFICATE_DAYS = 2
-SOCKET_TIMEOUT_SECONDS = 10
+# A session idle this long is dropped. It stays above the poller's own
+# 30 s IMAP timeout: at 10 s a client starved on a loaded runner went quiet
+# past it, the server closed the connection and the client's next command
+# failed with a broken pipe (zxs-full-18).
+SOCKET_TIMEOUT_SECONDS = 60
 BASE_CAPABILITIES = ("IMAP4rev1",)
 SEEN, DELETED = "\\Seen", "\\Deleted"
 Transport = Literal["tls", "starttls", "plain"]
