@@ -89,7 +89,7 @@ Invariants:
 ### `RotationPolicy` (class)
 
 - Module: `zephyrex.extensions.ExternalErrors`
-- Signature: `RotationPolicy(transient_max_retries: 'int' = 3, transient_base_ms: 'int' = 100, transient_max_ms: 'int' = 5000, transient_jitter: 'float' = 0.1, rate_limit_base_ms: 'int' = 1000, rate_limit_max_ms: 'int' = 60000, auth_cooldown_seconds: 'int' = 300, header_parser: 'Optional[Callable[[Any], dict]]' = None) -> None`
+- Signature: `RotationPolicy(transient_max_retries: 'int' = 3, transient_base_ms: 'int' = 100, transient_max_ms: 'int' = 5000, transient_jitter: 'float' = 0.1, rate_limit_base_ms: 'int' = 1000, rate_limit_max_ms: 'int' = 60000, rate_limit_max_retries: 'int' = 5, auth_cooldown_seconds: 'int' = 300, header_parser: 'Optional[Callable[[Any], dict]]' = None) -> None`
 - Live docstring: Per-provider rotation policy describing how each failure class is
 
 Per-provider retry, backoff, and cooldown configuration.
