@@ -291,7 +291,7 @@ def test_a_bare_write_is_refused():
     """A failing write that cannot be held to the row read is how a live
     job was failed: the stale check takes only a JobStore."""
     with pytest.raises(TypeError):
-        check_stale(_stale_row(), lambda fields: None)  # type: ignore[arg-type]
+        check_stale(_stale_row(), lambda fields: None)
 
 
 def _running_row(job_id: str) -> Any:
