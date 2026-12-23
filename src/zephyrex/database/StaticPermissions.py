@@ -18,12 +18,14 @@ from typing import (
     Sequence,
     Type,
     TypeVar,
+    Union,
 )
 
 from zephyrex.lib import Naming
 from sqlalchemy import (  # Import inspect and Integer
     Integer,
     and_,
+    bindparam,
     event,
     exists,
     false,
@@ -36,7 +38,7 @@ from sqlalchemy import (  # Import inspect and Integer
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, aliased
-from sqlalchemy.sql.expression import CTE
+from sqlalchemy.sql.expression import CTE, BindParameter
 
 # REMOVED: from database.DB_Auth import Permission, Role, Team, UserTeam # Assuming these are the correct locations
 from zephyrex.database.HookRegistries import _acl_hooks, _invitation_hooks
@@ -1250,7 +1252,7 @@ def _invited_team_ids(user_id: str, declarative_base: Any) -> Any:
 
 
 def _get_admin_accessible_team_ids_cte(
-    user_id: str,
+    user_id: Union[str, BindParameter[Any]],
     db: Optional[Session],
     declarative_base,
     max_depth: int = 5,
@@ -1260,7 +1262,7 @@ def _get_admin_accessible_team_ids_cte(
     the teams they are a live member of, and those teams' parents.
 
     Args:
-        user_id: The ID of the user
+        user_id: The ID of the user, or a bound parameter that names it
         db: Database session (the CTE is built without one; may be None)
         declarative_base: The declarative base to use for accessing SQLAlchemy models
         max_depth: Maximum depth for recursion (default: 5)
@@ -1332,7 +1334,9 @@ def _get_admin_accessible_team_ids_cte(
     return recursive_cte
 
 
-def _live_sub_team_ids_cte(user_id: str, declarative_base: Any) -> CTE:
+def _live_sub_team_ids_cte(
+    user_id: Union[str, BindParameter[Any]], declarative_base: Any
+) -> CTE:
     """A recursive CTE of the teams at or below the user's live memberships:
     each team the user holds an enabled, unexpired, undeleted membership in
     (when that team is not deleted), and every sub-team beneath one at any
@@ -1519,6 +1523,41 @@ class _TeamReach:
         return column.in_(select(self._sub_teams.c.id))
 
 
+# The statement that resolves a reach, built once per declarative base with
+# the requester as a bound parameter. Building it (two recursive CTEs and
+# their aliases) cost about as much as running it, on every request (RPG,
+# 2026-12-23: a sixth of an authenticated GET's CPU was spent in SQLAlchemy
+# constructing selectables). Only the statement is kept: every reach is
+# still read afresh in its own request. "now" is the database's own
+# (``func.now()``), so a statement built earlier checks expiry at run time.
+# Kept on the base, as its table classes are (``_pydantic_models``): the
+# statement names those classes, so a cache elsewhere would keep a discarded
+# base alive.
+_REACH_USER = "zephyrex_reach_user_id"
+_REACH_WALK_ATTR = "_zephyrex_reach_walk"
+
+
+def _reach_walk(declarative_base: Any) -> Any:
+    """The walk resolving a reach under ``declarative_base``: rows of a team
+    id and whether it was found going down (1) or up (0), for the user
+    bound to ``_REACH_USER``. Two threads building it at once build the
+    same statement; either may be kept."""
+    walk = declarative_base.__dict__.get(_REACH_WALK_ATTR)
+    if walk is not None:
+        return walk
+    user = bindparam(_REACH_USER)
+    parents = _get_admin_accessible_team_ids_cte(
+        user, None, declarative_base, max_depth=5
+    )
+    sub_teams = _live_sub_team_ids_cte(user, declarative_base)
+    walk = union_all(
+        select(parents.c.id, literal(0).label("down")),
+        select(sub_teams.c.id, literal(1).label("down")),
+    )
+    setattr(declarative_base, _REACH_WALK_ATTR, walk)
+    return walk
+
+
 def _team_reach(user_id: str, db: Any, declarative_base: Any) -> _TeamReach:
     """``user_id``'s reach: resolved once in a request scope (with a session
     to read it on), the recursive walks anywhere else."""
@@ -1530,17 +1569,10 @@ def _team_reach(user_id: str, db: Any, declarative_base: Any) -> _TeamReach:
     found = memo.reaches.get(key)
     if found is not None and now - found[0] < TEAM_REACH_TTL_SECONDS:
         return _TeamReach(user_id, declarative_base, found[1])
-    parents = _get_admin_accessible_team_ids_cte(
-        user_id, None, declarative_base, max_depth=5
-    )
-    sub_teams = _live_sub_team_ids_cte(user_id, declarative_base)
-    walk = union_all(
-        select(parents.c.id, literal(0).label("down")),
-        select(sub_teams.c.id, literal(1).label("down")),
-    )
     up: set = set()
     down: set = set()
-    for team_id, is_down in db.execute(walk):
+    walk = _reach_walk(declarative_base)
+    for team_id, is_down in db.execute(walk, {_REACH_USER: user_id}):
         if team_id is not None:
             (down if is_down else up).add(team_id)
     ids = (tuple(sorted(up)), tuple(sorted(down)))

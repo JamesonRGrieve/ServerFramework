@@ -245,3 +245,40 @@ def test_the_middleware_opens_a_scope_per_request():
     assert isinstance(seen[0], SP._ReachMemo)
     assert seen[1] is None
     assert SP._reach_memo.get() is None
+
+
+def _resolve(model_registry: Any, user: Any) -> Any:
+    session = model_registry.DB.session()
+    try:
+        with SP.team_reach_scope():
+            return SP._team_reach(user.id, session, model_registry.DB.manager.Base)
+    finally:
+        session.close()
+
+
+def test_the_walk_is_built_once_and_bound_to_each_requester(
+    server, model_registry, family, monkeypatch
+):
+    """RPG, 2026-12-23: building the walk cost about as much as running it,
+    on every request. It is built once per base; each request binds its
+    own requester, so one requester's teams never answer for another's."""
+    _resolve(model_registry, family["member"])
+    built: List[str] = []
+    build = SP._get_admin_accessible_team_ids_cte
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        built.append("walk")
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(SP, "_get_admin_accessible_team_ids_cte", counted)
+    outsider = create_user(server)
+    add_user_to_team(server, outsider.id, family["other"].id, env("USER_ROLE_ID"))
+
+    member_reach = _resolve(model_registry, family["member"])
+    outsider_reach = _resolve(model_registry, outsider)
+
+    assert built == []
+    assert set(member_reach.ids[0]) == {family["child"].id, family["parent"].id}
+    assert set(member_reach.ids[1]) == {family["child"].id}
+    assert outsider_reach.ids == ((family["other"].id,), (family["other"].id,))
+
