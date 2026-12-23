@@ -25,3 +25,12 @@ class EXT_Rooms(AbstractStaticExtension):
     dependencies: ClassVar[Dependencies] = Dependencies([])
     _abilities: ClassVar[set[str]] = set()
     _providers: ClassVar[list[Any]] = []
+
+    @classmethod
+    def register_services(cls, model_registry: Any, requester_id: str) -> list[Any]:
+        """The sweep of expired changes from rooms no one writes to now."""
+        from zephyrex.extensions.rooms.BLL_Rooms import RoomSweepService
+
+        return [
+            RoomSweepService(requester_id=requester_id, model_registry=model_registry)
+        ]

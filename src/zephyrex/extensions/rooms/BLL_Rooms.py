@@ -51,6 +51,7 @@ from pydantic import Field
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.EventStream import event_stream
 from zephyrex.lib.Logging import logger
+from zephyrex.logic.AbstractService import AbstractService
 from zephyrex.lib.Preconditions import entity_etag
 from zephyrex.lib.RecordTarget import TYPE_PATTERN, can_view, record_type_of
 from zephyrex.logic.AbstractLogicManager import (
@@ -88,6 +89,12 @@ PRUNE_EVERY = timedelta(minutes=5)
 PRUNE_CLOCK_SIZE = 4096
 _LAST_PRUNE: Dict[tuple[str, str], Any] = {}
 _PRUNE_LOCK = threading.Lock()
+# A write prunes only its own room, so a room gone quiet would keep its
+# changes for good (RPG, 2026-12-23: 309,588 rows, the oldest a month old,
+# mostly rooms of finished games). The sweep removes every room's expired
+# changes this often, once per server, at most SWEEP_BATCH rows a statement.
+SWEEP_EVERY = timedelta(minutes=10)
+SWEEP_BATCH = 5000
 ROOM_INDEX = "ix_room_events_room"
 
 
@@ -485,3 +492,64 @@ class RoomManager(AbstractBLLManager, RouterMixin):
         return RoomChangePage(
             changes=changes, next=changes[-1].id if changes else after
         )
+
+
+def sweep_expired(registry: Any, now: Any = None, batch: int = SWEEP_BATCH) -> int:
+    """Remove every room's changes older than ``RETENTION``, ``batch`` at a
+    time, and say how many went. ``now`` is a naive UTC time, as the
+    timestamp columns hold it."""
+    from sqlalchemy import delete, select
+
+    from zephyrex.database.AbstractDatabaseEntity import utc_now
+
+    DB = RoomEventModel.DB(registry.DB.manager.Base)
+    cutoff = (now if now is not None else utc_now()) - RETENTION
+    removed = 0
+    while True:
+        session = registry.DB.session()
+        try:
+            ids = list(
+                session.execute(
+                    select(DB.id).where(DB.created_at < cutoff).limit(batch)
+                ).scalars()
+            )
+            if ids:
+                session.execute(delete(DB).where(DB.id.in_(ids)))
+                session.commit()
+        finally:
+            session.close()
+        removed += len(ids)
+        if len(ids) < batch:
+            return removed
+
+
+class RoomSweepService(AbstractService):
+    """Removes the expired changes of rooms no one writes to any more.
+
+    Once per server: every worker's sweep would delete the same rows."""
+
+    once_per_server = True
+
+    def __init__(
+        self,
+        requester_id: str,
+        model_registry: Any,
+        interval_seconds: int = int(SWEEP_EVERY.total_seconds()),
+        **kwargs: Any,
+    ):
+        super().__init__(
+            requester_id=requester_id,
+            interval_seconds=interval_seconds,
+            service_id="rooms.sweep",
+            **kwargs,
+        )
+        self.model_registry = model_registry
+
+    async def update(self) -> None:
+        try:
+            removed = await asyncio.to_thread(sweep_expired, self.model_registry)
+        except Exception as exc:  # the database is away: try again next tick
+            logger.warning("rooms: sweep failed (%s: %s)", type(exc).__name__, exc)
+            return
+        if removed:
+            logger.info("rooms: swept %s expired change(s)", removed)

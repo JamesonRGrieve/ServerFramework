@@ -421,3 +421,39 @@ class TestRooms(ExtensionServerMixin):
         result = json.loads(out.getvalue())["result"]
         assert code == 0, result
         assert result["blocking"] == [] and result["advisory"] == [], result
+
+    def test_the_sweep_clears_rooms_no_one_writes_to(
+        self, model_registry, admin_a, admin_b, team_a, team_b, monkeypatch
+    ) -> None:
+        """RPG, 2026-12-23: a write prunes only its own room, so a room gone
+        quiet kept its changes for good. The sweep removes every room's
+        expired changes, a batch at a time, and keeps the rest."""
+        from datetime import timedelta
+
+        monkeypatch.setattr(BLL_Rooms, "_LAST_PRUNE", {})
+        self._rename(model_registry, admin_a, team_a.id)
+        self._rename(model_registry, admin_a, team_a.id)
+        self._rename(model_registry, admin_b, team_b.id)
+        past = BLL_Rooms.RETENTION + timedelta(minutes=1)
+        aged = set()
+        for team in (team_a, team_b):
+            for event in self._events(model_registry, team.id):
+                self._age(model_registry, event.id, past)
+                aged.add(event.id)
+        # A fresh change in team_b's room; within the prune clock's interval,
+        # so its write leaves the room's expired changes to the sweep.
+        self._rename(model_registry, admin_b, team_b.id)
+        fresh = {e.id for e in self._events(model_registry, team_b.id)} - aged
+        assert len(fresh) == 1 and len(aged) >= 3
+
+        removed = BLL_Rooms.sweep_expired(model_registry, batch=1)
+
+        assert removed >= len(aged)
+        assert self._events(model_registry, team_a.id) == []
+        assert {e.id for e in self._events(model_registry, team_b.id)} == fresh
+
+    def test_the_sweep_runs_once_per_server(self, model_registry) -> None:
+        services = EXT_Rooms.register_services(model_registry, env("SYSTEM_ID"))
+        assert [type(s) for s in services] == [BLL_Rooms.RoomSweepService]
+        assert services[0].once_per_server
+        assert services[0].interval_seconds == BLL_Rooms.SWEEP_EVERY.total_seconds()
