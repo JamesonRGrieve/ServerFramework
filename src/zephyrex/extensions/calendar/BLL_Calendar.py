@@ -328,28 +328,37 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
     def _me(self) -> str:
         return str(self.requester.id)
 
-    def _accounts(self, user_id: str) -> List[Any]:
+    def _accounts(self, user_id: str, limit: Optional[int] = None) -> List[Any]:
         return live_rows(
             CalendarAccountModel,
             self.model_registry,
             where=lambda db: [db.created_by_user_id == user_id],
+            limit=limit,
         )
 
-    def _shares_to_me(self) -> Dict[str, bool]:
+    def _shares_to_me(self, among: Optional[List[str]] = None) -> Dict[str, bool]:
         """Who shares their availability with the requester, and whether
-        they let the requester book."""
+        they let the requester book; only those ``among`` when given (a
+        route about named people reads only their shares)."""
+        if among is not None and not among:
+            return {}
+
+        def where(db: Any) -> List[Any]:
+            found = [db.viewer_user_id == self._me]
+            if among is not None:
+                found.append(db.created_by_user_id.in_(among))
+            return found
+
         return {
             str(share.created_by_user_id): bool(share.can_book)
             for share in live_rows(
-                AvailabilityShareModel,
-                self.model_registry,
-                where=lambda db: [db.viewer_user_id == self._me],
+                AvailabilityShareModel, self.model_registry, where=where
             )
         }
 
     def _people(self, user_ids: List[str]) -> List[str]:
         """The requester and ``user_ids``, each of whom must share with them."""
-        sharing = self._shares_to_me()
+        sharing = self._shares_to_me([u for u in user_ids if u != self._me])
         strangers = [
             user for user in user_ids if user != self._me and user not in sharing
         ]
@@ -391,7 +400,7 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
         expose_in=(ExposeIn.REST,),
     )
     async def connect_route(self, body: NewAccount) -> AccountView:
-        if len(self._accounts(self._me)) >= MAX_ACCOUNTS:
+        if len(self._accounts(self._me, limit=MAX_ACCOUNTS)) >= MAX_ACCOUNTS:
             raise HTTPException(
                 status_code=422, detail=f"At most {MAX_ACCOUNTS} calendars"
             )
@@ -674,7 +683,7 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
             )
         except InvalidInputExternalError as err:
             raise HTTPException(status_code=422, detail=str(err)) from err
-        lets_me = self._shares_to_me()
+        lets_me = self._shares_to_me([u for u in people if u != self._me])
         bookable = [
             user for user in people if user == self._me or lets_me.get(user, False)
         ]
@@ -682,7 +691,7 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
         failed: List[str] = []
         not_booked = [user for user in people if user not in bookable]
         for user in bookable:
-            accounts = self._accounts(user)
+            accounts = self._accounts(user, limit=1)
             if not accounts:
                 not_booked.append(user)
                 continue
