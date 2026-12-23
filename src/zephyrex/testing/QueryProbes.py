@@ -182,6 +182,39 @@ def growth(before: ProbeWork, after: ProbeWork, copies: int) -> List[str]:
     return found
 
 
+def assert_probes_flat(
+    routes: Iterable[CustomRoute],
+    probes: Dict[str, QueryProbe],
+    context: ProbeContext,
+    engine: Any,
+    tables: List[Any],
+) -> None:
+    """Measure each of ``routes``' probes, grow ``tables`` by PROBE_COPIES
+    copies of themselves, measure again, and fail on any route whose work
+    grew: the check every probe runs, whatever test class declares it."""
+    from zephyrex.testing.WorldCopy import copy_world
+
+    probed = [route for route in routes if route.key in probes]
+    assert probed, "no route has a probe here; the check would measure nothing"
+    before = {route.key: measure(probes[route.key], context, route) for route in probed}
+    copied = copy_world(engine, tables, PROBE_COPIES)
+    assert copied.copied, (
+        f"Copying {[t.name for t in tables]} added nothing "
+        f"(skipped: {copied.skipped}); the probes would measure nothing"
+    )
+    failures = []
+    for route in probed:
+        after = measure(probes[route.key], context, route)
+        failures += [
+            f"{route.name}: {problem}"
+            for problem in growth(before[route.key], after, PROBE_COPIES)
+        ]
+    assert not failures, (
+        "\n".join(failures) + f"\n(copied: {copied.copied}; "
+        f"not copied: {copied.skipped})"
+    )
+
+
 def unprobed(
     routes: Iterable[CustomRoute],
     probes: Dict[str, QueryProbe],

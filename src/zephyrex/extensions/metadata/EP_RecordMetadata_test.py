@@ -12,11 +12,106 @@ import pytest
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.metadata.EXT_Metadata import MetadataExtension
 from zephyrex.lib.Environment import env
-from zephyrex.testing.factories import add_user_to_team, create_team
+from zephyrex.lib.Preconditions import entity_etag
+from zephyrex.testing.factories import (
+    add_user_to_team,
+    create_team,
+    create_user,
+    generate_test_email,
+)
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 
 def auth(user: Any) -> Dict[str, str]:
     return {"Authorization": f"Bearer {user.jwt}"}
+
+
+# Query probes (zephyrex.testing.QueryProbes): each writes on the prober's
+# team. RecordMetadataManager.of_route stays pending: it returns every row
+# on the record, and the world's copies are the prober's own rows on it.
+def _probe_row(context: ProbeContext) -> Dict[str, Any]:
+    made = context.server.post(
+        "/v1/record_metadata",
+        json={
+            "record_metadata": {
+                "target_entity_type": "team",
+                "target_entity_id": str(context.team.id),
+                "key": f"probe-{uuid.uuid4().hex[:12]}",
+                "value": "1",
+            }
+        },
+        headers=context.headers,
+    )
+    assert made.status_code == 201, made.text
+    row: Dict[str, Any] = made.json()["record_metadata"]
+    return row
+
+
+def _probe_add(context: ProbeContext) -> Any:
+    return context.server.post(
+        "/v1/record_metadata",
+        json={
+            "record_metadata": {
+                "target_entity_type": "team",
+                "target_entity_id": str(context.team.id),
+                "key": f"probe-{uuid.uuid4().hex[:12]}",
+            }
+        },
+        headers=context.headers,
+    )
+
+
+def _probe_change(context: ProbeContext) -> Any:
+    row = context.extra.get("changed") or _probe_row(context)
+    changed = context.server.patch(
+        f"/v1/record_metadata/{row['id']}",
+        json={"record_metadata": {"value": uuid.uuid4().hex[:8]}},
+        headers={**context.headers, "If-Match": entity_etag(row)},
+    )
+    if changed.status_code == 200:
+        context.extra["changed"] = changed.json()["record_metadata"]
+    return changed
+
+
+def _probe_change_batch(context: ProbeContext) -> Any:
+    row = context.extra.get("batched") or _probe_row(context)
+    changed = context.server.put(
+        "/v1/record_metadata",
+        json={
+            "record_metadatas": [
+                {
+                    "id": row["id"],
+                    "if_match": entity_etag(row),
+                    "value": uuid.uuid4().hex[:8],
+                }
+            ]
+        },
+        headers=context.headers,
+    )
+    if changed.status_code == 200:
+        context.extra["batched"] = changed.json()["record_metadatas"][0]
+    return changed
+
+
+def _probe_remove(context: ProbeContext) -> Any:
+    row = _probe_row(context)
+    return context.server.delete(
+        f"/v1/record_metadata/{row['id']}",
+        headers={**context.headers, "If-Match": entity_etag(row)},
+    )
+
+
+QUERY_PROBES = {
+    "RecordMetadataManager.add_route": _probe_add,
+    "RecordMetadataManager.change_route": _probe_change,
+    "RecordMetadataManager.change_batch_route": _probe_change_batch,
+    "RecordMetadataManager.remove_route": _probe_remove,
+}
 
 
 class TestRecordMetadata(ExtensionServerMixin):
@@ -392,3 +487,29 @@ class TestRecordMetadata(ExtensionServerMixin):
             path, headers={**auth(admin_a), "If-Match": entity_etag(current)}
         )
         assert removed.status_code == 204, removed.text
+
+    def test_query_probes_flat_with_unrelated_data(self, server: Any) -> None:
+        """Adding, changing and removing a record's metadata do the same work
+        however much more metadata the database holds."""
+        prober = create_user(server, email=generate_test_email("queryprobe"))
+        team = create_team(server, prober.id, name=f"Probe {uuid.uuid4().hex}")
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.manager.__name__ == "RecordMetadataManager"
+        ]
+        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=prober,
+                team=team,
+                entity=None,
+                headers=auth(prober),
+            ),
+            registry.database_manager.engine,
+            extension_tables(registry.database_manager.Base.metadata, "metadata"),
+        )

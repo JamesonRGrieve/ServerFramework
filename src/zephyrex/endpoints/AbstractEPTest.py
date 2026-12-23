@@ -56,17 +56,15 @@ from zephyrex.pydantic2.fastapi.limits import MAX_PAGE_SIZE
 from zephyrex.testing.factories import create_team, create_user, generate_test_email
 from zephyrex.testing.scalability import assert_list_scaling
 from zephyrex.testing.QueryProbes import (
-    PROBE_COPIES,
     ProbeContext,
     QueryProbe,
+    assert_probes_flat,
     extension_of,
-    growth,
-    measure,
     pending_for,
     routes_of,
     unprobed,
 )
-from zephyrex.testing.WorldCopy import copy_world, extension_tables
+from zephyrex.testing.WorldCopy import extension_tables
 
 # Using shared inflection instance from Environment
 
@@ -6367,27 +6365,12 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
             entity=entity,
             headers=self._get_appropriate_headers(prober.jwt, None),
         )
-        before = {
-            route.key: measure(self.query_probes[route.key], context, route)
-            for route in routes
-        }
-        database = server.app.state.model_registry.database_manager
-        tables = self._query_probe_tables(server)
-        copied = copy_world(database.engine, tables, PROBE_COPIES)
-        assert copied.copied, (
-            f"Copying {[t.name for t in tables]} added nothing "
-            f"(skipped: {copied.skipped}); the probes would measure nothing"
-        )
-        failures = []
-        for route in routes:
-            after = measure(self.query_probes[route.key], context, route)
-            failures += [
-                f"{route.name}: {problem}"
-                for problem in growth(before[route.key], after, PROBE_COPIES)
-            ]
-        assert not failures, (
-            "\n".join(failures) + f"\n(copied: {copied.copied}; "
-            f"not copied: {copied.skipped})"
+        assert_probes_flat(
+            routes,
+            self.query_probes,
+            context,
+            server.app.state.model_registry.database_manager.engine,
+            self._query_probe_tables(server),
         )
 
     def _query_probe_tables(self, server: Any) -> List[Any]:
