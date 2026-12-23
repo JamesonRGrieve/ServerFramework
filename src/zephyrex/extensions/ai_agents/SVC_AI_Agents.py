@@ -9,14 +9,14 @@ then the trigger's next firing is worked out. A timer with
 fires once, at its ``due_at``. ``event`` triggers are fired by what they
 listen to (a conversation message), never by the poller.
 
-Triggers are sharded across uvicorn workers by a hash of their id, so two
-workers never fire the same one.
+The monitor is ``once_per_server``: one worker fires every due trigger, and
+another takes over when it stops or dies. (Triggers used to be sharded by a
+hash of their id, modulo ``UVICORN_WORKERS``, against a worker number hashed
+from its host and process ids. Two workers could draw the same number, so
+their shard fired twice and the shards nobody drew never fired.)
 """
 
-import os
-import socket
 from datetime import datetime, timedelta, timezone
-from hashlib import sha256
 from typing import Any, Callable, Dict, List, Optional
 
 from croniter import croniter
@@ -28,7 +28,6 @@ from zephyrex.extensions.ai_agents.AgentTurnExecutor import (
     fire_turn,
 )
 from zephyrex.extensions.ai_agents.BLL_AI_Agents import InvocationTriggerManager
-from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractService import AbstractService
@@ -46,7 +45,9 @@ def as_utc(value: datetime) -> datetime:
 
 class InvocationMonitorService(AbstractService):
     """Fires due triggers, as ``requester_id`` (ROOT, to see every agent's);
-    each turn acts as its agent's owner."""
+    each turn acts as its agent's owner. One worker per server fires them."""
+
+    once_per_server = True
 
     def __init__(
         self,
@@ -63,16 +64,6 @@ class InvocationMonitorService(AbstractService):
         # A caller may run turns through another executor (a different model
         # transport); by default each runs over its agent's rotation.
         self._executor_factory = executor_factory
-        self.total_workers = int(env("UVICORN_WORKERS", "1") or "1")
-        self.worker_id = self._shard(
-            f"{socket.gethostname()}:{os.getpid()}:{os.getppid()}"
-        )
-
-    def _shard(self, key: str) -> int:
-        return int(sha256(key.encode()).hexdigest()[-1], 16) % self.total_workers
-
-    def _owns(self, trigger_id: str) -> bool:
-        return self._shard(trigger_id) == self.worker_id
 
     def _triggers(self) -> InvocationTriggerManager:
         return InvocationTriggerManager(
@@ -80,7 +71,7 @@ class InvocationMonitorService(AbstractService):
         )
 
     async def update(self) -> None:
-        """Fire every due trigger this worker owns, most urgent first. The
+        """Fire every due trigger, most urgent first. The
         database work (the scan, each trigger's bookkeeping) runs on a
         worker thread: every pass would otherwise hold the event loop, and
         every request on this worker, for as long as it takes."""
@@ -102,7 +93,7 @@ class InvocationMonitorService(AbstractService):
                 await self._record(trigger.id, **self._after_firing(trigger, now))
 
     def _due(self, now: datetime) -> List[Any]:
-        """The polled triggers this worker owns that are due."""
+        """The polled triggers that are due."""
         triggers = self._triggers()
         # The monitor reads as ROOT, whose reads otherwise include deleted
         # triggers; an event trigger is never polled, so it is left out in
@@ -115,7 +106,7 @@ class InvocationMonitorService(AbstractService):
         return [
             trigger
             for trigger in polled
-            if self._owns(trigger.id) and self._is_due(trigger, now)
+            if self._is_due(trigger, now)
         ]
 
     async def _record(self, trigger_id: str, **fields: Any) -> None:

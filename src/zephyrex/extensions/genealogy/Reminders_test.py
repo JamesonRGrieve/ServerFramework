@@ -298,3 +298,51 @@ def test_an_anniversary_names_a_partner_with_no_birthday(server):
         "notifications"
     ]
     assert [n["title"] for n in inbox] == ["Your anniversary with Sam is today"]
+
+
+class _OneDatabase:
+    """A model registry whose manager hands out sessions on one database."""
+
+    def __init__(self, engine):
+        from sqlalchemy.orm import Session
+
+        manager = type("Manager", (), {"get_session": lambda _: Session(bind=engine)})
+        self.DB = type("DB", (), {"manager": manager()})()
+
+
+def test_reminders_are_sent_from_one_worker_only(tmp_path, monkeypatch):
+    # Each worker starts every service; the sent check is a read before the
+    # send, so two workers passing together would send a reminder twice.
+    import asyncio
+
+    from sqlalchemy import create_engine
+
+    from zephyrex.database.StaticPermissions import ROOT_ID
+    from zephyrex.extensions.genealogy import Reminders
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'server.sqlite'}")
+    sent_by = []
+    monkeypatch.setattr(
+        Reminders, "send_reminders", lambda registry, today: sent_by.append(registry)
+    )
+    workers = [
+        Reminders.ReminderService(ROOT_ID, _OneDatabase(engine), interval_seconds=0)
+        for _ in range(2)
+    ]
+
+    async def run():
+        tasks = []
+        for worker in workers:
+            worker.start()
+            tasks.append(asyncio.create_task(worker.run_service_loop()))
+        await asyncio.sleep(0.3)
+        for worker in workers:
+            worker.stop()
+        await asyncio.gather(*tasks)
+
+    try:
+        asyncio.run(run())
+    finally:
+        engine.dispose()
+    assert sent_by, "no worker sent"
+    assert len({id(registry) for registry in sent_by}) == 1, "both workers sent"

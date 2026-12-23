@@ -293,7 +293,13 @@ def send_reminders(model_registry: Any, today: date) -> int:
 
 
 class ReminderService(AbstractService):
-    """Sends the day's birthday and anniversary reminders, as ROOT."""
+    """Sends the day's birthday and anniversary reminders, as ROOT.
+
+    Once per server: the sent check is a read before the send, so two
+    workers passing together would both find a reminder unsent and send it
+    twice."""
+
+    once_per_server = True
 
     def __init__(
         self,

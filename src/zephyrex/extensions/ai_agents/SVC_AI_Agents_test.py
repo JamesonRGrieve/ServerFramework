@@ -104,6 +104,30 @@ class TestInvocationMonitorService(ExtensionServerMixin):
             requester_id=user.id, model_registry=model_registry
         ).list(agent_id=agent_id)
 
+    def test_the_monitor_runs_in_one_worker_per_server(self):
+        assert InvocationMonitorService.once_per_server is True
+
+    async def test_with_several_workers_every_due_trigger_fires(
+        self, admin_a, model_registry, monkeypatch
+    ):
+        # Triggers were sharded by a hash of their id against a worker number
+        # hashed from host and process ids: two workers could draw the same
+        # number, so a monitor fired only its own shard and some shards none.
+        monkeypatch.setenv("UVICORN_WORKERS", "4")
+        triggers = self._triggers(admin_a, model_registry)
+        agents = [self._agent(admin_a, model_registry) for _ in range(8)]
+        for agent in agents:
+            triggers.create(
+                agent_id=agent.id, invocation_type="timer", interval_seconds=300
+            )
+        await self._monitor(model_registry).update()
+        fired = [
+            agent.id
+            for agent in agents
+            if self._turns(agent.id, admin_a, model_registry)
+        ]
+        assert len(fired) == len(agents), f"{len(fired)} of {len(agents)} fired"
+
     def test_poll_interval_default(self, model_registry):
         assert (
             self._monitor(model_registry).interval_seconds
