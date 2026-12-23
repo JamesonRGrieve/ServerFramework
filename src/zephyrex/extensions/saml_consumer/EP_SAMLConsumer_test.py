@@ -39,7 +39,14 @@ from zephyrex.testing.factories import (
     if_match_of,
     internal_account_email,
 )
+from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
 from zephyrex.testing.tools import tool_path
+from zephyrex.testing.WorldCopy import extension_tables
 
 SP_KEY, SP_CERT = key_pair("zephyrex-sp")
 RETURN_TO = "/signed-in"
@@ -827,6 +834,56 @@ class TestSAMLSignIn(ExtensionServerMixin):
         )
         assert unlinked.status_code in (200, 204), unlinked.text
 
+    def test_query_probes_flat_with_unrelated_data(
+        self, server: TestClient, idp: LocalIdP, local_http_server: Callable[..., Any]
+    ) -> None:
+        """Each SAML route reads its own IdP and the identity it signs in,
+        however many other IdPs, identities and requests there are."""
+        metadata_host = local_http_server(
+            {
+                "/idp/metadata": (
+                    200,
+                    {"Content-Type": "application/samlmetadata+xml"},
+                    idp.metadata_xml.encode(),
+                )
+            }
+        )
+        from_url = server.post(
+            f"{ROUTE_PREFIX}/import",
+            json={
+                "name": "Probe From URL",
+                "metadata_url": f"{metadata_host.base_url}/idp/metadata",
+            },
+            headers=root_headers(),
+        )
+        assert from_url.status_code == 200, from_url.text
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.manager.__name__ == "SamlIdentityProviderManager"
+        ]
+        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        registry = registry_of(server)
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=None,
+                team=None,
+                entity=None,
+                headers=root_headers(),
+                extra={
+                    "suite": self,
+                    "idp": idp,
+                    "summary": self.add_idp(server, idp),
+                    "from_url": from_url.json()["id"],
+                },
+            ),
+            registry.database_manager.engine,
+            extension_tables(registry.database_manager.Base.metadata, "saml_consumer"),
+        )
+
     def test_a_metadata_refresh_reads_the_database_off_the_event_loop(
         self, server: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -870,3 +927,51 @@ class TestSAMLSignIn(ExtensionServerMixin):
         waited, status_code = asyncio.run(concurrently())
         assert waited < slow_seconds / 2, waited
         assert status_code == 403
+
+
+# Query probes (zephyrex.testing.QueryProbes), against the local IdP; the
+# sign-in routes from a cleared rate-limit count, each sign-in a new user.
+# list_enabled_route stays in query_probes_pending.json: it answers every
+# enabled IdP, and the copies are enabled IdPs too.
+def _probe_metadata(context: ProbeContext) -> Any:
+    return context.server.get(
+        f"{ROUTE_PREFIX}/{context.extra['summary']['id']}/metadata"
+    )
+
+
+def _probe_login(context: ProbeContext) -> Any:
+    reset_rate_limit_counts()
+    return Browser(context.server).login(context.extra["summary"]["id"])
+
+
+def _probe_acs(context: ProbeContext) -> Any:
+    reset_rate_limit_counts()
+    suite: TestSAMLSignIn = context.extra["suite"]
+    return suite.round_trip(
+        context.server,
+        context.extra["idp"],
+        context.extra["summary"],
+        name_id=new_email("probe"),
+    )[2]
+
+
+def _probe_import(context: ProbeContext) -> Any:
+    suite: TestSAMLSignIn = context.extra["suite"]
+    return suite.import_idp(context.server, context.extra["idp"])
+
+
+def _probe_refresh(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"{ROUTE_PREFIX}/{context.extra['from_url']}/refresh",
+        json={},
+        headers=context.headers,
+    )
+
+
+QUERY_PROBES = {
+    "SamlIdentityProviderManager.sp_metadata_route": _probe_metadata,
+    "SamlIdentityProviderManager.login_route": _probe_login,
+    "SamlIdentityProviderManager.acs_route": _probe_acs,
+    "SamlIdentityProviderManager.import_route": _probe_import,
+    "SamlIdentityProviderManager.refresh_route": _probe_refresh,
+}
