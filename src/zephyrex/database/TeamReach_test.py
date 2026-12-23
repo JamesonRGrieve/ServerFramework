@@ -262,7 +262,11 @@ def test_the_walk_is_built_once_and_bound_to_each_requester(
     """RPG, 2026-12-23: building the walk cost about as much as running it,
     on every request. It is built once per base; each request binds its
     own requester, so one requester's teams never answer for another's."""
+    outsider = create_user(server)
+    add_user_to_team(server, outsider.id, family["other"].id, env("USER_ROLE_ID"))
     _resolve(model_registry, family["member"])
+    # Counted from here: the writes above check permissions with walks of
+    # their own, outside any request's scope.
     built: List[str] = []
     build = SP._get_admin_accessible_team_ids_cte
 
@@ -271,9 +275,6 @@ def test_the_walk_is_built_once_and_bound_to_each_requester(
         return build(*args, **kwargs)
 
     monkeypatch.setattr(SP, "_get_admin_accessible_team_ids_cte", counted)
-    outsider = create_user(server)
-    add_user_to_team(server, outsider.id, family["other"].id, env("USER_ROLE_ID"))
-
     member_reach = _resolve(model_registry, family["member"])
     outsider_reach = _resolve(model_registry, outsider)
 
