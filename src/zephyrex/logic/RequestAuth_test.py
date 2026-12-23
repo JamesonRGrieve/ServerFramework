@@ -177,13 +177,13 @@ def _selects(
     With ``requester`` (a table and an id), ``counts["requester"]`` counts
     the SELECTs from that table bound to that id."""
     patterns = {
-        table: re.compile(rf'\bfrom\s+"?{re.escape(table)}"?(\s|$|,)')
+        table: re.compile(rf'\bfrom\s+"?{re.escape(table)}"?(\s|$|,|\))')
         for table in tables
     }
     if requester is not None:
         patterns.setdefault(
             requester[0],
-            re.compile(rf'\bfrom\s+"?{re.escape(requester[0])}"?(\s|$|,)'),
+            re.compile(rf'\bfrom\s+"?{re.escape(requester[0])}"?(\s|$|,|\))'),
         )
     counts = {table: 0 for table in tables}
     counts["all"] = counts["requester"] = 0
