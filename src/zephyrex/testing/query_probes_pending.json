@@ -1,9 +1,6 @@
 {
   "about": "Framework custom routes with no query probe yet (zephyrex.testing.QueryProbes), as Manager.method. This list only shrinks: a route that gains a probe in its EP test is removed here (the test fails while both name it), and a new framework custom route needs a probe, not an entry here.",
   "pending": [
-    "APIKeyManager.issue_route",
-    "APIKeyManager.rotate_route",
-    "APIKeyManager.validate_route",
     "ActivityManager.hierarchy_route",
     "AgentManager.turn_route",
     "AgreementManager.mine_route",

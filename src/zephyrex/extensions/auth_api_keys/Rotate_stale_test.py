@@ -15,7 +15,14 @@ from zephyrex.extensions.auth_api_keys.BLL_Auth_APIKeys import (
 )
 from zephyrex.extensions.auth_api_keys.EXT_Auth_APIKeys import EXT_Auth_APIKeys
 from zephyrex.logic.RootAccess import live_rows
+from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
 from zephyrex.testing.factories import current_if_match
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 API_KEYS = "/v1/auth/api-keys"
 STALE = '"2000-01-01T00:00:00"'
@@ -72,3 +79,70 @@ class TestAStaleRotationIssuesNothing(ExtensionServerMixin):
             f"{API_KEYS}/rotate", json={"key_id": issued.id}, headers=_bearer(admin_a)
         )
         assert rotated.status_code == 200, rotated.text
+
+
+# Query probes (zephyrex.testing.QueryProbes): the prober issues a key per
+# call, from a cleared rate-limit count (the key routes allow 10 a minute
+# from one address).
+def _probe_issue(context: ProbeContext) -> Any:
+    reset_rate_limit_counts()
+    return context.server.post(
+        f"{API_KEYS}/issue", json={"name": "probe"}, headers=context.headers
+    )
+
+
+def _probe_key(context: ProbeContext) -> Dict[str, Any]:
+    issued = _probe_issue(context)
+    assert issued.status_code == 200, issued.text
+    reset_rate_limit_counts()
+    key: Dict[str, Any] = issued.json()
+    return key
+
+
+def _probe_validate(context: ProbeContext) -> Any:
+    key = _probe_key(context)
+    return context.server.post(f"{API_KEYS}/validate", json={"api_key": key["key"]})
+
+
+def _probe_rotate(context: ProbeContext) -> Any:
+    key = _probe_key(context)
+    return context.server.post(
+        f"{API_KEYS}/rotate", json={"key_id": key["id"]}, headers=context.headers
+    )
+
+
+QUERY_PROBES = {
+    "APIKeyManager.issue_route": _probe_issue,
+    "APIKeyManager.validate_route": _probe_validate,
+    "APIKeyManager.rotate_route": _probe_rotate,
+}
+
+
+class TestAPIKeyQueryProbes(ExtensionServerMixin):
+    extension_class = EXT_Auth_APIKeys
+
+    def test_query_probes_flat_with_unrelated_data(
+        self, server: Any, admin_a: Any
+    ) -> None:
+        """Issuing, validating and rotating read the key they name, however
+        many other keys there are."""
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.manager.__name__ == "APIKeyManager"
+        ]
+        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=admin_a,
+                team=None,
+                entity=None,
+                headers=_bearer(admin_a),
+            ),
+            registry.database_manager.engine,
+            extension_tables(registry.database_manager.Base.metadata, "auth_api_keys"),
+        )
