@@ -256,9 +256,9 @@ def test_a_delete_holder_revokes_a_grant_it_did_not_make(shared, model_registry)
     team record but not revoke a grant on it)."""
     rotation, u = shared
     _grant(model_registry, u["owner"], rotation, u["other"], "can_view", "can_delete")
-    PermissionManager(
-        requester_id=u["other"].id, model_registry=model_registry
-    ).delete(id=u["editor_grant"].id)
+    PermissionManager(requester_id=u["other"].id, model_registry=model_registry).delete(
+        id=u["editor_grant"].id
+    )
     editor = RotationManager(requester_id=u["editor"].id, model_registry=model_registry)
     with pytest.raises(HTTPException):
         editor.get(id=rotation.id)
