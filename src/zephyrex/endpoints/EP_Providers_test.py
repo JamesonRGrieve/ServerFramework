@@ -538,9 +538,7 @@ class TestRotationProviderInstanceEndpoints(AbstractEPTest):
         "rotation_id": None,  # Will be populated in setup
         "provider_instance_id": None,  # Will be populated in setup
     }
-    update_fields: dict[str, str] = (
-        {}
-    )  # No updateable fields besides system  # type: ignore[var-annotated]
+    update_fields: dict[str, str] = {}  # No updateable fields besides system
     unique_fields: list[str] = []
 
     _skip_tests: list[SkipThisTest] = []
@@ -654,9 +652,7 @@ class TestProviderExtensionAbilityEndpoints(AbstractEPTest):
         "provider_extension_id": None,  # Will be populated in setup
         "ability_id": lambda: str(uuid.uuid4()),
     }
-    update_fields: dict[str, str] = (
-        {}
-    )  # No updateable fields besides system fields  # type: ignore[var-annotated]
+    update_fields: dict[str, str] = {}  # No updateable fields besides system fields
     unique_fields: list[str] = []
 
     # ProviderExtensionAbility is a high-volume system-seeded join table.
@@ -728,9 +724,7 @@ class TestProviderInstanceSettingsEndpoints(AbstractEPTest):
     update_fields = {
         "value": "updated-setting-value",
     }
-    unique_fields: list[str] = (
-        []
-    )  # No unique fields for settings  # type: ignore[var-annotated]
+    unique_fields: list[str] = []  # No unique fields for settings
 
     parent_entities = [
         ParentEntity(
