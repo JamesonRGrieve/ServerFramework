@@ -25,6 +25,12 @@ from zephyrex.extensions.conversations.BLL_Conversations import (
 )
 from zephyrex.extensions.conversations.EXT_Conversations import EXT_Conversations
 from zephyrex.lib.Environment import refresh_settings
+from zephyrex.testing.factories import (
+    create_user,
+    current_if_match,
+    generate_test_email,
+)
+from zephyrex.testing.QueryProbes import ProbeContext
 
 # This module's `server`/`admin_a` fixtures (ExtensionServerMixin) are
 # module-scoped: a single JWT is minted once and reused by every test
@@ -46,6 +52,59 @@ refresh_settings()
 
 # Initialize faker
 faker = lazy_faker()
+
+
+def _other_user(context: ProbeContext) -> Any:
+    """A second user for the participant and direct-message probes, made
+    once on the first (unmeasured) call."""
+    if "other" not in context.extra:
+        context.extra["other"] = create_user(
+            context.server, email=generate_test_email("queryprobe-other")
+        )
+    return context.extra["other"]
+
+
+def _participants_url(context: ProbeContext) -> str:
+    return f"/v1/conversation/{context.entity['id']}/participants"
+
+
+def _probe_add_participant(context: ProbeContext) -> Any:
+    """Adding a member twice answers the membership there is."""
+    return context.server.post(
+        _participants_url(context),
+        json={"user_id": str(_other_user(context).id)},
+        headers=context.headers,
+    )
+
+
+def _probe_remove_participant(context: ProbeContext) -> Any:
+    """Add, then remove as a correct client does (naming the membership's
+    version in If-Match): so the remove removes a member every call."""
+    added = _probe_add_participant(context)
+    version = current_if_match(
+        context.server,
+        f"/v1/conversation/user/{added.json()['id']}",
+        context.headers,
+    )
+    return context.server.delete(
+        f"{_participants_url(context)}/{_other_user(context).id}",
+        headers={**context.headers, **version},
+    )
+
+
+def _probe_direct_message(context: ProbeContext) -> Any:
+    """After the first call, finds the direct conversation it opened."""
+    return context.server.post(
+        "/v1/conversation/direct",
+        json={"other_user_id": str(_other_user(context).id)},
+        headers=context.headers,
+    )
+
+
+def _probe_thread(context: ProbeContext) -> Any:
+    return context.server.get(
+        f"/v1/message/{context.entity['id']}/thread", headers=context.headers
+    )
 
 
 @pytest.mark.ep
@@ -91,6 +150,12 @@ class TestConversationEndpoints(AbstractEPTest, ExtensionServerMixin):
         "description": "Updated conversation description",
     }
     unique_fields = ["name"]
+    # events_route stays pending: it streams until the client leaves.
+    query_probes = {
+        "ConversationManager.add_participant_route": _probe_add_participant,
+        "ConversationManager.remove_participant_route": _probe_remove_participant,
+        "ConversationManager.direct_message_route": _probe_direct_message,
+    }
 
     # Parent entities for conversations. `user_id` is genuinely optional on
     # ConversationModel.Create (UserModel.Reference.ID.Optional) -- a
@@ -382,6 +447,8 @@ class TestMessageEndpoints(AbstractEPTest, ExtensionServerMixin):
         "content": lambda: f"Updated message content {faker.text()}",
     }
     unique_fields = []
+    # voice_route stays pending: it needs audio and a transcription provider.
+    query_probes = {"MessageManager.thread_route": _probe_thread}
 
     # Tests to skip (if any)
     _skip_tests = [
