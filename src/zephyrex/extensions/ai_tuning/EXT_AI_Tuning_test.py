@@ -45,6 +45,12 @@ from zephyrex.extensions.ExternalErrors import (
     TransientExternalError,
 )
 from zephyrex.lib.Environment import env
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 from zephyrex.logic.BLL_Providers import (
     ProviderInstanceManager,
     ProviderInstanceModel,
@@ -748,6 +754,36 @@ class TestTuning(ExtensionServerMixin):
         )
         assert cancelled.status_code == 200, cancelled.text
 
+    def test_query_probes_flat_with_unrelated_data(self, server, openai, admin_a):
+        """Each job route reads its own job and account, however many other
+        jobs, accounts and account settings there are."""
+        _, account = openai
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.manager.__name__ == "TuningJobManager"
+        ]
+        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        metadata = server.app.state.model_registry.database_manager.Base.metadata
+        accounts = ("provider_instances", "provider_instance_settings")
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=admin_a,
+                team=None,
+                entity=None,
+                headers=auth(admin_a),
+                extra={"account": account["id"]},
+            ),
+            server.app.state.model_registry.database_manager.engine,
+            [
+                *(t for t in metadata.sorted_tables if t.name in accounts),
+                *extension_tables(metadata, "ai_tuning"),
+            ],
+        )
+
     def test_the_table_is_read_only_over_rest(self, server):
         paths = server.app.openapi()["paths"]
         writes = {
@@ -884,3 +920,61 @@ class TestTuning(ExtensionServerMixin):
                 live, job["provider_job_id"], None, 1
             )
             assert isinstance(events["data"], list)
+
+
+# Query probes (zephyrex.testing.QueryProbes) against the OpenAI stand-in;
+# each probe submits a fresh job.
+def _probe_job(context: ProbeContext) -> Dict[str, Any]:
+    submitted = _probe_submit(context)
+    assert submitted.status_code == 200, submitted.text
+    job: Dict[str, Any] = submitted.json()
+    return job
+
+
+def _probe_submit(context: ProbeContext) -> Any:
+    return context.server.post(
+        "/v1/tuning_job/submit",
+        json={
+            "provider_instance_id": context.extra["account"],
+            "base_model": "gpt-4o-mini-2024-07-18",
+            "training_data": DATASET,
+        },
+        headers=context.headers,
+    )
+
+
+def _probe_action(action: str) -> Any:
+    def probe(context: ProbeContext) -> Any:
+        job = _probe_job(context)
+        return context.server.post(
+            f"/v1/tuning_job/{job['id']}/{action}", json={}, headers=context.headers
+        )
+
+    return probe
+
+
+def _probe_read(page: str) -> Any:
+    def probe(context: ProbeContext) -> Any:
+        job = _probe_job(context)
+        return context.server.get(
+            f"/v1/tuning_job/{job['id']}/{page}", headers=context.headers
+        )
+
+    return probe
+
+
+def _probe_provider_jobs(context: ProbeContext) -> Any:
+    return context.server.get(
+        f"/v1/tuning_job/account/{context.extra['account']}/jobs",
+        headers=context.headers,
+    )
+
+
+QUERY_PROBES = {
+    "TuningJobManager.submit_route": _probe_submit,
+    "TuningJobManager.refresh_route": _probe_action("refresh"),
+    "TuningJobManager.cancel_route": _probe_action("cancel"),
+    "TuningJobManager.events_route": _probe_read("events"),
+    "TuningJobManager.checkpoints_route": _probe_read("checkpoints"),
+    "TuningJobManager.provider_jobs_route": _probe_provider_jobs,
+}
