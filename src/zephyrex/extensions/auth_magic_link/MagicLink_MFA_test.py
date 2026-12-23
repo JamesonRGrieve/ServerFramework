@@ -21,7 +21,14 @@ from zephyrex.extensions.auth_mfa.BLL_Auth_MFA import (
     MultifactorMethodType,
 )
 from zephyrex.lib.SessionCookies import SESSION_COOKIE
+from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
 from zephyrex.testing.factories import create_user
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 pyotp = pytest.importorskip("pyotp")
 
@@ -114,3 +121,63 @@ def test_a_user_without_mfa_is_signed_in_by_the_link(server, inbox):
     body = verified.json()
     assert body["mfa_required"] is False and body["token"]
     assert server.cookies[SESSION_COOKIE] == body["token"]
+
+
+# Query probes (zephyrex.testing.QueryProbes): a new user per call, each
+# request from a cleared rate-limit count.
+def _probe_email(context: ProbeContext) -> str:
+    reset_rate_limit_counts()
+    email = f"link_probe_{uuid.uuid4().hex[:8]}@example.com"
+    create_user(context.server, email=email)
+    return email
+
+
+def _probe_request(context: ProbeContext) -> Any:
+    return context.server.post(
+        "/v1/auth/magic-link/request", json={"email": _probe_email(context)}
+    )
+
+
+def _probe_verify(context: ProbeContext) -> Any:
+    email = _probe_email(context)
+    requested = context.server.post(
+        "/v1/auth/magic-link/request", json={"email": email}
+    )
+    assert requested.status_code in (200, 202), requested.text
+    reset_rate_limit_counts()
+    inbox: List[str] = context.extra["inbox"]
+    return context.server.post(
+        "/v1/auth/magic-link/verify", json={"token": inbox[-1], "email": email}
+    )
+
+
+QUERY_PROBES = {
+    "MagicLinkManager.request_route": _probe_request,
+    "MagicLinkManager.verify_route": _probe_verify,
+}
+
+
+def test_query_probes_flat_with_unrelated_data(server, inbox):
+    """Requesting and redeeming a link read the account and the link, however
+    many other links there are."""
+    routes = [
+        route
+        for route in iter_custom_routes(server.app)
+        if route.manager.__name__ == "MagicLinkManager"
+    ]
+    assert {route.key for route in routes} >= set(QUERY_PROBES)
+    registry = server.app.state.model_registry
+    assert_probes_flat(
+        routes,
+        QUERY_PROBES,
+        ProbeContext(
+            server=server,
+            user=None,
+            team=None,
+            entity=None,
+            headers={},
+            extra={"inbox": inbox},
+        ),
+        registry.database_manager.engine,
+        extension_tables(registry.database_manager.Base.metadata, "auth_magic_link"),
+    )

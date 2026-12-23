@@ -50,8 +50,6 @@
     "LiveSyncManager.devices_route",
     "LiveSyncManager.events_route",
     "LiveSyncManager.post_route",
-    "MagicLinkManager.request_route",
-    "MagicLinkManager.verify_route",
     "MapsManager.categories_route",
     "MapsManager.midpoint_route",
     "MapsManager.nearby_route",
