@@ -81,6 +81,11 @@ def plans():
     Plans.PRODUCTS.update(saved_products)
 
 
+# Query probes (zephyrex.testing.QueryProbes): EntitlementSeatManager's six
+# routes stay in query_probes_pending.json. current, seats and purchase read
+# every seat, subscription or payment the requester has, and the world's
+# copies are the prober's own; give_seat and take_back_seat meet the plan's
+# seat count with the copies (402); products reads no table.
 class TestEntitlements(ExtensionServerMixin):
     extension_class = EXT_Entitlements
 

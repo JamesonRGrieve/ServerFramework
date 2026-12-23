@@ -539,13 +539,23 @@ class EntitlementSeatManager(AbstractBLLManager, RouterMixin):
         expose_in=(ExposeIn.REST,),
     )
     def take_back_seat_route(self, seat_id: str) -> SeatEntry:
-        given = {
-            seat.id: seat
-            for seat in _seats_given(str(self.requester.id), self.model_registry)
-        }
-        seat = given.get(seat_id)
-        if seat is None:
+        # The one seat, if the requester gave it: not every seat they gave.
+        db = EntitlementSeatModel.DB(self.model_registry.DB.manager.Base)
+        found = db.list(
+            requester_id=_root(),
+            model_registry=self.model_registry,
+            filters=[
+                db.id == seat_id,
+                db.user_id == str(self.requester.id),
+                db.deleted_at.is_(None),
+            ],
+            limit=1,
+            return_type="dto",
+            override_dto=EntitlementSeatModel,
+        )
+        if not found:
             raise HTTPException(status_code=404, detail="Seat not found")
+        seat = found[0]
         self.delete(id=seat_id)
         return _seat_entry(seat)
 
