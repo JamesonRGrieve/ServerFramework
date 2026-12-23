@@ -277,8 +277,11 @@ Some models override default permission behavior:
   makes itself, and email invitations, are not held to this
 
 **Permission Model:**
-- Requires SHARE permission on target resource to manage permissions
-- Allows users with EDIT access to target resource to update permissions
+- Granting or changing a grant takes SHARE on the target record, plus every
+  flag the grant sets (a grant carries only what its granter holds)
+- Revoking a grant takes SHARE or DELETE on the target record (whoever may
+  delete the record may remove it with every grant on it), or is the grantee
+  giving up their own access
 
 **Invitation Models:**
 - Restrictive logic: only see invitations you created or were invited to

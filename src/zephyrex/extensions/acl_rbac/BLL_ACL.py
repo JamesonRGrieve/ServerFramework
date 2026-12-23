@@ -223,9 +223,12 @@ class PermissionManager(AbstractBLLManager, RouterMixin):
         return super().update(id, **kwargs)
 
     def delete(self, id: str) -> None:
-        """Revoking a grant is managing the record's grants: it takes SHARE on
-        the record (an owner's, ROOT's and SYSTEM's included), or it is the
-        grantee giving up their own access. Revocation was once only
+        """Revoking a grant is managing the record's grants: it takes SHARE or
+        DELETE on the record (an owner's, ROOT's and SYSTEM's included), or it
+        is the grantee giving up their own access. Whoever may delete the
+        record may remove it with every grant on it, so a team admin, who may
+        delete a team record without holding SHARE, may revoke a grant on it
+        (finding 17). Revocation was once only
         row-level DELETE on the grant row, so its creator could revoke it
         after losing SHARE, while another SHARE holder, or the grantee, could
         not. Once allowed, the row is removed with ROOT's authority, since the
@@ -233,6 +236,7 @@ class PermissionManager(AbstractBLLManager, RouterMixin):
         grant they cannot see (404). ``batch_delete`` comes through here."""
         from zephyrex.database.AbstractDatabaseEntity import deleted_on_behalf_of
         from zephyrex.database.StaticPermissions import (
+            PermissionType,
             can_manage_permissions,
             is_root_id,
             is_system_id,
@@ -261,6 +265,7 @@ class PermissionManager(AbstractBLLManager, RouterMixin):
                     session,
                     "delete",
                     declarative_base=self.model_registry.DB.manager.Base,
+                    gate=(PermissionType.SHARE, PermissionType.DELETE),
                 )
             if not allowed:
                 self.get(id=id)  # 404 when the requester cannot see the grant

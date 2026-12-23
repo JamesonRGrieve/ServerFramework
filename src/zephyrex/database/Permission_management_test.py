@@ -250,6 +250,21 @@ def test_a_share_holder_revokes_a_grant_it_did_not_make(shared, model_registry):
     assert _deleted_by(model_registry, u["editor_grant"].id) == u["sharer"].id
 
 
+def test_a_delete_holder_revokes_a_grant_it_did_not_make(shared, model_registry):
+    """Whoever may delete the record may remove it with every grant on it, so
+    DELETE without SHARE revokes too (finding 17: a team admin could delete a
+    team record but not revoke a grant on it)."""
+    rotation, u = shared
+    _grant(model_registry, u["owner"], rotation, u["other"], "can_view", "can_delete")
+    PermissionManager(
+        requester_id=u["other"].id, model_registry=model_registry
+    ).delete(id=u["editor_grant"].id)
+    editor = RotationManager(requester_id=u["editor"].id, model_registry=model_registry)
+    with pytest.raises(HTTPException):
+        editor.get(id=rotation.id)
+    assert _deleted_by(model_registry, u["editor_grant"].id) == u["other"].id
+
+
 def test_only_root_and_system_deletes_take_an_on_behalf_stamp(shared, model_registry):
     """A user's own delete is stamped with that user, inside the block too:
     the block cannot misattribute what a user does."""

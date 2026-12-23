@@ -175,16 +175,12 @@ EXPECTED: Dict[str, Rule] = {
 # the model's owner; StaticPermissions' are SF Logic's. Findings 1, 2, 3
 # and 5 are fixed on main (SF Logic, 332afc3c), and 8 by SF Data
 # (AbstractDatabaseEntity.delete), so their cells are plain.
-FINDING_TEXT: Dict[int, str] = {
-    17: "MEDIUM: revoking a grant on a team record takes SHARE, which a team "
-    "admin lacks, though the admin may delete the record (Zephyrex Server, "
-    "2026-12-09); Zephyrex Server's",
-}
+FINDING_TEXT: Dict[int, str] = {}
 
 # Cells that disagree on main today, by finding: table-path-level-actor.
-FINDING_CELLS = {
-    17: ("permissions-manager-DELETE-admin",),
-}
+# Finding 17 (a team admin could delete a team record but not revoke a
+# grant on it) is fixed: revoking takes SHARE or DELETE on the record.
+FINDING_CELLS: Dict[int, Tuple[str, ...]] = {}
 
 
 def _cell(cell: str) -> Tuple[str, str, str, str]:

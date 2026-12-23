@@ -680,6 +680,7 @@ def can_manage_permissions(
     operation_type=None,
     flags: Sequence["PermissionType"] = (),
     declarative_base: Any = None,
+    gate: Sequence["PermissionType"] = (),
 ):
     """
     Check if a user can manage permissions for a resource: SHARE on it, and
@@ -687,6 +688,12 @@ def can_manage_permissions(
     sets), so a grant carries only what its granter holds. EDIT alone once
     sufficed, and nothing capped the flags, so an EDIT holder could grant
     DELETE and SHARE (SF Identity's audit). ROOT and SYSTEM manage anything.
+
+    ``gate`` names the levels any one of which opens the check in place of
+    SHARE. Revoking a grant passes SHARE and DELETE: whoever may delete the
+    record may remove it with every grant on it, so revoking one grant gives
+    them nothing more (finding 17: a team admin could delete a team record
+    but not revoke a grant on it).
 
     Args:
         user_id: The ID of the user to check
@@ -762,10 +769,12 @@ def can_manage_permissions(
     if hasattr(record, "deleted_at") and record.deleted_at is not None:
         return (False, f"Cannot manage permissions for deleted records")
 
-    # SHARE on the record, then each flag the grant sets. The PermissionType
-    # goes to ``required_level``, not the ``declarative_base`` slot.
+    # One of the gate's levels (SHARE unless the caller names others) on the
+    # record, then each flag the grant sets. The PermissionType goes to
+    # ``required_level``, not the ``declarative_base`` slot.
     base = declarative_base_of(model_class)
-    for level in [PermissionType.SHARE, *flags]:
+
+    def holds(level: "PermissionType") -> bool:
         result, _ = check_permission(
             user_id,
             model_class,
@@ -774,13 +783,18 @@ def can_manage_permissions(
             declarative_base=base,
             required_level=level,
         )
-        if result != PermissionResult.GRANTED:
-            if level is PermissionType.SHARE:
-                return (
-                    False,
-                    f"User {user_id} does not have SHARE permission to manage "
-                    f"permissions for {resource_type} {resource_id}",
-                )
+        return bool(result == PermissionResult.GRANTED)
+
+    opening = tuple(gate) or (PermissionType.SHARE,)
+    if not any(holds(level) for level in opening):
+        names = " or ".join(level.name for level in opening)
+        return (
+            False,
+            f"User {user_id} does not have {names} permission to manage "
+            f"permissions for {resource_type} {resource_id}",
+        )
+    for level in flags:
+        if not holds(level):
             return (
                 False,
                 f"User {user_id} cannot grant {level.value} on {resource_type} "
