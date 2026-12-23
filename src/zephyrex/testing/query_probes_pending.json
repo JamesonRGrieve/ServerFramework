@@ -75,8 +75,6 @@
     "SDKManager.download_route",
     "SDKManager.list_route",
     "SamlIdentityProviderManager.list_enabled_route",
-    "ScimConnectionManager.register_route",
-    "ScimConnectionManager.rotate_route",
     "ScimLinkManager.reconcile_route",
     "ScimResourceManager.list_groups_route",
     "ScimResourceManager.list_users_route",

@@ -918,7 +918,27 @@ def _probe_delete_group(context: ProbeContext) -> Any:
     return context.server.delete(f"{SCIM}/Groups/{made['id']}", headers=context.headers)
 
 
+def _probe_register(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"{CONNECTIONS}/register",
+        json={"name": unique("probe-idp")},
+        headers=context.extra["root"],
+    )
+
+
+def _probe_rotate(context: ProbeContext) -> Any:
+    registered = _probe_register(context)
+    assert registered.status_code == 200, registered.text
+    return context.server.post(
+        f"{CONNECTIONS}/{registered.json()['id']}/rotate",
+        json={},
+        headers=context.extra["root"],
+    )
+
+
 QUERY_PROBES = {
+    "ScimConnectionManager.register_route": _probe_register,
+    "ScimConnectionManager.rotate_route": _probe_rotate,
     "ScimResourceManager.service_provider_config_route": _probe_discovery(
         "ServiceProviderConfig"
     ),
@@ -942,10 +962,11 @@ class TestScimQueryProbes(ScimServer):
         """Each SCIM route reads its own connection and resource, however many
         other connections, resources and log entries there are."""
         connection = self.register(server, root)
+        managers = ("ScimResourceManager", "ScimConnectionManager")
         routes = [
             route
             for route in iter_custom_routes(server.app)
-            if route.manager.__name__ == "ScimResourceManager"
+            if route.manager.__name__ in managers
         ]
         assert {route.key for route in routes} >= set(QUERY_PROBES)
         assert_probes_flat(
@@ -957,6 +978,7 @@ class TestScimQueryProbes(ScimServer):
                 team=None,
                 entity=None,
                 headers=bearer(connection["token"]),
+                extra={"root": root},
             ),
             registry.database_manager.engine,
             extension_tables(registry.database_manager.Base.metadata, "scim_consumer"),
