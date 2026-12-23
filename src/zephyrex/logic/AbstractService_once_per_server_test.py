@@ -211,6 +211,34 @@ def test_another_worker_takes_the_service_over_when_it_stops(engine: Any) -> Non
     second.cleanup()
 
 
+def _free(engine: Any, service: AbstractService) -> bool:
+    probe = OncePerServerLock(service.once_per_server_name, 0)
+    try:
+        return probe.held(engine)
+    finally:
+        probe.release()
+
+
+def test_a_turn_check_that_races_stop_gives_the_lock_back(engine: Any) -> None:
+    # zxs-full-27: the loop's turn check runs on a worker thread; when stop()
+    # gave the lock up mid-check, the check took it back and the stopped
+    # service held it for the rest of its process.
+    service = _Once(engine)
+    service.start()
+    service.stop()
+    assert service.is_this_workers_turn() is False, "a stopped service's turn"
+    assert _free(engine, service), "a stopped service took the lock back"
+
+
+@pytest.mark.parametrize("kind", [_Once, _OnceScheduled])
+def test_a_loop_that_ends_gives_the_lock_up(engine: Any, kind: Any) -> None:
+    # Ended without stop(): running cleared, as on too many failures.
+    service = kind(engine)
+    asyncio.run(_run([service], 0.2))
+    assert service.passes > 0
+    assert _free(engine, service), "the loop ended and kept the lock"
+
+
 def test_a_service_without_the_flag_runs_in_every_worker(engine: Any) -> None:
     workers = [_Everywhere(engine), _Everywhere(engine)]
     asyncio.run(_run(list(workers), 0.2))

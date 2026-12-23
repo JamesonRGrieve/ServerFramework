@@ -175,7 +175,15 @@ class AbstractService(ABC):
                 self.once_per_server_name,
                 retry_seconds=self.once_per_server_retry_seconds,
             )
-        return bool(self._server_lock.held(self._server_lock_engine()))
+        if not self._server_lock.held(self._server_lock_engine()):
+            return False
+        if not self.running:
+            # stop() ran while this check was on its worker thread: stop()
+            # clears ``running`` before it gives the lock up, so a lock this
+            # check took back after that is given up again here.
+            self._release_server_lock()
+            return False
+        return True
 
     def _server_lock_engine(self) -> Any:
         """The database to ask for the server lock on: the service's own
@@ -335,6 +343,16 @@ class AbstractService(ABC):
         Main service loop that runs update() at the configured interval.
         This method should be called from an event loop.
         """
+        try:
+            await self._service_passes()
+        finally:
+            # However the loop ends (stop, running cleared, too many
+            # failures, cancelled), another worker may take the work over.
+            self._release_server_lock()
+
+    run_service_loop.asks_once_per_server = True  # type: ignore[attr-defined]
+
+    async def _service_passes(self) -> None:
         while self.running:
             try:
                 current_time = time.time()
@@ -378,8 +396,6 @@ class AbstractService(ABC):
                     await asyncio.sleep(self.retry_delay_seconds)
                 else:
                     break  # Stop the service if we shouldn't retry
-
-    run_service_loop.asks_once_per_server = True  # type: ignore[attr-defined]
 
     @abstractmethod
     def update(self) -> Optional[Awaitable[None]]:
@@ -586,6 +602,15 @@ class ScheduledService(AbstractService):
         )
 
     async def run_service_loop(self) -> None:
+        try:
+            await self._scheduled_passes()
+        finally:
+            # However the loop ends, another worker may take the work over.
+            self._release_server_lock()
+
+    run_service_loop.asks_once_per_server = True  # type: ignore[attr-defined]
+
+    async def _scheduled_passes(self) -> None:
         while self.running:
             try:
                 if self.paused:
@@ -615,8 +640,6 @@ class ScheduledService(AbstractService):
                     await asyncio.sleep(self.retry_delay_seconds)
                 else:
                     break
-
-    run_service_loop.asks_once_per_server = True  # type: ignore[attr-defined]
 
 
 # ----- QueueConsumer ----------------------------------------------------------

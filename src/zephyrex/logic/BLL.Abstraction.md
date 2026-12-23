@@ -130,8 +130,11 @@ Each pass then runs only in the worker that holds the server lock, named
 for the life of the holding process. On Postgres it is a session advisory lock
 on a connection kept out of the pool, so it holds across hosts that share the
 database. On any other database it is a file lock on the host. When the holder
-stops (`stop()` gives the lock up) or dies, another worker takes over within
-`once_per_server_retry_seconds` (default 5). Losing workers skip their passes
+stops or dies, another worker takes over within
+`once_per_server_retry_seconds` (default 5): `stop()` gives the lock up, and
+so does the loop whenever it ends (running cleared, too many failures,
+cancelled), and a turn check that races `stop()` gives back a lock it took
+after the stop. Losing workers skip their passes
 and never wait. An error while asking for the lock skips that pass and is
 logged. `AbstractService`'s and `ScheduledService`'s loops honour the flag. A
 subclass with a `run_service_loop` of its own that sets it is refused when the
