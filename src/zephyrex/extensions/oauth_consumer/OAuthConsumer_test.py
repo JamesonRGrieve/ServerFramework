@@ -40,6 +40,7 @@ from zephyrex.extensions.oauth_consumer.IdentityProvider import (
 )
 from zephyrex.extensions.oauth_consumer.LocalIdP_test import (
     REDIRECT,
+    Account,
     LocalIdP,
     s256,
     start_idp,
@@ -55,6 +56,7 @@ from zephyrex.extensions.oauth_consumer.PRV_Google import (
 from zephyrex.extensions.oauth_consumer.PRV_Microsoft import PRV_Microsoft
 from zephyrex.extensions.oauth_consumer.PRV_OIDC import PRV_OIDC
 from zephyrex.lib.Environment import env
+from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
 from zephyrex.lib.SecretEncryption import decrypt_secret
 from zephyrex.logic.BLL_Auth import UserModel
 from zephyrex.logic.BLL_Providers import (
@@ -63,6 +65,12 @@ from zephyrex.logic.BLL_Providers import (
     ProviderInstanceSettingManager,
     ProviderManager,
 )
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 from zephyrex.testing.factories import (
     INTERNAL_ACCOUNTS,
     create_user,
@@ -1230,3 +1238,76 @@ class TestNamedProviders(OAuthCase):
         assert len({p.public_name for p in providers}) == len(providers)
         for provider in providers:
             assert provider.instance_setting("client_secret").secret
+
+
+# Query probes (zephyrex.testing.QueryProbes) against the local IdP, each
+# from a cleared rate-limit count (the sign-in routes allow 10 a minute from
+# one address); each sign-in or link is a new provider account.
+def _probe_fresh(context: ProbeContext) -> Tuple[Flow, LocalIdP, str]:
+    reset_rate_limit_counts()
+    idp: LocalIdP = context.extra["idp"]
+    idp.account = Account(email=f"{secrets.token_hex(6)}@example.com")
+    flow: Flow = context.extra["flow"]
+    return flow, idp, context.extra["provider"]
+
+
+def _probe_providers(context: ProbeContext) -> Any:
+    reset_rate_limit_counts()
+    return context.server.get(f"{OAUTH_PREFIX}/providers")
+
+
+def _probe_authorize(context: ProbeContext) -> Any:
+    flow, _, provider = _probe_fresh(context)
+    return flow.authorize(provider)
+
+
+def _probe_callback(context: ProbeContext) -> Any:
+    flow, idp, provider = _probe_fresh(context)
+    url, _, binding = flow.begin(provider)
+    return flow.callback(provider, idp.sign_in(url), binding)
+
+
+def _probe_link_authorize(context: ProbeContext) -> Any:
+    flow, _, provider = _probe_fresh(context)
+    return flow.authorize(provider, token=context.user.jwt)
+
+
+def _probe_link_callback(context: ProbeContext) -> Any:
+    flow, idp, provider = _probe_fresh(context)
+    return flow.link(idp, provider, context.user.jwt)
+
+
+QUERY_PROBES = {
+    "OAuthConsumerManager.providers_route": _probe_providers,
+    "OAuthConsumerManager.authorize_route": _probe_authorize,
+    "OAuthConsumerManager.callback_route": _probe_callback,
+    "OAuthConsumerManager.link_authorize_route": _probe_link_authorize,
+    "OAuthConsumerManager.link_callback_route": _probe_link_callback,
+}
+
+
+class TestOAuthConsumerQueryProbes(OAuthCase):
+    def test_query_probes_flat_with_unrelated_data(self, server, flow, idp, user_b):
+        """Each sign-in route reads its own state, identity and account,
+        however many other sign-ins, identities and tokens there are."""
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.manager.__name__ == "OAuthConsumerManager"
+        ]
+        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=user_b,
+                team=None,
+                entity=None,
+                headers={"Authorization": f"Bearer {user_b.jwt}"},
+                extra={"flow": flow, "idp": idp, "provider": flow.oidc(idp)},
+            ),
+            registry.database_manager.engine,
+            extension_tables(registry.database_manager.Base.metadata, "oauth_consumer"),
+        )
