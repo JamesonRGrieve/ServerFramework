@@ -1829,4 +1829,9 @@ def build_app(model_registry: ModelRegistry):
     except Exception as exc:
         logger.warning(f"Item 71 rate-limit registry population failed: {exc}")
 
+    # Each request is tested only against the routers whose paths it could
+    # match (lib.RouteIndex), not every route of every extension.
+    from zephyrex.lib.RouteIndex import index_routes
+
+    logger.debug(f"route index: guarded {index_routes(app)} router(s)")
     return app
