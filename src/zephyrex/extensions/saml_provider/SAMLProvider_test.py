@@ -60,7 +60,13 @@ from zephyrex.logic.BLL_Providers import (
     ProviderManager,
 )
 from zephyrex.testing.factories import authorize_user, current_if_match
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
 from zephyrex.testing.tools import tool_path
+from zephyrex.testing.WorldCopy import extension_tables
 
 # Minted and verified tokens must agree on issuer and audience whichever
 # module runs first (see EP_Conversations_test).
@@ -821,6 +827,34 @@ class TestSAMLIdentityProvider(ExtensionServerMixin):
         assert accepted.in_response_to is None
         assert accepted.name_id.format == saml.NAMEID_FORMAT_PERSISTENT
 
+    # -- query probes ------------------------------------------------------------
+
+    def test_query_probes_flat_with_unrelated_data(self, server, make_sp, admin_a):
+        """Each sign-in route reads its own SP registration and request,
+        however many other registrations, requests and tickets there are."""
+        sp, _ = make_sp(allow_idp_initiated=True, allow_unsolicited=True)
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.manager.__name__ == "SamlIdPEndpointsManager"
+        ]
+        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=admin_a,
+                team=None,
+                entity=None,
+                headers=session(admin_a),
+                extra={"sp": sp},
+            ),
+            registry.database_manager.engine,
+            extension_tables(registry.database_manager.Base.metadata, "saml_provider"),
+        )
+
     # -- registration ------------------------------------------------------------
 
     def test_only_root_or_system_manage_registrations(self, server, admin_a, make_sp):
@@ -1193,3 +1227,59 @@ class TestSigningOffTheLoop:
 
         with pytest.raises(ValueError, match="bad XML"):
             signing_bounded(fails)
+
+
+# Query probes (zephyrex.testing.QueryProbes): one registered SP, a new
+# AuthnRequest per call, each from a cleared rate-limit count (the flow
+# routes are limited per address).
+def _probe_metadata(context: ProbeContext) -> Any:
+    reset_rate_limit_counts()
+    return context.server.get(f"{PREFIX}/metadata")
+
+
+def _probe_redirect(context: ProbeContext) -> Any:
+    reset_rate_limit_counts()
+    sp: ServiceProvider = context.extra["sp"]
+    _, target = sp.redirect_request(sign=True)
+    return context.server.get(target, headers=context.headers, follow_redirects=False)
+
+
+def _probe_post(context: ProbeContext) -> Any:
+    reset_rate_limit_counts()
+    sp: ServiceProvider = context.extra["sp"]
+    _, encoded = sp.post_request(sign=True)
+    return context.server.post(
+        f"{PREFIX}/sso",
+        data={"SAMLRequest": encoded},
+        headers=context.headers,
+        follow_redirects=False,
+    )
+
+
+def _probe_continue(context: ProbeContext) -> Any:
+    received = _probe_redirect(context)
+    assert received.status_code == 303, received.text
+    reset_rate_limit_counts()
+    return context.server.get(
+        received.headers["location"], headers=context.headers, follow_redirects=False
+    )
+
+
+def _probe_initiate(context: ProbeContext) -> Any:
+    reset_rate_limit_counts()
+    sp: ServiceProvider = context.extra["sp"]
+    return context.server.get(
+        f"{PREFIX}/initiate",
+        params={"sp": sp.entity_id},
+        headers=context.headers,
+        follow_redirects=False,
+    )
+
+
+QUERY_PROBES = {
+    "SamlIdPEndpointsManager.metadata_route": _probe_metadata,
+    "SamlIdPEndpointsManager.sso_redirect_route": _probe_redirect,
+    "SamlIdPEndpointsManager.sso_post_route": _probe_post,
+    "SamlIdPEndpointsManager.continue_route": _probe_continue,
+    "SamlIdPEndpointsManager.initiate_route": _probe_initiate,
+}
