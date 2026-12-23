@@ -13,6 +13,7 @@ from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.privacy import BLL_Retention
 from zephyrex.extensions.privacy.EXT_Privacy import EXT_Privacy
 from zephyrex.lib.Environment import env
+from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
 from zephyrex.logic.BLL_Auth import UserManager
 from zephyrex.testing.factories import create_user
 from zephyrex.testing.QueryProbes import (
@@ -89,6 +90,7 @@ class TestAStaleReleaseKeepsTheHold(ExtensionServerMixin):
 # Query probes (zephyrex.testing.QueryProbes): root holds a new user each
 # call.
 def _probe_place(context: ProbeContext) -> Any:
+    reset_rate_limit_counts()  # sign-up allows 10 a minute from one address
     user = create_user(context.server)
     context.extra["held"] = user.id
     return context.server.post(

@@ -30,6 +30,11 @@ from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
 )
 from zephyrex.extensions.maps.EXT_Maps_test import standing_in_for_openstreetmap
 from zephyrex.testing.factories import create_user
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
 
 EDMONTON = (53.5461, -113.4938)
 CALGARY = (51.0447, -114.0719)
@@ -253,6 +258,79 @@ class TestRoutes(ExtensionServerMixin):
         )
         assert all(leg["duration_s"] for leg in body["legs"])
         assert body["places"] == []
+
+
+# Query probes (zephyrex.testing.QueryProbes) against the OpenStreetMap
+# stand-in. Maps keeps no tables: the routes read the provider accounts, so
+# the probes grow those.
+def _probe_categories(context: ProbeContext) -> Any:
+    return context.server.get("/v1/maps/categories", headers=context.headers)
+
+
+def _probe_search(context: ProbeContext) -> Any:
+    return context.server.get(
+        "/v1/maps/search", params={"q": "Eiffel Tower"}, headers=context.headers
+    )
+
+
+def _probe_nearby(context: ProbeContext) -> Any:
+    return context.server.get(
+        "/v1/maps/nearby",
+        params={"near": "48.8584,2.2945", "category": "cafe"},
+        headers=context.headers,
+    )
+
+
+def _probe_midpoint(context: ProbeContext) -> Any:
+    return context.server.post(
+        "/v1/maps/midpoint",
+        json={"locations": ["53.5461,-113.4938", "51.0447,-114.0719"]},
+        headers=context.headers,
+    )
+
+
+QUERY_PROBES = {
+    "MapsManager.categories_route": _probe_categories,
+    "MapsManager.search_route": _probe_search,
+    "MapsManager.nearby_route": _probe_nearby,
+    "MapsManager.midpoint_route": _probe_midpoint,
+}
+
+
+class TestMapsQueryProbes(ExtensionServerMixin):
+    extension_class = EXT_Maps
+
+    def test_query_probes_flat_with_unrelated_data(
+        self, server, provider_instance, rotation_over, monkeypatch, stand_in
+    ):
+        """The maps routes read the rotation's accounts, however many other
+        accounts and settings there are."""
+        standing_in_for_openstreetmap(stand_in)
+        osm = provider_instance(PRV_OpenStreetMap_Maps)
+        monkeypatch.setattr(EXT_Maps, "_root_rotation_cache", rotation_over(osm))
+        prober = create_user(server)
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.manager.__name__ == "MapsManager"
+        ]
+        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        metadata = registry.database_manager.Base.metadata
+        accounts = ("provider_instances", "provider_instance_settings")
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=prober,
+                team=None,
+                entity=None,
+                headers={"Authorization": f"Bearer {prober.jwt}"},
+            ),
+            registry.database_manager.engine,
+            [t for t in metadata.sorted_tables if t.name in accounts],
+        )
 
 
 class TestSeeding(ExtensionServerMixin):

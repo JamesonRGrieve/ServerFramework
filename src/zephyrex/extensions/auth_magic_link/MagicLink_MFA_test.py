@@ -126,6 +126,9 @@ def test_a_user_without_mfa_is_signed_in_by_the_link(server, inbox):
 # Query probes (zephyrex.testing.QueryProbes): a new user per call, each
 # request from a cleared rate-limit count.
 def _probe_email(context: ProbeContext) -> str:
+    # A browser with no session: a session cookie left by an earlier test
+    # would make these posts need a CSRF token.
+    context.server.cookies.clear()
     reset_rate_limit_counts()
     email = f"link_probe_{uuid.uuid4().hex[:8]}@example.com"
     create_user(context.server, email=email)
@@ -145,6 +148,7 @@ def _probe_verify(context: ProbeContext) -> Any:
     )
     assert requested.status_code in (200, 202), requested.text
     reset_rate_limit_counts()
+    context.server.cookies.clear()
     inbox: List[str] = context.extra["inbox"]
     return context.server.post(
         "/v1/auth/magic-link/verify", json={"token": inbox[-1], "email": email}
