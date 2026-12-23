@@ -129,4 +129,3 @@ def index_routes(app: Any) -> int:
         setattr(entry, GUARD_ATTR, keys)
         guarded += 1
     return guarded
-
