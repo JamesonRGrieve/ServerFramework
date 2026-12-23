@@ -659,6 +659,7 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
             filters=[ChallengeDB.token_hash == secret_digest(token)],
             return_type="dto",
             override_dto=RadiusChallengeModel,
+            limit=1,
         )
         if not found:
             raise HTTPException(
@@ -694,6 +695,7 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
             ],
             return_type="dto",
             override_dto=RadiusIdentityModel,
+            limit=1,
         )
         now = datetime.now(timezone.utc)
         if identities:

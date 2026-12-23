@@ -40,6 +40,12 @@ from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
 from zephyrex.lib.SecretDigest import secret_digest
 from zephyrex.logic.BLL_Auth import UserManager, UserModel
 from zephyrex.testing.factories import INTERNAL_ACCOUNTS, current_if_match
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 SECRET = "a-long-shared-secret-for-the-tests-7f3a"
 USERS = {"alice": "wonderland", "bob": "builder", "carol": "singer"}
@@ -503,6 +509,36 @@ class TestRadiusSignIn(ExtensionServerMixin):
         assert answered.json()["token"]
         assert "zx_session" in answered.cookies
 
+    def test_query_probes_flat_with_unrelated_data(self, server, freeradius):
+        """Signing in and answering a challenge read the server, the identity
+        and the challenge, however many other servers, identities and held
+        challenges there are."""
+        radius_server = self._udp(server, freeradius.udp_port)
+        first = self._login(server, radius_server, "alice", "wonderland")
+        assert first.status_code == 200, first.text
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.manager.__name__ == "RadiusLoginManager"
+        ]
+        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        metadata = registry.database_manager.Base.metadata
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=None,
+                team=None,
+                entity=None,
+                headers={},
+                extra={"radius_server": radius_server},
+            ),
+            registry.database_manager.engine,
+            extension_tables(metadata, "radius_consumer"),
+        )
+
     def test_a_challenge_is_answered_once(self, server, freeradius):
         radius_server = self._udp(server, freeradius.udp_port)
         token = self._challenged(server, radius_server).json()["radius_challenge_token"]
@@ -701,3 +737,42 @@ class TestRadiusSignIn(ExtensionServerMixin):
         unknown = {"id": str(uuid.uuid4())}
         response = self._link_response(server, unknown, admin_a.id, "erin", _root())
         assert response.status_code == 404
+
+
+# Query probes (zephyrex.testing.QueryProbes) against the real FreeRADIUS.
+# Each call starts as a browser with no session (a sign-in leaves one, and a
+# post carrying it needs a CSRF token) and no failures counted. servers_route
+# stays in query_probes_pending.json: the sign-in page lists every enabled
+# server.
+def _probe_start(context: ProbeContext) -> Dict[str, Any]:
+    context.server.cookies.clear()
+    reset_rate_limit_counts()
+    UserManager._lockout_tracker.clear(TESTCLIENT_ADDRESS, LOCKOUT_SCOPE)
+    radius_server: Dict[str, Any] = context.extra["radius_server"]
+    return radius_server
+
+
+def _probe_login(context: ProbeContext) -> Any:
+    radius_server = _probe_start(context)
+    return TestRadiusSignIn._login(context.server, radius_server, "alice", "wonderland")
+
+
+def _probe_challenge(context: ProbeContext) -> Any:
+    radius_server = _probe_start(context)
+    challenged = TestRadiusSignIn._login(
+        context.server, radius_server, OTP_USER, OTP_FIRST_FACTOR
+    )
+    assert challenged.status_code == 200, challenged.text
+    return context.server.post(
+        CHALLENGE,
+        json={
+            "radius_challenge_token": challenged.json()["radius_challenge_token"],
+            "response": OTP_CODE,
+        },
+    )
+
+
+QUERY_PROBES = {
+    "RadiusLoginManager.login_route": _probe_login,
+    "RadiusLoginManager.challenge_route": _probe_challenge,
+}

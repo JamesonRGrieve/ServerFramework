@@ -56,8 +56,6 @@
     "ProviderManager.root_status_route",
     "ProxyAuthManager.delete_route",
     "ProxyAuthManager.get_route",
-    "RadiusLoginManager.challenge_route",
-    "RadiusLoginManager.login_route",
     "RadiusLoginManager.servers_route",
     "RecordMetadataManager.of_route",
     "RoomManager.changes_route",
