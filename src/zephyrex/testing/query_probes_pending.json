@@ -33,8 +33,6 @@
     "FederatedManager.catalogue_route",
     "ForwardAuthIdentityManager.login_route",
     "ForwardAuthManager.verify_route",
-    "GiftLinkManager.link_route",
-    "GiftLinkManager.shop_link_route",
     "InboundEmailManager.deliver_route",
     "InvitationManager.patch_invitation_endpoint",
     "InvocationTriggerManager.webhook_route",

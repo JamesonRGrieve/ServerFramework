@@ -16,6 +16,12 @@ from zephyrex.extensions.gifts.BLL_Gifts import (
 )
 from zephyrex.extensions.gifts.EXT_Gifts import EXT_Gifts
 from zephyrex.testing.factories import create_user
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 TAG = "cule-20"
 
@@ -150,6 +156,36 @@ class TestGifts(ExtensionServerMixin):
         ).json()
         assert other == {"url": "https://www.etsy.com/listing/1", "tagged": False}
 
+    def test_query_probes_flat_with_unrelated_data(self, server):
+        """The shop links read no one's gift ideas, however many there are."""
+        prober = create_user(server)
+        made = server.post(
+            "/v1/gift",
+            json={"gift": {"for_name": "Alex", "title": "A kite"}},
+            headers=self._headers(prober),
+        )
+        assert made.status_code == 201, made.text
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.manager.__name__ == "GiftLinkManager"
+        ]
+        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=prober,
+                team=None,
+                entity=None,
+                headers=self._headers(prober),
+            ),
+            registry.database_manager.engine,
+            extension_tables(registry.database_manager.Base.metadata, "gifts"),
+        )
+
     def test_untagged_without_an_associate_tag(self, server, monkeypatch):
         monkeypatch.setenv("AMAZON_ASSOCIATE_TAG", "")
         found = server.get(
@@ -161,3 +197,24 @@ class TestGifts(ExtensionServerMixin):
             "url": "https://www.amazon.ca/s?k=peonies",
             "tagged": False,
         }
+
+
+# Query probes (zephyrex.testing.QueryProbes).
+def _probe_shop_link(context: ProbeContext) -> Any:
+    return context.server.get(
+        "/v1/gifts/shop-link", params={"q": "peonies"}, headers=context.headers
+    )
+
+
+def _probe_link(context: ProbeContext) -> Any:
+    return context.server.post(
+        "/v1/gifts/link",
+        json={"url": "https://www.amazon.ca/dp/B02"},
+        headers=context.headers,
+    )
+
+
+QUERY_PROBES = {
+    "GiftLinkManager.shop_link_route": _probe_shop_link,
+    "GiftLinkManager.link_route": _probe_link,
+}
