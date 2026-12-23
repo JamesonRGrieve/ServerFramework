@@ -8,6 +8,7 @@ import json
 import uuid
 from typing import Any, Dict
 
+from zephyrex.extensions.erp.BLL_ERP_test import INVOICE
 from zephyrex.extensions.erp.ERPServer_test import ERPServerMixin
 from zephyrex.extensions.erp.ERPTestSupport import (
     OPERATOR_KEY,
@@ -22,6 +23,11 @@ from zephyrex.extensions.webhooks.BLL_WebhookDelivery import (
 )
 from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Providers import ProviderInstanceSettingManager
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
 
 ERP = "/v1/erp"
 
@@ -260,3 +266,165 @@ class TestWebhookRoute(ERPServerMixin):
             requester_id=env("ROOT_ID"), model_registry=model_registry
         ).list(webhook_subscription_id=str(subscription.id))
         assert len(queued) == 1 and event["name"] in queued[0].payload
+
+
+# Query probes (zephyrex.testing.QueryProbes) against the fake Frappe site.
+# The ERP extension keeps no tables: what its routes read is the provider
+# instance and its settings, so the probes grow those. The webhook route
+# (ERPWebhookManager.deliver_route) stays pending: its call is a signed
+# delivery, not a user's.
+def _probe_ref(context: ProbeContext, doctype: str = "Customer") -> Dict[str, Any]:
+    return {"provider_instance_id": context.extra["instance"], "doctype": doctype}
+
+
+def _probe_made(context: ProbeContext, doctype: str, data: Dict[str, Any]) -> Any:
+    made = context.server.post(
+        f"{ERP}/document/create",
+        json={**_probe_ref(context, doctype), "data": data},
+        headers=context.headers,
+    )
+    assert made.status_code == 200, made.text
+    return made.json()
+
+
+def _probe_customer(context: ProbeContext) -> Any:
+    return _probe_made(
+        context, "Customer", {"customer_name": f"Probe {uuid.uuid4().hex[:8]}"}
+    )
+
+
+def _probe_action(context: ProbeContext, action: str, made: Any) -> Any:
+    return context.server.post(
+        f"{ERP}/document/{action}",
+        json={
+            **_probe_ref(context, "Sales Invoice"),
+            "name": made["name"],
+            "if_match": made["updated_at"],
+        },
+        headers=context.headers,
+    )
+
+
+def _probe_doctypes(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"{ERP}/doctypes", json=_probe_ref(context), headers=context.headers
+    )
+
+
+def _probe_schema(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"{ERP}/schema", json=_probe_ref(context), headers=context.headers
+    )
+
+
+def _probe_list(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"{ERP}/document/list", json=_probe_ref(context), headers=context.headers
+    )
+
+
+def _probe_get(context: ProbeContext) -> Any:
+    if "customer" not in context.extra:
+        context.extra["customer"] = _probe_customer(context)
+    return context.server.post(
+        f"{ERP}/document/get",
+        json={**_probe_ref(context), "name": context.extra["customer"]["name"]},
+        headers=context.headers,
+    )
+
+
+def _probe_create(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"{ERP}/document/create",
+        json={
+            **_probe_ref(context),
+            "data": {"customer_name": f"Probe {uuid.uuid4().hex[:8]}"},
+        },
+        headers=context.headers,
+    )
+
+
+def _probe_update(context: ProbeContext) -> Any:
+    made = _probe_customer(context)
+    return context.server.post(
+        f"{ERP}/document/update",
+        json={
+            **_probe_ref(context),
+            "name": made["name"],
+            "data": {"credit_limit": 100},
+        },
+        headers={**context.headers, "If-Match": f'"{made["updated_at"]}"'},
+    )
+
+
+def _probe_delete(context: ProbeContext) -> Any:
+    made = _probe_customer(context)
+    return context.server.post(
+        f"{ERP}/document/delete",
+        json={
+            **_probe_ref(context),
+            "name": made["name"],
+            "if_match": made["updated_at"],
+        },
+        headers=context.headers,
+    )
+
+
+def _probe_submit(context: ProbeContext) -> Any:
+    return _probe_action(
+        context, "submit", _probe_made(context, "Sales Invoice", INVOICE)
+    )
+
+
+def _probe_cancel(context: ProbeContext) -> Any:
+    submitted = _probe_submit(context)
+    assert submitted.status_code == 200, submitted.text
+    return _probe_action(context, "cancel", submitted.json())
+
+
+QUERY_PROBES = {
+    "ERPManager.doctypes_route": _probe_doctypes,
+    "ERPManager.schema_route": _probe_schema,
+    "ERPManager.list_documents_route": _probe_list,
+    "ERPManager.get_document_route": _probe_get,
+    "ERPManager.create_document_route": _probe_create,
+    "ERPManager.update_document_route": _probe_update,
+    "ERPManager.delete_document_route": _probe_delete,
+    "ERPManager.submit_document_route": _probe_submit,
+    "ERPManager.cancel_document_route": _probe_cancel,
+}
+
+
+class TestERPQueryProbes(ERPServerMixin):
+    def test_query_probes_flat_with_unrelated_data(
+        self, server, model_registry, operator, admin_a
+    ):
+        """Each ERP route reads its own instance and settings, however many
+        other instances and settings there are."""
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.manager.__name__ == "ERPManager"
+        ]
+        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        metadata = model_registry.database_manager.Base.metadata
+        tables = [
+            table
+            for table in metadata.sorted_tables
+            if table.name in ("provider_instances", "provider_instance_settings")
+        ]
+        assert len(tables) == 2, [t.name for t in tables]
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=admin_a,
+                team=None,
+                entity=None,
+                headers=bearer(admin_a),
+                extra={"instance": str(operator.id)},
+            ),
+            model_registry.database_manager.engine,
+            tables,
+        )
