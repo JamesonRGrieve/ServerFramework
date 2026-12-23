@@ -40,7 +40,7 @@ Key = Tuple[str, ...]
 
 def route_key(path: str) -> Key:
     """The literal leading segments of a route's path, up to ``DEPTH``."""
-    key = []
+    key: list[str] = []
     for segment in path.split("/"):
         if not segment:
             continue

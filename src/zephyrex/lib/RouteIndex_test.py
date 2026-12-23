@@ -93,6 +93,7 @@ def test_every_route_of_the_app_matches_as_it_did_unguarded(server) -> None:
     assert len(contexts) > 100, len(contexts)
     full = 0
     for context in contexts:
+        assert context.path is not None and context.methods
         path = _concrete(context.path)
         for method in (sorted(context.methods)[0], "PATCH", "TRACE"):
             scope = _scope(path, method)
