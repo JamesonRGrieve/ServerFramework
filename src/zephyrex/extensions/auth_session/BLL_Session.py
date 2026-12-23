@@ -23,6 +23,7 @@ from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.lib.DateTimeUtils import ensure_utc
 
 from fastapi import HTTPException, Response
+from sqlalchemy import select
 from pydantic import Field
 
 from zephyrex.extensions.privacy.Erasure import register_eraser
@@ -545,6 +546,39 @@ def issue_session(
     return session_key
 
 
+def _bound_session(session_key: str, model_registry: Any) -> Optional[tuple]:
+    """The live session row a token's ``jti`` names, as ``(is_active,
+    revoked, pending_state)``; None when there is no such row, more than
+    one, or the read fails, which the caller refuses.
+
+    A direct read of the three columns the check needs, not a manager
+    ``get``: that read is ROOT's, so it filtered nothing but soft-deleted
+    rows, and its generic path (permission filter, DTO) was 13% of an
+    authenticated GET's CPU (RPG, 2026-12-23). It runs on every request a
+    session cache does not answer."""
+    if model_registry is None:
+        return None
+    try:
+        sessions = SessionModel.DB(model_registry.DB.manager.Base)
+        db = model_registry.DB.session()
+        try:
+            found = db.execute(
+                select(sessions.is_active, sessions.revoked, sessions.pending_state)
+                .where(
+                    sessions.session_key == session_key,
+                    sessions.deleted_at.is_(None),
+                )
+                .limit(2)
+            ).all()
+        finally:
+            db.close()
+    except Exception:
+        return None
+    if len(found) != 1:
+        return None
+    return tuple(found[0])
+
+
 def enforce_not_revoked(
     payload: Dict[str, Any],
     model_registry: Any,
@@ -569,37 +603,12 @@ def enforce_not_revoked(
         # outside a request context (test scaffolding, CLI tooling) hit
         # this path. Production verify paths always carry a registry.
         return
-    db_manager = model_registry.DB.manager if model_registry is not None else None
-    try:
-        session_dto = SessionModel.DB(db_manager.Base).get(  # type: ignore[union-attr]
-            requester_id=env("ROOT_ID"),
-            model_registry=model_registry,
-            db=db,
-            filters=[
-                SessionModel.DB(db_manager.Base).session_key == session_key  # type: ignore[union-attr]
-            ],
-        )
-    except Exception:
-        session_dto = None
-    if session_dto is None:
+    row = _bound_session(session_key, model_registry)
+    if row is None:
         raise HTTPException(status_code=401, detail="Session has been revoked")
-    is_active = (
-        session_dto["is_active"]
-        if isinstance(session_dto, dict)
-        else getattr(session_dto, "is_active", False)
-    )
-    revoked = (
-        session_dto["revoked"]
-        if isinstance(session_dto, dict)
-        else getattr(session_dto, "revoked", False)
-    )
+    is_active, revoked, pending_state = row
     if not is_active or revoked:
         raise HTTPException(status_code=401, detail="Session has been revoked")
-    pending_state = (
-        session_dto["pending_state"]
-        if isinstance(session_dto, dict)
-        else getattr(session_dto, "pending_state", None)
-    )
     if pending_state == "awaiting_approval":
         raise PendingSessionError()
 

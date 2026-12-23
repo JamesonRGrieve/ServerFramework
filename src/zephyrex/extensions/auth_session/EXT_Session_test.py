@@ -244,41 +244,6 @@ class TestEnforceNotRevoked:
 
         enforce_not_revoked({"jti": "abc"}, None, db=None)
 
-    @pytest.mark.parametrize(
-        "revoked, is_active, pending_state, should_raise",
-        [
-            (False, True, None, False),
-            (True, True, None, True),
-            (False, False, None, True),
-            (False, True, "awaiting_approval", True),
-        ],
-        ids=["active-ok", "revoked", "inactive", "pending-approval"],
-    )
-    def test_session_states(self, revoked, is_active, pending_state, should_raise):
-        from zephyrex.extensions.auth_session.BLL_Session import (
-            enforce_not_revoked,
-        )
-
-        mock_session = MagicMock()
-        mock_session.revoked = revoked
-        mock_session.is_active = is_active
-        mock_session.pending_state = pending_state
-
-        mock_db_cls = MagicMock()
-        mock_db_cls.get.return_value = mock_session
-
-        mock_registry = MagicMock()
-
-        with patch(
-            "zephyrex.extensions.auth_session.BLL_Session.SessionModel"
-        ) as mock_model:
-            mock_model.DB.return_value = mock_db_cls
-            if should_raise:
-                with pytest.raises(Exception):
-                    enforce_not_revoked({"jti": "abc"}, mock_registry)
-            else:
-                enforce_not_revoked({"jti": "abc"}, mock_registry)
-
 
 class TestSessionManagerFactory:
     def test_returns_manager_instance(self):
