@@ -129,10 +129,14 @@ class EmailVerificationManager(AbstractBLLManager, RouterMixin):
         compared here, in UTC, as the token expiry is (OneTimeTokenMixin):
         a stored timestamp's zone is not the database's to guess."""
         since = datetime.now(timezone.utc) - timedelta(hours=1)
-        rows = self._db().list(
+        # The database bounds the read (a day's slack covers any zone a
+        # stored timestamp was written in), so a user's whole history of
+        # links is not read to count one hour of it.
+        db = self._db()
+        rows = db.list(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
-            filters=list(filters),
+            filters=[*filters, db.created_at >= since - timedelta(days=1)],
             return_type="dto",
             override_dto=EmailVerificationTokenModel,
         )
