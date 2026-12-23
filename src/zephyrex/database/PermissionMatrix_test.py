@@ -312,6 +312,24 @@ class TestCoverage:
         assert world.invitation is not None, "auth_invitations is not loaded"
 
 
+def _fresh_grant(world: Any) -> str:
+    """A grant to delete through PermissionManager, on a real team record:
+    revoking checks the grant's target (SHARE or DELETE on it, finding 17),
+    and the factory's own resource_type/resource_id name nothing."""
+    target = fresh_record(world, "rotations")
+    placement = world.factory.parent_placement(
+        "permissions", world.ids["creator"], world.team
+    )
+    return str(
+        world.factory.write(
+            "permissions",
+            {**placement, "resource_type": "rotations", "resource_id": target},
+            world.ids["creator"],
+            world.team,
+        )
+    )
+
+
 @pytest.mark.parametrize("table, path, level, actor, want", _cells())
 def test_cell(world, records, managers, table, path, level, actor, want):
     if path == "filter":
@@ -322,7 +340,12 @@ def test_cell(world, records, managers, table, path, level, actor, want):
         manager = managers.get(table)
         if manager is None:
             pytest.skip(f"{table} has no manager")
-        record = fresh_record(world, table) if level == "DELETE" else records(table)
+        if level != "DELETE":
+            record = records(table)
+        elif table == "permissions":
+            record = _fresh_grant(world)
+        else:
+            record = fresh_record(world, table)
         got = ask_manager(world, manager, table, record, actor, level)
     assert got == want, f"{actor} {level} {table} via {path}: {got}, declared {want}"
 
