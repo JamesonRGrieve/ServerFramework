@@ -22,9 +22,16 @@ from zephyrex.logic.BLL_Providers import (
     RotationModel,
     RotationProviderInstanceModel,
 )
+from zephyrex.testing.QueryProbes import ProbeContext
 
 # Initialize faker
 faker = lazy_faker()
+
+
+def _probe_settings_catalogue(context: ProbeContext) -> Any:
+    return context.server.get(
+        f"/v1/provider/{context.entity['id']}/settings", headers=context.headers
+    )
 
 
 @pytest.mark.ep
@@ -53,6 +60,9 @@ class TestProviderEndpoints(AbstractEPTest):
         "agent_settings_json": '{"updated": "value"}',
     }
     unique_fields = ["name"]
+    query_probes = {
+        "ProviderManager.settings_catalogue_route": _probe_settings_catalogue,
+    }
 
     def create_payload(
         self,

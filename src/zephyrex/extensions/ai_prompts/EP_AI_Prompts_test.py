@@ -10,9 +10,18 @@ from zephyrex.endpoints.AbstractEPTest import AbstractEPTest
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptModel
 from zephyrex.extensions.ai_prompts.EXT_AI_Prompts import EXT_AI_Prompts
+from zephyrex.testing.QueryProbes import ProbeContext
 
 # Initialize faker
 faker = lazy_faker()
+
+
+def _probe_build(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"/v1/prompt/{context.entity['id']}/build",
+        json={"variables": {}},
+        headers=context.headers,
+    )
 
 
 @pytest.mark.ep
@@ -63,6 +72,7 @@ class TestPromptEndpoints(AbstractEPTest, ExtensionServerMixin):
         "description": "Updated prompt description.",
     }
     unique_fields = []  # Prompts don't have unique constraints
+    query_probes = {"PromptManager.build_route": _probe_build}
 
     # Tests to skip (if any)
     _skip_tests = [

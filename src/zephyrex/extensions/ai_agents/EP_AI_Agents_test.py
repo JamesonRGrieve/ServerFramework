@@ -46,9 +46,16 @@ from zephyrex.extensions.conversations.EP_Conversations_test import (
 from zephyrex.extensions.conversations.EP_Conversations_test import (
     TestMessageEndpoints as EXT_MessageEndpointTests,
 )
+from zephyrex.testing.QueryProbes import ProbeContext
 
 # Initialize faker
 faker = lazy_faker()
+
+
+def _probe_agent_abilities(context: ProbeContext) -> Any:
+    return context.server.get(
+        f"/v1/agent/{context.entity['id']}/abilities", headers=context.headers
+    )
 
 
 @pytest.mark.ep
@@ -81,6 +88,7 @@ class TestAgentEndpoints(AbstractEPTest, ExtensionServerMixin):
         "favourite": True,
     }
     unique_fields = ["name"]
+    query_probes = {"AgentManager.abilities_route": _probe_agent_abilities}
 
     def nest_payload_in_entity(self, entity: dict) -> dict:
         """Wrap the payload in an entity wrapper using self.entity_name."""
