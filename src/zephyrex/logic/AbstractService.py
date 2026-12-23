@@ -91,7 +91,31 @@ class AbstractService(ABC):
     - Automatic error handling and retry logic
     - Resource cleanup
     - Lifecycle management (start, stop, pause)
+
+    ``RUN_BACKGROUND_SERVICES`` starts every service in each of a server's
+    worker processes. A service whose work must happen once per server (a
+    poll, an export, a batch sent to a paid endpoint) sets
+    ``once_per_server = True``: each pass then runs only in the worker that
+    holds the server lock named ``once_per_server_name`` (the class's dotted
+    name by default), and another worker takes over within
+    ``once_per_server_retry_seconds`` of the holder's death
+    (:class:`zephyrex.lib.AdvisoryLock.OncePerServerLock`). The lock is asked
+    for on the service's own database (``db``).
     """
+
+    once_per_server: ClassVar[bool] = False
+    once_per_server_retry_seconds: ClassVar[float] = 5.0
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        # A loop of its own that never asks is_this_workers_turn would run
+        # the work in every worker: refuse the flag there, at definition.
+        loop = getattr(cls.run_service_loop, "asks_once_per_server", False)
+        if cls.once_per_server and not loop:
+            raise TypeError(
+                f"{cls.__name__} sets once_per_server, but its run_service_loop "
+                "does not ask is_this_workers_turn; it would run in every worker"
+            )
 
     def __init__(
         self,
@@ -129,7 +153,55 @@ class AbstractService(ABC):
         # cleared only by an explicit reset (admin action / tests).
         self.failed: bool = False
         self._failed_reason: Optional[str] = None
+        self._server_lock: Any = None
         self._configure_service(**kwargs)
+
+    @property
+    def once_per_server_name(self) -> str:
+        """The server lock's name: the service class's dotted name."""
+        cls = type(self)
+        return f"{cls.__module__}.{cls.__qualname__}"
+
+    def is_this_workers_turn(self) -> bool:
+        """Whether this worker runs the next pass: always, unless the service
+        is ``once_per_server`` and another worker holds the server lock. Runs
+        on a worker thread (it may open a connection)."""
+        if not self.once_per_server:
+            return True
+        if self._server_lock is None:
+            from zephyrex.lib.AdvisoryLock import OncePerServerLock
+
+            self._server_lock = OncePerServerLock(
+                self.once_per_server_name,
+                retry_seconds=self.once_per_server_retry_seconds,
+            )
+        return bool(self._server_lock.held(self._server_lock_engine()))
+
+    def _server_lock_engine(self) -> Any:
+        """The database to ask for the server lock on: the service's own
+        session, else its ``db_manager``, else its ``model_registry``'s (as
+        an extension's services are built)."""
+        if self._db is not None:
+            return self._db.get_bind().engine
+        manager = self.db_manager
+        if manager is None:
+            registry = getattr(self, "model_registry", None)
+            manager = getattr(getattr(registry, "DB", None), "manager", None)
+        if manager is None:
+            raise RuntimeError(
+                f"{type(self).__name__} is once_per_server but has no database "
+                "(db, db_manager or model_registry) to hold the server lock on"
+            )
+        session = manager.get_session()
+        try:
+            return session.get_bind().engine
+        finally:
+            session.close()
+
+    def _release_server_lock(self) -> None:
+        lock = getattr(self, "_server_lock", None)
+        if lock is not None:
+            lock.release()
 
     def _configure_service(self, **kwargs) -> None:
         """
@@ -160,8 +232,11 @@ class AbstractService(ABC):
         logger.debug(f"Started {self.__class__.__name__} ({self.service_id})")
 
     def stop(self) -> None:
-        """Stop the service from running."""
+        """Stop the service from running, giving up its server lock so that
+        another worker takes the work over."""
         self.running = False
+        # Also reached from __del__, which may come before __init__ ended.
+        self._release_server_lock()
         logger.debug(f"Stopped {self.__class__.__name__} ({self.service_id})")
 
     def pause(self) -> None:
@@ -278,6 +353,11 @@ class AbstractService(ABC):
                 # Update last run time
                 self._last_run_time = current_time  # type: ignore[assignment]
 
+                # A once-per-server service runs only in the lock's holder.
+                if not await call_off_loop(self.is_this_workers_turn):
+                    await asyncio.sleep(min(1.0, max(0.05, self.interval_seconds)))
+                    continue
+
                 # Run the update method
                 await call_off_loop(self.update)
 
@@ -298,6 +378,8 @@ class AbstractService(ABC):
                     await asyncio.sleep(self.retry_delay_seconds)
                 else:
                     break  # Stop the service if we shouldn't retry
+
+    run_service_loop.asks_once_per_server = True  # type: ignore[attr-defined]
 
     @abstractmethod
     def update(self) -> Optional[Awaitable[None]]:
@@ -516,6 +598,10 @@ class ScheduledService(AbstractService):
                         min(1.0, max(0.05, (due - now).total_seconds()))
                     )
                     continue
+                # A once-per-server service runs only in the lock's holder.
+                if not await call_off_loop(self.is_this_workers_turn):
+                    await asyncio.sleep(1.0)
+                    continue
                 await call_off_loop(self.update)
                 self.last_run_at = now
                 await call_off_loop(self._persist_last_run)
@@ -529,6 +615,8 @@ class ScheduledService(AbstractService):
                     await asyncio.sleep(self.retry_delay_seconds)
                 else:
                     break
+
+    run_service_loop.asks_once_per_server = True  # type: ignore[attr-defined]
 
 
 # ----- QueueConsumer ----------------------------------------------------------

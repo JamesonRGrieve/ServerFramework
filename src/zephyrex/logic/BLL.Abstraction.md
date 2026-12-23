@@ -113,6 +113,31 @@ class AbstractService(ABC):
 - `run_service_loop()` - Main async loop
 - `cleanup()` - Resource cleanup
 
+### Once per server
+
+`RUN_BACKGROUND_SERVICES=true` starts every service in each of the server's
+worker processes, so by default a service's work runs once per worker. Work
+that must happen once per server (a poll, an export, a batch sent to a paid
+endpoint) declares it:
+
+```python
+class LoreEmbedding(ScheduledService):
+    once_per_server = True
+```
+
+Each pass then runs only in the worker that holds the server lock, named
+`once_per_server_name` (the class's dotted name by default). The lock lasts
+for the life of the holding process. On Postgres it is a session advisory lock
+on a connection kept out of the pool, so it holds across hosts that share the
+database. On any other database it is a file lock on the host. When the holder
+stops (`stop()` gives the lock up) or dies, another worker takes over within
+`once_per_server_retry_seconds` (default 5). Losing workers skip their passes
+and never wait. An error while asking for the lock skips that pass and is
+logged. `AbstractService`'s and `ScheduledService`'s loops honour the flag. A
+subclass with a `run_service_loop` of its own that sets it is refused when the
+class is defined (`StreamingService`, the outbox relay and the RADIUS listener
+have their own loops). The lock is `zephyrex.lib.AdvisoryLock.OncePerServerLock`.
+
 ### Error Handling
 
 - Configurable `max_failures` before stopping

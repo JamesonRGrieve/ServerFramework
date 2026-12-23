@@ -15,6 +15,10 @@ Two backends ship:
 Backend selection is controlled by the ``LOCK_BACKEND`` environment variable
 (``"postgres"`` or ``"memory"``; default is ``"memory"``).
 
+``OncePerServerLock`` is the other shape: a try-lock a worker process holds
+for its lifetime, so that of a server's workers exactly one does a job
+(a background service declared ``once_per_server``).
+
 Usage::
 
     async with acquire_lock("payment.subscription_renew:user-42", timeout=5):
@@ -141,6 +145,131 @@ class PostgresAdvisoryLock:
         # Transaction-scoped locks release automatically on commit/rollback.
         # We do not force commit here; the caller controls the transaction.
         self._acquired = False
+
+
+# ---------------------------------------------------------------------------
+# Process-lifetime try-lock: which worker does a job once per server
+# ---------------------------------------------------------------------------
+
+
+class OncePerServerLock:
+    """Which of a server's worker processes does a job that wants doing once.
+
+    The one holding the lock does; :meth:`held` takes it when it is free and
+    never waits. The holder keeps it for as long as its process lives: on
+    Postgres a session advisory lock (``pg_try_advisory_lock(hashtext(name))``)
+    on an autocommit connection of its own, taken out of the pool so that
+    closing it ends the session; on any other database an exclusive ``flock``
+    on a file named for the lock and the database, so the workers of one host
+    share it. When the holder's process or connection ends, the lock is freed
+    and the next to ask takes over. A worker that lost asks again at most
+    every ``retry_seconds``, so it does not open a connection on every pass.
+    An error while asking (the database away) answers "not this pass" and is
+    logged; it never raises (Zephyrex RPG Wiki's OneWorker, 2026-12-23)."""
+
+    def __init__(self, name: str, retry_seconds: float = 5.0) -> None:
+        self.name = name
+        self.retry_seconds = retry_seconds
+        self._connection: Any = None
+        self._file: Any = None
+        self._next_try = 0.0
+
+    def held(self, engine: Any) -> bool:
+        """Whether this process is the one, taking the lock when it is free."""
+        import time
+
+        from zephyrex.lib.Logging import logger
+
+        if self._still_held():
+            return True
+        now = time.monotonic()
+        if now < self._next_try:
+            return False
+        try:
+            won = (
+                self._take_postgres(engine)
+                if engine.dialect.name == "postgresql"
+                else self._take_file(engine)
+            )
+        except Exception as error:  # noqa: BLE001 - not the one this pass
+            logger.warning(f"{self.name}: asking for the server lock: {error}")
+            won = False
+        if not won:
+            self._next_try = now + self.retry_seconds
+        return won
+
+    def release(self) -> None:
+        """Give the lock up (a stopping service); safe to call when not held."""
+        connection, self._connection = self._connection, None
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:  # noqa: BLE001 - already gone, and the lock with it
+                pass
+        handle, self._file = self._file, None
+        if handle is not None:
+            try:
+                handle.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _still_held(self) -> bool:
+        if self._file is not None:
+            return True
+        if self._connection is None:
+            return False
+        from sqlalchemy import text
+
+        try:
+            self._connection.execute(text("SELECT 1"))
+            return True
+        except Exception:  # noqa: BLE001 - the session is gone, and the lock with it
+            self.release()
+            return False
+
+    def _take_postgres(self, engine: Any) -> bool:
+        from sqlalchemy import text
+
+        # Autocommit: the lock is the session's, so no transaction stays open.
+        connection = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+        try:
+            won = bool(
+                connection.execute(
+                    text("SELECT pg_try_advisory_lock(hashtext(:name))"),
+                    {"name": self.name},
+                ).scalar()
+            )
+        except Exception:
+            connection.invalidate()
+            connection.close()
+            raise
+        if not won:
+            connection.close()
+            return False
+        # Out of the pool: a pooled connection, returned, would keep the lock.
+        connection.detach()
+        self._connection = connection
+        return True
+
+    def _take_file(self, engine: Any) -> bool:
+        import fcntl
+        import hashlib
+        import tempfile
+
+        where = engine.url.render_as_string(hide_password=True)
+        digest = hashlib.sha256(f"{self.name}\0{where}".encode()).hexdigest()[:32]
+        path = os.path.join(tempfile.gettempdir(), f"zephyrex-once-{digest}.lock")
+        handle = open(path, "a")
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.close()
+            return False
+        except Exception:
+            handle.close()
+            raise
+        self._file = handle
+        return True
 
 
 # ---------------------------------------------------------------------------
