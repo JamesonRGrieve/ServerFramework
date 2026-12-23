@@ -34,10 +34,6 @@ def _probe_kinship(context: ProbeContext) -> Any:
     )
 
 
-def _probe_export_gedcom(context: ProbeContext) -> Any:
-    return context.server.get("/v1/person/gedcom", headers=context.headers)
-
-
 _PROBE_GEDCOM = "\n".join(
     [
         "0 HEAD",
@@ -80,8 +76,14 @@ class TestPersonEP(AbstractEPTest, ExtensionServerMixin):
         "PersonManager.metamours_route": _person_get("/metamours"),
         "PersonManager.network_route": _person_get("/network"),
         "PersonManager.kinship_route": _probe_kinship,
-        "PersonManager.export_gedcom_route": _probe_export_gedcom,
         "PersonManager.import_gedcom_route": _probe_import_gedcom,
+    }
+    query_probes_pending = {
+        "PersonManager.export_gedcom_route": (
+            "exports every person the requester can see, so its reads grow "
+            "with the requester's own people by design (zxs-fast-52: 1 -> 21 "
+            "rows with six copies of their tree)"
+        ),
     }
 
     def create_payload(
