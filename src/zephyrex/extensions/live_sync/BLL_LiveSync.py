@@ -39,6 +39,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel as ResponseModel
 from pydantic import Field, field_validator
+from sqlalchemy import or_
 
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env, env_int
@@ -317,8 +318,18 @@ class LiveSyncManager(AbstractBLLManager, RouterMixin):
     def _user_id(self) -> str:
         return str(self.requester.id)
 
-    def _devices(self, channel: str) -> list[Any]:
+    def _devices(
+        self, channel: str, client_ids: set[str], or_main: bool = False
+    ) -> list[Any]:
+        """The user's devices on ``channel`` among ``client_ids`` (and, with
+        ``or_main``, whichever is main). Every window that ever joined keeps a
+        row, so a read names the devices it needs rather than listing them."""
         DB = LiveDeviceModel.DB(self.model_registry.DB.manager.Base)
+        which: Any = DB.client_id.in_(sorted(client_ids))
+        if or_main:
+            which = or_(which, DB.is_main.is_(True))
+        elif not client_ids:
+            return []
         rows = DB.list(
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
@@ -326,6 +337,7 @@ class LiveSyncManager(AbstractBLLManager, RouterMixin):
                 DB.created_by_user_id == self._user_id,
                 DB.channel == channel,
                 DB.deleted_at.is_(None),
+                which,
             ],
             return_type="dto",
             override_dto=LiveDeviceModel,
@@ -345,15 +357,14 @@ class LiveSyncManager(AbstractBLLManager, RouterMixin):
                     main=bool(device.is_main),
                     connected=device.client_id in connected,
                 )
-                for device in self._devices(channel)
-                if device.client_id in connected
+                for device in self._devices(channel, connected)
             ]
         )
 
     def _register(self, channel: str, client_id: str, label: str | None) -> None:
         """Record the device as seen now; it becomes main when no connected device is."""
-        devices = self._devices(channel)
         connected = HUB.connected(self._user_id, channel) - {client_id}
+        devices = self._devices(channel, connected | {client_id})
         has_main = any(d.is_main and d.client_id in connected for d in devices)
         mine = next((d for d in devices if d.client_id == client_id), None)
         now = datetime.now(UTC)
@@ -377,8 +388,9 @@ class LiveSyncManager(AbstractBLLManager, RouterMixin):
     def _set_main(self, channel: str, client_id: str | None) -> None:
         """Make ``client_id`` the channel's only main device (``None``: the
         longest-connected device left, if any)."""
-        devices = self._devices(channel)
         connected = HUB.connected(self._user_id, channel)
+        wanted = connected if client_id is None else {client_id}
+        devices = self._devices(channel, wanted, or_main=True)
         if client_id is None:
             live = sorted(
                 (d for d in devices if d.client_id in connected),
@@ -440,8 +452,7 @@ class LiveSyncManager(AbstractBLLManager, RouterMixin):
             with anyio.CancelScope(shield=True):
                 if not rejoined:
                     was_main = any(
-                        d.client_id == client_id and d.is_main
-                        for d in self._devices(channel)
+                        d.is_main for d in self._devices(channel, {client_id})
                     )
                     if was_main:
                         self._set_main(channel, None)
@@ -494,9 +505,8 @@ class LiveSyncManager(AbstractBLLManager, RouterMixin):
                 status_code=413,
                 detail=f"A message's data may be at most {MAX_MESSAGE_BYTES} bytes",
             )
-        if body.client_id not in HUB.connected(self._user_id, channel) and not any(
-            d.client_id == body.client_id for d in self._devices(channel)
-        ):
+        joined = body.client_id in HUB.connected(self._user_id, channel)
+        if not joined and not self._devices(channel, {body.client_id}):
             raise HTTPException(
                 status_code=409, detail="Join the channel before sending to it"
             )

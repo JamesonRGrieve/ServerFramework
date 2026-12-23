@@ -126,12 +126,12 @@ def test_a_user_without_mfa_is_signed_in_by_the_link(server, inbox):
 # Query probes (zephyrex.testing.QueryProbes): a new user per call, each
 # request from a cleared rate-limit count.
 def _probe_email(context: ProbeContext) -> str:
-    # A browser with no session: a session cookie left by an earlier test
-    # would make these posts need a CSRF token.
-    context.server.cookies.clear()
     reset_rate_limit_counts()
     email = f"link_probe_{uuid.uuid4().hex[:8]}@example.com"
     create_user(context.server, email=email)
+    # A browser with no session: signing the user up left its session
+    # cookie, and a post carrying one needs a CSRF token.
+    context.server.cookies.clear()
     return email
 
 

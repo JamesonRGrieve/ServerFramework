@@ -133,6 +133,36 @@ class TestLiveSync(ExtensionServerMixin):
         await phone.close()
         await laptop.close()
 
+    # LiveSyncManager's routes stay in query_probes_pending.json: a copy of the
+    # world copies the prober's own devices on the channel with the same
+    # client ids, so they are its devices, and events_route is a stream that
+    # never ends. This test holds the reads to the devices they name instead.
+    async def test_a_read_names_the_devices_it_needs(self, model_registry, admin_a):
+        """Every window that ever joined keeps a row: listing, joining and
+        sending read the connected devices (and the main one), not them all."""
+        manager = self._manager(model_registry, admin_a)
+        for n in range(12):
+            manager.create(
+                channel="prompter-stale",
+                client_id=f"gone-{n}",
+                is_main=n == 0,
+            )
+        laptop = await self._join(model_registry, admin_a, "prompter-stale", "laptop")
+        assert [d["client_id"] for d in await laptop.presence()] == ["laptop"]
+        assert [
+            d.client_id for d in manager._devices("prompter-stale", {"laptop"})
+        ] == ["laptop"]
+        with_main = manager._devices("prompter-stale", {"laptop"}, or_main=True)
+        assert {d.client_id for d in with_main} == {"laptop", "gone-0"}
+        assert manager._devices("prompter-stale", set()) == []
+        await manager.post_route(
+            channel="prompter-stale",
+            body=LivePost(client_id="laptop", type="claim", data={}),
+        )
+        mains = manager._devices("prompter-stale", set(), or_main=True)
+        assert [d.client_id for d in mains] == ["laptop"]
+        await laptop.close()
+
     async def test_claim_moves_control_and_leaving_hands_it_on(
         self, model_registry, admin_a
     ):
