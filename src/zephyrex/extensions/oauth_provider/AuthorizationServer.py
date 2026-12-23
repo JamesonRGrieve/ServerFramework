@@ -414,11 +414,15 @@ class AuthorizationServer:
             raise refused
         return client
 
-    def _registered_resources(self) -> List[str]:
+    def _registered_resources(self, wanted: List[str]) -> List[str]:
+        """Which of ``wanted`` are registered resource servers: read for
+        those, not every registered resource."""
+        if not wanted:
+            return []
         return [
             c.resource_uri
             for c in self.clients.find(
-                self.clients.db.resource_uri.isnot(None),
+                self.clients.db.resource_uri.in_(sorted(set(wanted))),
                 self.clients.db.is_enabled == True,  # noqa: E712
             )
         ]
@@ -584,7 +588,7 @@ class AuthorizationServer:
             if not parameters["max_age"].isdigit():
                 raise invalid_request("max_age is a non-negative integer")
             max_age = int(parameters["max_age"])
-        registered = self._registered_resources()
+        registered = self._registered_resources(resources)
         for resource in resources:
             if resource not in registered:
                 raise OAuthError("invalid_target", "an unknown resource was requested")

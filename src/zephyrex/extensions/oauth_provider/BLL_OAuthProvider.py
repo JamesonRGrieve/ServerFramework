@@ -477,7 +477,7 @@ class OauthGrantManager(AbstractBLLManager, RouterMixin):
         """Record that the requester consents to ``client`` holding
         ``scopes``, adding to any consent they already gave it."""
         existing: List[OauthGrantModel] = self.list(
-            user_id=self.requester.id, client_id=client.client_id
+            user_id=self.requester.id, client_id=client.client_id, limit=1
         )
         if existing:
             grant = existing[0]
