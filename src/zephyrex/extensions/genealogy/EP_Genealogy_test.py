@@ -3,7 +3,7 @@
 suite, then the family-tree and GEDCOM routes against a real server."""
 
 import uuid
-from typing import Dict, List
+from typing import Any, Dict, List
 
 import pytest
 
@@ -13,6 +13,47 @@ from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.genealogy.BLL_Genealogy import PersonModel, RelationshipModel
 from zephyrex.extensions.genealogy.EXT_Genealogy import EXT_Genealogy
 from zephyrex.extensions.genealogy.GEDCOM import parse
+from zephyrex.testing.QueryProbes import ProbeContext, QueryProbe
+
+
+def _person_get(suffix: str) -> QueryProbe:
+    """A probe that GETs one of the probe person's routes."""
+
+    def probe(context: ProbeContext) -> Any:
+        return context.server.get(
+            f"/v1/person/{context.entity['id']}{suffix}", headers=context.headers
+        )
+
+    return probe
+
+
+def _probe_kinship(context: ProbeContext) -> Any:
+    person = context.entity["id"]
+    return context.server.get(
+        f"/v1/person/{person}/kinship/{person}", headers=context.headers
+    )
+
+
+def _probe_export_gedcom(context: ProbeContext) -> Any:
+    return context.server.get("/v1/person/gedcom", headers=context.headers)
+
+
+_PROBE_GEDCOM = "\n".join(
+    [
+        "0 HEAD",
+        "1 GEDC",
+        "2 VERS 5.5.1",
+        "0 @I1@ INDI",
+        "1 NAME Probe /Person/",
+        "0 TRLR",
+    ]
+)
+
+
+def _probe_import_gedcom(context: ProbeContext) -> Any:
+    return context.server.post(
+        "/v1/person/gedcom", json={"gedcom": _PROBE_GEDCOM}, headers=context.headers
+    )
 
 
 class TestPersonEP(AbstractEPTest, ExtensionServerMixin):
@@ -29,6 +70,19 @@ class TestPersonEP(AbstractEPTest, ExtensionServerMixin):
     create_fields = {"name": lambda: f"Person {uuid.uuid4()}"}
     update_fields = {"description": lambda: f"Updated {uuid.uuid4()}"}
     unique_fields: List[str] = []
+    # linked_network_route stays pending: it answers 404 to a requester
+    # with no self person, which the prober has none of.
+    query_probes = {
+        "PersonManager.ancestors_route": _person_get("/ancestors"),
+        "PersonManager.descendants_route": _person_get("/descendants"),
+        "PersonManager.card_route": _person_get("/card"),
+        "PersonManager.connections_route": _person_get("/connections"),
+        "PersonManager.metamours_route": _person_get("/metamours"),
+        "PersonManager.network_route": _person_get("/network"),
+        "PersonManager.kinship_route": _probe_kinship,
+        "PersonManager.export_gedcom_route": _probe_export_gedcom,
+        "PersonManager.import_gedcom_route": _probe_import_gedcom,
+    }
 
     def create_payload(
         self,
