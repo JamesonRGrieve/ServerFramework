@@ -19,6 +19,12 @@ from zephyrex.lib.Environment import env, refresh_settings
 from zephyrex.logic.BLL_Auth import TeamModel, UserManager, UserModel, UserTeamModel
 from zephyrex.pydantic2.registry import ModelRegistry
 from zephyrex.testing.factories import create_user, current_if_match
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 # Pin the JWT audience/issuer before any token is minted (see
 # conversations/EP_Conversations_test.py for why).
@@ -799,3 +805,157 @@ class TestAbilities(ScimServer):
     async def test_others_see_no_connections(self, admin_a, okta):
         connections = await EXT_SCIMConsumer.list_scim_connections(admin_a.id)
         assert okta["id"] not in {c["id"] for c in connections}
+
+
+# Query probes (zephyrex.testing.QueryProbes), signed in with a connection's
+# token. A write takes a fresh user or group each call; a read shares one.
+# list_users_route and list_groups_route stay in query_probes_pending.json:
+# they answer the connection's whole set, and the copies are its own.
+def _probe_user(context: ProbeContext) -> Dict[str, Any]:
+    made = context.server.post(
+        f"{SCIM}/Users", json=user_body(unique("probe")), headers=context.headers
+    )
+    assert made.status_code == 201, made.text
+    created: Dict[str, Any] = made.json()
+    return created
+
+
+def _probe_group(context: ProbeContext) -> Dict[str, Any]:
+    made = context.server.post(
+        f"{SCIM}/Groups",
+        json={"schemas": [GROUP_URN], "displayName": unique("Probe")},
+        headers=context.headers,
+    )
+    assert made.status_code == 201, made.text
+    created: Dict[str, Any] = made.json()
+    return created
+
+
+def _probe_shared(context: ProbeContext, kind: str) -> str:
+    if kind not in context.extra:
+        made = _probe_user(context) if kind == "Users" else _probe_group(context)
+        context.extra[kind] = made["id"]
+    found: str = context.extra[kind]
+    return found
+
+
+def _probe_get(kind: str) -> Any:
+    def probe(context: ProbeContext) -> Any:
+        return context.server.get(
+            f"{SCIM}/{kind}/{_probe_shared(context, kind)}", headers=context.headers
+        )
+
+    return probe
+
+
+def _probe_discovery(path: str) -> Any:
+    def probe(context: ProbeContext) -> Any:
+        return context.server.get(f"{SCIM}/{path}", headers=context.headers)
+
+    return probe
+
+
+def _probe_create_user(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"{SCIM}/Users", json=user_body(unique("probe")), headers=context.headers
+    )
+
+
+def _probe_create_group(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"{SCIM}/Groups",
+        json={"schemas": [GROUP_URN], "displayName": unique("Probe")},
+        headers=context.headers,
+    )
+
+
+def _probe_replace_user(context: ProbeContext) -> Any:
+    made = _probe_user(context)
+    return context.server.put(
+        f"{SCIM}/Users/{made['id']}",
+        json=user_body(made["userName"], displayName="Ada L."),
+        headers=context.headers,
+    )
+
+
+def _probe_replace_group(context: ProbeContext) -> Any:
+    made = _probe_group(context)
+    return context.server.put(
+        f"{SCIM}/Groups/{made['id']}",
+        json={"schemas": [GROUP_URN], "displayName": made["displayName"] + "!"},
+        headers=context.headers,
+    )
+
+
+def _probe_patch_user(context: ProbeContext) -> Any:
+    made = _probe_user(context)
+    return context.server.patch(
+        f"{SCIM}/Users/{made['id']}",
+        json=patch_body({"op": "replace", "path": "displayName", "value": "A."}),
+        headers=context.headers,
+    )
+
+
+def _probe_patch_group(context: ProbeContext) -> Any:
+    made = _probe_group(context)
+    member = _probe_shared(context, "Users")
+    return context.server.patch(
+        f"{SCIM}/Groups/{made['id']}",
+        json=patch_body({"op": "add", "path": "members", "value": [{"value": member}]}),
+        headers=context.headers,
+    )
+
+
+def _probe_delete_user(context: ProbeContext) -> Any:
+    made = _probe_user(context)
+    return context.server.delete(f"{SCIM}/Users/{made['id']}", headers=context.headers)
+
+
+def _probe_delete_group(context: ProbeContext) -> Any:
+    made = _probe_group(context)
+    return context.server.delete(f"{SCIM}/Groups/{made['id']}", headers=context.headers)
+
+
+QUERY_PROBES = {
+    "ScimResourceManager.service_provider_config_route": _probe_discovery(
+        "ServiceProviderConfig"
+    ),
+    "ScimResourceManager.resource_types_route": _probe_discovery("ResourceTypes"),
+    "ScimResourceManager.schemas_route": _probe_discovery("Schemas"),
+    "ScimResourceManager.get_user_route": _probe_get("Users"),
+    "ScimResourceManager.get_group_route": _probe_get("Groups"),
+    "ScimResourceManager.create_user_route": _probe_create_user,
+    "ScimResourceManager.create_group_route": _probe_create_group,
+    "ScimResourceManager.replace_user_route": _probe_replace_user,
+    "ScimResourceManager.replace_group_route": _probe_replace_group,
+    "ScimResourceManager.patch_user_route": _probe_patch_user,
+    "ScimResourceManager.patch_group_route": _probe_patch_group,
+    "ScimResourceManager.delete_user_route": _probe_delete_user,
+    "ScimResourceManager.delete_group_route": _probe_delete_group,
+}
+
+
+class TestScimQueryProbes(ScimServer):
+    def test_query_probes_flat_with_unrelated_data(self, server, registry, root):
+        """Each SCIM route reads its own connection and resource, however many
+        other connections, resources and log entries there are."""
+        connection = self.register(server, root)
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.manager.__name__ == "ScimResourceManager"
+        ]
+        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=None,
+                team=None,
+                entity=None,
+                headers=bearer(connection["token"]),
+            ),
+            registry.database_manager.engine,
+            extension_tables(registry.database_manager.Base.metadata, "scim_consumer"),
+        )

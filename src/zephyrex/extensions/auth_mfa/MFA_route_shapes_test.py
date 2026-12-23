@@ -126,8 +126,9 @@ class TestMFARouteShapes(ExtensionServerMixin):
 
 
 # Query probes (zephyrex.testing.QueryProbes). Disabling and deleting take a
-# fresh method each call; the rest share one TOTP method and its recovery
-# codes, a new code for each recovery check.
+# fresh method each call, and so does verifying (a verified method's seed is
+# never shown again); the rest share one unverified TOTP method, and each
+# recovery check generates the code it uses.
 def _probe_method(context: ProbeContext) -> str:
     manager = MultifactorMethodManager(
         requester_id=context.user.id,
@@ -150,7 +151,8 @@ def _probe_provisioning(context: ProbeContext) -> Any:
 
 
 def _probe_verify(context: ProbeContext) -> Any:
-    base = f"{MFA}/{_probe_shared(context)}"
+    # A fresh method each call: a verified method's seed is never shown again.
+    base = f"{MFA}/{_probe_method(context)}"
     provisioning = context.server.get(
         f"{base}/totp/provisioning", headers=context.headers
     )
@@ -171,14 +173,14 @@ def _probe_generate(context: ProbeContext) -> Any:
 
 
 def _probe_recovery(context: ProbeContext) -> Any:
-    codes = context.extra.setdefault("codes", [])
-    if not codes:
-        generated = _probe_generate(context)
-        assert generated.status_code == 200, generated.text
-        codes.extend(generated.json())
+    base = f"{MFA}/{_probe_shared(context)}"
+    generated = context.server.post(
+        f"{base}/recovery/generate", json={"count": 1}, headers=context.headers
+    )
+    assert generated.status_code == 200, generated.text
     return context.server.post(
-        f"{MFA}/{_probe_shared(context)}/recovery/verify",
-        json={"code": codes.pop()},
+        f"{base}/recovery/verify",
+        json={"code": generated.json()[0]},
         headers=context.headers,
     )
 
