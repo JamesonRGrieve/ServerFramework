@@ -124,12 +124,7 @@
     "WebAuthnCeremonyManager.reauthenticate_verify",
     "WebAuthnCeremonyManager.register_options",
     "WebAuthnCeremonyManager.register_verify",
-    "X509AuthorityManager.certificate_route",
     "X509AuthorityManager.crl_route",
-    "X509AuthorityManager.generate_route",
-    "X509AuthorityManager.import_route",
-    "X509AuthorityManager.list_route",
-    "X509IssuedCertificateManager.issue_route",
-    "X509IssuedCertificateManager.revoke_route"
+    "X509AuthorityManager.list_route"
   ]
 }

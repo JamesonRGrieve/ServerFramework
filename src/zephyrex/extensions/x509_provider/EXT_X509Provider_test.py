@@ -35,6 +35,12 @@ from zephyrex.extensions.x509_provider.PRV_X509CertificateAuthority import (
 from zephyrex.lib.Environment import env, refresh_settings
 from zephyrex.logic.BLL_Providers import ProviderInstanceSettingModel
 from zephyrex.testing.factories import create_user, generate_test_email
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 # Minted and verified tokens must agree on issuer and audience whichever
 # module runs first (see EP_Conversations_test).
@@ -683,3 +689,87 @@ class TestX509Provider(ExtensionServerMixin):
         assert entry is not None
         reason = entry.extensions.get_extension_for_class(x509.CRLReason).value.reason
         assert reason == x509.ReasonFlags.cessation_of_operation
+
+    def test_query_probes_flat_with_unrelated_data(self, server, authority, admin_a):
+        """Issuing, revoking and the CA routes read the certificate and CA they
+        name, however many other issued certificates there are."""
+        managers = ("X509AuthorityManager", "X509IssuedCertificateManager")
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.manager.__name__ in managers
+        ]
+        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=admin_a,
+                team=None,
+                entity=None,
+                headers=auth(admin_a),
+            ),
+            registry.database_manager.engine,
+            extension_tables(registry.database_manager.Base.metadata, "x509_provider"),
+        )
+
+
+# Query probes (zephyrex.testing.QueryProbes). The prober issues and revokes
+# its own certificates; root generates and imports CAs. list_route and
+# crl_route stay in query_probes_pending.json: the list is every CA, and a
+# CRL lists every certificate its CA revoked.
+def _probe_issue(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"{PREFIX}/certificate/issue",
+        json={"csr_pem": csr_pem()},
+        headers=context.headers,
+    )
+
+
+def _probe_revoke(context: ProbeContext) -> Any:
+    issued = _probe_issue(context)
+    assert issued.status_code == 200, issued.text
+    return context.server.post(
+        f"{PREFIX}/certificate/{issued.json()['certificate']['id']}/revoke",
+        json={"reason": "superseded"},
+        headers=context.headers,
+    )
+
+
+def _probe_certificate(context: ProbeContext) -> Any:
+    fp = active_ca(context.server)["fingerprint_sha256"]
+    return context.server.get(f"{PREFIX}/ca/{fp}")
+
+
+def _probe_generate(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"{PREFIX}/ca/generate",
+        json={"name": f"probe-{uuid.uuid4().hex[:8]}", "common_name": "Probe CA"},
+        headers=root_headers(),
+    )
+
+
+def _probe_import(context: ProbeContext) -> Any:
+    external = Authority.generated(
+        "Probe Imported CA", "rsa-3072", timedelta(days=30), datetime.now(timezone.utc)
+    )
+    return context.server.post(
+        f"{PREFIX}/ca/import",
+        json={
+            "name": f"probe-{uuid.uuid4().hex[:8]}",
+            "certificate_pem": external.certificate_pem,
+            "key_pem": external.key_pem(),
+        },
+        headers=root_headers(),
+    )
+
+
+QUERY_PROBES = {
+    "X509IssuedCertificateManager.issue_route": _probe_issue,
+    "X509IssuedCertificateManager.revoke_route": _probe_revoke,
+    "X509AuthorityManager.certificate_route": _probe_certificate,
+    "X509AuthorityManager.generate_route": _probe_generate,
+    "X509AuthorityManager.import_route": _probe_import,
+}
