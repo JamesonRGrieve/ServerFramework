@@ -281,4 +281,3 @@ def test_the_walk_is_built_once_and_bound_to_each_requester(
     assert set(member_reach.ids[0]) == {family["child"].id, family["parent"].id}
     assert set(member_reach.ids[1]) == {family["child"].id}
     assert outsider_reach.ids == ((family["other"].id,), (family["other"].id,))
-
