@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Any server that speaks the OpenAI API (Ollama, vLLM, LM Studio,
 llama.cpp's server, LiteLLM): chat, text completion and embeddings at ``base_url`` (such as
-``http://192.168.1.20:11434/v1``), with an optional key. A server on a
-private network must be named in ``EGRESS_ALLOWED_HOSTS``."""
+``http://192.168.1.20:11434/v1``), with an optional key. The operator's
+(root or system) instance reaches a server on the private network as it
+is; a user's or team's instance reaches one only if ``EGRESS_ALLOWED_HOSTS``
+names it."""
 
 from typing import Any, ClassVar, Dict, Set, Tuple
 

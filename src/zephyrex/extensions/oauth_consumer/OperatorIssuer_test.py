@@ -6,6 +6,7 @@ it in EGRESS_ALLOWED_HOSTS (Practice Interview, Chronos, 2026-12-03)."""
 
 from __future__ import annotations
 
+import contextvars
 import socket
 from types import SimpleNamespace
 
@@ -45,6 +46,17 @@ def test_a_trusted_host_passes_within_its_block_only():
         validate_outbound_url("https://auth.example.test/.well-known/x")
         with pytest.raises(SSRFGuardError):
             validate_outbound_url("https://other.example.test/")
+    with pytest.raises(SSRFGuardError):
+        validate_outbound_url("https://auth.example.test/.well-known/x")
+
+
+def test_a_trust_closed_in_another_context_is_not_an_error():
+    """A stream's generator holding the trust may be closed by a finalizer
+    in a context that never held it (an AI gateway's chat stream)."""
+    opened = contextvars.copy_context()
+    scope = trusted_hosts("auth.example.test")
+    opened.run(scope.__enter__)
+    opened.copy().run(scope.__exit__, None, None, None)
     with pytest.raises(SSRFGuardError):
         validate_outbound_url("https://auth.example.test/.well-known/x")
 

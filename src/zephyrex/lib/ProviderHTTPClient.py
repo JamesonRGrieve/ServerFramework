@@ -208,7 +208,12 @@ def trusted_hosts(*hosts: str) -> Iterator[None]:
     try:
         yield
     finally:
-        _trusted_hosts.reset(token)
+        try:
+            _trusted_hosts.reset(token)
+        except ValueError:
+            # A stream's generator closed by a finalizer runs in another
+            # context, which never held this trust: nothing to undo there.
+            pass
 
 
 def _outbound_host_to_resolve(url: str) -> Optional[Tuple[str, int]]:

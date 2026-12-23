@@ -6,9 +6,11 @@ the abilities it offers, and the error texts that mean a refused key on
 the servers that refuse one with a 400."""
 
 import base64
+import contextlib
 import json
 from collections.abc import AsyncIterator, Mapping
 from typing import Any, ClassVar, Optional
+from urllib.parse import urlparse
 
 from zephyrex.extensions.ai.EXT_AI import (
     AbstractAIProvider,
@@ -144,6 +146,28 @@ class OpenAICompatibleProvider(AbstractAIProvider):
         return url
 
     @classmethod
+    def operator_trust(
+        cls, instance: ProviderInstanceModel
+    ) -> contextlib.AbstractContextManager[None]:
+        """The SSRF guard lets an operator's (root or system) instance reach
+        its own server, wherever that resolves (a gateway on the private
+        network), as it lets the operator's OIDC issuer through; no
+        ``EGRESS_ALLOWED_HOSTS`` line needed. A user's or team's instance
+        gets no such trust: its address is still checked."""
+        if not cls.reads_environment(instance):
+            return contextlib.nullcontext()
+        try:
+            parsed = urlparse(cls.base(instance))
+        except BaseExternalError:
+            return contextlib.nullcontext()
+        host = (parsed.hostname or "").lower()
+        if not host:
+            return contextlib.nullcontext()
+        from zephyrex.lib.ProviderHTTPClient import trusted_hosts
+
+        return trusted_hosts(f"{host}:{parsed.port}" if parsed.port else host)
+
+    @classmethod
     def auth_headers(cls, instance: Optional[ProviderInstanceModel]) -> dict[str, str]:
         key = cls.setting(instance, "api_key")
         return {"Authorization": f"Bearer {key}"} if key else {}
@@ -171,9 +195,10 @@ class OpenAICompatibleProvider(AbstractAIProvider):
         the server answers it with."""
         headers = {**cls.sent_headers(instance), **kwargs.pop("headers", {})}
         try:
-            return await cls.http().post(
-                f"{cls.base(instance)}{path}", headers=headers, **kwargs
-            )
+            with cls.operator_trust(instance):
+                return await cls.http().post(
+                    f"{cls.base(instance)}{path}", headers=headers, **kwargs
+                )
         except InvalidInputExternalError as exc:
             payload = str(exc.upstream_payload or "")
             if any(marker in payload for marker in cls.refused_key_markers):
@@ -209,15 +234,16 @@ class OpenAICompatibleProvider(AbstractAIProvider):
         """POST ``path`` and yield its server-sent events' data, a refused
         key mapped to an auth failure as :meth:`call` maps it."""
         try:
-            async for line in cls.http().stream_lines(
-                "POST",
-                f"{cls.base(instance)}{path}",
-                json=body,
-                headers=cls.sent_headers(instance),
-            ):
-                data = sse_data(line)
-                if data:
-                    yield data
+            with cls.operator_trust(instance):
+                async for line in cls.http().stream_lines(
+                    "POST",
+                    f"{cls.base(instance)}{path}",
+                    json=body,
+                    headers=cls.sent_headers(instance),
+                ):
+                    data = sse_data(line)
+                    if data:
+                        yield data
         except InvalidInputExternalError as exc:
             payload = str(exc.upstream_payload or "")
             if any(marker in payload for marker in cls.refused_key_markers):
@@ -329,9 +355,10 @@ class OpenAICompatibleProvider(AbstractAIProvider):
     @classmethod
     async def list_models(cls, instance: ProviderInstanceModel) -> list[str]:
         """GET ``/models``: the ids of its model list."""
-        answer = await cls.http().get(
-            f"{cls.base(instance)}/models", headers=cls.sent_headers(instance)
-        )
+        with cls.operator_trust(instance):
+            answer = await cls.http().get(
+                f"{cls.base(instance)}/models", headers=cls.sent_headers(instance)
+            )
         ids = model_ids(answer)
         if ids is None:
             raise PermanentExternalError(
@@ -349,12 +376,13 @@ class OpenAICompatibleProvider(AbstractAIProvider):
         headers = cls.sent_headers(instance)
         for request in tokenize_requests(cls.base(instance), cls.model(instance), text):
             try:
-                answer = await cls.http().post(
-                    request["url"],
-                    json=request["body"],
-                    headers=headers,
-                    deadline_ms=TOKENIZE_TIMEOUT_MS,
-                )
+                with cls.operator_trust(instance):
+                    answer = await cls.http().post(
+                        request["url"],
+                        json=request["body"],
+                        headers=headers,
+                        deadline_ms=TOKENIZE_TIMEOUT_MS,
+                    )
             except BaseExternalError:
                 continue
             count = token_count_from(answer)
