@@ -54,3 +54,31 @@ def test_an_extension_of_modelmeta_models_is_a_database_extension(monkeypatch):
     any @extension_model in such an extension was never applied."""
     monkeypatch.setattr(EXT_Genealogy, "_types_cache", None)
     assert ExtensionType.DATABASE in EXT_Genealogy.types
+
+
+def test_defining_an_extension_does_not_import_its_own_modules() -> None:
+    """Creating EXT_Calendar read its types, which imported BLL_Calendar,
+    which imports EXT_Calendar before the module had bound that name: the
+    import failed and the types were cached without DATABASE (route-bench-1,
+    2026-12-23). calendar and media declare their tables with ModelMeta."""
+    from zephyrex.extensions.calendar.EXT_Calendar import EXT_Calendar
+    from zephyrex.extensions.media.EXT_Media import EXT_Media
+
+    for extension in (EXT_Calendar, EXT_Media):
+        assert ExtensionType.DATABASE in extension.types, extension.name
+
+
+def test_a_module_that_fails_to_import_makes_the_scan_partial(monkeypatch) -> None:
+    """Nothing is cached from a scan that missed a module."""
+    from zephyrex.extensions import ExtensionLoader
+
+    def refuse(*args, **kwargs):
+        raise ImportError("cannot import name 'EXT_Genealogy'")
+
+    monkeypatch.setattr(ExtensionLoader, "load_extension_module", refuse)
+    monkeypatch.setattr(EXT_Genealogy, "_types_cache", None)
+
+    modules, partial = EXT_Genealogy._load_component_modules("BLL_")
+    assert modules == [] and partial
+    assert ExtensionType.DATABASE not in EXT_Genealogy.types
+    assert EXT_Genealogy.__dict__.get("_types_cache") is None

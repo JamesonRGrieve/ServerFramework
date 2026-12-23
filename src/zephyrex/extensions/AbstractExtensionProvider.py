@@ -1369,14 +1369,17 @@ class AbstractStaticExtensionSystemComponent(ABC):
 
     @classmethod
     def _register_env_vars(cls) -> None:
-        """Register environment variables based on detected extension type."""
-        # Get extension types - use extension.types for providers, cls.types for extensions
-        if hasattr(cls, "extension") and cls.extension:
-            ext_types = cls.extension.types
-        elif hasattr(cls, "types"):
-            ext_types = cls.types
-        else:
-            # Base classes like AbstractStaticProvider don't need env var registration
+        """Register the environment variables this extension or provider
+        declares. Runs while its class is being created, before its module
+        has bound the class's name, so it must not read ``types``: that
+        imports the extension's BLL_ modules, and one that imports the class
+        (``from .EXT_Calendar import EXT_Calendar``) fails, leaving an
+        incomplete answer behind."""
+        # Base classes like AbstractStaticProvider don't need env var
+        # registration. ``vars``, not ``hasattr``: hasattr would evaluate the
+        # ``types`` property.
+        has_types = any("types" in vars(klass) for klass in cls.__mro__)
+        if not (getattr(cls, "extension", None) or has_types):
             return
 
         # Its settings are the ones it declares (_env and instance_settings):
@@ -1386,9 +1389,7 @@ class AbstractStaticExtensionSystemComponent(ABC):
                 from zephyrex.lib.Environment import register_extension_env_vars
 
                 register_extension_env_vars(cls._env)
-                logger.debug(
-                    f"Registered environment variables for {cls.name} (types: {ext_types})"
-                )
+                logger.debug(f"Registered environment variables for {cls.name}")
             except ImportError as e:
                 logger.warning(
                     f"Could not register environment variables for {cls.name}: {e}"
@@ -2180,8 +2181,9 @@ class AbstractStaticExtension(
 
         Returns the modules and whether the scan is partial: a module still
         mid-import (discovery triggered re-entrantly by a module-level import)
-        exposes only the classes defined above its current import point, so it
-        is skipped and the caller must not cache the result.
+        exposes only the classes defined above its current import point, and
+        a module that failed to import exposes nothing, so either is skipped
+        and the caller must not cache the result.
         """
         import glob
         import os
@@ -2200,6 +2202,8 @@ class AbstractStaticExtension(
                 module = load_extension_module(extensions_root, cls.name, module_name)
             except Exception as e:
                 logger.error(f"Failed to import extension module {module_name}: {e}")
+                # The scan is incomplete: nothing may be cached from it.
+                partial = True
                 continue
             spec = getattr(module, "__spec__", None)
             if spec is not None and getattr(spec, "_initializing", False):
