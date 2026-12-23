@@ -21,7 +21,14 @@ from zephyrex.extensions.auth_email_verification.EXT_Auth_EmailVerification impo
     EXT_Auth_EmailVerification,
 )
 from zephyrex.lib.Environment import env
+from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
 from zephyrex.testing.factories import create_user, current_if_match
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 PREFIX = "/v1/auth/email-verification"
 SEND = f"{PREFIX}/send"
@@ -253,3 +260,64 @@ class TestEmailVerification(ExtensionServerMixin):
         refused = server.post(SEND, headers=_bearer(user.jwt))
         assert refused.status_code == 400, refused.text
         assert inbox == []
+
+
+# Query probes (zephyrex.testing.QueryProbes): a new user per call (a
+# verified address sends nothing more), from a cleared rate-limit count.
+def _probe_send(context: ProbeContext) -> Any:
+    reset_rate_limit_counts()
+    return context.server.post(SEND, headers=_bearer(_user(context.server).jwt))
+
+
+def _probe_token(context: ProbeContext) -> str:
+    sent = _probe_send(context)
+    assert sent.status_code == 200, sent.text
+    reset_rate_limit_counts()
+    inbox: List[Dict[str, str]] = context.extra["inbox"]
+    return inbox[-1]["token"]
+
+
+def _probe_redeem(context: ProbeContext) -> Any:
+    return context.server.post(REDEEM, json={"token": _probe_token(context)})
+
+
+def _probe_redeem_link(context: ProbeContext) -> Any:
+    return context.server.get(REDEEM, params={"token": _probe_token(context)})
+
+
+QUERY_PROBES = {
+    "EmailVerificationManager.send_route": _probe_send,
+    "EmailVerificationManager.redeem_route": _probe_redeem,
+    "EmailVerificationManager.redeem_link_route": _probe_redeem_link,
+}
+
+
+class TestEmailVerificationQueryProbes(ExtensionServerMixin):
+    extension_class = EXT_Auth_EmailVerification
+
+    def test_query_probes_flat_with_unrelated_data(self, server, inbox) -> None:
+        """Sending and redeeming read the user's recent links and the one
+        redeemed, however many other links there are."""
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.manager.__name__ == "EmailVerificationManager"
+        ]
+        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=None,
+                team=None,
+                entity=None,
+                headers={},
+                extra={"inbox": inbox},
+            ),
+            registry.database_manager.engine,
+            extension_tables(
+                registry.database_manager.Base.metadata, "auth_email_verification"
+            ),
+        )
