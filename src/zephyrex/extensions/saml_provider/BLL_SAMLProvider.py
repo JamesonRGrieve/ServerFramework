@@ -479,11 +479,12 @@ class SamlServiceProviderManager(AbstractBLLManager, RouterMixin):
     def enabled_by_entity_id(
         self, entity_id: str
     ) -> Optional[SamlServiceProviderModel]:
-        for registration in self.list(entity_id=entity_id, deleted_at=None):
-            if registration.enabled:
-                found: SamlServiceProviderModel = registration
-                return found
-        return None
+        # One registration per entity ID (_refuse_taken_entity_id): read the
+        # enabled one, not every match.
+        found: List[SamlServiceProviderModel] = self.list(
+            entity_id=entity_id, enabled=True, deleted_at=None, limit=1
+        )
+        return found[0] if found else None
 
 
 class SamlSubjectManager(AbstractBLLManager):

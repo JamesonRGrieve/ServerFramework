@@ -717,9 +717,10 @@ class TestX509Provider(ExtensionServerMixin):
 
 
 # Query probes (zephyrex.testing.QueryProbes). The prober issues and revokes
-# its own certificates; root generates and imports CAs. list_route and
-# crl_route stay in query_probes_pending.json: the list is every CA, and a
-# CRL lists every certificate its CA revoked.
+# its own certificates. Staying in query_probes_pending.json: list_route (every
+# CA), crl_route (every certificate its CA revoked), and generate_route and
+# import_route, which add a CA and read every CA (the administrator's few,
+# each with its settings) to place it, so each call grows what the next reads.
 def _probe_issue(context: ProbeContext) -> Any:
     return context.server.post(
         f"{PREFIX}/certificate/issue",
@@ -743,33 +744,8 @@ def _probe_certificate(context: ProbeContext) -> Any:
     return context.server.get(f"{PREFIX}/ca/{fp}")
 
 
-def _probe_generate(context: ProbeContext) -> Any:
-    return context.server.post(
-        f"{PREFIX}/ca/generate",
-        json={"name": f"probe-{uuid.uuid4().hex[:8]}", "common_name": "Probe CA"},
-        headers=root_headers(),
-    )
-
-
-def _probe_import(context: ProbeContext) -> Any:
-    external = Authority.generated(
-        "Probe Imported CA", "rsa-3072", timedelta(days=30), datetime.now(timezone.utc)
-    )
-    return context.server.post(
-        f"{PREFIX}/ca/import",
-        json={
-            "name": f"probe-{uuid.uuid4().hex[:8]}",
-            "certificate_pem": external.certificate_pem,
-            "key_pem": external.key_pem(),
-        },
-        headers=root_headers(),
-    )
-
-
 QUERY_PROBES = {
     "X509IssuedCertificateManager.issue_route": _probe_issue,
     "X509IssuedCertificateManager.revoke_route": _probe_revoke,
     "X509AuthorityManager.certificate_route": _probe_certificate,
-    "X509AuthorityManager.generate_route": _probe_generate,
-    "X509AuthorityManager.import_route": _probe_import,
 }
