@@ -19,6 +19,12 @@ from zephyrex.testing.factories import (
     create_user,
     current_if_match,
 )
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 MONDAY = date(2026, 6, 1)
 
@@ -538,3 +544,113 @@ def test_a_swap_read_with_its_night_as_text_still_applies(stored):
     setattr(swap, "night", stored)
     (found,) = scheduled(MONDAY, 1, [Night(0, "a")], [swap], night, 1)
     assert (found.user_id, found.swapped) == ("b", True)
+
+
+# Query probes (zephyrex.testing.QueryProbes), on a two-night rota of the
+# prober's: day 0 is the prober's, day 1 their mate's. Each ask takes a new
+# prober night, so asks never collide. RotaSwapManager.mine_route stays
+# pending: it lists every rota the prober is in, and the world's copies are
+# the prober's own rotas.
+def _probe_night(context: ProbeContext) -> str:
+    context.extra["nights"] = context.extra.get("nights", 0) + 1
+    return (MONDAY + timedelta(days=2 * context.extra["nights"])).isoformat()
+
+
+def _probe_ask(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"/v1/rotas/{context.extra['rota_id']}/swaps",
+        json={"night": _probe_night(context), "to_user_id": context.extra["mate"].id},
+        headers=context.headers,
+    )
+
+
+def _probe_answer(context: ProbeContext) -> Any:
+    asked = _probe_ask(context)
+    assert asked.status_code == 200, asked.text
+    mate = context.extra["mate"]
+    return context.server.post(
+        f"/v1/rotas/swaps/{asked.json()['id']}/answer",
+        json={"accept": True},
+        headers={"Authorization": f"Bearer {mate.jwt}"},
+    )
+
+
+def _probe_schedule(context: ProbeContext) -> Any:
+    return context.server.get(
+        f"/v1/rotas/{context.extra['rota_id']}/schedule",
+        params={"start": MONDAY.isoformat(), "days": 14},
+        headers=context.headers,
+    )
+
+
+def _probe_swaps(context: ProbeContext) -> Any:
+    return context.server.get(
+        f"/v1/rotas/{context.extra['rota_id']}/swaps", headers=context.headers
+    )
+
+
+QUERY_PROBES = {
+    "RotaSwapManager.ask_route": _probe_ask,
+    "RotaSwapManager.answer_route": _probe_answer,
+    "RotaSwapManager.schedule_route": _probe_schedule,
+    "RotaSwapManager.swaps_route": _probe_swaps,
+}
+
+
+class TestRotaQueryProbes(ExtensionServerMixin):
+    extension_class = EXT_Rota
+
+    def test_query_probes_flat_with_unrelated_data(self, server: Any) -> None:
+        """Asking, answering and reading one rota's swaps and schedule do the
+        same work however many other rotas, nights and swaps there are."""
+        prober, mate = create_user(server), create_user(server)
+        team = create_team(server, prober.id, name=f"Probe {uuid.uuid4().hex}")
+        add_user_to_team(server, mate.id, team.id, env("USER_ROLE_ID"))
+        headers = {"Authorization": f"Bearer {prober.jwt}"}
+        rota = server.post(
+            "/v1/rota",
+            json={
+                "rota": {
+                    "name": "Probe nights",
+                    "cycle_days": 2,
+                    "starts_on": MONDAY.isoformat(),
+                }
+            },
+            headers=headers,
+        )
+        assert rota.status_code == 201, rota.text
+        rota_id = rota.json()["rota"]["id"]
+        for index, who in ((0, prober), (1, mate)):
+            night = server.post(
+                "/v1/rota_night",
+                json={
+                    "rota_night": {
+                        "rota_id": rota_id,
+                        "day_index": index,
+                        "user_id": who.id,
+                    }
+                },
+                headers=headers,
+            )
+            assert night.status_code == 201, night.text
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.manager.__name__ == "RotaSwapManager"
+        ]
+        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=prober,
+                team=team,
+                entity=None,
+                headers=headers,
+                extra={"rota_id": rota_id, "mate": mate},
+            ),
+            registry.database_manager.engine,
+            extension_tables(registry.database_manager.Base.metadata, "rota"),
+        )
