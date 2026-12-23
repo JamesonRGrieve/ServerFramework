@@ -141,6 +141,12 @@ subclass with a `run_service_loop` of its own that sets it is refused when the
 class is defined (`StreamingService`, the outbox relay and the RADIUS listener
 have their own loops). The lock is `zephyrex.lib.AdvisoryLock.OncePerServerLock`.
 
+Work every worker must do, but never two at once, holds
+`zephyrex.lib.AdvisoryLock.held_across_workers(name, engine)` instead: a lock
+over the same Postgres or file mechanism that waits for its turn. Hold it off
+the event loop. The billing cost roll-up uses it: each worker rolls up its own
+in-process counter into the same summary rows, one pass at a time.
+
 ### Error Handling
 
 - Configurable `max_failures` before stopping

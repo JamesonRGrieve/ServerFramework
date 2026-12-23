@@ -441,3 +441,39 @@ class TestDefaultUpsertBatching(ExtensionServerMixin):
 
         # A different bucket evicts the snapshot and re-SELECTs.
         assert list_calls["n"] == 2
+
+    def test_passes_of_two_workers_on_one_bucket_lose_nothing(self, model_registry):
+        """Every worker rolls its own counter up into the same rows. A worker
+        used to write back a total from the snapshot it read on its first
+        pass, so another worker's addition since then was lost."""
+        import asyncio
+
+        requester_id = env("ROOT_ID")
+        tenant = f"team-{uuid.uuid4().hex[:8]}"
+        key = (tenant, "openai", "complete")
+        day = datetime(2031, 7, 9, 12, 0, tzinfo=timezone.utc)
+
+        def worker():
+            counter: Dict[Tuple[str, str, str], Decimal] = {}
+            service = make_cost_summary_scheduled_service(
+                service_id="cost-rollup",
+                model_registry=model_registry,
+                requester_id=requester_id,
+                counter_provider=lambda: dict(counter),
+                counter_resetter=counter.clear,
+                clock=lambda: day,
+            )
+            return counter, service
+
+        (first_counter, first), (second_counter, second) = worker(), worker()
+        for counter, service, cost in [
+            (first_counter, first, "0.10"),
+            (second_counter, second, "0.20"),
+            (first_counter, first, "0.40"),
+        ]:
+            counter[key] = Decimal(cost)
+            asyncio.run(service.update())
+
+        rows = self._rows_for(model_registry, requester_id, "2031-07-09")
+        assert Decimal(str(rows[key].total_cost_usd)) == Decimal("0.70")
+        assert int(rows[key].call_count) == 3

@@ -33,6 +33,16 @@ extensions/billing/
 └── migrations/versions/
 ```
 
+## Rolling up
+
+Each worker counts its own calls' cost in process, so the roll-up service
+runs in every worker, and each worker rolls up its own counter into the same
+summary rows (one per tenant, provider and ability in the period). With the
+default writer, the passes take turns across the server's workers
+(`held_across_workers`), and each pass reads the bucket's rows afresh, so no
+worker writes back a total that another worker has since added to, and two
+never both create a row. A pass runs on a worker thread, not the event loop.
+
 ## Reading cost summaries
 
 `CostSummaryManager` serves the roll-ups read-only, over REST

@@ -17,7 +17,9 @@ Backend selection is controlled by the ``LOCK_BACKEND`` environment variable
 
 ``OncePerServerLock`` is the other shape: a try-lock a worker process holds
 for its lifetime, so that of a server's workers exactly one does a job
-(a background service declared ``once_per_server``).
+(a background service declared ``once_per_server``). ``held_across_workers``
+is its blocking twin, held for a block: every worker does the job, one at a
+time.
 
 Usage::
 
@@ -29,8 +31,8 @@ from __future__ import annotations
 
 import asyncio
 import os
-from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Callable, Dict, Optional
+from contextlib import asynccontextmanager, contextmanager
+from typing import Any, AsyncIterator, Callable, Dict, Iterator, Optional
 
 
 class LockTimeoutError(Exception):
@@ -253,13 +255,8 @@ class OncePerServerLock:
 
     def _take_file(self, engine: Any) -> bool:
         import fcntl
-        import hashlib
-        import tempfile
 
-        where = engine.url.render_as_string(hide_password=True)
-        digest = hashlib.sha256(f"{self.name}\0{where}".encode()).hexdigest()[:32]
-        path = os.path.join(tempfile.gettempdir(), f"zephyrex-once-{digest}.lock")
-        handle = open(path, "a")
+        handle = open(_lock_file(self.name, engine), "a")
         try:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -270,6 +267,65 @@ class OncePerServerLock:
             raise
         self._file = handle
         return True
+
+
+def _lock_file(name: str, engine: Any) -> str:
+    """The host-wide lock file for ``name`` on ``engine``'s database."""
+    import hashlib
+    import tempfile
+
+    where = engine.url.render_as_string(hide_password=True)
+    digest = hashlib.sha256(f"{name}\0{where}".encode()).hexdigest()[:32]
+    return os.path.join(tempfile.gettempdir(), f"zephyrex-once-{digest}.lock")
+
+
+@contextmanager
+def held_across_workers(name: str, engine: Any) -> Iterator[None]:
+    """Hold ``name`` against every worker of the server for the block,
+    waiting for it: the blocking twin of :class:`OncePerServerLock`, for
+    work each worker must do but never two at once (each worker's cost
+    roll-up adds to the same rows).
+
+    On Postgres a session advisory lock (``pg_advisory_lock(hashtext(name))``)
+    on an autocommit connection of its own, unlocked on the way out; should
+    the unlock fail, the connection is invalidated rather than returned to
+    the pool still holding it. On any other database an exclusive ``flock``
+    on the file :class:`OncePerServerLock` would use. Blocks the calling
+    thread: call it off the event loop."""
+    if engine.dialect.name == "postgresql":
+        from sqlalchemy import text
+
+        connection = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+        unlocked = False
+        try:
+            connection.execute(
+                text("SELECT pg_advisory_lock(hashtext(:name))"), {"name": name}
+            )
+            try:
+                yield
+            finally:
+                try:
+                    connection.execute(
+                        text("SELECT pg_advisory_unlock(hashtext(:name))"),
+                        {"name": name},
+                    )
+                    unlocked = True
+                except Exception:  # noqa: BLE001 - invalidated below
+                    pass
+        finally:
+            if not unlocked:
+                connection.invalidate()
+            connection.close()
+        return
+
+    import fcntl
+
+    handle = open(_lock_file(name, engine), "a")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        handle.close()  # closing the file gives the lock up
 
 
 # ---------------------------------------------------------------------------

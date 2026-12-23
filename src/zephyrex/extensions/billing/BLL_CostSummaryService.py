@@ -187,9 +187,15 @@ def _make_default_upsert(
     is kept in sync as this callable writes, so a re-run of the same bucket
     (e.g. a retry after a partial-failure pass that skipped the counter reset)
     still adds to the rows it already created -- identical to the prior
-    per-key re-``SELECT`` behaviour, because this callable is the sole writer
-    of these aggregate rows. Only one bucket is held at a time; a new bucket
-    evicts the old, bounding memory.
+    per-key re-``SELECT`` behaviour. Only one bucket is held at a time; a new
+    bucket evicts the old, bounding memory.
+
+    Every worker rolls up its own counter into the same rows, so the snapshot
+    holds only within one pass: ``upsert.begin_pass()`` forgets it, and the
+    scheduled service calls it at the start of each pass, under a lock held
+    across the server's workers (``held_across_workers``). Writing back a total
+    from a snapshot another worker has since added to would lose its addition;
+    two workers finding no row would both create one.
     """
 
     DB = CostSummaryModel.DB(model_registry.DB.manager.Base)
@@ -265,7 +271,25 @@ def _make_default_upsert(
         )
         return new_id
 
+    def begin_pass() -> None:
+        nonlocal loaded_bucket, rows_by_key
+        loaded_bucket = None
+        rows_by_key = {}
+
+    setattr(upsert, "begin_pass", begin_pass)
     return upsert
+
+
+# Every worker's roll-up writes the same summary rows: one pass at a time.
+_ROLLUP_LOCK = "zephyrex.billing.cost_summary_rollup"
+
+
+def _engine_of(model_registry: Any) -> Any:
+    session = model_registry.DB.manager.get_session()
+    try:
+        return session.get_bind().engine
+    finally:
+        session.close()
 
 
 def make_cost_summary_scheduled_service(
@@ -301,6 +325,9 @@ def make_cost_summary_scheduled_service(
         if counter_resetter is None:
             counter_resetter = RotationManager.reset_observability_counters
 
+    # The default writer adds to rows every worker shares: its passes are
+    # serialized across the server's workers. A caller's own writer is its own.
+    shared_rows = upsert_summary is None
     if upsert_summary is None:
         if model_registry is None:
             raise ValueError(
@@ -319,10 +346,29 @@ def make_cost_summary_scheduled_service(
     if clock is not None:
         rollup_kwargs["clock"] = clock
     inner = CostSummaryRollup(**rollup_kwargs)
+    writer = upsert_summary
+
+    def one_pass() -> None:
+        begin_pass = getattr(writer, "begin_pass", None)
+        if not shared_rows:
+            if begin_pass is not None:
+                begin_pass()
+            inner.run_pass()
+            return
+        from zephyrex.lib.AdvisoryLock import held_across_workers
+
+        with held_across_workers(_ROLLUP_LOCK, _engine_of(model_registry)):
+            if begin_pass is not None:
+                begin_pass()
+            inner.run_pass()
 
     class _CostSummaryScheduled(ScheduledService):
         async def update(self) -> None:
-            inner.run_pass()
+            # The pass reads and writes the database, and may wait for
+            # another worker's: on a worker thread, not the event loop.
+            from zephyrex.lib.OffLoop import call_off_loop
+
+            await call_off_loop(one_pass)
 
     svc = _CostSummaryScheduled(
         requester_id=requester_id,
