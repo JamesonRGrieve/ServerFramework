@@ -137,17 +137,33 @@ def _required_reads(provider_cls: Any) -> List[Tuple[str, str]]:
 )
 def test_an_optional_setting_is_required_only_by_webhook_verification(provider_cls):
     """The reverse check: an optional setting has a path that runs when it is
-    unset. ``required`` refuses an unset one, so outside verifying a webhook
-    (which only webhooks need) nothing calls it on an optional key."""
+    unset. ``required`` refuses an unset one, so nothing calls it on an
+    optional key outside the one place that alone needs it: verifying a
+    webhook (only webhooks need its secret), or an ability whose model is
+    its own setting (a gateway's transcription model: chat runs without
+    it, and an instance without it is unconfigured for transcription
+    only)."""
     optional_keys = {
         declared.key for declared in _declared(provider_cls) if declared.optional
     }
     refusing = {
         (key, function)
         for key, function in _required_reads(provider_cls)
-        if key in optional_keys and function != "verify_webhook"
+        if key in optional_keys and not _needs_it_alone(key, function)
     }
     assert refusing == set()
+
+
+# Optional keys that only one ability needs, by the methods of that ability.
+_ABILITY_ONLY_KEYS = {
+    "transcription_model": {"transcribe", "transcribe_timed"},
+}
+
+
+def _needs_it_alone(key: str, function: str) -> bool:
+    if function == "verify_webhook":
+        return True
+    return function in _ABILITY_ONLY_KEYS.get(key, set())
 
 
 @pytest.mark.parametrize(
