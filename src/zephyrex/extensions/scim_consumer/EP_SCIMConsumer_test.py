@@ -898,7 +898,9 @@ def _probe_patch_user(context: ProbeContext) -> Any:
 
 def _probe_patch_group(context: ProbeContext) -> Any:
     made = _probe_group(context)
-    member = _probe_shared(context, "Users")
+    # A fresh member: the shared user would join a new group each call, and
+    # its own groups are what reading it renders.
+    member = _probe_user(context)["id"]
     return context.server.patch(
         f"{SCIM}/Groups/{made['id']}",
         json=patch_body({"op": "add", "path": "members", "value": [{"value": member}]}),

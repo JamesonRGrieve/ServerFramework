@@ -170,7 +170,7 @@ class _Rows:
             **fields,
         )
 
-    def find(self, *filters: Any) -> List[Any]:
+    def find(self, *filters: Any, limit: Optional[int] = None) -> List[Any]:
         # A ROOT read also returns soft-deleted rows: without this, a revoked
         # grant, a deleted client or a deleted user would still count as live.
         live = [self.db.deleted_at.is_(None)] if hasattr(self.db, "deleted_at") else []
@@ -178,13 +178,15 @@ class _Rows:
             requester_id=env("ROOT_ID"),
             model_registry=self.model_registry,
             filters=[*filters, *live],
+            limit=limit,
             return_type="dto",
             override_dto=self.model,
         )
         return rows or []
 
     def first(self, *filters: Any) -> Optional[Any]:
-        rows = self.find(*filters)
+        """One row the filters pick: read as one, not every match."""
+        rows = self.find(*filters, limit=1)
         return rows[0] if rows else None
 
     def update(self, id: str, **properties: Any) -> None:
