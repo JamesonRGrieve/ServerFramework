@@ -103,11 +103,7 @@ class InvocationMonitorService(AbstractService):
                 enabled=True,
                 filters=[triggers.DB.invocation_type.in_(POLLED_TYPES)],
             )
-        return [
-            trigger
-            for trigger in polled
-            if self._is_due(trigger, now)
-        ]
+        return [trigger for trigger in polled if self._is_due(trigger, now)]
 
     async def _record(self, trigger_id: str, **fields: Any) -> None:
         """A trigger's bookkeeping, written on a worker thread."""
