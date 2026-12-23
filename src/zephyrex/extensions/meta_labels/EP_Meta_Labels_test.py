@@ -26,9 +26,14 @@ def _probe_attach(context: ProbeContext) -> Any:
 
 
 def _probe_detach(context: ProbeContext) -> Any:
-    """Attach, then detach: so the detach removes a link every call."""
-    _probe_attach(context)
-    return context.server.delete(_attach_url(context), headers=context.headers)
+    """Attach, then detach as a correct client does (naming the link's
+    version in If-Match): so the detach removes a link every call."""
+    attached = _probe_attach(context)
+    link_url = f"/v1/label-links/{attached.json()['link_id']}"
+    version = current_if_match(context.server, link_url, context.headers)
+    return context.server.delete(
+        _attach_url(context), headers={**context.headers, **version}
+    )
 
 
 @pytest.mark.labels
