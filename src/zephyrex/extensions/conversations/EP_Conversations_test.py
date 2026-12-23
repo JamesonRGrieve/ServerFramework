@@ -24,8 +24,9 @@ from zephyrex.extensions.conversations.BLL_Conversations import (
     MessageModel,
 )
 from zephyrex.extensions.conversations.EXT_Conversations import EXT_Conversations
-from zephyrex.lib.Environment import refresh_settings
+from zephyrex.lib.Environment import env, refresh_settings
 from zephyrex.testing.factories import (
+    add_user_to_team,
     create_user,
     current_if_match,
     generate_test_email,
@@ -56,11 +57,14 @@ faker = lazy_faker()
 
 def _other_user(context: ProbeContext) -> Any:
     """A second user for the participant and direct-message probes, made
-    once on the first (unmeasured) call."""
+    once on the first (unmeasured) call, in the prober's team: a user the
+    prober shares no team with is not one they can find."""
     if "other" not in context.extra:
-        context.extra["other"] = create_user(
+        other = create_user(
             context.server, email=generate_test_email("queryprobe-other")
         )
+        add_user_to_team(context.server, other.id, context.team.id, env("USER_ROLE_ID"))
+        context.extra["other"] = other
     return context.extra["other"]
 
 
