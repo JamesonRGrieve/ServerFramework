@@ -15,6 +15,12 @@ from zephyrex.extensions.privacy.EXT_Privacy import EXT_Privacy
 from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Auth import UserManager
 from zephyrex.testing.factories import create_user
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 STALE = '"2000-01-01T00:00:00"'
 
@@ -78,3 +84,71 @@ class TestAStaleReleaseKeepsTheHold(ExtensionServerMixin):
         )
         assert released.status_code == 200, released.text
         assert not self._still_held(server, user_id)
+
+
+# Query probes (zephyrex.testing.QueryProbes): root holds a new user each
+# call.
+def _probe_place(context: ProbeContext) -> Any:
+    user = create_user(context.server)
+    context.extra["held"] = user.id
+    return context.server.post(
+        f"/v1/privacy/legal-hold/{user.id}",
+        json={"reason": "subpoena"},
+        headers=context.headers,
+    )
+
+
+def _probe_held(context: ProbeContext) -> str:
+    placed = _probe_place(context)
+    assert placed.status_code == 200, placed.text
+    held: str = context.extra["held"]
+    return held
+
+
+def _probe_read(context: ProbeContext) -> Any:
+    return context.server.get(
+        f"/v1/privacy/legal-hold/{_probe_held(context)}", headers=context.headers
+    )
+
+
+def _probe_release(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"/v1/privacy/legal-hold/{_probe_held(context)}/release",
+        json={"reason": "closed"},
+        headers=context.headers,
+    )
+
+
+QUERY_PROBES = {
+    "LegalHoldManager.place_route": _probe_place,
+    "LegalHoldManager.read_route": _probe_read,
+    "LegalHoldManager.release_route": _probe_release,
+}
+
+
+class TestLegalHoldQueryProbes(ExtensionServerMixin):
+    extension_class = EXT_Privacy
+
+    def test_query_probes_flat_with_unrelated_data(self, server):
+        """Placing, reading and releasing read the one user's hold, however
+        many other holds and privacy records there are."""
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.manager.__name__ == "LegalHoldManager"
+        ]
+        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=None,
+                team=None,
+                entity=None,
+                headers=TestAStaleReleaseKeepsTheHold._root(server),
+            ),
+            registry.database_manager.engine,
+            extension_tables(registry.database_manager.Base.metadata, "privacy"),
+        )
