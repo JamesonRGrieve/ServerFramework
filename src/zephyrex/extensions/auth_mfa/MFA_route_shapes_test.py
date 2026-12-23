@@ -16,6 +16,12 @@ from zephyrex.extensions.auth_mfa.BLL_Auth_MFA import (
 )
 from zephyrex.extensions.auth_mfa.EXT_Auth_MFA import EXT_Auth_MFA
 from zephyrex.testing.factories import create_user
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 pyotp = pytest.importorskip("pyotp")
 
@@ -117,3 +123,112 @@ class TestMFARouteShapes(ExtensionServerMixin):
         ):
             response = getattr(server, method)(f"{MFA}/{uuid.uuid4()}{path}")
             assert response.status_code == 401, (path, response.text)
+
+
+# Query probes (zephyrex.testing.QueryProbes). Disabling and deleting take a
+# fresh method each call; the rest share one TOTP method and its recovery
+# codes, a new code for each recovery check.
+def _probe_method(context: ProbeContext) -> str:
+    manager = MultifactorMethodManager(
+        requester_id=context.user.id,
+        model_registry=context.server.app.state.model_registry,
+    )
+    return str(manager.create(method_type=MultifactorMethodType.TOTP).id)
+
+
+def _probe_shared(context: ProbeContext) -> str:
+    if "method" not in context.extra:
+        context.extra["method"] = _probe_method(context)
+    method: str = context.extra["method"]
+    return method
+
+
+def _probe_provisioning(context: ProbeContext) -> Any:
+    return context.server.get(
+        f"{MFA}/{_probe_shared(context)}/totp/provisioning", headers=context.headers
+    )
+
+
+def _probe_verify(context: ProbeContext) -> Any:
+    base = f"{MFA}/{_probe_shared(context)}"
+    provisioning = context.server.get(
+        f"{base}/totp/provisioning", headers=context.headers
+    )
+    secret = provisioning.json()["secret"]
+    return context.server.post(
+        f"{base}/verify",
+        json={"code": pyotp.TOTP(secret).now()},
+        headers=context.headers,
+    )
+
+
+def _probe_generate(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"{MFA}/{_probe_shared(context)}/recovery/generate",
+        json={"count": 10},
+        headers=context.headers,
+    )
+
+
+def _probe_recovery(context: ProbeContext) -> Any:
+    codes = context.extra.setdefault("codes", [])
+    if not codes:
+        generated = _probe_generate(context)
+        assert generated.status_code == 200, generated.text
+        codes.extend(generated.json())
+    return context.server.post(
+        f"{MFA}/{_probe_shared(context)}/recovery/verify",
+        json={"code": codes.pop()},
+        headers=context.headers,
+    )
+
+
+def _probe_disable(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"{MFA}/{_probe_method(context)}/disable", json={}, headers=context.headers
+    )
+
+
+def _probe_delete(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"{MFA}/{_probe_method(context)}/delete", json={}, headers=context.headers
+    )
+
+
+QUERY_PROBES = {
+    "MultifactorMethodManager.totp_provisioning_route": _probe_provisioning,
+    "MultifactorMethodManager.verify_mfa_code_route": _probe_verify,
+    "MultifactorMethodManager.generate_recovery_codes_route": _probe_generate,
+    "MultifactorMethodManager.verify_recovery_code_route": _probe_recovery,
+    "MultifactorMethodManager.disable_route": _probe_disable,
+    "MultifactorMethodManager.delete_route": _probe_delete,
+}
+
+
+class TestMFAQueryProbes(ExtensionServerMixin):
+    extension_class = EXT_Auth_MFA
+
+    def test_query_probes_flat_with_unrelated_data(self, server: Any) -> None:
+        """Each MFA verb reads its own method and codes, however many other
+        methods and recovery codes there are."""
+        prober = create_user(server, email=f"probe_{uuid.uuid4().hex[:8]}@example.com")
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.manager.__name__ == "MultifactorMethodManager"
+        ]
+        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=prober,
+                team=None,
+                entity=None,
+                headers=_bearer(prober),
+            ),
+            registry.database_manager.engine,
+            extension_tables(registry.database_manager.Base.metadata, "auth_mfa"),
+        )
