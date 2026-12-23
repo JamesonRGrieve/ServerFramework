@@ -529,8 +529,9 @@ class TestReadCosts(AcquaintedServer):
         membership_reads.clear()
         again = conversations.create_direct_message(admin_b.id)["conversation"]
         assert again.id == opened.id
-        # One read for all six candidates (it was one per candidate).
-        assert len(membership_reads) == 1
+        # The pair's membership is matched in SQL: no membership list at all
+        # (it was one per candidate, then one for all of them).
+        assert membership_reads == []
 
     def test_a_direct_message_with_someone_new_is_opened_once(
         self, server, admin_b, user_b

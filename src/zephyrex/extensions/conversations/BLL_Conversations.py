@@ -33,7 +33,7 @@ import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, ClassVar, Coroutine, Dict, List, Optional, Set
+from typing import Any, Callable, ClassVar, Coroutine, Dict, List, Optional
 
 import anyio
 
@@ -41,7 +41,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel as RouteModel
 from pydantic import Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import exists, select, true
 
 from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
@@ -97,6 +97,13 @@ FEED_PUBLISH_BACKOFF = 30.0
 # past the limit is a 429 until another closes.
 FEED_STREAMS_SETTING = "CONVERSATION_FEED_MAX_STREAMS_PER_USER"
 DEFAULT_FEED_STREAMS_PER_USER = 8
+
+
+def _live(table: Any) -> Any:
+    """The rows of ``table`` not soft-deleted (all of them, for a table
+    with no ``deleted_at``)."""
+    deleted_at = getattr(table, "deleted_at", None)
+    return true() if deleted_at is None else deleted_at.is_(None)
 
 
 class ConversationEvent(RouteModel):
@@ -553,31 +560,32 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
                 status_code=400, detail="A direct message needs another user"
             )
         require_visible_user(self.model_registry, requester_id, str(other_user_id))
-        # Only the direct conversations the other user is in are candidates:
-        # one filtered read, not every direct conversation the requester has.
-        memberships = self.conversation_users
-        theirs = select(memberships.DB.conversation_id).where(
-            memberships.DB.user_id == other_user_id
+        # The direct conversation whose live members are exactly the pair,
+        # found in SQL and read as one row: not every direct conversation
+        # either of them is in, nor every member of each.
+        memberships = self.conversation_users.DB
+        pair = [str(requester_id), str(other_user_id)]
+
+        def member(user_id: str) -> Any:
+            return select(memberships.conversation_id).where(
+                memberships.user_id == user_id, _live(memberships)
+            )
+
+        outsider = exists().where(
+            memberships.conversation_id == self.DB.id,
+            memberships.user_id.notin_(pair),
+            _live(memberships),
         )
-        deleted_at = getattr(memberships.DB, "deleted_at", None)
-        if deleted_at is not None:
-            theirs = theirs.where(deleted_at.is_(None))
-        candidates = self.list(is_group_chat=False, filters=[self.DB.id.in_(theirs)])
-        # Every candidate's members in one read, not one read per conversation.
-        members: Dict[str, Set[str]] = {str(c.id): set() for c in candidates}
-        if members:
-            for member in memberships.list(
-                filters=[memberships.DB.conversation_id.in_(list(members))]
-            ):
-                members[str(member.conversation_id)].add(member.user_id)
-        conversation = next(
-            (
-                candidate
-                for candidate in candidates
-                if members[str(candidate.id)] == {requester_id, other_user_id}
-            ),
-            None,
+        found = self.list(
+            is_group_chat=False,
+            filters=[
+                self.DB.id.in_(member(pair[0])),
+                self.DB.id.in_(member(pair[1])),
+                ~outsider,
+            ],
+            limit=1,
         )
+        conversation = found[0] if found else None
         if conversation is None:
             conversation = self.create(name="Direct Message", is_group_chat=False)
             self.add_participant(conversation_id=conversation.id, user_id=other_user_id)
