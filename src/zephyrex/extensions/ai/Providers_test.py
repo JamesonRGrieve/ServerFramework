@@ -250,11 +250,15 @@ class TestRefusals:
         with pytest.raises(InvalidInputExternalError):
             await PRV_XAI_AI.chat(instance, HELLO)
 
-    async def test_a_lan_server_needs_an_egress_allowance(self, provider_instance):
+    async def test_a_users_lan_server_needs_an_egress_allowance(
+        self, provider_instance
+    ):
+        # The operator's own instance is trusted with its server
+        # (PRV_Bifrost_test); a user's is not.
         instance = provider_instance(
             PRV_OpenAICompatible_AI,
             settings={"base_url": "http://192.168.1.20:11434/v1", "model": "llama3.2"},
-        )
+        ).model_copy(update={"scope": "user"})
         with pytest.raises(InvalidInputExternalError, match="SSRF"):
             await PRV_OpenAICompatible_AI.chat(instance, HELLO)
 
