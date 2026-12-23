@@ -13,6 +13,22 @@ from zephyrex.extensions.meta_labels.EXT_Meta_Labels import EXT_Meta_Labels
 from zephyrex.lib import Environment
 from zephyrex.lib.Preconditions import IF_MATCH_REQUIRED_SETTING
 from zephyrex.testing.factories import create_team, current_if_match
+from zephyrex.testing.QueryProbes import ProbeContext
+
+
+def _attach_url(context: ProbeContext) -> str:
+    """The probe's label on the prober's own team."""
+    return f"/v1/labels/{context.entity['id']}/attach/team/{context.team.id}"
+
+
+def _probe_attach(context: ProbeContext) -> Any:
+    return context.server.post(_attach_url(context), json={}, headers=context.headers)
+
+
+def _probe_detach(context: ProbeContext) -> Any:
+    """Attach, then detach: so the detach removes a link every call."""
+    _probe_attach(context)
+    return context.server.delete(_attach_url(context), headers=context.headers)
 
 
 @pytest.mark.labels
@@ -38,6 +54,10 @@ class TestLabelEP(AbstractEPTest, ExtensionServerMixin):
         "color": "#FF0000",
     }
     unique_fields = ["name"]
+    query_probes = {
+        "LabelManager.attach_route": _probe_attach,
+        "LabelManager.detach_route": _probe_detach,
+    }
 
     def create_payload(
         self,

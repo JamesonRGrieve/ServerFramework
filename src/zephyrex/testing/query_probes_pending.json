@@ -72,8 +72,6 @@
     "InvocationTriggerManager.webhook_route",
     "InvocationTriggerManager.webhook_secret_route",
     "KerberosPrincipalManager.negotiate_route",
-    "LabelManager.attach_route",
-    "LabelManager.detach_route",
     "LdapDirectoryManager.check_route",
     "LdapDirectoryManager.lookup_route",
     "LdapLoginManager.directories_route",
