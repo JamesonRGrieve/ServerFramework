@@ -33,6 +33,12 @@ from zephyrex.extensions.media.EXT_Media import EXT_Media
 from zephyrex.lib.Environment import env
 from zephyrex.logic.RootAccess import create_as, root_delete
 from zephyrex.testing.factories import create_user
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 EXTENSIONS = Path(__file__).resolve().parents[1]
 MEDIA_001 = EXTENSIONS / "media" / "migrations" / "versions" / "001_watch_lists.py"
@@ -320,3 +326,170 @@ def test_an_empty_database_migrates_both_ways(database: Connection):
     _run(database, migration.downgrade)
     _run(database, migration.upgrade)
     assert _grants(database) == []
+
+
+# Query probes (zephyrex.testing.QueryProbes). A probe whose call adds rows
+# to the list it reads starts a fresh list. WatchListManager.mine_route
+# stays pending: it lists every list the prober is on, and the world's
+# copies are the prober's own lists.
+_PROBE_TITLE = "tmdb:movie:603"
+
+
+def _probe_list(context: ProbeContext, *, member: bool = False) -> str:
+    made = context.server.post(
+        "/v1/watch-lists", json={"name": "Probe"}, headers=context.headers
+    )
+    assert made.status_code == 200, made.text
+    list_id = str(made.json()["id"])
+    if member:
+        added = _probe_member(context, list_id)
+        assert added.status_code == 200, added.text
+    return list_id
+
+
+def _probe_member(context: ProbeContext, list_id: str) -> Any:
+    return context.server.post(
+        f"/v1/watch-lists/{list_id}/members",
+        json={"user_id": context.extra["mate"].id},
+        headers=context.headers,
+    )
+
+
+def _probe_title(context: ProbeContext, list_id: str) -> Any:
+    return context.server.post(
+        f"/v1/watch-lists/{list_id}/titles",
+        json={"media_id": _PROBE_TITLE},
+        headers=context.headers,
+    )
+
+
+def _probe_shared(context: ProbeContext) -> Dict[str, str]:
+    if "shared" not in context.extra:
+        list_id = _probe_list(context, member=True)
+        added = _probe_title(context, list_id)
+        assert added.status_code == 200, added.text
+        context.extra["shared"] = {
+            "list_id": list_id,
+            "title_id": str(added.json()["title_id"]),
+        }
+    shared: Dict[str, str] = context.extra["shared"]
+    return shared
+
+
+def _probe_search(context: ProbeContext) -> Any:
+    return context.server.get(
+        "/v1/watch-lists/search", params={"q": "matrix"}, headers=context.headers
+    )
+
+
+def _probe_start(context: ProbeContext) -> Any:
+    return context.server.post(
+        "/v1/watch-lists", json={"name": "Probe"}, headers=context.headers
+    )
+
+
+def _probe_add_member(context: ProbeContext) -> Any:
+    return _probe_member(context, _probe_list(context))
+
+
+def _probe_remove_member(context: ProbeContext) -> Any:
+    list_id = _probe_list(context, member=True)
+    return context.server.post(
+        f"/v1/watch-lists/{list_id}/members/{context.extra['mate'].id}/remove",
+        json={},
+        headers=context.headers,
+    )
+
+
+def _probe_add_title(context: ProbeContext) -> Any:
+    return _probe_title(context, _probe_list(context))
+
+
+def _probe_want(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"/v1/watch-lists/titles/{_probe_shared(context)['title_id']}/want",
+        json={"want": True},
+        headers=context.headers,
+    )
+
+
+def _probe_watched(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"/v1/watch-lists/titles/{_probe_shared(context)['title_id']}/watched",
+        json={"watched": True},
+        headers=context.headers,
+    )
+
+
+def _probe_remove_title(context: ProbeContext) -> Any:
+    added = _probe_title(context, _probe_list(context))
+    assert added.status_code == 200, added.text
+    return context.server.post(
+        f"/v1/watch-lists/titles/{added.json()['title_id']}/remove",
+        json={},
+        headers=context.headers,
+    )
+
+
+def _probe_pick(context: ProbeContext) -> Any:
+    return context.server.get(
+        f"/v1/watch-lists/{_probe_shared(context)['list_id']}/pick",
+        headers=context.headers,
+    )
+
+
+QUERY_PROBES = {
+    "WatchListManager.search_route": _probe_search,
+    "WatchListManager.start_route": _probe_start,
+    "WatchListManager.add_member_route": _probe_add_member,
+    "WatchListManager.remove_member_route": _probe_remove_member,
+    "WatchListManager.add_title_route": _probe_add_title,
+    "WatchListManager.want_route": _probe_want,
+    "WatchListManager.watched_route": _probe_watched,
+    "WatchListManager.remove_title_route": _probe_remove_title,
+    "WatchListManager.pick_route": _probe_pick,
+}
+
+
+class TestWatchListQueryProbes(ExtensionServerMixin):
+    extension_class = EXT_Media
+
+    @pytest.fixture(autouse=True)
+    def catalogue(self, monkeypatch):
+        async def info(media: str) -> Dict[str, Any]:
+            return CATALOGUE[media]
+
+        async def search(
+            query: str, kind: Any = None, limit: int = 10
+        ) -> List[Dict[str, Any]]:
+            return [CATALOGUE[_PROBE_TITLE]]
+
+        monkeypatch.setattr(EXT_Media, "get_media_info", info)
+        monkeypatch.setattr(EXT_Media, "search_media", search)
+
+    def test_query_probes_flat_with_unrelated_data(self, server: Any) -> None:
+        """Starting, sharing, filling and picking from one list do the same
+        work however many other lists, members and titles there are."""
+        prober, mate = create_user(server), create_user(server)
+        acquainted(server, prober, mate)
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.manager.__name__ == "WatchListManager"
+        ]
+        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=prober,
+                team=None,
+                entity=None,
+                headers=_headers(prober),
+                extra={"mate": mate},
+            ),
+            registry.database_manager.engine,
+            extension_tables(registry.database_manager.Base.metadata, "media"),
+        )
