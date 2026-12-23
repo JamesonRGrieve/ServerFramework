@@ -172,7 +172,8 @@ def test_a_token_without_jti_is_refused_inside_a_request() -> None:
 def _selects(
     *tables: str, requester: Optional[Tuple[str, str]] = None
 ) -> Iterator[Dict[str, int]]:
-    """SELECTs reading each of ``tables``, counted while the block runs.
+    """Reads (a SELECT, or a WITH that opens one) of each of ``tables``,
+    counted while the block runs.
     With ``requester`` (a table and an id), ``counts["requester"]`` counts
     the SELECTs from that table bound to that id."""
     patterns = {
@@ -192,7 +193,9 @@ def _selects(
     ) -> None:
         lowered = statement.lower().strip()
         counts["all"] += 1
-        if not lowered.startswith("select"):
+        # A read can open with a CTE: a WITH that reads users is still a
+        # users read (zxs-diag-2 found one hidden that way).
+        if not lowered.startswith(("select", "with")):
             return
         for table, pattern in patterns.items():
             if not pattern.search(lowered):
@@ -208,6 +211,21 @@ def _selects(
         yield counts
     finally:
         event.remove(Engine, "before_cursor_execute", before)
+
+
+def test_the_read_counter_counts_a_read_that_opens_with_a_cte() -> None:
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine("sqlite://")
+    with engine.connect() as conn:
+        conn.execute(text('CREATE TABLE "users" (id TEXT)'))
+        with _selects("users") as counts:
+            conn.execute(text('SELECT id FROM "users"'))
+            conn.execute(
+                text('WITH found AS (SELECT id FROM "users") SELECT * FROM found')
+            )
+            conn.execute(text("INSERT INTO users (id) VALUES ('x')"))
+    assert counts["users"] == 2
 
 
 def _user_table(model_registry: Any) -> str:
