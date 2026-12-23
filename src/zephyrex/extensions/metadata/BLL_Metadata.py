@@ -481,15 +481,17 @@ class RecordMetadataManager(AbstractBLLManager, RouterMixin):
         self._check_type(fields.value_type)
         self._require_edit(fields.target_entity_type, fields.target_entity_id)
         root = self._root()
-        existing = root.list(
-            target_entity_type=fields.target_entity_type,
-            target_entity_id=fields.target_entity_id,
-        )
-        if any(row.key == fields.key for row in existing):
+        # Asked of the database, not read row by row: an add costs the same
+        # on a record with 200 keys as on one with none (query probes).
+        record: Dict[str, Any] = {
+            "target_entity_type": fields.target_entity_type,
+            "target_entity_id": fields.target_entity_id,
+        }
+        if root.list(**record, key=fields.key, limit=1):
             raise HTTPException(
                 status_code=409, detail=f"The record already has {fields.key!r}"
             )
-        if len(existing) >= MAX_RECORD_KEYS:
+        if root.count(**record) >= MAX_RECORD_KEYS:
             raise HTTPException(
                 status_code=422, detail=f"A record has at most {MAX_RECORD_KEYS} keys"
             )
