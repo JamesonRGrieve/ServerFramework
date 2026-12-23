@@ -471,12 +471,15 @@ class ScimDirectory:
 
     # -- reading ----------------------------------------------------------
 
-    def _rows(self, db: Any, *filters: Any) -> List[Dict[str, Any]]:
+    def _rows(
+        self, db: Any, *filters: Any, limit: Optional[int] = None
+    ) -> List[Dict[str, Any]]:
         """Live rows (root's reads include deleted ones unless told not to)."""
         rows: List[Dict[str, Any]] = db.list(
             requester_id=self.root_id,
             model_registry=self.registry,
             filters=[db.deleted_at.is_(None), *filters],
+            limit=limit,
             return_type="dict",
         )
         return rows
@@ -484,23 +487,43 @@ class ScimDirectory:
     def location(self, resource_type: str, identifier: str) -> str:
         return f"{self.base}/{resource_type}s/{identifier}"
 
-    def links(self, resource_type: str, ended: bool = False) -> List[Dict[str, Any]]:
-        """The connection's links of ``resource_type``, oldest first; with
-        ``ended``, also those the provider deleted."""
+    def _links(
+        self,
+        resource_type: str,
+        *filters: Any,
+        ended: bool = False,
+        limit: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """The connection's links of ``resource_type`` that ``filters`` pick,
+        oldest first; with ``ended``, also those the provider deleted."""
+        db = self.links_db
         rows = self._rows(
-            self.links_db,
-            self.links_db.scim_connection_id == self.connection.id,
-            self.links_db.resource_type == resource_type,
+            db,
+            db.scim_connection_id == self.connection.id,
+            db.resource_type == resource_type,
+            *(() if ended else (db.deprovisioned_at.is_(None),)),
+            *filters,
+            limit=limit,
         )
-        if not ended:
-            rows = [row for row in rows if row.get("deprovisioned_at") is None]
         return sorted(rows, key=lambda row: (str(row.get("created_at")), row["id"]))
 
+    def links(self, resource_type: str) -> List[Dict[str, Any]]:
+        """Every live link of ``resource_type``: for the listing routes only;
+        everything else reads the links it names."""
+        return self._links(resource_type)
+
     def link(self, resource_type: str, local_id: str) -> Dict[str, Any]:
-        for row in self.links(resource_type):
-            if row["local_id"] == local_id:
-                return row
-        raise ScimError(404, f"{resource_type} {local_id} not found")
+        found = self._links(resource_type, self.links_db.local_id == local_id, limit=1)
+        if not found:
+            raise ScimError(404, f"{resource_type} {local_id} not found")
+        return found[0]
+
+    def _linked(self, resource_type: str, local_ids: Set[str]) -> Set[str]:
+        """Which of ``local_ids`` the connection provisioned (and still has)."""
+        if not local_ids:
+            return set()
+        rows = self._links(resource_type, self.links_db.local_id.in_(sorted(local_ids)))
+        return {row["local_id"] for row in rows}
 
     def _by_id(self, db: Any, ids: Set[str]) -> Dict[str, Dict[str, Any]]:
         if not ids:
@@ -508,23 +531,30 @@ class ScimDirectory:
         return {row["id"]: row for row in self._rows(db, db.id.in_(sorted(ids)))}
 
     def _memberships(
-        self, team_ids: Set[str], user_ids: Set[str]
+        self, team_ids: Optional[Set[str]], user_ids: Optional[Set[str]]
     ) -> List[Dict[str, Any]]:
-        if not team_ids or not user_ids:
+        """Memberships of ``team_ids`` and of ``user_ids``; None leaves that
+        side open."""
+        db = self.memberships_db
+        filters = [
+            column.in_(sorted(ids))
+            for column, ids in ((db.team_id, team_ids), (db.user_id, user_ids))
+            if ids is not None
+        ]
+        if any(ids is not None and not ids for ids in (team_ids, user_ids)):
             return []
-        return self._rows(
-            self.memberships_db,
-            self.memberships_db.team_id.in_(sorted(team_ids)),
-            self.memberships_db.user_id.in_(sorted(user_ids)),
-        )
+        return self._rows(db, *filters)
 
     def render_users(self, links: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         users = self._by_id(self.users_db, {link["local_id"] for link in links})
+        held = self._memberships(None, set(users))
         teams = self._by_id(
-            self.teams_db, {link["local_id"] for link in self.links(GROUP)}
+            self.teams_db, self._linked(GROUP, {row["team_id"] for row in held})
         )
         groups: Dict[str, List[Reference]] = {}
-        for membership in self._memberships(set(teams), set(users)):
+        for membership in held:
+            if membership["team_id"] not in teams:
+                continue
             team = teams[membership["team_id"]]
             groups.setdefault(membership["user_id"], []).append(
                 Reference(
@@ -544,11 +574,14 @@ class ScimDirectory:
 
     def render_groups(self, links: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         teams = self._by_id(self.teams_db, {link["local_id"] for link in links})
+        held = self._memberships(set(teams), None)
         users = self._by_id(
-            self.users_db, {link["local_id"] for link in self.links(USER)}
+            self.users_db, self._linked(USER, {row["user_id"] for row in held})
         )
         members: Dict[str, List[Reference]] = {}
-        for membership in self._memberships(set(teams), set(users)):
+        for membership in held:
+            if membership["user_id"] not in users:
+                continue
             user = users[membership["user_id"]]
             members.setdefault(membership["team_id"], []).append(
                 Reference(
@@ -597,13 +630,14 @@ class ScimDirectory:
     ) -> None:
         if external_id is None:
             return
-        for row in self.links(resource_type):
-            if row.get("external_id") == external_id and row["local_id"] != local_id:
-                raise ScimError(
-                    409,
-                    f"externalId {external_id!r} is another {resource_type}'s",
-                    UNIQUENESS,
-                )
+        db = self.links_db
+        others = () if local_id is None else (db.local_id != local_id,)
+        if self._links(resource_type, db.external_id == external_id, *others, limit=1):
+            raise ScimError(
+                409,
+                f"externalId {external_id!r} is another {resource_type}'s",
+                UNIQUENESS,
+            )
 
     def _create_link(
         self, resource_type: str, local_id: str, external_id: Optional[str]
@@ -684,9 +718,7 @@ class ScimDirectory:
         """Link an existing account: one this connection provisioned before
         (and the provider deleted), or, when the connection adopts
         accounts, any account but the internal ones."""
-        previous = [
-            row for row in self.links(USER, ended=True) if row["local_id"] == account_id
-        ]
+        previous = self._links(USER, self.links_db.local_id == account_id, ended=True)
         if any(row.get("deprovisioned_at") is None for row in previous):
             raise ScimError(409, "That user is already provisioned", UNIQUENESS)
         if not previous and (
@@ -735,8 +767,9 @@ class ScimDirectory:
     def delete_user(self, user_id: str, if_match: Optional[str]) -> None:
         self.precondition(self.resource(USER, user_id), if_match)
         link = self.link(USER, user_id)
-        for team_link in self.links(GROUP):
-            self._set_members(team_link["local_id"], remove={user_id})
+        teams = {row["team_id"] for row in self._memberships(None, {user_id})}
+        for team_id in sorted(self._linked(GROUP, teams)):
+            self._set_members(team_id, remove={user_id})
         UserManager(requester_id=self.root_id, model_registry=self.registry).update(
             id=user_id, active=False
         )
@@ -761,17 +794,17 @@ class ScimDirectory:
             TeamModel.Update(name=fields.display_name)
         except ValueError:
             raise bad_request(INVALID_VALUE, "displayName is not a team name") from None
-        for group in self.resources(GROUP):
-            if (
-                group["id"] != team_id
-                and str(group.get("displayName", "")).lower()
-                == fields.display_name.lower()
-            ):
-                raise ScimError(
-                    409, f"A group is named {fields.display_name!r}", UNIQUENESS
-                )
+        named = self._rows(
+            self.teams_db,
+            func.lower(self.teams_db.name) == fields.display_name.lower(),
+            *(() if team_id is None else (self.teams_db.id != team_id,)),
+        )
+        if self._linked(GROUP, {row["id"] for row in named}):
+            raise ScimError(
+                409, f"A group is named {fields.display_name!r}", UNIQUENESS
+            )
         self._external_id_free(GROUP, fields.external_id, team_id)
-        users = {link["local_id"] for link in self.links(USER)}
+        users = self._linked(USER, set(fields.member_ids))
         strangers = [m for m in fields.member_ids if m not in users]
         if strangers:
             raise bad_request(
@@ -788,10 +821,12 @@ class ScimDirectory:
         """Make the connection's users in the team exactly ``wanted``, or
         take ``remove`` out; members the connection did not provision are
         left as they are."""
-        ours = {link["local_id"] for link in self.links(USER)}
+        rows = self._memberships({team_id}, None)
+        ours = self._linked(USER, {row["user_id"] for row in rows})
         held: Dict[str, List[str]] = {}
-        for row in self._memberships({team_id}, ours):
-            held.setdefault(row["user_id"], []).append(row["id"])
+        for row in rows:
+            if row["user_id"] in ours:
+                held.setdefault(row["user_id"], []).append(row["id"])
         leaving = (
             (set(held) - wanted)
             if wanted is not None
@@ -908,8 +943,10 @@ class ScimResourceManager(AbstractBLLManager, RouterMixin):
             model_registry=self.model_registry,
             filters=[
                 ConnectionDB.token_hash == digest,
+                ConnectionDB.is_enabled.is_(True),
                 ConnectionDB.deleted_at.is_(None),
             ],
+            limit=1,
             return_type="db",
         )
         for connection in found:
