@@ -1545,7 +1545,7 @@ def _reach_walk(declarative_base: Any) -> Any:
     walk = declarative_base.__dict__.get(_REACH_WALK_ATTR)
     if walk is not None:
         return walk
-    user = bindparam(_REACH_USER)
+    user: BindParameter[Any] = bindparam(_REACH_USER)
     parents = _get_admin_accessible_team_ids_cte(
         user, None, declarative_base, max_depth=5
     )
