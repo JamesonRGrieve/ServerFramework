@@ -43,13 +43,22 @@ from zephyrex.extensions.oauth_provider.BLL_OAuthProvider import (
 from zephyrex.extensions.oauth_provider.EXT_OAuthProvider import EXT_OAuthProvider
 from zephyrex.extensions.oauth_provider.OAuthProtocol import digest, s256
 from zephyrex.lib.Environment import env
-from zephyrex.lib.InboundSecurity import _RATE_LIMIT_REGISTRY
+from zephyrex.lib.InboundSecurity import (
+    _RATE_LIMIT_REGISTRY,
+    reset_rate_limit_counts,
+)
 from zephyrex.testing.factories import (
     TEST_PASSWORD,
     create_user,
     current_if_match,
     if_match_of,
 )
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 ISSUER = "https://id.example.test"
 CONSENT_URL = "https://ui.example.test/consent"
@@ -1190,3 +1199,167 @@ class TestFormEncoding(OAuthFlows):
             headers=headers,
         )
         assert response.status_code == 200, response.text
+
+
+# Query probes (zephyrex.testing.QueryProbes). The prober registers the
+# client; a second user consents. Each probe starts its own flow, from a
+# cleared rate-limit count (the protocol routes allow 10 calls a minute from
+# one address). jwks_route and rotate_keys_route stay in
+# query_probes_pending.json: they read every signing key, and the copies are
+# signing keys too.
+def _probe_register(context: ProbeContext) -> Any:
+    reset_rate_limit_counts()
+    return context.server.post(
+        "/v1/oauth2/clients/register",
+        json={
+            "name": "Probe Party",
+            "redirect_uris": [REDIRECT],
+            "allowed_scopes": ["openid", "profile", "email"],
+        },
+        headers=context.headers,
+    )
+
+
+def _probe_rotate_secret(context: ProbeContext) -> Any:
+    registered = _probe_register(context)
+    assert registered.status_code == 200, registered.text
+    reset_rate_limit_counts()
+    return context.server.post(
+        f"/v1/oauth2/clients/{registered.json()['id']}/secret",
+        json={},
+        headers=context.headers,
+    )
+
+
+def _probe_authorize(context: ProbeContext) -> Any:
+    reset_rate_limit_counts()
+    client: Client = context.extra["client"]
+    context.extra["verifier"], challenge = pkce()
+    return client.authorize(challenge)
+
+
+def _probe_request_id(context: ProbeContext) -> str:
+    started = _probe_authorize(context)
+    assert started.status_code == 302, started.text
+    return query_of(started.headers["location"])["request_id"]
+
+
+def _probe_pending(context: ProbeContext) -> Any:
+    request_id = _probe_request_id(context)
+    return context.server.get(
+        f"{AUTHORIZE}/requests/{request_id}",
+        headers=bearer(context.extra["consenting"].jwt),
+    )
+
+
+def _probe_decision(context: ProbeContext) -> Any:
+    request_id = _probe_request_id(context)
+    reset_rate_limit_counts()
+    return context.server.post(
+        f"{AUTHORIZE}/requests/{request_id}/decision",
+        json={"approve": True},
+        headers=bearer(context.extra["consenting"].jwt),
+    )
+
+
+def _probe_token(context: ProbeContext) -> Any:
+    decided = _probe_decision(context)
+    assert decided.status_code == 200, decided.text
+    landed = query_of(decided.json()["redirect_to"])
+    reset_rate_limit_counts()
+    client: Client = context.extra["client"]
+    return client.redeem(landed["code"], context.extra["verifier"])
+
+
+def _probe_tokens(context: ProbeContext) -> Dict[str, Any]:
+    issued = _probe_token(context)
+    assert issued.status_code == 200, issued.text
+    tokens: Dict[str, Any] = issued.json()
+    reset_rate_limit_counts()
+    return tokens
+
+
+def _probe_shared_tokens(context: ProbeContext) -> Dict[str, Any]:
+    if "tokens" not in context.extra:
+        context.extra["tokens"] = _probe_tokens(context)
+    reset_rate_limit_counts()
+    tokens: Dict[str, Any] = context.extra["tokens"]
+    return tokens
+
+
+def _probe_introspect(context: ProbeContext) -> Any:
+    token = _probe_shared_tokens(context)["access_token"]
+    client: Client = context.extra["client"]
+    return client.post(INTROSPECT, token=token)
+
+
+def _probe_revoke(context: ProbeContext) -> Any:
+    token = _probe_tokens(context)["refresh_token"]
+    client: Client = context.extra["client"]
+    return client.post(REVOKE, token=token)
+
+
+def _probe_userinfo(context: ProbeContext) -> Any:
+    token = _probe_shared_tokens(context)["access_token"]
+    return context.server.get(USERINFO, headers=bearer(token))
+
+
+def _probe_userinfo_post(context: ProbeContext) -> Any:
+    token = _probe_shared_tokens(context)["access_token"]
+    return context.server.post(USERINFO, headers=bearer(token))
+
+
+def _probe_discovery(path: str) -> Any:
+    def probe(context: ProbeContext) -> Any:
+        reset_rate_limit_counts()
+        return context.server.get(f"/.well-known/{path}")
+
+    return probe
+
+
+QUERY_PROBES = {
+    "OauthClientManager.register_route": _probe_register,
+    "OauthClientManager.rotate_secret_route": _probe_rotate_secret,
+    "OauthDiscoveryManager.openid_configuration_route": _probe_discovery(
+        "openid-configuration"
+    ),
+    "OauthDiscoveryManager.authorization_server_route": _probe_discovery(
+        "oauth-authorization-server"
+    ),
+    "OauthProtocolManager.authorize_route": _probe_authorize,
+    "OauthProtocolManager.pending_route": _probe_pending,
+    "OauthProtocolManager.decision_route": _probe_decision,
+    "OauthProtocolManager.token_route": _probe_token,
+    "OauthProtocolManager.introspect_route": _probe_introspect,
+    "OauthProtocolManager.revoke_route": _probe_revoke,
+    "OauthProtocolManager.userinfo_route": _probe_userinfo,
+    "OauthProtocolManager.userinfo_post_route": _probe_userinfo_post,
+}
+
+
+class TestOAuthQueryProbes(OAuthFlows):
+    def test_query_probes_flat_with_unrelated_data(self, server, admin_a, user):
+        """Each OAuth route reads its own client, request, code or token,
+        however many other clients, grants, codes and tokens there are."""
+        managers = ("OauthClientManager", "OauthDiscoveryManager")
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.manager.__name__ in (*managers, "OauthProtocolManager")
+        ]
+        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        registry = self.registry(server)
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=admin_a,
+                team=None,
+                entity=None,
+                headers=bearer(admin_a.jwt),
+                extra={"client": self.register(server, admin_a), "consenting": user},
+            ),
+            registry.database_manager.engine,
+            extension_tables(registry.database_manager.Base.metadata, "oauth_provider"),
+        )
