@@ -24,7 +24,7 @@ def _listed(server: Any, jwt: str) -> str:
     )
     assert graphql.status_code == 200, graphql.text
     assert not graphql.json().get("errors"), graphql.json()
-    return rest.text + graphql.text
+    return str(rest.text) + str(graphql.text)
 
 
 def test_a_new_user_lists_none_of_other_users_teams(
