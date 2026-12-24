@@ -378,9 +378,12 @@ class ConfiguredProvider:
     provider: Type[AbstractIdentityProvider]
 
 
-def configured_providers(model_registry: Any) -> List[ConfiguredProvider]:
+def configured_providers(
+    model_registry: Any, instance_id: Optional[str] = None
+) -> List[ConfiguredProvider]:
     """Every enabled, undeleted instance of this extension's providers that names
-    enough (a client id; an issuer) to sign anyone in."""
+    enough (a client id; an issuer) to sign anyone in; with ``instance_id``,
+    that one instance if it is one (reading no other instance's settings)."""
     from zephyrex.extensions.oauth_consumer.EXT_OAuthConsumer import (
         EXT_OAuthConsumer,
     )
@@ -403,7 +406,8 @@ def configured_providers(model_registry: Any) -> List[ConfiguredProvider]:
             filters=[
                 InstanceDB.provider_id == record.id,
                 InstanceDB.deleted_at.is_(None),
-            ],
+            ]
+            + ([] if instance_id is None else [InstanceDB.id == instance_id]),
             return_type="dto",
             override_dto=ProviderInstanceModel,
         )
@@ -413,6 +417,16 @@ def configured_providers(model_registry: Any) -> List[ConfiguredProvider]:
                 continue
             if provider.is_configured_instance(instance):
                 found.append(ConfiguredProvider(instance, provider))
+    if instance_id is not None and any(
+        c.provider.name == "oidc" and c.instance.name == root_instance_name("oidc")
+        for c in found
+    ):
+        # Whether the seeded instance is superseded needs every instance.
+        return [
+            c
+            for c in configured_providers(model_registry)
+            if str(c.instance.id) == instance_id
+        ]
     return _without_superseded_root(found)
 
 
@@ -1098,10 +1112,10 @@ def _identity_and_provider(
     it is still configured (409 otherwise)."""
     identity: OAuthIdentityModel = manager.get(id=identity_id)
     configured = next(
-        (
-            c
-            for c in configured_providers(manager.model_registry)
-            if str(c.instance.id) == identity.provider_instance_id
+        iter(
+            configured_providers(
+                manager.model_registry, str(identity.provider_instance_id)
+            )
         ),
         None,
     )

@@ -625,6 +625,8 @@ class ExternalIdentityLinkManager(AbstractBLLManager):
             # Live even inside an ``audit_reads()`` block.
             filters=[self.DB.deleted_at.is_(None)]
             + [getattr(self.DB, column) == value for column, value in key.items()],
+            # One live link per identity: read no more than the one used.
+            limit=1,
         )
         return links[0] if links else None
 

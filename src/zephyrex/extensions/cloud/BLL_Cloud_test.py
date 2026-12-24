@@ -31,6 +31,7 @@ from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
     live,
     stand_in,
 )
+from zephyrex.testing.factories import create_user
 from zephyrex.testing.QueryProbes import (
     ProbeContext,
     assert_probes_flat,
@@ -208,10 +209,13 @@ class TestCloudRoutes(ExtensionServerMixin):
             scopes=scopes,
         )
 
-    def test_query_probes_flat_with_unrelated_data(self, server, admin_a, stand_in):
+    def test_query_probes_flat_with_unrelated_data(self, server, stand_in):
         """Listing and reading Drive files read the requester's own Google
         sign-ins, however many other accounts, instances and settings there
-        are. Cloud keeps no table, so the probe grows those."""
+        are. Cloud keeps no table, so the probe grows those. The requester is
+        a new account: a session-wide one would stay signed in with Google
+        for the tests after this one."""
+        requester = create_user(server)
         doc = DRIVE_PAGE["files"][0]
         files = "/drive/v3/files"
         stand_in.on(
@@ -227,7 +231,7 @@ class TestCloudRoutes(ExtensionServerMixin):
             lambda _: httpx.Response(200, text="The script."),
             f"{files}/{doc['id']}/export",
         )
-        self._google_identity(server, admin_a, f"openid email {DRIVE_READONLY_SCOPE}")
+        self._google_identity(server, requester, f"openid email {DRIVE_READONLY_SCOPE}")
         routes = [
             route
             for route in iter_custom_routes(server.app)
@@ -241,10 +245,10 @@ class TestCloudRoutes(ExtensionServerMixin):
             QUERY_PROBES,
             ProbeContext(
                 server=server,
-                user=admin_a,
+                user=requester,
                 team=None,
                 entity=doc,
-                headers=self._headers(admin_a),
+                headers=self._headers(requester),
             ),
             registry.database_manager.engine,
             [

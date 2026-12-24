@@ -72,7 +72,6 @@ class LoopLag:
         if self._loop is loop and self._task is not None and not self._task.done():
             return
         self._loop = loop
-        self.samples.clear()
         self._task = loop.create_task(self._sample(loop))
 
     async def _sample(self, loop: asyncio.AbstractEventLoop) -> None:
