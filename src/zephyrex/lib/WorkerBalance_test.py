@@ -74,6 +74,7 @@ def test_python_work_in_the_worker_threads_makes_the_loop_late():
     with ThreadPoolExecutor(max_workers=BUSY_THREADS) as pool:
         assert asyncio.run(measure()) >= LAG_DEFAULT_MS / 1000
 
+
 # -- the middleware -----------------------------------------------------------
 
 
