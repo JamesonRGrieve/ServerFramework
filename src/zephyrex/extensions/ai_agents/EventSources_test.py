@@ -346,9 +346,9 @@ class TestWebhookTriggers(EventTriggers):
     def test_query_probes_flat_with_unrelated_data(
         self, server, admin_a, model_registry, local_http_server
     ):
-        """Rotating a webhook's secret and firing it read the trigger, its
-        agent and the turn, however many other triggers, turns and
-        activities there are."""
+        """Rotating a webhook's secret, firing it, taking a turn and reading
+        a turn's tree read the trigger, its agent and the turn, however many
+        other triggers, turns and activities there are."""
         models = ModelServer(local_http_server, ["probed"])
         agent = self._agent(admin_a, model_registry)
         ProviderInstanceAgentManager(
@@ -363,20 +363,20 @@ class TestWebhookTriggers(EventTriggers):
         routes = [
             route
             for route in iter_custom_routes(server.app)
-            if route.key in WEBHOOK_PROBES
+            if route.key in QUERY_PROBES
         ]
-        assert {route.key for route in routes} == set(WEBHOOK_PROBES)
+        assert {route.key for route in routes} == set(QUERY_PROBES)
         metadata = server.app.state.model_registry.database_manager.Base.metadata
         assert_probes_flat(
             routes,
-            WEBHOOK_PROBES,
+            QUERY_PROBES,
             ProbeContext(
                 server=server,
                 user=admin_a,
                 team=None,
                 entity=None,
                 headers=auth(admin_a),
-                extra={"trigger": trigger.id, "secret": secret},
+                extra={"trigger": trigger.id, "secret": secret, "agent": agent.id},
             ),
             server.app.state.model_registry.database_manager.engine,
             extension_tables(metadata, "ai_agents"),
@@ -406,9 +406,29 @@ def _probe_fire(context: ProbeContext) -> Any:
     return fired
 
 
-WEBHOOK_PROBES = {
+def _probe_turn(context: ProbeContext) -> Any:
+    turned = context.server.post(
+        f"/v1/agent/{context.extra['agent']}/turn",
+        json={"payload": "probe"},
+        headers=context.headers,
+    )
+    assert turned.status_code == 200, turned.text
+    return turned
+
+
+# A new turn each call: a turn's own activities are what its tree reads.
+def _probe_hierarchy(context: ProbeContext) -> Any:
+    turn = _probe_turn(context).json()["id"]
+    return context.server.get(
+        f"/v1/activity/hierarchy/{turn}", headers=context.headers
+    )
+
+
+QUERY_PROBES = {
     "InvocationTriggerManager.webhook_secret_route": _probe_rotate,
     "InvocationTriggerManager.webhook_route": _probe_fire,
+    "AgentManager.turn_route": _probe_turn,
+    "ActivityManager.hierarchy_route": _probe_hierarchy,
 }
 
 

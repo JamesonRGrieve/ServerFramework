@@ -55,6 +55,10 @@ PROBED_AS_A_WEBHOOK = (
     "probed on a webhook trigger, signed per call, in "
     "extensions/ai_agents/EventSources_test.py"
 )
+PROBED_ON_A_TURN = (
+    "probed on a new turn per call of an agent pinned to a local model "
+    "server, in extensions/ai_agents/EventSources_test.py"
+)
 
 
 def _probe_agent_abilities(context: ProbeContext) -> Any:
@@ -94,6 +98,7 @@ class TestAgentEndpoints(AbstractEPTest, ExtensionServerMixin):
     }
     unique_fields = ["name"]
     query_probes = {"AgentManager.abilities_route": _probe_agent_abilities}
+    query_probes_pending = {"AgentManager.turn_route": PROBED_ON_A_TURN}
 
     def nest_payload_in_entity(self, entity: dict) -> dict:
         """Wrap the payload in an entity wrapper using self.entity_name."""
@@ -920,6 +925,7 @@ class TestActivityEndpoints(AbstractEPTest, ExtensionServerMixin):
         "state": 1,  # ActivityState.WARNING (IntEnum: 0/1/2)
     }
     unique_fields = []
+    query_probes_pending = {"ActivityManager.hierarchy_route": PROBED_ON_A_TURN}
 
     parent_entities = [
         ParentEntity(
