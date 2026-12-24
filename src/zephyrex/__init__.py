@@ -257,9 +257,22 @@ def run(
 
     from zephyrex.lib.Environment import env
 
+    if reload is None:
+        reload = env("UVICORN_RELOAD").lower() == "true"
+
     if workers is None:
-        workers_str = env("UVICORN_WORKERS")
-        workers = int(workers_str) if workers_str.isnumeric() else 1
+        # UVICORN_WORKERS, else the cores this process may use (one Python
+        # process does about one core of work): zephyrex.lib.Workers.
+        from zephyrex.lib.Logging import logger
+        from zephyrex.lib.Workers import default_workers, usable_cores
+
+        workers = default_workers(
+            env("UVICORN_WORKERS"),
+            shared_backends=bool(env("VALKEY_URI").strip()),
+            reload=reload,
+            cores=usable_cores(),
+        )
+        logger.info("Starting %d uvicorn workers", workers)
     # Each worker sizes its database pools by the worker count
     # (zephyrex.database.PoolSizing), so it must see the count actually run.
     os.environ["UVICORN_WORKERS"] = str(workers)
@@ -271,9 +284,6 @@ def run(
             if env_log_level in {"info", "debug", "warning", "error", "critical"}
             else "info"
         )
-
-    if reload is None:
-        reload = env("UVICORN_RELOAD").lower() == "true"
 
     # A proxy in front (Next.js, nginx, a load balancer) reuses idle
     # connections; at uvicorn's own 5 s default the server closes one while

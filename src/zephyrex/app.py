@@ -917,6 +917,8 @@ def build_app(model_registry: ModelRegistry):
     # The middleware stack. Starlette runs the last one added outermost, so
     # they are added innermost first; the request meets them bottom-up:
     #
+    #   WorkerBalance                         a busy worker lets go of the
+    #                                         connection after the response
     #   SecurityHeaders, SourceHeaders, CORS  every response carries them,
     #                                         the refusals below included
     #   Draining                              503 while shutting down
@@ -976,6 +978,12 @@ def build_app(model_registry: ModelRegistry):
     # H-4: strict response headers (CSP, nosniff, frame-deny, HSTS in
     # production) on every response.
     app.add_middleware(SecurityHeadersMiddleware)
+    # A busy worker closes kept-alive connections after their response, so
+    # the proxy's next request reaches a worker with room
+    # (zephyrex.lib.WorkerBalance); outermost, so every response counts.
+    from zephyrex.lib.WorkerBalance import WorkerBalanceMiddleware
+
+    app.add_middleware(WorkerBalanceMiddleware)
 
     # Add middleware to catch JSON parsing errors early
     from starlette.requests import Request as StarletteRequest

@@ -236,7 +236,9 @@ class AppSettings(BaseModel):
     USER_ROLE_ID: str = "FFFFFFFF-0000-0000-0000-FFFFFFFFFFFF"
 
     TZ: str = "UTC"
-    UVICORN_WORKERS: Optional[str] = 1  # type: ignore[assignment]
+    # Unset: zephyrex.run() picks the cores this process may use
+    # (zephyrex.lib.Workers); readers outside run() treat it as 1.
+    UVICORN_WORKERS: Optional[str] = None
     # zephyrex.lib.LoopWatchdog: warn, with the loop thread's stack, when the
     # event loop has not answered for this many seconds (0 turns it off).
     LOOP_STALL_WARN_SECONDS: str = "2"
