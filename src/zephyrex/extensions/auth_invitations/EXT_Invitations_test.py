@@ -34,7 +34,36 @@ from zephyrex.extensions.auth_invitations.EXT_Invitations import (
     AuthInvitationsExtension,
 )
 from zephyrex.lib.Environment import env
+from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
 from zephyrex.logic import BLL_Auth
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
+
+
+# Query probes (zephyrex.testing.QueryProbes). The prober declines, by its
+# code, an invitation to admin_a's team made for the call (a decline makes
+# no membership, so every call answers a fresh invitation the same way).
+def _probe_decline(context):
+    reset_rate_limit_counts()
+    with InvitationManager(
+        requester_id=context.extra["inviter"].id,
+        model_registry=context.server.app.state.model_registry,
+    ) as invitations:
+        invitation = invitations.create(
+            team_id=context.team.id, role_id=env("USER_ROLE_ID")
+        )
+    return context.server.patch(
+        f"/v1/invitation/{invitation.id}",
+        json={"invitation": {"invitation_code": invitation.code, "action": "decline"}},
+        headers=context.headers,
+    )
+
+
+QUERY_PROBES = {"InvitationManager.patch_invitation_endpoint": _probe_decline}
 
 
 class TestCanonicalClassLocation:
@@ -587,6 +616,32 @@ class TestAnswerWireShape(ExtensionServerMixin):
         assert body["success"] is True
         assert body["message"] == "Invitation accepted successfully via code"
         assert body["team_id"] == team_a.id
+
+    def test_query_probes_flat_with_unrelated_data(self, server, admin_a, team_a):
+        """Answering reads the invitation the code names, however many other
+        invitations and invitees there are."""
+        from zephyrex.testing.factories import create_user
+
+        prober = create_user(server, email=f"probe_{uuid.uuid4().hex[:8]}@example.com")
+        routes = [r for r in iter_custom_routes(server.app) if r.key in QUERY_PROBES]
+        assert {route.key for route in routes} == set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=prober,
+                team=team_a,
+                entity=None,
+                headers={"Authorization": f"Bearer {prober.jwt}"},
+                extra={"inviter": admin_a},
+            ),
+            registry.database_manager.engine,
+            extension_tables(
+                registry.database_manager.Base.metadata, "auth_invitations"
+            ),
+        )
 
     def test_a_decline(self, server, admin_a, team_a):
         _, response = self._answer(server, admin_a, team_a, action="decline")

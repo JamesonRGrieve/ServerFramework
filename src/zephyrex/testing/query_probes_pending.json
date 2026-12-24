@@ -32,7 +32,6 @@
     "ForwardAuthIdentityManager.login_route",
     "ForwardAuthManager.verify_route",
     "InboundEmailManager.deliver_route",
-    "InvitationManager.patch_invitation_endpoint",
     "InvocationTriggerManager.webhook_route",
     "InvocationTriggerManager.webhook_secret_route",
     "KerberosPrincipalManager.negotiate_route",
