@@ -18,7 +18,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Iterator, List
+from typing import Any, Iterator, List, Set
 
 import httpx
 import pytest
@@ -194,7 +194,7 @@ def serve() -> Iterator[Any]:
 def _wait_for_every_worker(base: str) -> None:
     """Until each worker has answered a new connection: one still starting
     takes nothing, which would skew the count."""
-    seen = set()
+    seen: Set[str] = set()
     deadline = time.monotonic() + 120
     while len(seen) < WORKERS:
         assert time.monotonic() < deadline, f"only {len(seen)} workers started"

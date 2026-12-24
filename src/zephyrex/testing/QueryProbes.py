@@ -22,7 +22,7 @@ import json
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional
 
 from zephyrex.lib.CustomRoute import CustomRouteSpec
 from zephyrex.lib.QueryBudget import QueryReport, collect_reports
@@ -184,7 +184,7 @@ def growth(before: ProbeWork, after: ProbeWork, copies: int) -> List[str]:
 
 def assert_probes_flat(
     routes: Iterable[CustomRoute],
-    probes: Dict[str, QueryProbe],
+    probes: Mapping[str, QueryProbe],
     context: ProbeContext,
     engine: Any,
     tables: List[Any],
