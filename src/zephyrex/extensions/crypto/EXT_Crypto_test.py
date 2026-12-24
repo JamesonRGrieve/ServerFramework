@@ -240,6 +240,54 @@ GENESIS_TX = "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b"
 # A real blockhash (base58, 32 bytes): solana-py parses it.
 BLOCKHASH = "EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N"
 
+# Mainnet's answer for a version 1 transaction (slot 467968688), with its
+# account, instruction, balance and log lists shortened.
+V1_TRANSACTION: dict = {
+    "blockTime": 1794366913,
+    "meta": {
+        "computeUnitsConsumed": 170126,
+        "costUnits": 178142,
+        "err": None,
+        "fee": 5000,
+        "innerInstructions": [],
+        "loadedAddresses": {"readonly": [], "writable": []},
+        "logMessages": [],
+        "postBalances": [2632261706, 2207280],
+        "postTokenBalances": [],
+        "preBalances": [2632269352, 2207280],
+        "preTokenBalances": [],
+        "rewards": [],
+        "status": {"Ok": None},
+    },
+    "slot": 467968688,
+    "transaction": {
+        "message": {
+            "accountKeys": [
+                "DcQNaByvstRZCERvb9UJHgHiQe8YX2FMdPptM86psQyz",
+                "7eoSSCvNpRi9r1tuta95n3ycUthyCZ5dYRjFqosmWT13",
+            ],
+            "header": {
+                "numReadonlySignedAccounts": 0,
+                "numReadonlyUnsignedAccounts": 1,
+                "numRequiredSignatures": 1,
+            },
+            "instructions": [],
+            "recentBlockhash": "FtxNcN24VaKQ4iUVC1DrQForAHS9kWx3WMgqen2ScKfG",
+            "transactionConfig": {
+                "computeUnitLimit": 196064,
+                "heapSize": None,
+                "loadedAccountsDataSizeLimit": 8455169,
+                "priorityFee": None,
+            },
+        },
+        "signatures": [
+            "4khSZP72pqf5vQr2aB5NnfZkjNCeHQ4U5eDvyw8CwmT6ZYKEjwZ5esLoXs5RWy1mRvfpsPXEwWKQ7wJNMjQVZYgr",
+        ],
+    },
+    "transactionIndex": 14,
+    "version": 1,
+}
+
 
 def esplora(request: httpx.Request) -> httpx.Response:
     """Blockstream's Esplora API for the genesis address."""
@@ -386,6 +434,45 @@ class TestChainReads:
             5000
         )
         assert calls[0][0] == "getBalance" and calls[0][1][0] == fresh
+
+    async def test_a_version_1_transaction_is_found(self, provider_instance, stand_in):
+        """A version 1 transaction is read, not refused as bad input: the
+        node refuses a lookup that accepts only up to version 0 (as mainnet
+        did for this one, 2026-11-11, issue 284). The answer is mainnet's,
+        with its lists shortened."""
+        signature = V1_TRANSACTION["transaction"]["signatures"][0]
+        calls: list = []
+
+        def node(request: httpx.Request) -> httpx.Response:
+            call = json.loads(request.content)
+            calls.append((call["method"], call["params"]))
+            if call["params"][1].get("maxSupportedTransactionVersion", 0) < 1:
+                reply: dict = {
+                    "error": {
+                        "code": -32015,
+                        "message": "Transaction version (1) is not supported by "
+                        "the requesting client",
+                    }
+                }
+            else:
+                reply = {"result": V1_TRANSACTION}
+            body = json.dumps({"jsonrpc": "2.0", "id": call["id"], **reply})
+            return httpx.Response(
+                200, content=body.encode(), headers={"Content-Type": "application/json"}
+            )
+
+        stand_in.on("api.devnet.solana.com", node)
+        wallet = provider_instance(
+            PRV_Solana_Crypto,
+            settings={
+                "address": PRV_Solana_Crypto.generate(None)["address"],
+                "rpc_url": SOLANA_DEVNET,
+            },
+        )
+        found = await PRV_Solana_Crypto.transaction(wallet, signature)
+        assert found["slot"] == 467968688 and found["block_time"] == 1794366913
+        assert found["succeeded"] is True and found["fee_units"] == 5000
+        assert [method for method, _ in calls] == ["getTransaction"]
 
 
 class Recorder(LoopbackAPIServer):

@@ -230,7 +230,9 @@ class PRV_Solana_Crypto(AbstractCryptoProvider):
             "get_transaction",
             signature,
             encoding="json",
-            max_supported_transaction_version=0,
+            # The newest version the network sends: a lower one is refused
+            # (-32015), so a valid signature would read as bad input.
+            max_supported_transaction_version=1,
         )
         result = json.loads(found.to_json()).get("result")
         if result is None:
