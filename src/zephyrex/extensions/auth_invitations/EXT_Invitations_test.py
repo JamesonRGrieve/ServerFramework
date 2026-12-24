@@ -617,6 +617,36 @@ class TestAnswerWireShape(ExtensionServerMixin):
         assert body["message"] == "Invitation accepted successfully via code"
         assert body["team_id"] == team_a.id
 
+    def test_an_accepted_team_is_in_the_invitees_team_list(
+        self, server, admin_a, team_a
+    ):
+        """ServerFrameworkOld#265: an existing user who accepts an invitation
+        sees the team in their team list, over REST and GraphQL."""
+        from zephyrex.testing.factories import create_user
+
+        invitee = create_user(server, email=f"seen_{uuid.uuid4().hex[:8]}@example.com")
+        headers = {"Authorization": f"Bearer {invitee.jwt}"}
+        assert str(team_a.id) not in server.get("/v1/team", headers=headers).text
+        with InvitationManager(
+            requester_id=admin_a.id, model_registry=server.app.state.model_registry
+        ) as mgr:
+            invitation = mgr.create(team_id=team_a.id, role_id=env("USER_ROLE_ID"))
+        accepted = server.patch(
+            f"/v1/invitation/{invitation.id}",
+            json={"invitation": {"invitation_code": invitation.code}},
+            headers=headers,
+        )
+        assert accepted.status_code == 200, accepted.text
+
+        listed = server.get("/v1/team", headers=headers)
+        assert listed.status_code == 200, listed.text
+        assert str(team_a.id) in listed.text
+        graphql = server.post(
+            "/graphql", json={"query": "{ teams { id } }"}, headers=headers
+        )
+        assert graphql.status_code == 200, graphql.text
+        assert str(team_a.id) in graphql.text
+
     def test_query_probes_flat_with_unrelated_data(self, server, admin_a, team_a):
         """Answering reads the invitation the code names, however many other
         invitations and invitees there are."""
