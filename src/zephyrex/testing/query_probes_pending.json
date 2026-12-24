@@ -18,8 +18,6 @@
     "CalendarManager.shared_with_me_route",
     "CalendarManager.shares_route",
     "CalendarManager.unshare_route",
-    "ChainManager.run_route",
-    "ChainRunManager.cancel_route",
     "CloudManager.file_route",
     "CloudManager.files_route",
     "ConversationManager.events_route",

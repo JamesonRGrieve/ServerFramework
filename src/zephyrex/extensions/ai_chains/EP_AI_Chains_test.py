@@ -8,10 +8,38 @@ manager had."""
 from typing import Any, Dict
 
 from zephyrex.extensions.ai_chains.chain_fixtures_test import ChainFixtures
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 
 def auth(user) -> Dict[str, str]:
     return {"Authorization": f"Bearer {user.jwt}"}
+
+
+# Query probes (zephyrex.testing.QueryProbes). The entity is the prober's
+# chain (one ``set`` step) and, in ``extra``, a run of it.
+def _probe_run(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"/v1/chain/{context.entity['id']}/run",
+        json={"inputs": {"who": "Ada"}},
+        headers=context.headers,
+    )
+
+
+def _probe_cancel(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"/v1/chain-run/{context.extra['run']['id']}/cancel",
+        json={"reason": "probed"},
+        headers=context.headers,
+    )
+
+
+RUN_PROBES = {"ChainManager.run_route": _probe_run}
+CANCEL_PROBES = {"ChainRunManager.cancel_route": _probe_cancel}
 
 
 class TestRoutes(ChainFixtures):
@@ -62,6 +90,40 @@ class TestRoutes(ChainFixtures):
         assert results.status_code == 200, results.text
         [result] = results.json()["chain_step_results"]
         assert result["step_name"] == "greet" and result["status"] == "succeeded"
+
+    def _assert_flat(self, server, admin_a, probes) -> None:
+        chain = self._chain_with_steps(server, admin_a)
+        ran = server.post(
+            f"/v1/chain/{chain['id']}/run",
+            json={"inputs": {"who": "Ada"}},
+            headers=auth(admin_a),
+        )
+        assert ran.status_code == 200, ran.text
+        routes = [r for r in iter_custom_routes(server.app) if r.key in probes]
+        assert {route.key for route in routes} == set(probes)
+        registry = server.app.state.model_registry
+        assert_probes_flat(
+            routes,
+            probes,
+            ProbeContext(
+                server=server,
+                user=admin_a,
+                team=None,
+                entity=chain,
+                headers=auth(admin_a),
+                extra={"run": ran.json()},
+            ),
+            registry.database_manager.engine,
+            extension_tables(registry.database_manager.Base.metadata, "ai_chains"),
+        )
+
+    def test_running_a_chain_reads_only_its_own_steps(self, server, admin_a):
+        """A run reads its chain and that chain's steps, however many other
+        chains, runs and results there are."""
+        self._assert_flat(server, admin_a, RUN_PROBES)
+
+    def test_cancelling_a_run_reads_only_that_run(self, server, admin_a):
+        self._assert_flat(server, admin_a, CANCEL_PROBES)
 
     def test_no_one_else_runs_or_reads_a_chain(self, server, admin_a, admin_b):
         chain = self._chain_with_steps(server, admin_a)
