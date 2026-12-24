@@ -40,8 +40,6 @@
     "LiveSyncManager.devices_route",
     "LiveSyncManager.events_route",
     "LiveSyncManager.post_route",
-    "MemoryManager.recall_route",
-    "MemoryManager.remember_route",
     "MessageManager.voice_route",
     "OauthProtocolManager.jwks_route",
     "OauthProtocolManager.rotate_keys_route",

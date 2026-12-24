@@ -6,7 +6,9 @@ and read, searched and deleted, but never written, through the generic
 routes. The old extension kept memories in process memory and lost them."""
 
 import json
+import uuid
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastapi import HTTPException
@@ -19,6 +21,12 @@ from zephyrex.extensions.ai_memories.EXT_AI_Memories import EXT_AI_Memories
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.pydantic2.registry import ModelRegistry
 from zephyrex.testing.factories import current_if_match
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 
 def memory(content, embedding=None, model=None, created="2026-10-01"):
@@ -78,6 +86,40 @@ def embeddings_server(request):
             }
         ).encode(),
     )
+
+
+def _remember(context: ProbeContext, agent_id: str) -> Any:
+    kept = context.server.post(
+        "/v1/memory/remember",
+        json={"agent_id": agent_id, "content": "the badge colour is green"},
+        headers=context.headers,
+    )
+    assert kept.status_code == 200, kept.text
+    return kept
+
+
+# A new agent each call: one agent's own memories are what recall reads, and
+# copies of them would count as growth.
+def _probe_remember(context: ProbeContext) -> Any:
+    return _remember(context, f"agent-{uuid.uuid4().hex}")
+
+
+def _probe_recall(context: ProbeContext) -> Any:
+    agent_id = f"agent-{uuid.uuid4().hex}"
+    _remember(context, agent_id)
+    recalled = context.server.post(
+        "/v1/memory/recall",
+        json={"agent_id": agent_id, "query": "badge colour"},
+        headers=context.headers,
+    )
+    assert len(recalled.json()["memories"]) == 1, recalled.text
+    return recalled
+
+
+QUERY_PROBES = {
+    "MemoryManager.remember_route": _probe_remember,
+    "MemoryManager.recall_route": _probe_recall,
+}
 
 
 class TestMemories(ExtensionServerMixin):
@@ -186,3 +228,27 @@ class TestMemories(ExtensionServerMixin):
             },
         )
         assert gone.status_code == 204, gone.text
+
+    def test_query_probes_flat_with_unrelated_data(self, server, admin_a):
+        """Remembering and recalling read the agent's own memories, however
+        many memories other agents have."""
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.key in QUERY_PROBES
+        ]
+        assert {route.key for route in routes} == set(QUERY_PROBES)
+        metadata = server.app.state.model_registry.database_manager.Base.metadata
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=admin_a,
+                team=None,
+                entity=None,
+                headers={"Authorization": f"Bearer {admin_a.jwt}"},
+            ),
+            server.app.state.model_registry.database_manager.engine,
+            extension_tables(metadata, "ai_memories"),
+        )
