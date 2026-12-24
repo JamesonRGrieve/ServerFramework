@@ -31,6 +31,7 @@ from urllib.parse import quote
 from fastapi import HTTPException, Request, Response
 from pydantic import BaseModel as RouteModel
 from pydantic import ConfigDict, Field
+from sqlalchemy import func
 
 from zephyrex.database.StaticPermissions import (
     is_root_id,
@@ -222,9 +223,19 @@ class AssetManager(AbstractBLLManager, RouterMixin):
         return AssetUploaded(asset=asset)
 
     def stored_bytes(self) -> int:
-        """How many bytes the requester's own uploads hold now."""
-        mine = self.list(filters=[self.DB.created_by_user_id == str(self.requester.id)])
-        return sum(asset.size for asset in mine or [])
+        """How many bytes the requester's own uploads hold now, summed by the
+        database: an upload reads one number, not every file its uploader
+        has (which it did, row by row, on each upload under the quota)."""
+        with self.model_registry.DB.manager._get_db_session() as session:
+            total = (
+                session.query(func.coalesce(func.sum(self.DB.size), 0))
+                .filter(
+                    self.DB.created_by_user_id == str(self.requester.id),
+                    self.DB.deleted_at.is_(None),
+                )
+                .scalar()
+            )
+        return int(total or 0)
 
     def readable(self, asset_id: str) -> AssetModel:
         """The asset, if the requester uploaded it or can view a record it is attached to;

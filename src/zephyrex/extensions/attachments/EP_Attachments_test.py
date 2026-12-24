@@ -18,6 +18,12 @@ from zephyrex.extensions.attachments.EXT_Attachments import EXT_Attachments
 from zephyrex.extensions.cloud.EXT_Cloud import EXT_Cloud
 from zephyrex.lib.Environment import env
 from zephyrex.testing.factories import add_user_to_team, create_team, if_match_of
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"a small map" * 4
 PDF = b"%PDF-1.7\n" + b"a short document" * 4
@@ -25,6 +31,31 @@ PDF = b"%PDF-1.7\n" + b"a short document" * 4
 
 def auth(user: Any) -> Dict[str, str]:
     return {"Authorization": f"Bearer {user.jwt}"}
+
+
+def _probe_upload(context: ProbeContext) -> Any:
+    uploaded = context.server.post(
+        "/v1/asset/upload",
+        params={"name": "probe.png"},
+        content=PNG,
+        headers={**context.headers, "Content-Type": "image/png"},
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    return uploaded
+
+
+def _probe_content(context: ProbeContext) -> Any:
+    read = context.server.get(
+        f"/v1/asset/{context.entity['id']}/content", headers=context.headers
+    )
+    assert read.content == PNG, read.status_code
+    return read
+
+
+QUERY_PROBES = {
+    "AssetManager.upload_route": _probe_upload,
+    "AssetManager.content_route": _probe_content,
+}
 
 
 class TestAttachments(ExtensionServerMixin):
@@ -415,6 +446,35 @@ class TestAttachments(ExtensionServerMixin):
         saved = server.get(f"/v1/asset/{document['id']}/content", headers=auth(admin_a))
         assert saved.headers["content-disposition"].startswith(
             'attachment; filename="notes.pdf"'
+        )
+
+    def test_query_probes_flat_with_unrelated_data(
+        self, server: Any, admin_a: Any
+    ) -> None:
+        """An upload sums its uploader's stored bytes in one query, and a
+        file's bytes are read by its id, however many files anyone has
+        (admin_a's own included: the copies keep their uploader). The
+        upload read every one of its uploader's files to add up the quota."""
+        asset = self._upload(server, admin_a).json()["asset"]
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.key in QUERY_PROBES
+        ]
+        assert {route.key for route in routes} == set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=admin_a,
+                team=None,
+                entity=asset,
+                headers=auth(admin_a),
+            ),
+            registry.database_manager.engine,
+            extension_tables(registry.database_manager.Base.metadata, "attachments"),
         )
 
     def test_a_users_files_are_held_to_a_quota(

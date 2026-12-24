@@ -4,8 +4,6 @@
     "AgreementManager.mine_route",
     "AgreementManager.remove_party_route",
     "AgreementManager.remove_route",
-    "AssetManager.content_route",
-    "AssetManager.upload_route",
     "AttachmentManager.of_route",
     "BookManager.export_route",
     "CalendarManager.accounts_route",
