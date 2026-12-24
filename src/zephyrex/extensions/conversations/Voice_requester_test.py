@@ -10,17 +10,84 @@ the real ability, requires the requester."""
 import base64
 from typing import Any, Dict, List
 
+import pytest
+
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.ai.EXT_AI import EXT_AI
 from zephyrex.extensions.conversations.EXT_Conversations import EXT_Conversations
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 
 def auth(user: Any) -> Dict[str, str]:
     return {"Authorization": f"Bearer {user.jwt}"}
 
 
+def _probe_voice(context: ProbeContext) -> Any:
+    posted = context.server.post(
+        "/v1/message/voice",
+        json={
+            "conversation_id": context.entity["id"],
+            "audio_base64": base64.b64encode(b"ID3 fake audio").decode(),
+        },
+        headers=context.headers,
+    )
+    assert posted.status_code in (200, 201), posted.text
+    return posted
+
+
+QUERY_PROBES = {"MessageManager.voice_route": _probe_voice}
+
+
 class TestVoiceRequester(ExtensionServerMixin):
     extension_class = EXT_Conversations
+
+    @staticmethod
+    def _conversation(server: Any, user: Any) -> Dict[str, Any]:
+        made = server.post(
+            "/v1/conversation",
+            json={"conversation": {"name": "Voice", "is_group_chat": True}},
+            headers=auth(user),
+        )
+        assert made.status_code == 201, made.text
+        conversation: Dict[str, Any] = made.json()["conversation"]
+        return conversation
+
+    def test_query_probes_flat_with_unrelated_data(
+        self, server: Any, admin_a: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A voice message is posted into one conversation, however many
+        other conversations and messages there are (the conversation's own
+        included: the copies keep their conversation)."""
+
+        async def transcribe(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+            return {"text": "a probed recording", "model": "whisper-test"}
+
+        monkeypatch.setattr(EXT_AI, "transcribe", transcribe)
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.key in QUERY_PROBES
+        ]
+        assert {route.key for route in routes} == set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=admin_a,
+                team=None,
+                entity=self._conversation(server, admin_a),
+                headers=auth(admin_a),
+            ),
+            registry.database_manager.engine,
+            extension_tables(registry.database_manager.Base.metadata, "conversations"),
+        )
 
     def test_the_poster_is_whom_the_transcription_is_for(
         self, server, admin_a, monkeypatch

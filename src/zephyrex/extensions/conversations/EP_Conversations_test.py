@@ -105,6 +105,12 @@ def _probe_direct_message(context: ProbeContext) -> Any:
     )
 
 
+PROBED_WITH_A_RECORDING = (
+    "probed with transcription stubbed, in "
+    "extensions/conversations/Voice_requester_test.py"
+)
+
+
 def _probe_thread(context: ProbeContext) -> Any:
     return context.server.get(
         f"/v1/message/{context.entity['id']}/thread", headers=context.headers
@@ -451,8 +457,8 @@ class TestMessageEndpoints(AbstractEPTest, ExtensionServerMixin):
         "content": lambda: f"Updated message content {faker.text()}",
     }
     unique_fields = []
-    # voice_route stays pending: it needs audio and a transcription provider.
     query_probes = {"MessageManager.thread_route": _probe_thread}
+    query_probes_pending = {"MessageManager.voice_route": PROBED_WITH_A_RECORDING}
 
     # Tests to skip (if any)
     _skip_tests = [
