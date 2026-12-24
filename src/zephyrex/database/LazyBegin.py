@@ -63,8 +63,6 @@ _NEEDS_TRANSACTION = re.compile(
     re.IGNORECASE,
 )
 
-_idle: Any = None
-
 
 def supported(engine: Engine) -> bool:
     """psycopg 3 on PostgreSQL at READ COMMITTED (or the server default)."""
@@ -119,17 +117,14 @@ def _begin_unless_plain_read(
     context: Any,
     executemany: bool,
 ) -> None:
-    global _idle
     if not conn.get_execution_options().get(OPTION):
         return
     raw = conn.connection.dbapi_connection
     if raw is None or not raw.autocommit:
         return  # a caller set another isolation level on this connection
-    if _idle is None:
-        from psycopg.pq import TransactionStatus
-
-        _idle = TransactionStatus.IDLE
-    if raw.info.transaction_status != _idle:
+    # psycopg's TransactionStatus, read by name: core does not install
+    # psycopg (the postgresql extra does), so this module never imports it.
+    if raw.info.transaction_status.name != "IDLE":
         return  # already begun
     if not executemany and plain_read(statement, context):
         return
