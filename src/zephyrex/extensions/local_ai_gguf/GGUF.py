@@ -18,6 +18,7 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
+    cast,
 )
 
 import numpy as np
@@ -191,7 +192,7 @@ class AbstractGGUFProvider(AbstractLocalAIProvider):
     def llama(cls, value: Any) -> "Llama":
         if not is_llama(value):
             raise TypeError(f"{cls.name} holds a {type(value).__name__}, not a model")
-        return value
+        return cast("Llama", value)
 
     @classmethod
     def generation(

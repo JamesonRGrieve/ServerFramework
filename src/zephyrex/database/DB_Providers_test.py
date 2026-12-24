@@ -33,9 +33,8 @@ class TestProvider(AbstractDBTest):
 class TestProviderExtension(AbstractDBTest):
     class_under_test = ProviderExtensionModel
     create_fields = {}
-    update_fields: dict[str, str] = (
-        {}
-    )  # No updateable fields besides system fields  # type: ignore[var-annotated]
+    # No updateable fields besides system fields
+    update_fields: dict[str, str] = {}
     parent_entities = [
         ParentEntity(
             name="extension",
@@ -82,9 +81,8 @@ class TestProviderExtensionAbility(AbstractDBTest):
         "provider_extension_id": None,  # Will be populated in setup
         "ability_id": None,  # Will be populated in setup
     }
-    update_fields: dict[str, str] = (
-        {}
-    )  # No updateable fields besides system fields  # type: ignore[var-annotated]
+    # No updateable fields besides system fields
+    update_fields: dict[str, str] = {}
     parent_entities = [
         ParentEntity(
             name="provider_extension",
@@ -180,9 +178,8 @@ class TestRotation(AbstractDBTest):
 class TestRotationProviderInstance(AbstractDBTest):
     class_under_test = RotationProviderInstanceModel
     create_fields = {}
-    update_fields: dict[str, str] = (
-        {}
-    )  # No updateable fields besides system fields  # type: ignore[var-annotated]
+    # No updateable fields besides system fields
+    update_fields: dict[str, str] = {}
     parent_entities = [
         ParentEntity(
             name="rotation", foreign_key="rotation_id", test_class=TestRotation

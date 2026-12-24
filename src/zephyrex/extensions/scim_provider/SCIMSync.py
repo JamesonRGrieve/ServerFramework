@@ -47,6 +47,7 @@ from typing import (
     Mapping,
     Optional,
     Set,
+    cast,
 )
 
 from fastapi import HTTPException
@@ -612,7 +613,7 @@ class SCIMSync:
                 resource_type, remote_id, link.remote_etag, patch
             )
             self.record(resource_type, "patch", link.local_id, remote_id)
-            return written
+            return cast(Optional[RemoteResource], written)
 
         async def put(if_match: Optional[str]) -> RemoteResource:
             return await Client.replace(
@@ -623,7 +624,7 @@ class SCIMSync:
             resource_type, remote_id, link.remote_etag, put
         )
         self.record(resource_type, "replace", link.local_id, remote_id)
-        return written
+        return cast(Optional[RemoteResource], written)
 
     async def _operations(
         self,

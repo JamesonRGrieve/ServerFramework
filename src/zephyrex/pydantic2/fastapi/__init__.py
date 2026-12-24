@@ -16,7 +16,7 @@ from pydantic import ValidationError
 try:
     ValidationError.from_exception_data(
         "pydantic_compat_test",
-        [{"type": "value_error", "loc": ("field",), "msg": "compat"}],  # type: ignore[typeddict-item, typeddict-unknown-key]
+        [{"type": "value_error", "loc": ("field",), "msg": "compat"}],  # type: ignore[typeddict-item]
     )
 except TypeError:
     _original_from_exception_data = ValidationError.from_exception_data

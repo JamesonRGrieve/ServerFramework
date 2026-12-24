@@ -1257,7 +1257,7 @@ class AbstractDBTest(AbstractTest):
         "metric",
         sorted(
             [ScalingMetric.TIME, ScalingMetric.QUERY_COUNT, ScalingMetric.MEMORY],
-            key=lambda m: m.value,  # type: ignore[attr-defined]
+            key=lambda m: m.value,
         ),
     )
     def test_scalability_list_n_factor(self, server, metric: ScalingMetric):

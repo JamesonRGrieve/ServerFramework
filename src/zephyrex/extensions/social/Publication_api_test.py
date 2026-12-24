@@ -6,7 +6,7 @@ written through the API."""
 
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
 import pytest
 
@@ -31,7 +31,8 @@ class TestPublicationAPI(ExtensionServerMixin):
     @pytest.fixture
     def threads(self, server, headers) -> Dict[str, Any]:
         providers = server.get("/v1/provider", headers=headers).json()["providers"]
-        return next(p for p in providers if p["name"] == PRV_Threads_Social.name)
+        found = next(p for p in providers if p["name"] == PRV_Threads_Social.name)
+        return cast(Dict[str, Any], found)
 
     @pytest.fixture
     def own_account(self, server, headers, threads) -> str:

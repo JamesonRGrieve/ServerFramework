@@ -5,7 +5,7 @@ secret stored encrypted and never returned, and the provider still reading
 it."""
 
 import uuid
-from typing import Any, Dict
+from typing import Any, Dict, cast
 
 import pytest
 
@@ -30,7 +30,8 @@ class TestProviderSettings(ExtensionServerMixin):
     @pytest.fixture
     def sns(self, server, headers) -> Dict[str, Any]:
         providers = server.get("/v1/provider", headers=headers).json()["providers"]
-        return next(p for p in providers if p["name"] == PRV_Amazon_SMS.name)
+        found = next(p for p in providers if p["name"] == PRV_Amazon_SMS.name)
+        return cast(Dict[str, Any], found)
 
     @pytest.fixture
     def instance_id(self, server, headers, sns) -> str:

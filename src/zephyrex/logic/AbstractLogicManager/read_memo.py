@@ -30,7 +30,7 @@ import re
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Dict, Hashable, Iterator, Optional, Tuple
+from typing import Any, Dict, Hashable, Iterator, Optional, Tuple, cast
 
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
@@ -176,7 +176,7 @@ def memo_key(
         hash(key)
     except TypeError:
         return None
-    return key
+    return cast(Tuple[Hashable, ...], key)
 
 
 def _frozen(value: Any) -> Any:

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any, List
+from typing import Any, List, cast
 
 import pytest
 
@@ -58,7 +58,7 @@ def no_valkey_configured(monkeypatch):
 
 
 async def _next(messages, timeout: float = 5.0) -> str:
-    return await asyncio.wait_for(messages.__anext__(), timeout=timeout)
+    return cast(str, await asyncio.wait_for(messages.__anext__(), timeout=timeout))
 
 
 async def _nothing_more(messages, wait: float = 0.5) -> bool:

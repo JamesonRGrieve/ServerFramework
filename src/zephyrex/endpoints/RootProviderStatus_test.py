@@ -3,7 +3,7 @@
 provider, root only, with secret values never returned."""
 
 import os
-from typing import Any, Callable, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Tuple, cast
 
 import pytest
 
@@ -45,13 +45,14 @@ def _setting(server: Any, secret: bool) -> Tuple[Dict[str, Any], Dict[str, Any]]
 
 
 def _reported(server: Any, provider: str, key: str) -> Dict[str, Any]:
-    return next(
+    found = next(
         s
         for p in _providers(server)
         if p["provider"] == provider
         for s in p["settings"]
         if s["key"] == key
     )
+    return cast(Dict[str, Any], found)
 
 
 def _email_providers(server: Any) -> List[Any]:

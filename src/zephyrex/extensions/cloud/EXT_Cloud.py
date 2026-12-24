@@ -16,7 +16,7 @@ token, and served to that user on ``/v1/cloud`` (``BLL_Cloud``).
 import asyncio
 import builtins
 from abc import abstractmethod
-from typing import Any, Callable, ClassVar, Optional
+from typing import Any, Callable, ClassVar, Optional, cast
 
 from pydantic import BaseModel, Field
 
@@ -233,7 +233,7 @@ class EXT_Cloud(AbstractStaticExtension):
             stored = await cls.rotate_provider_for(
                 provider, "upload", normalised, content
             )
-        return stored
+        return cast(dict[str, Any], stored)
 
     @classmethod
     @ability("download_file")

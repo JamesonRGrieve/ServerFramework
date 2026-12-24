@@ -36,9 +36,8 @@ class TestMultifactorMethodManager(AbstractBLLTest, ExtensionServerMixin):
         "is_primary": True,
         "always_ask": True,
     }
-    unique_fields: list[str] = (
-        []
-    )  # No unique fields for MFA methods  # type: ignore[var-annotated]
+    # No unique fields for MFA methods
+    unique_fields: list[str] = []
     # No parent user: a method always belongs to its caller (user_id
     # defaults to the requester and any other owner is refused).
 
@@ -370,9 +369,8 @@ class TestMultifactorRecoveryCodeManager(AbstractBLLTest, ExtensionServerMixin):
         "is_used": True,
         "used_at": datetime.now(),
     }
-    unique_fields: list[str] = (
-        []
-    )  # No unique fields for recovery codes  # type: ignore[var-annotated]
+    # No unique fields for recovery codes
+    unique_fields: list[str] = []
     parent_entities = [
         ParentEntity(
             name="mfa_method",

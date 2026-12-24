@@ -86,9 +86,8 @@ class TestSendgridProvider(AbstractPRVTest, AbstractEmailProviderSecurityTests):
     )
 
     # Expected abilities and services
-    expected_abilities: list[str] = (
-        []
-    )  # SendGrid provider doesn't expose abilities directly  # type: ignore[var-annotated]
+    # SendGrid provider doesn't expose abilities directly
+    expected_abilities: list[str] = []
     expected_services = ["email", "messaging", "communication"]
 
     # Tests to skip
