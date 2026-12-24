@@ -209,6 +209,10 @@ def _ensure(engine: Any, metadata: MetaData) -> List[str]:
             f"Dropped {len(dropped)} invalid index(es) an interrupted build "
             f"left: {', '.join(dropped)}"
         )
+    left = sorted(name for names in invalid.values() for name in names)
+    if left:
+        # Not a reference index the models declare: an operator's to repair.
+        logger.warning(f"Invalid index(es) left as they are: {', '.join(left)}")
     created = []
     for index in missing_reference_indexes(engine, metadata, invalid):
         try:

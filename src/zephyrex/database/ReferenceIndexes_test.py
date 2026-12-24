@@ -166,9 +166,13 @@ def test_an_invalid_index_the_models_do_not_declare_is_left(monkeypatch):
     table = Table("messages", MetaData(), autoload_with=engine)
     Index("hand_made_chat", table.c.chat_id).create(engine)
 
+    warned: list[str] = []
+    monkeypatch.setattr(ReferenceIndexes.logger, "warning", warned.append)
+
     assert _indexed(engine, {"messages": {"hand_made_chat"}}, monkeypatch) == []
     names = {index["name"] for index in inspect(engine).get_indexes("messages")}
     assert "hand_made_chat" in names
+    assert warned == ["Invalid index(es) left as they are: hand_made_chat"]
 
 
 def test_a_worker_without_the_lock_leaves_the_step_to_the_one_with_it(
