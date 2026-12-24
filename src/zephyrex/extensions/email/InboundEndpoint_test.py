@@ -37,6 +37,7 @@ from zephyrex.extensions.email.InboundEndpoint import (
     verified,
 )
 from zephyrex.lib.Environment import env
+from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
 from zephyrex.lib.SecretEncryption import decrypt_secret
 from zephyrex.lib.SignedRequests import (
     REPLAY_WINDOW_SECONDS,
@@ -47,6 +48,11 @@ from zephyrex.lib.SignedRequests import (
 from zephyrex.logic.BLL_Providers import (
     ProviderInstanceManager,
     ProviderInstanceSettingModel,
+)
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
 )
 
 SECRET = "s" * MIN_SIGNING_SECRET_LENGTH + "-operator-secret"
@@ -156,6 +162,22 @@ def test_envelope_recipients_are_bare_addresses():
         envelope_recipients(
             ",".join(f"r{n}@example.org" for n in range(MAX_ENVELOPE_RECIPIENTS + 1))
         )
+
+
+def _probe_deliver(context: ProbeContext) -> Any:
+    # A new message each call: the same signature twice is a replay (401).
+    body = raw_message(subject="Probed")
+    reset_rate_limit_counts()
+    answered = context.server.post(
+        f"{INBOUND_PREFIX}/{context.extra['instance']}",
+        content=body,
+        headers=signed_headers(body, "desk@example.org"),
+    )
+    assert answered.status_code == 200, answered.text
+    return answered
+
+
+QUERY_PROBES = {"InboundEmailManager.deliver_route": _probe_deliver}
 
 
 # -- the endpoint --------------------------------------------------------------
@@ -336,6 +358,36 @@ class TestInboundEndpoint(ExtensionServerMixin):
         )
         assert answered.status_code == 400, answered.text
         assert received == []
+
+    def test_query_probes_flat_with_unrelated_data(
+        self, server, model_registry, received
+    ):
+        """A delivery reads its provider instance and signing secret, however
+        many other instances and settings there are."""
+        instance = operator_instance(model_registry, {SIGNING_SECRET_SETTING: SECRET})
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.key in QUERY_PROBES
+        ]
+        assert {route.key for route in routes} == set(QUERY_PROBES)
+        metadata = model_registry.database_manager.Base.metadata
+        accounts = ("provider_instances", "provider_instance_settings")
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=None,
+                team=None,
+                entity=None,
+                headers={},
+                extra={"instance": instance.id},
+            ),
+            model_registry.database_manager.engine,
+            [table for table in metadata.sorted_tables if table.name in accounts],
+        )
+        assert received
 
     def test_deliveries_are_rate_limited(self, server):
         allowed = int(INBOUND_RATE_LIMIT.split("/")[0])

@@ -28,7 +28,6 @@
     "EntitlementSeatManager.take_back_seat_route",
     "ForwardAuthIdentityManager.login_route",
     "ForwardAuthManager.verify_route",
-    "InboundEmailManager.deliver_route",
     "KerberosPrincipalManager.negotiate_route",
     "LdapDirectoryManager.check_route",
     "LdapDirectoryManager.lookup_route",
