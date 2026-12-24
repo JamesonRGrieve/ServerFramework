@@ -670,6 +670,12 @@ class TestUserAndSessionEndpoints(AbstractEPTest):
     class_under_test = UserModel
 
     parent_entities: List[ParentEntity] = []
+    query_probes_pending = {
+        "UserManager.password_policy_route": (
+            "probed anonymously (no headers) in "
+            "endpoints/PasswordPolicy_regression_test.py"
+        ),
+    }
     system_entity = False
     user_scoped = True
 
@@ -2982,6 +2988,12 @@ class TestInvitationEndpoints(AbstractEPTest):
         "max_uses": 10,
     }
     unique_fields = ["code"]
+    query_probes_pending = {
+        "InvitationManager.patch_invitation_endpoint": (
+            "probed with a fresh code invitation per call in "
+            "extensions/auth_invitations/EXT_Invitations_test.py"
+        ),
+    }
 
     def create_payload(
         self,

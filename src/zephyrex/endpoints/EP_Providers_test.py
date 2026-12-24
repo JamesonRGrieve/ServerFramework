@@ -63,6 +63,11 @@ class TestProviderEndpoints(AbstractEPTest):
     query_probes = {
         "ProviderManager.settings_catalogue_route": _probe_settings_catalogue,
     }
+    query_probes_pending = {
+        "ProviderManager.root_status_route": (
+            "probed as ROOT (X-API-Key) in endpoints/RootProviderStatus_test.py"
+        ),
+    }
 
     def create_payload(
         self,
