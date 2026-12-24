@@ -43,6 +43,11 @@ from zephyrex.logic.AbstractLogicManager.models import (
 from zephyrex.logic.AbstractLogicManager.children import (
     child_manager as child_manager,
 )
+from zephyrex.logic.AbstractLogicManager.read_memo import (
+    ReadMemo as ReadMemo,
+    current_read_memo as current_read_memo,
+    read_memo as read_memo,
+)
 from zephyrex.logic.AbstractLogicManager import manager as _manager
 from zephyrex.logic.AbstractLogicManager.manager import (
     AbstractBLLManager as AbstractBLLManager,

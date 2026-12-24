@@ -73,6 +73,10 @@ from zephyrex.logic.AbstractLogicManager.hooks import (
 )
 from zephyrex.logic.AbstractLogicManager.models import FieldComparison
 from zephyrex.logic.AbstractLogicManager.ownership import server_side
+from zephyrex.logic.AbstractLogicManager.read_memo import (
+    current_read_memo,
+    memo_key,
+)
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 T = TypeVar("T")
@@ -1773,6 +1777,18 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
 
         from zephyrex.database.StaticPermissions import is_root_id
 
+        requester = self.optional_requester
+        memo = current_read_memo()
+        key = (
+            memo_key(self, requester.id, include, fields, kwargs)
+            if memo is not None and requester is not None
+            else None
+        )
+        if memo is not None and key is not None:
+            remembered = memo.answer(key)
+            if remembered is not None:
+                return cast(ModelT, remembered)
+
         entity_id = kwargs.get("id")
         cache = _entity_cache
         # The cache holds rows without their access rules, so it may answer
@@ -1843,6 +1859,9 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
             and not fields
         ):
             self._cache_entity(result, entity_id)
+
+        if memo is not None and key is not None:
+            memo.keep(key, result)
 
         return cast(ModelT, result)
 
