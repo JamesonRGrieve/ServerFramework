@@ -419,9 +419,7 @@ def _probe_turn(context: ProbeContext) -> Any:
 # A new turn each call: a turn's own activities are what its tree reads.
 def _probe_hierarchy(context: ProbeContext) -> Any:
     turn = _probe_turn(context).json()["id"]
-    return context.server.get(
-        f"/v1/activity/hierarchy/{turn}", headers=context.headers
-    )
+    return context.server.get(f"/v1/activity/hierarchy/{turn}", headers=context.headers)
 
 
 QUERY_PROBES = {
