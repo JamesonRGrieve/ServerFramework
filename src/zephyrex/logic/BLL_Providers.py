@@ -1314,11 +1314,15 @@ def is_operator_instance(instance: Any) -> bool:
 
 
 def operator_instances(
-    model_registry: Any, providers: Union[str, Sequence[str]]
+    model_registry: Any,
+    providers: Union[str, Sequence[str]],
+    name: Optional[str] = None,
 ) -> List["ProviderInstanceModel"]:
     """The live operator's instances (:func:`is_operator_instance`) of the
-    provider or providers named, oldest first. Disabled ones are included:
-    each caller decides what ``enabled`` means for it."""
+    provider or providers named, oldest first; with ``name``, only the
+    instances so named (read in SQL, not picked from every instance).
+    Disabled ones are included: each caller decides what ``enabled`` means
+    for it."""
     names = [providers] if isinstance(providers, str) else list(providers)
     if not names:
         return []
@@ -1350,7 +1354,8 @@ def operator_instances(
                 instance_db.user_id.is_(None),
                 instance_db.team_id.is_(None),
                 instance_db.deleted_at.is_(None),
-            ],
+            ]
+            + ([] if name is None else [instance_db.name == name]),
         )
         or []
     )

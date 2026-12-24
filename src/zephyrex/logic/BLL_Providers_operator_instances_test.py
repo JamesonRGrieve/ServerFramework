@@ -107,6 +107,19 @@ class TestOperatorInstances(ExtensionServerMixin):
         assert found.index(str(first.id)) < found.index(str(second.id))
         assert self._ids(model_registry, [STRIPE]) == found
 
+    def test_a_name_reads_only_the_instances_so_named(self, model_registry):
+        """A lookup by name (a proxied upstream) reads that instance in SQL,
+        not every operator instance to pick one: proxy auth read them all."""
+        wanted = self._make(model_registry, scope="root")
+        other = self._make(model_registry, scope="root")
+        found = [
+            str(row.id)
+            for row in operator_instances(model_registry, STRIPE, wanted.name)
+        ]
+        assert found == [str(wanted.id)]
+        assert str(other.id) in self._ids(model_registry)
+        assert operator_instances(model_registry, STRIPE, "no such name") == []
+
     def test_the_seeded_root_instance_is_the_operators(self, model_registry):
         seeded = self._manager(model_registry).get(name=root_instance_name(STRIPE))
         assert str(seeded.id) in self._ids(model_registry)

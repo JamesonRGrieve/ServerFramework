@@ -694,7 +694,9 @@ class ExternalIdentityLinkManager(AbstractBLLManager):
 # -- who may vouch -------------------------------------------------------------
 
 
-def operator_instances(model_registry: Any, provider_name: str) -> List[Any]:
+def operator_instances(
+    model_registry: Any, provider_name: str, name: Optional[str] = None
+) -> List[Any]:
     """The live instances of the provider ``provider_name`` that the
     operator holds, oldest first: the framework's one rule
     (:func:`zephyrex.logic.BLL_Providers.operator_instances`), root- or
@@ -703,7 +705,8 @@ def operator_instances(model_registry: Any, provider_name: str) -> List[Any]:
     forward-auth verifier, a keytab, a proxied upstream) decides whose
     identity is believed, so no other instance is returned. A provider
     name nobody registered has none: nothing vouches. Disabled instances
-    are included; the caller decides what ``enabled`` means for it."""
+    are included; the caller decides what ``enabled`` means for it. With
+    ``name``, only the instances so named."""
     from zephyrex.logic.BLL_Providers import operator_instances as the_operators
 
-    return list(the_operators(model_registry, provider_name))
+    return list(the_operators(model_registry, provider_name, name))

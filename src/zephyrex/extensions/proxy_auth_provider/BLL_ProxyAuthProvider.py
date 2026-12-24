@@ -112,7 +112,7 @@ def declared_upstream(
     team), or None. Whoever declares an upstream decides where signed-in
     users' identities are sent."""
     for instance in operator_instances(
-        model_registry, PRV_Upstream_ProxyAuthProvider.name
+        model_registry, PRV_Upstream_ProxyAuthProvider.name, name
     ):
         if instance.name == name and instance.enabled is not False:
             found: ProviderInstanceModel = instance
