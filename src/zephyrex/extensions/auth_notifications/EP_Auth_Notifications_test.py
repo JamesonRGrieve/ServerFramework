@@ -4,11 +4,9 @@
 Runs against a real app with ``auth_notifications`` loaded
 (``ExtensionServerMixin``). Notification and delivery-row CRUD are exercised
 over HTTP. Mark-read and acknowledge are exercised through a real
-``UserNotificationManager`` bound to the same registry and database, because
-the framework's ``@custom_route`` REST adapter (``lib/CustomRoute.py``) cannot
-yet dispatch them: it inspects the hook-wrapped method's
-``(self, *args, **kwargs)`` signature (so ``id``/``body`` are never passed)
-and does not await ``async`` route methods.
+``UserNotificationManager`` bound to the same registry and database, and over
+HTTP by the query probes (``PATCH /v1/user-notifications/{id}/read`` and
+``/acknowledge``).
 """
 
 import uuid

@@ -63,7 +63,6 @@
     "ScimLinkManager.reconcile_route",
     "ScimResourceManager.list_groups_route",
     "ScimResourceManager.list_users_route",
-    "SessionManager.revoke_session_route",
     "StoreOrderManager.report_route",
     "StoreOrderManager.sync_route",
     "UserMergeManager.consent_route",
