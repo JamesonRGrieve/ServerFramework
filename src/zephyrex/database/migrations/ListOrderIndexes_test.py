@@ -330,10 +330,14 @@ def test_the_lockout_count_plan_on_postgresql(tmp_path: Path) -> None:
                     "EXPLAIN " + statement, parameters
                 ).fetchall()
             ]
-        out = os.environ.get("SQLTRACE_DIR", ".")
-        with open(os.path.join(out, "lockout_plan.jsonl"), "a") as handle:
-            handle.write(
-                json.dumps({"statement": statement, "plan": plan}, default=str) + "\n"
-            )
+        # The plan is kept only for a trace run (SQLTRACE_DIR); otherwise it
+        # would land in the working tree of whoever ran the suite.
+        out = os.environ.get("SQLTRACE_DIR")
+        if out:
+            with open(os.path.join(out, "lockout_plan.jsonl"), "a") as handle:
+                handle.write(
+                    json.dumps({"statement": statement, "plan": plan}, default=str)
+                    + "\n"
+                )
     finally:
         fixtures.dispose_test_app(app)
