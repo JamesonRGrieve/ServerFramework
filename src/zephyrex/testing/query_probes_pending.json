@@ -50,7 +50,6 @@
     "MessageManager.voice_route",
     "OauthProtocolManager.jwks_route",
     "OauthProtocolManager.rotate_keys_route",
-    "ObservabilityManager.status_route",
     "PersonManager.linked_network_route",
     "PrivacyExportManager.export_route",
     "ProviderManager.root_status_route",

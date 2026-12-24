@@ -36,6 +36,11 @@ from zephyrex.lib.Metrics import (
     get_metrics_backend,
     set_metrics_backend,
 )
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
 
 STATUS = "/v1/observability/status"
 _NOTHING_WIRED = {
@@ -69,6 +74,14 @@ def _nothing_wired(monkeypatch):
         if sentry_sdk.get_client() is not saved_sentry_client:
             sentry_sdk.get_client().close(timeout=0)
             sentry_sdk.get_global_scope().set_client(saved_sentry_client)
+
+
+# Query probes (zephyrex.testing.QueryProbes).
+def _probe_status(context: ProbeContext) -> Any:
+    return context.server.get(STATUS, headers=context.headers)
+
+
+QUERY_PROBES = {"ObservabilityManager.status_route": _probe_status}
 
 
 class TestObservabilityStatus(ExtensionServerMixin):
@@ -156,6 +169,32 @@ class TestObservabilityStatus(ExtensionServerMixin):
         monkeypatch.setenv("ROLLBAR_TOKEN", "   ")
         EXT_Observability._wire_error_reporter()
         assert installed == []
+
+    def test_query_probes_flat_with_unrelated_data(self, server):
+        """The status reads no rows: root's sign-in reads its own, however
+        many other accounts there are. Observability keeps no table, so the
+        probe grows the accounts."""
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.manager.__name__ == "ObservabilityManager"
+        ]
+        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        metadata = registry.database_manager.Base.metadata
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=None,
+                team=None,
+                entity=None,
+                headers=_root(),
+            ),
+            registry.database_manager.engine,
+            [table for table in metadata.sorted_tables if table.name == "users"],
+        )
 
     def test_graphql_serves_the_same_status(self, server):
         from strawberry.utils.str_converters import to_camel_case
