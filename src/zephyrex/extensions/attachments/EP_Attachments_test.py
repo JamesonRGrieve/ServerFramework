@@ -7,9 +7,11 @@ to it."""
 
 import hashlib
 import uuid
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 import pytest
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.attachments.EXT_Attachments import EXT_Attachments
@@ -249,6 +251,44 @@ class TestAttachments(ExtensionServerMixin):
         )
         assert listed.status_code == 200, listed.text
         assert len(listed.json()["attachments"]) == 2
+
+    def test_a_records_files_are_read_in_one_query_however_many(
+        self, server: Any, admin_a: Any, table: Dict[str, Any]
+    ) -> None:
+        """The listing read each attachment's file on its own: a query per
+        attachment of the record."""
+
+        def statements_to_list() -> int:
+            seen: List[str] = []
+
+            def record(conn, cursor, statement, parameters, context, many) -> None:
+                seen.append(statement)
+
+            event.listen(Engine, "after_cursor_execute", record)
+            try:
+                listed = server.get(
+                    "/v1/attachment/of",
+                    params={
+                        "target_entity_type": "team",
+                        "target_entity_id": table["id"],
+                    },
+                    headers=auth(admin_a),
+                )
+            finally:
+                event.remove(Engine, "after_cursor_execute", record)
+            assert listed.status_code == 200, listed.text
+            return len(seen)
+
+        roles = ["primary_image", "header_image", "token"]
+        for index, role in enumerate(roles):
+            asset = self._upload(server, admin_a, content=PNG + bytes([index]))
+            attached = self._attach(
+                server, admin_a, asset.json()["asset"]["id"], table["id"], role=role
+            )
+            assert attached.status_code == 201, attached.text
+            if index == 0:
+                with_one = statements_to_list()
+        assert statements_to_list() == with_one
 
     def test_deleting_an_asset_removes_its_attachments(
         self, server: Any, admin_a: Any, table: Dict[str, Any]

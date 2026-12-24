@@ -313,16 +313,6 @@ class AttachmentModel(
         role: Optional[StringSearchModel] = None
 
 
-def _found(manager: Any, id: str) -> Optional[AssetModel]:
-    try:
-        asset: AssetModel = manager.get(id=id)
-    except HTTPException as error:
-        if error.status_code == 404:
-            return None
-        raise
-    return asset
-
-
 class AssetSummary(RouteModel):
     """What a record's viewer may know of an attached file: as much as its content tells them."""
 
@@ -432,11 +422,18 @@ class AttachmentManager(AbstractBLLManager, RouterMixin):
         rows = AttachmentManager.as_system(self.model_registry).list(**filters)
         # Read as SYSTEM once the record's VIEW check has passed: a viewer may read each file's
         # content, so its name, type and size too. Only rows whose file is still there: a deleted
-        # asset's attachments never show.
+        # asset's attachments never show. Every file in one read, not one per attachment.
         assets = AssetManager.as_system(self.model_registry)
+        asset_ids = sorted({str(row.asset_id) for row in rows})
+        found: Dict[str, AssetModel] = {
+            str(asset.id): asset
+            for asset in (
+                assets.list(filters=[assets.DB.id.in_(asset_ids)]) if asset_ids else []
+            )
+        }
         listed: List[AttachmentOf] = []
         for row in sorted(rows, key=lambda row: str(row.created_at)):
-            asset = _found(assets, row.asset_id)
+            asset = found.get(str(row.asset_id))
             if asset is None:
                 continue
             summary = AssetSummary(
