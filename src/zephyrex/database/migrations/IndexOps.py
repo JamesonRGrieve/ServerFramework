@@ -12,7 +12,9 @@
   indexes: there the index covers every row, which is larger but correct.
 - **Idempotent.** A table that is missing, an index already there (made by
   ``create_all`` from the current model) or already gone is left alone, so
-  a database built either way migrates cleanly.
+  a database built either way migrates cleanly. An index an interrupted
+  concurrent build left invalid on PostgreSQL (maintained on every write,
+  never read) is not "there": it is dropped and built again.
 
 The model declares the same index as a ``TableIndex`` (same name, columns and
 ``where``) so the migrated schema and the model never drift.
@@ -39,15 +41,37 @@ def _dialect() -> str:
     return op.get_bind().dialect.name
 
 
+def _is_invalid(name: str) -> bool:
+    """Whether the index ``name`` is one an interrupted ``CONCURRENTLY``
+    build left invalid (PostgreSQL; no other database leaves one)."""
+    if _dialect() != "postgresql":
+        return False
+    rows = op.get_bind().execute(
+        sa.text(
+            "SELECT NOT i.indisvalid FROM pg_index i"
+            " JOIN pg_class c ON c.oid = i.indexrelid"
+            " JOIN pg_namespace n ON n.oid = c.relnamespace"
+            " WHERE c.relname = :name AND n.nspname = current_schema()"
+        ),
+        {"name": name},
+    )
+    return bool(rows.scalar())
+
+
 def create_index(
     name: str,
     table: str,
     columns: Sequence[str],
     where: Optional[str] = None,
 ) -> None:
-    """Create ``name`` on ``table`` unless it is there (or the table is not)."""
-    if not _inspector().has_table(table) or has_index(table, name):
+    """Create ``name`` on ``table`` unless it is there (or the table is not);
+    one left invalid is dropped and built again."""
+    if not _inspector().has_table(table):
         return
+    if has_index(table, name):
+        if not _is_invalid(name):
+            return
+        drop_index(name, table)
     options: Dict[str, Any] = {}
     if where is not None:
         options = {
