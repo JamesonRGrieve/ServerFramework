@@ -100,6 +100,11 @@ def test_every_route_of_the_app_matches_as_it_did_unguarded(server) -> None:
             want = _first(app, scope, guarded=False)
             assert _first(app, scope, guarded=True) == want, (method, path)
             full += want[0] == Match.FULL
+            # Served under a root path, as rpg serves under /api.
+            rooted = _scope("/api" + path, method, root_path="/api")
+            assert _first(app, rooted, guarded=True) == _first(
+                app, rooted, guarded=False
+            ), (method, "/api" + path)
     assert full > 100, full
 
     for path in ("/no/such/route", "/v1/no-such-resource", "/v1", "/", "/v1/user/"):
@@ -194,9 +199,40 @@ def test_a_router_with_frontend_routes_is_not_guarded(tmp_path) -> None:
     assert TestClient(app).get("/").status_code == 200
 
 
-def test_a_root_path_skips_the_guard() -> None:
+def test_a_root_path_is_stripped_as_routing_strips_it() -> None:
+    """An app served under a root path (rpg's /api) is guarded too, and
+    answers what FastAPI's own walk answers, for paths under the root path
+    and paths outside it."""
     app, _ = _small_app()
     index_routes(app)
-    users = next(r for r in app.router.routes if getattr(r, GUARD_ATTR, None))
-    scope = _scope("/api/v1/user", root_path="/api")
-    assert users.matches(scope) == type(users).matches(users, dict(scope))
+    users, teams = (r for r in app.router.routes if getattr(r, GUARD_ATTR, None))
+    for path in ("/api/v1/user", "/api/v1/user/7", "/api/v1/team", "/v1/user", "/api"):
+        scope = _scope(path, root_path="/api")
+        for router in (users, teams):
+            assert router.matches(dict(scope)) == type(router).matches(
+                router, dict(scope)
+            ), (path, router.original_router.prefix)
+    assert teams.matches(_scope("/api/v1/user", root_path="/api")) == (Match.NONE, {})
+    assert users.matches(_scope("/api/v1/user", root_path="/api"))[0] == Match.FULL
+
+
+def test_a_root_path_request_never_reaches_routers_it_cannot_match(
+    monkeypatch,
+) -> None:
+    from fastapi.routing import _IncludedRouter
+
+    calls: list = []
+    real = _IncludedRouter.matches
+
+    def counting(self: Any, scope: Any) -> Any:
+        calls.append(self.original_router.prefix)
+        return real(self, scope)
+
+    monkeypatch.setattr(_IncludedRouter, "matches", counting)
+    app, _ = _small_app()
+    index_routes(app)
+    client = TestClient(app, root_path="/api")
+    assert client.get("/v1/team").json() == {"route": "teams"}
+    assert "/v1/user" not in calls, calls
+    assert client.get("/v1/user/7").json() == {"route": "user", "id": "7"}
+    assert client.get("/v1/nothing").status_code == 404

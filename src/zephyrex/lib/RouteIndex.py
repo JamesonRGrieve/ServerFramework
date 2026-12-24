@@ -18,9 +18,14 @@ goes to FastAPI's own ``matches``, so what matches, and a 405 for a path
 served under another method, are unchanged. ``app.routes``, the OpenAPI
 document and ``iter_route_contexts`` see the routers as they were.
 
-A router is left unguarded when any of its routes has no path, when it (or a
-router inside it) serves frontend or other low-priority routes, or when the
-request carries a ``root_path`` the guard would have to strip. A guarded
+The path is read as Starlette's route matching reads it (``get_route_path``),
+so an app served under a ``root_path`` (rpg's ``/api``) is guarded too: the
+guard used to stand aside for any request with a root path, so behind one it
+saved nothing (rpg's dev CT still spent a quarter of GET user finding the
+route, profile of 2026-12-24).
+
+A router is left unguarded when any of its routes has no path, or when it (or
+a router inside it) serves frontend or other low-priority routes. A guarded
 router whose own routes change after indexing drops its guard."""
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ from __future__ import annotations
 from typing import Any, Callable, FrozenSet, Optional, Tuple
 
 from fastapi.routing import iter_route_contexts
+from starlette._utils import get_route_path
 from starlette.routing import Match
 
 # How many leading segments a key holds: enough to tell "/v1/user" from
@@ -102,9 +108,9 @@ def _guard(
     def matches(scope: Any) -> Tuple[Match, Any]:
         if (
             scope.get("type") in ("http", "websocket")
-            and not scope.get("root_path")
+            and "path" in scope
             and getattr(router, "_routes_version", None) == version
-            and not may_match(keys, scope.get("path", ""))
+            and not may_match(keys, get_route_path(scope))
         ):
             return Match.NONE, {}
         result: Tuple[Match, Any] = unguarded(scope)
