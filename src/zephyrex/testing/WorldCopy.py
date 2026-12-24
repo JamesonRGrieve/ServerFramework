@@ -10,18 +10,20 @@ Values naming anything else (the owner, the team, core records) are kept,
 so the copies belong to the same people and are visible to them: the same
 person with more campaigns, more systems, more characters.
 
-Unique string columns get a per-copy suffix. A table whose copy still breaks
-a constraint, or whose key is not a single string column, is left out and
-named in the result, so a probe can say what it did not grow.
+Unique string columns get a per-copy suffix, whether the models declare them
+unique or only the database does (a unique index a migration made). A table
+whose copy still breaks a constraint, or whose key is not a single string
+column, is left out and named in the result, so a probe can say what it did
+not grow.
 """
 
 from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Sequence, Set
+from typing import Any, Dict, List, Optional, Sequence, Set
 
-from sqlalchemy import String, Table, UniqueConstraint, insert, select
+from sqlalchemy import String, Table, UniqueConstraint, insert, inspect, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -52,7 +54,7 @@ def _string_key(table: Table) -> str | None:
     return keys[0].name
 
 
-def _unique_strings(table: Table) -> Set[str]:
+def _unique_strings(table: Table, engine: Engine) -> Set[str]:
     names = {c.name for c in table.columns if c.unique and isinstance(c.type, String)}
     for constraint in table.constraints:
         if isinstance(constraint, UniqueConstraint):
@@ -60,6 +62,21 @@ def _unique_strings(table: Table) -> Set[str]:
     for index in table.indexes:
         if index.unique:
             names |= {c.name for c in index.columns if isinstance(c.type, String)}
+    # What the database holds unique beyond the models (a migration's index).
+    database = inspect(engine)
+    reflected: List[Sequence[Optional[str]]] = [
+        index["column_names"]
+        for index in database.get_indexes(table.name)
+        if index.get("unique")
+    ]
+    reflected += [
+        constraint["column_names"]
+        for constraint in database.get_unique_constraints(table.name)
+    ]
+    for columns in reflected:
+        for name in columns:
+            if name in table.columns and isinstance(table.columns[name].type, String):
+                names.add(name)
     return names
 
 
@@ -90,7 +107,7 @@ def copy_world(engine: Engine, tables: Sequence[Table], copies: int) -> WorldCop
             rows = snapshot[table.name]
             if not rows:
                 continue
-            unique = _unique_strings(table) - {key}
+            unique = _unique_strings(table, engine) - {key}
             copied: List[Dict[str, Any]] = []
             for row in rows:
                 clone = {}

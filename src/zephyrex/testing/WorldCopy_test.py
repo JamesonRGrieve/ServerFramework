@@ -18,6 +18,7 @@ from sqlalchemy import (
     func,
     insert,
     select,
+    text,
 )
 
 from zephyrex.testing.WorldCopy import copy_world, extension_tables
@@ -114,3 +115,24 @@ def test_a_table_it_cannot_copy_is_named(engine: Any) -> None:
 def test_no_copies_changes_nothing(engine: Any) -> None:
     result = copy_world(engine, extension_tables(metadata, "rpg"), 0)
     assert not result.copied and len(_rows(engine, traits)) == 2
+
+
+def test_a_unique_index_only_the_database_holds_is_suffixed() -> None:
+    """A migration's unique index the models don't declare (the sessions'
+    ``session_key``) is unique all the same: copies get the suffix."""
+    keys = MetaData()
+    sessions = Table(
+        "sessions",
+        keys,
+        Column("id", String, primary_key=True),
+        Column("session_key", String),
+    )
+    engine = create_engine("sqlite://")
+    keys.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(text("CREATE UNIQUE INDEX uq_key ON sessions (session_key)"))
+        conn.execute(insert(sessions), [{"id": "x1", "session_key": "k1"}])
+    result = copy_world(engine, [sessions], 2)
+    assert result.copied == {"sessions": 2}, result.skipped
+    assert len({row["session_key"] for row in _rows(engine, sessions)}) == 3
+    engine.dispose()
