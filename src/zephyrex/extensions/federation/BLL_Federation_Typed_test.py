@@ -36,6 +36,11 @@ from zephyrex.extensions.federation.WordPressShapedSource import (
     WordPressShapedSite,
     WordPressShapedSource,
 )
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
 
 NAMESPACE = WORDPRESS_NAMESPACE
 POSTS = f"/v1/federated/{NAMESPACE}/post"
@@ -45,6 +50,15 @@ UNREACHABLE = "wordpress_unreachable"
 SITE = WordPressShapedSite()
 # Requesters the site refuses (its own access rule, read on every call).
 REFUSED: Set[str] = set()
+
+
+def _probe_catalogue(context: ProbeContext) -> Any:
+    listed = context.server.get("/v1/federated/catalogue", headers=context.headers)
+    assert listed.json()["types"], listed.text
+    return listed
+
+
+QUERY_PROBES = {"FederatedManager.catalogue_route": _probe_catalogue}
 
 
 def _lifted(name: str) -> Any:
@@ -494,6 +508,32 @@ class TestWordPressShapedApp(ExtensionServerMixin):
             "name": "post",
             "graphqlType": "WordpressAb12cd34PostType",
         } in graphed.json()["data"]["federatedCatalogue"]["types"]
+
+    def test_query_probes_flat_with_unrelated_data(self, server, admin_a):
+        """The catalogue asks each source whether the requester may use it,
+        however many other accounts there are. Federation keeps no table, so
+        the probe grows the accounts."""
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.key in QUERY_PROBES
+        ]
+        assert {route.key for route in routes} == set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        metadata = registry.database_manager.Base.metadata
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=admin_a,
+                team=None,
+                entity=None,
+                headers=bearer(admin_a),
+            ),
+            registry.database_manager.engine,
+            [table for table in metadata.sorted_tables if table.name == "users"],
+        )
 
     def test_only_the_apps_extensions_sources_are_asked(self, model_registry):
         register_federated_sources("an_extension_not_loaded", _sources)

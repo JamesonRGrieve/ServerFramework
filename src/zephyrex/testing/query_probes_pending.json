@@ -28,7 +28,6 @@
     "EntitlementSeatManager.purchase_route",
     "EntitlementSeatManager.seats_route",
     "EntitlementSeatManager.take_back_seat_route",
-    "FederatedManager.catalogue_route",
     "ForwardAuthIdentityManager.login_route",
     "ForwardAuthManager.verify_route",
     "InboundEmailManager.deliver_route",
