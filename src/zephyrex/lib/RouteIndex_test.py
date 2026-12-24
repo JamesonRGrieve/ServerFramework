@@ -211,7 +211,7 @@ def test_a_root_path_is_stripped_as_routing_strips_it() -> None:
         for router in (users, teams):
             assert router.matches(dict(scope)) == type(router).matches(
                 router, dict(scope)
-            ), (path, router.original_router.prefix)
+            ), (path, getattr(router, "original_router", None))
     assert teams.matches(_scope("/api/v1/user", root_path="/api")) == (Match.NONE, {})
     assert users.matches(_scope("/api/v1/user", root_path="/api"))[0] == Match.FULL
 

@@ -8,7 +8,7 @@ SQLite they skip and only the selection tests run.
 """
 
 import os
-from typing import Iterator
+from typing import Any, Iterator
 
 import pytest
 from sqlalchemy import Integer, String, create_engine, func, select, text
@@ -100,7 +100,7 @@ def engine() -> Iterator[Engine]:
 
 
 def _status(session: Session) -> str:
-    raw = session.connection().connection.dbapi_connection
+    raw: Any = session.connection().connection.dbapi_connection
     return str(raw.info.transaction_status.name)
 
 
