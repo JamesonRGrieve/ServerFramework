@@ -51,7 +51,6 @@
     "StoreOrderManager.sync_route",
     "UserMergeManager.consent_route",
     "UserMergeManager.merge_route",
-    "UserProxyAuthLinkManager.login_route",
     "UserX509LinkManager.login_route",
     "VTTEventsManager.events_route",
     "VTTStreamManager.stream_route",

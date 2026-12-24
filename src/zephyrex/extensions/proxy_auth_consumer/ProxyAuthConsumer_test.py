@@ -22,9 +22,16 @@ from zephyrex.extensions.proxy_auth_consumer.EXT_ProxyAuthConsumer import (
     EXT_ProxyAuthConsumer,
 )
 from zephyrex.lib.Environment import env
+from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
 from zephyrex.logic.BLL_Auth import UserModel
 from zephyrex.logic.BLL_Auth.user_team import UserTeamModel
 from zephyrex.testing.factories import create_user, generate_test_email, if_match_of
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 LOGIN = "/v1/auth/proxy/login"
 LINKS = "/v1/auth/proxy"
@@ -91,6 +98,17 @@ def detail(response: Any) -> str:
     """The refusal's message, as the API wraps it."""
     body = response.json()["detail"]
     return str(body["message"] if isinstance(body, dict) else body)
+
+
+def _probe_login(context: ProbeContext) -> Any:
+    reset_rate_limit_counts()
+    context.server.cookies.clear()
+    signed_in = context.server.post(LOGIN, json={}, headers=context.headers)
+    assert signed_in.status_code == 200, signed_in.text
+    return signed_in
+
+
+QUERY_PROBES = {"UserProxyAuthLinkManager.login_route": _probe_login}
 
 
 class TestIdentityShape:
@@ -174,6 +192,36 @@ class TestProxySignIn(ExtensionServerMixin):
         [link] = self.links(server, name)
         assert link.user_id == body["user_id"]
         assert link.last_login_at is not None
+
+    def test_query_probes_flat_with_unrelated_data(self, server, proxied):
+        """A returning identity's sign-in reads its link and account, however
+        many other accounts and links there are."""
+        name = unique("probed")
+        assert self.login(proxied, {USER_HEADER: name}).status_code == 200
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.key in QUERY_PROBES
+        ]
+        assert {route.key for route in routes} == set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        metadata = registry.database_manager.Base.metadata
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=proxied,
+                user=None,
+                team=None,
+                entity=None,
+                headers={USER_HEADER: name},
+            ),
+            registry.database_manager.engine,
+            [
+                *(table for table in metadata.sorted_tables if table.name == "users"),
+                *extension_tables(metadata, "proxy_auth_consumer"),
+            ],
+        )
 
     def test_the_same_identity_returns_to_the_same_account(self, server, proxied):
         name = unique("bob")
