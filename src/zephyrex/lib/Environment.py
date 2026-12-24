@@ -199,6 +199,10 @@ class AppSettings(BaseModel):
     # A unit of work open longer than this logs a warning when it ends: on
     # SQLite it held the only write lock that long (zephyrex.database.UnitOfWork).
     DATABASE_UNIT_OF_WORK_WARN_SECONDS: float = 5.0
+    # On PostgreSQL (psycopg) a session's plain reads run without BEGIN and
+    # ROLLBACK; anything else begins a transaction first
+    # (zephyrex.database.LazyBegin). "false" turns it off.
+    DATABASE_LAZY_BEGIN: str = "true"
 
     EXTENSIONS_PATH: str = ""
 

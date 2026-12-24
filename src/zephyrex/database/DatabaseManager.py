@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 
+from zephyrex.database.LazyBegin import lazy_begin_engine
 from zephyrex.database.PoolPing import (
     PING_IDLE_SECONDS_DEFAULT,
     apply_ping_policy,
@@ -642,10 +643,12 @@ class DatabaseManager:
         self.async_engine = self._new_async_engine(self.async_engine_config)
 
         # Create session factories
+        # Plain reads skip BEGIN/ROLLBACK on PostgreSQL (database.LazyBegin);
+        # a unit of work still takes its connection from self.engine.
         self._session_factory = sessionmaker(
             autocommit=False,
             autoflush=False,
-            bind=self.engine,
+            bind=lazy_begin_engine(self.engine),
             expire_on_commit=False,
         )
 
@@ -675,7 +678,7 @@ class DatabaseManager:
                 self._replica_session_factories[url] = sessionmaker(
                     autocommit=False,
                     autoflush=False,
-                    bind=engine,
+                    bind=lazy_begin_engine(engine),
                     expire_on_commit=False,
                 )
                 # Async replica — use the shared sync-to-async mapping.
