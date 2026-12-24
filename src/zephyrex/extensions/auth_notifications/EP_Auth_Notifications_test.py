@@ -25,6 +25,13 @@ from zephyrex.extensions.auth_notifications.EXT_Auth_Notifications import (
     EXT_Auth_Notifications,
 )
 from zephyrex.lib.Environment import env
+from zephyrex.testing.factories import current_if_match
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 NOTIFICATIONS = "/v1/notifications"
 USER_NOTIFICATIONS = "/v1/user-notifications"
@@ -32,6 +39,30 @@ USER_NOTIFICATIONS = "/v1/user-notifications"
 
 def _bearer(jwt: str) -> Dict[str, str]:
     return {"Authorization": f"Bearer {jwt}"}
+
+
+# Query probes (zephyrex.testing.QueryProbes). Each marks the prober's one
+# delivery row again, naming its version as a correct client does.
+def _probe_stamp(context: ProbeContext, action: str) -> Any:
+    url = f"{USER_NOTIFICATIONS}/{context.entity['id']}"
+    version = current_if_match(context.server, url, context.headers)
+    return context.server.patch(
+        f"{url}/{action}", json={}, headers={**context.headers, **version}
+    )
+
+
+def _probe_read(context: ProbeContext) -> Any:
+    return _probe_stamp(context, "read")
+
+
+def _probe_acknowledge(context: ProbeContext) -> Any:
+    return _probe_stamp(context, "acknowledge")
+
+
+QUERY_PROBES = {
+    "UserNotificationManager.mark_read_route": _probe_read,
+    "UserNotificationManager.acknowledge_route": _probe_acknowledge,
+}
 
 
 @pytest.mark.ep
@@ -204,6 +235,28 @@ class TestNotificationEndpoints(ExtensionServerMixin):
         other = server.get(USER_NOTIFICATIONS, headers=_bearer(admin_b.jwt))
         assert other.status_code == 200, other.text
         assert row["id"] not in other.text
+
+    def test_query_probes_flat_with_unrelated_data(self, server, admin_a, team_a):
+        """Marking one's own delivery row reads that row, however many
+        notifications and delivery rows others have."""
+        routes = [r for r in iter_custom_routes(server.app) if r.key in QUERY_PROBES]
+        assert {route.key for route in routes} == set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=admin_a,
+                team=team_a,
+                entity=self._deliver(server, admin_a, "probed"),
+                headers=_bearer(admin_a.jwt),
+            ),
+            registry.database_manager.engine,
+            extension_tables(
+                registry.database_manager.Base.metadata, "auth_notifications"
+            ),
+        )
 
     def test_mark_read_and_acknowledge_own(self, server, model_registry, admin_a):
         row = self._deliver(server, admin_a, "to-read")
