@@ -10,6 +10,11 @@ a 500 instead of a refusal.
 import uuid
 
 from zephyrex.testing.factories import TEST_PASSWORD, current_if_match
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
 
 POLICY = "/v1/user/password-policy"
 REGISTER = "/v1/user"
@@ -33,6 +38,30 @@ def test_the_policy_is_public(server):
         "require_letter": True,
         "require_digit": True,
     }
+
+
+# Query probes (zephyrex.testing.QueryProbes).
+def _probe_policy(context: ProbeContext):
+    return context.server.get(POLICY, headers=context.headers)
+
+
+QUERY_PROBES = {"UserManager.password_policy_route": _probe_policy}
+
+
+def test_the_policy_reads_no_rows_however_many_accounts(server):
+    """Public and constant: it reads nothing, so more accounts change
+    nothing."""
+    routes = [r for r in iter_custom_routes(server.app) if r.key in QUERY_PROBES]
+    assert {route.key for route in routes} == set(QUERY_PROBES)
+    registry = server.app.state.model_registry
+    metadata = registry.database_manager.Base.metadata
+    assert_probes_flat(
+        routes,
+        QUERY_PROBES,
+        ProbeContext(server=server, user=None, team=None, entity=None, headers={}),
+        registry.database_manager.engine,
+        [table for table in metadata.sorted_tables if table.name == "users"],
+    )
 
 
 def test_register_refuses_a_weak_password_and_creates_nothing(server):

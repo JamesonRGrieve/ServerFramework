@@ -15,6 +15,11 @@ from zephyrex.extensions.math.PRV_WolframAlpha import PRV_WolframAlpha_Math
 from zephyrex.extensions.messaging.PRV_Microsoft import PRV_Microsoft_Messaging
 from zephyrex.extensions.secret_vault.EXT_Secret_Vault import EXT_Secret_Vault
 from zephyrex.logic.BLL_Providers import root_provider_status
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
 
 STATUS = "/v1/provider/root/status"
 
@@ -72,6 +77,14 @@ def _stub_health(
     return asked
 
 
+# Query probes (zephyrex.testing.QueryProbes).
+def _probe_status(context: ProbeContext) -> Any:
+    return context.server.get(STATUS, headers=context.headers)
+
+
+QUERY_PROBES = {"ProviderManager.root_status_route": _probe_status}
+
+
 class TestRootProviderStatus(ExtensionServerMixin):
     """Against an app that loads the email extension and its providers."""
 
@@ -82,6 +95,23 @@ class TestRootProviderStatus(ExtensionServerMixin):
             STATUS, headers={"Authorization": f"Bearer {admin_a.jwt}"}
         )
         assert response.status_code == 403, response.text
+
+    def test_query_probes_flat_with_unrelated_data(self, server):
+        """The status reads the environment, not rows: root's sign-in reads
+        its own, however many other accounts there are."""
+        routes = [r for r in iter_custom_routes(server.app) if r.key in QUERY_PROBES]
+        assert {route.key for route in routes} == set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        metadata = registry.database_manager.Base.metadata
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server, user=None, team=None, entity=None, headers=_root()
+            ),
+            registry.database_manager.engine,
+            [table for table in metadata.sorted_tables if table.name == "users"],
+        )
 
     def test_lists_loaded_providers_with_their_settings(self, server):
         providers = _providers(server)

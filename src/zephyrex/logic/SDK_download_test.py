@@ -20,6 +20,11 @@ from zephyrex.extensions.meta_sdk_py.PythonSDKEmitter import SDK_PY_OUTPUT_DIR_E
 from zephyrex.extensions.meta_sdk_ts.TypeScriptSDKEmitter import (
     SDK_TS_OUTPUT_DIR_ENV,
 )
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
 
 SDK = "/v1/sdk"
 
@@ -32,6 +37,21 @@ def python_sdk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / "README.md").write_text("# client\n")
     monkeypatch.setenv(SDK_PY_OUTPUT_DIR_ENV, str(tmp_path))
     return tmp_path
+
+
+# Query probes (zephyrex.testing.QueryProbes).
+def _probe_list(context: ProbeContext) -> Any:
+    return context.server.get(SDK, headers=context.headers)
+
+
+def _probe_download(context: ProbeContext) -> Any:
+    return context.server.get(f"{SDK}/python/download", headers=context.headers)
+
+
+QUERY_PROBES = {
+    "SDKManager.list_route": _probe_list,
+    "SDKManager.download_route": _probe_download,
+}
 
 
 class TestSDKDownload(ExtensionServerMixin):
@@ -72,6 +92,27 @@ class TestSDKDownload(ExtensionServerMixin):
         with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
             assert archive.namelist() == ["README.md", "pkg/UserSDK_generated.py"]
             assert archive.read("README.md") == b"# client\n"
+
+    def test_query_probes_flat_with_unrelated_data(self, server, admin_a, python_sdk):
+        """The SDKs are files: the caller's sign-in reads its own rows,
+        however many other accounts there are."""
+        routes = [r for r in iter_custom_routes(server.app) if r.key in QUERY_PROBES]
+        assert {route.key for route in routes} == set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        metadata = registry.database_manager.Base.metadata
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=admin_a,
+                team=None,
+                entity=None,
+                headers=self._headers(admin_a),
+            ),
+            registry.database_manager.engine,
+            [table for table in metadata.sorted_tables if table.name == "users"],
+        )
 
     def test_the_archive_changes_only_with_the_sdk(self, server, admin_a, python_sdk):
         import os
