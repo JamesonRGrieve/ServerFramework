@@ -31,6 +31,11 @@ from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
     live,
     stand_in,
 )
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
 
 # A Drive files.list answer, as Google sends it (size is a string; Docs have none).
 DRIVE_PAGE: dict[str, Any] = {
@@ -128,6 +133,28 @@ class TestDriveShapes:
             await PRV_GoogleDrive.list("not-a-real-token", "", None)
 
 
+def _probe_files(context: ProbeContext) -> Any:
+    listed = context.server.get("/v1/cloud/google_drive/files", headers=context.headers)
+    assert len(listed.json()["files"]) == len(DRIVE_PAGE["files"]), listed.text
+    return listed
+
+
+def _probe_file(context: ProbeContext) -> Any:
+    read = context.server.get(
+        "/v1/cloud/google_drive/file",
+        params={"path": context.entity["id"]},
+        headers=context.headers,
+    )
+    assert read.json()["file"]["content"] == "The script.", read.text
+    return read
+
+
+QUERY_PROBES = {
+    "CloudManager.files_route": _probe_files,
+    "CloudManager.file_route": _probe_file,
+}
+
+
 class TestCloudRoutes(ExtensionServerMixin):
     extension_class = EXT_Cloud
     # The optional integration under test: Drive access is a sign-in through oauth_consumer.
@@ -179,6 +206,52 @@ class TestCloudRoutes(ExtensionServerMixin):
             access_token=encrypt_secret("not-a-real-token"),
             token_expires_at=datetime.now(UTC) + timedelta(hours=1),
             scopes=scopes,
+        )
+
+    def test_query_probes_flat_with_unrelated_data(self, server, admin_a, stand_in):
+        """Listing and reading Drive files read the requester's own Google
+        sign-ins, however many other accounts, instances and settings there
+        are. Cloud keeps no table, so the probe grows those."""
+        doc = DRIVE_PAGE["files"][0]
+        files = "/drive/v3/files"
+        stand_in.on(
+            "www.googleapis.com", lambda _: httpx.Response(200, json=DRIVE_PAGE), files
+        )
+        stand_in.on(
+            "www.googleapis.com",
+            lambda _: httpx.Response(200, json=doc),
+            f"{files}/{doc['id']}",
+        )
+        stand_in.on(
+            "www.googleapis.com",
+            lambda _: httpx.Response(200, text="The script."),
+            f"{files}/{doc['id']}/export",
+        )
+        self._google_identity(server, admin_a, f"openid email {DRIVE_READONLY_SCOPE}")
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.key in QUERY_PROBES
+        ]
+        assert {route.key for route in routes} == set(QUERY_PROBES)
+        registry = server.app.state.model_registry
+        grown = ("users", "provider_instances", "provider_instance_settings")
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=admin_a,
+                team=None,
+                entity=doc,
+                headers=self._headers(admin_a),
+            ),
+            registry.database_manager.engine,
+            [
+                table
+                for table in registry.database_manager.Base.metadata.sorted_tables
+                if table.name in grown
+            ],
         )
 
     def test_signed_out_is_401_and_unknown_or_system_stores_are_404(

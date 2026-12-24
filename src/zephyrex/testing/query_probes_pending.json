@@ -14,8 +14,6 @@
     "CalendarManager.shared_with_me_route",
     "CalendarManager.shares_route",
     "CalendarManager.unshare_route",
-    "CloudManager.file_route",
-    "CloudManager.files_route",
     "ConversationManager.events_route",
     "ERPWebhookManager.deliver_route",
     "EntitlementSeatManager.current_route",
