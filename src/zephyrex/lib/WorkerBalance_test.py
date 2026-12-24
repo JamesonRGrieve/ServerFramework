@@ -18,7 +18,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Iterator, List, Set
+from typing import Any, Iterator, List, Set, Tuple
 
 import httpx
 import pytest
@@ -205,22 +205,36 @@ def _wait_for_every_worker(base: str) -> None:
             time.sleep(0.2)
 
 
-def _who_answers(base: str) -> collections.Counter:
+def _who_answers(base: str) -> Tuple[collections.Counter, int]:
     """Which worker answers each of REQUESTS CPU-heavy requests sent one
-    after another over one kept-alive client."""
+    after another over one kept-alive client, and how many of the answers
+    closed the connection."""
     answered: collections.Counter = collections.Counter()
+    closed = 0
     with httpx.Client(limits=httpx.Limits(max_connections=1)) as client:
         for _ in range(REQUESTS):
-            answered[client.get(base + "/burn").text] += 1
-    return answered
+            response = client.get(base + "/burn")
+            answered[response.text] += 1
+            if response.headers.get("connection", "").lower() == "close":
+                closed += 1
+    return answered, closed
 
 
-def test_requests_on_a_kept_alive_connection_reach_every_worker(serve):
-    sticky = _who_answers(serve("0"))
+def test_a_busy_worker_lets_go_of_a_kept_alive_connection(serve):
+    """Without shedding one kept-alive client stays on one worker; with it,
+    the busy worker closes the connection after its answers.
+
+    Which worker accepts the client's next connection is the kernel's
+    choice, and with one client every other worker is idle, so this test
+    does not count the spread: under uvloop the worker that just answered
+    is often first back to its accept, and is free by then. Load from
+    several clients at once, where the spread matters, is the next test.
+    """
+    sticky, sticky_closed = _who_answers(serve("0"))
     assert max(sticky.values()) == REQUESTS, sticky
-    spread = _who_answers(serve("20"))
-    assert len(spread) >= 3, spread
-    assert max(spread.values()) <= REQUESTS * 0.6, spread
+    assert sticky_closed == 0, sticky_closed
+    shed, shed_closed = _who_answers(serve("20"))
+    assert shed_closed >= REQUESTS // 2, (shed_closed, shed)
 
 
 def test_clients_reconnecting_together_still_spread(serve):
