@@ -75,7 +75,9 @@ def _unique_strings(table: Table, engine: Engine) -> Set[str]:
     ]
     for columns in reflected:
         for name in columns:
-            if name in table.columns and isinstance(table.columns[name].type, String):
+            if name is None or name not in table.columns:
+                continue
+            if isinstance(table.columns[name].type, String):
                 names.add(name)
     return names
 
