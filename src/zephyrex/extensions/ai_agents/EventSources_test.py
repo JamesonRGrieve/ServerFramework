@@ -48,12 +48,19 @@ from zephyrex.extensions.email.InboundEmail import (
     receive_inbound_email,
 )
 from zephyrex.lib.Environment import env
+from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
 from zephyrex.lib.SecretEncryption import decrypt_secret
 from zephyrex.lib.SignedRequests import (
     REPLAY_WINDOW_SECONDS,
     SIGNATURE_HEADER,
     TIMESTAMP_HEADER,
 )
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 DOMAIN = "agents.example.test"
 INSTRUCTIONS = "Triage what arrives."
@@ -335,6 +342,74 @@ class TestWebhookTriggers(EventTriggers):
         ]
         assert statuses[:60] == [401] * 60
         assert statuses[60] == 429
+
+    def test_query_probes_flat_with_unrelated_data(
+        self, server, admin_a, model_registry, local_http_server
+    ):
+        """Rotating a webhook's secret and firing it read the trigger, its
+        agent and the turn, however many other triggers, turns and
+        activities there are."""
+        models = ModelServer(local_http_server, ["probed"])
+        agent = self._agent(admin_a, model_registry)
+        ProviderInstanceAgentManager(
+            requester_id=admin_a.id, model_registry=model_registry
+        ).create(
+            agent_id=agent.id,
+            provider_instance_id=model_instance(
+                model_registry, admin_a, models.base_url("probed")
+            ).id,
+        )
+        trigger, secret = self._webhook(server, admin_a, model_registry, agent)
+        routes = [
+            route
+            for route in iter_custom_routes(server.app)
+            if route.key in WEBHOOK_PROBES
+        ]
+        assert {route.key for route in routes} == set(WEBHOOK_PROBES)
+        metadata = server.app.state.model_registry.database_manager.Base.metadata
+        assert_probes_flat(
+            routes,
+            WEBHOOK_PROBES,
+            ProbeContext(
+                server=server,
+                user=admin_a,
+                team=None,
+                entity=None,
+                headers=auth(admin_a),
+                extra={"trigger": trigger.id, "secret": secret},
+            ),
+            server.app.state.model_registry.database_manager.engine,
+            extension_tables(metadata, "ai_agents"),
+        )
+
+
+def _probe_rotate(context: ProbeContext) -> Any:
+    rotated = context.server.post(
+        f"/v1/invocation-trigger/{context.extra['trigger']}/webhook-secret",
+        headers=context.headers,
+    )
+    assert rotated.status_code == 200, rotated.text
+    context.extra["secret"] = rotated.json()["secret"]
+    return rotated
+
+
+def _probe_fire(context: ProbeContext) -> Any:
+    # A new body each call: the same signature twice is a replay (401).
+    body = json.dumps({"event": "probe", "id": uuid.uuid4().hex}).encode()
+    reset_rate_limit_counts()
+    fired = context.server.post(
+        f"/v1/invocation-trigger/{context.extra['trigger']}/webhook",
+        content=body,
+        headers=signed(context.extra["secret"], body),
+    )
+    assert fired.status_code == 200, fired.text
+    return fired
+
+
+WEBHOOK_PROBES = {
+    "InvocationTriggerManager.webhook_secret_route": _probe_rotate,
+    "InvocationTriggerManager.webhook_route": _probe_fire,
+}
 
 
 class TestEmailTriggers(EventTriggers):

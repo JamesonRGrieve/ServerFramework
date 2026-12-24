@@ -51,6 +51,11 @@ from zephyrex.testing.QueryProbes import ProbeContext
 # Initialize faker
 faker = lazy_faker()
 
+PROBED_AS_A_WEBHOOK = (
+    "probed on a webhook trigger, signed per call, in "
+    "extensions/ai_agents/EventSources_test.py"
+)
+
 
 def _probe_agent_abilities(context: ProbeContext) -> Any:
     return context.server.get(
@@ -758,6 +763,10 @@ class TestInvocationTriggerEndpoints(AbstractEPTest, ExtensionServerMixin):
     }
     update_fields = {"enabled": False, "invocation_payload": "updated"}
     unique_fields = []
+    query_probes_pending = {
+        "InvocationTriggerManager.webhook_secret_route": PROBED_AS_A_WEBHOOK,
+        "InvocationTriggerManager.webhook_route": PROBED_AS_A_WEBHOOK,
+    }
 
     parent_entities = [
         ParentEntity(
