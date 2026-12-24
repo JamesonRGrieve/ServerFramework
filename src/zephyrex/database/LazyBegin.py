@@ -70,8 +70,13 @@ def supported(engine: Engine) -> bool:
     """psycopg 3 on PostgreSQL at READ COMMITTED (or the server default)."""
     if engine.dialect.name != "postgresql" or engine.dialect.driver != "psycopg":
         return False
-    level = engine.get_execution_options().get("isolation_level") or getattr(
-        engine.dialect, "isolation_level", None
+    # create_engine(isolation_level=...) lands on the dialect (SQLAlchemy
+    # 2.x keeps it as _on_connect_isolation_level); an execution option on
+    # the engine overrides it.
+    level = (
+        engine.get_execution_options().get("isolation_level")
+        or getattr(engine.dialect, "_on_connect_isolation_level", None)
+        or getattr(engine.dialect, "isolation_level", None)
     )
     if isinstance(level, str):
         level = level.upper()
