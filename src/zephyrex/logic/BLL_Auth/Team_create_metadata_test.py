@@ -43,6 +43,41 @@ def test_a_team_made_with_metadata_is_created(server, model_registry):
     assert [row["value"] for row in rows] == ["teal"]
 
 
+def test_every_declared_field_is_the_teams_and_the_rest_is_metadata(
+    server, model_registry
+):
+    """ServerFrameworkOld#8: the fields a team takes include its mixins'
+    (name, parent, image), which a class's own __annotations__ leaves out.
+    Each lands on the team; only an undeclared key becomes metadata."""
+    assert {"name", "parent_id", "image_url", "description"} <= set(
+        TeamModel.Create.model_fields
+    )
+    assert {"name", "parent_id", "image_url", "description"} <= set(
+        TeamModel.Update.model_fields
+    )
+    creator = create_user(server)
+    made = server.post(
+        "/v1/team",
+        json={
+            "team": {
+                "name": f"fields {uuid.uuid4().hex[:8]}",
+                "image_url": "https://example.com/t.png",
+                "description": "declared",
+                "colour": "teal",
+            }
+        },
+        headers={"Authorization": f"Bearer {creator.jwt}"},
+    )
+    assert made.status_code == 201, made.text
+    team = made.json()["team"]
+    assert team["image_url"] == "https://example.com/t.png"
+    assert team["description"] == "declared"
+    keys = {
+        row["key"] for row in _live(model_registry, MetadataModel, team_id=team["id"])
+    }
+    assert keys == {"colour"}
+
+
 def test_the_creator_changes_the_teams_metadata(server, model_registry):
     creator = create_user(server)
     made = server.post(
