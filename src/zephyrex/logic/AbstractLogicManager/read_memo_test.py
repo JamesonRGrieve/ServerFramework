@@ -9,14 +9,16 @@ import threading
 from contextlib import contextmanager
 from typing import Any, Iterator, List
 
-from sqlalchemy import event
+import pytest
+from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 
 from zephyrex.logic.AbstractLogicManager.read_memo import (
     current_read_memo,
+    may_write,
     read_memo,
 )
-from zephyrex.logic.BLL_Auth import TeamManager
+from zephyrex.logic.BLL_Auth import TeamManager, UserTeamManager
 from zephyrex.testing.factories import create_user
 
 
@@ -125,3 +127,60 @@ def test_nothing_is_kept_outside_a_block(server: Any, model_registry: Any) -> No
     with _statements() as seen:
         teams.get(id=team.id)
     assert [s for s in seen if teams.DB.__tablename__ in s]
+
+
+@pytest.mark.parametrize(
+    "statement, writes",
+    [
+        ("SELECT 1", False),
+        ("WITH RECURSIVE t(id) AS (SELECT 1) SELECT id FROM t", False),
+        ("WITH a AS (SELECT updated_at FROM teams) SELECT * FROM a", False),
+        ("SAVEPOINT sa_1", False),
+        ("UPDATE teams SET name = 'x'", True),
+        ("INSERT INTO teams (id) VALUES ('x')", True),
+        ("with a as (select 1) update teams set name = 'x'", True),
+        ("WITH d AS (DELETE FROM teams RETURNING id) SELECT id FROM d", True),
+        ("ROLLBACK TO SAVEPOINT sa_1", True),
+    ],
+)
+def test_what_counts_as_a_write(statement: str, writes: bool) -> None:
+    assert may_write(statement) is writes
+
+
+def test_a_permission_filtered_read_between_two_gets_forgets_nothing(
+    server: Any, model_registry: Any
+) -> None:
+    """Every read a non-root requester makes carries the accessible-teams
+    CTE (``WITH RECURSIVE ... SELECT``); counted as a write, it emptied the
+    block before any second read (rpg-ai measured 0 hits)."""
+    teams = _teams(server, model_registry)
+    team = teams.create(name="between")
+    memberships = UserTeamManager(
+        requester_id=teams.requester.id, model_registry=model_registry
+    )
+    with read_memo() as memo:
+        teams.get(id=team.id)
+        with _statements() as seen:
+            teams.list(limit=5)
+            memberships.list(limit=5)
+        teams.get(id=team.id)
+    assert [s for s in seen if s.lstrip().upper().startswith("WITH")]
+    assert memo.hits == 1
+
+
+def test_a_with_that_updates_forgets(server: Any, model_registry: Any) -> None:
+    teams = _teams(server, model_registry)
+    team = teams.create(name="with-update")
+    table = teams.DB.__tablename__
+    with read_memo() as memo:
+        teams.get(id=team.id)
+        engine = server.app.state.model_registry.database_manager.engine
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    f"WITH t AS (SELECT 'none' AS id) UPDATE {table} "
+                    "SET name = name WHERE id IN (SELECT id FROM t)"
+                )
+            )
+        teams.get(id=team.id)
+    assert memo.hits == 0

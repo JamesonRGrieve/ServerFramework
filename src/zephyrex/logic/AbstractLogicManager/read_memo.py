@@ -13,12 +13,12 @@ around that work and closes it before anything slow::
 
 A block opened inside an open one joins it. A thread the block's context was
 copied into (``call_off_loop``) shares it; two threads that miss together may
-both read. Any statement that may write (anything but a read), on any engine
-and from any context the block's context reaches, forgets every answer: a write
-to one table can change what another table's ``get`` returns (its access rules,
-its included relationships), so the block keeps nothing across one. Answers
-are handed out as copies, so a caller changing one changes nothing for the
-next.
+both read. Any statement that may write (anything but a read; a ``WITH`` that
+changes nothing is a read), on any engine and from any context the block's
+context reaches, forgets every answer: a write to one table can change what
+another table's ``get`` returns (its access rules, its included
+relationships), so the block keeps nothing across one. Answers are handed out
+as copies, so a caller changing one changes nothing for the next.
 
 A write made where the block's context does not reach (another request, a
 task started without it) is not seen: the block holds what it read until it
@@ -35,11 +35,25 @@ from typing import Any, Dict, Hashable, Iterator, Optional, Tuple
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
 
-#: Statements that read only. Anything else (a write, DDL, ``WITH``, a
-#: ``ROLLBACK TO SAVEPOINT`` undoing one) forgets every answer.
+#: Statements that read only. Anything else (a write, DDL, a ``ROLLBACK TO
+#: SAVEPOINT`` undoing one) forgets every answer.
 _READS = re.compile(
     r"^\s*(?:SELECT|SAVEPOINT|RELEASE|SHOW|EXPLAIN|PRAGMA|BEGIN)\b", re.IGNORECASE
 )
+#: A ``WITH`` reads too (every permission-filtered read carries the
+#: accessible-teams CTE) unless it changes something. ``FOR UPDATE`` matches
+#: and forgets: safe, if needless.
+_WITH = re.compile(r"^\s*WITH\b", re.IGNORECASE)
+_CHANGES = re.compile(
+    r"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|MERGE\s+INTO)\b", re.IGNORECASE
+)
+
+
+def may_write(statement: str) -> bool:
+    """Whether ``statement`` may change what a ``get`` answers."""
+    if _READS.match(statement):
+        return False
+    return not (_WITH.match(statement) and not _CHANGES.search(statement))
 
 
 class ReadMemo:
@@ -95,7 +109,7 @@ def current_read_memo() -> Optional[ReadMemo]:
 
 def _on_execute(conn, cursor, statement, parameters, context, executemany) -> None:
     memo = _memo.get()
-    if memo is not None and not _READS.match(statement):
+    if memo is not None and may_write(statement):
         memo.forget()
         memo.wrote = True
 
