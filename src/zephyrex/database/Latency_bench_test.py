@@ -14,6 +14,11 @@ so the session stall guard must allow it)::
     BENCH_SCALE=10000 ZEPHYREX_SESSION_STALL_TIMEOUT=10800 SQLTRACE_DIR=out \
         BENCH_TAG=latency pytest -n 0 -s src/zephyrex/database/Latency_bench_test.py
 
+On PostgreSQL (the PostgresTestDatabases plugin on) the plans are
+EXPLAIN text and BENCH_SECTIONS=jit runs every route's distinct reads under
+EXPLAIN ANALYZE with JIT off, on at the server's thresholds, and forced.
+The variants, whatif and analyze sections are SQLite-only.
+
 BENCH_SCALE (required; 10000 measured sf-lat-*) sets the rows per busy table; BENCH_REPS
 (default 5) the timed repetitions per measurement; BENCH_SECTIONS (default
 all: chronos,sweep,order,whatif,variants,analyze) which sections run after
@@ -108,22 +113,105 @@ class _Trace:
             self.on = False
 
 
+def _is_read(sql: str) -> bool:
+    head = sql.lstrip().upper()
+    if head.startswith("SELECT"):
+        return True
+    # A WITH that writes is not run under EXPLAIN ANALYZE.
+    return head.startswith("WITH") and not re.search(
+        r"\b(INSERT|UPDATE|DELETE)\b", head
+    )
+
+
+def _driver_params(params: Any) -> Any:
+    if isinstance(params, dict):
+        return params
+    return tuple(params or ())
+
+
 def _plan(engine: sa.Engine, sql: str, params: Any) -> List[str]:
-    if not sql.lstrip().upper().startswith(("SELECT", "WITH")):
+    if not _is_read(sql):
         return []
     try:
         with engine.connect() as conn:
+            if engine.dialect.name == "postgresql":
+                rows = conn.exec_driver_sql(
+                    "EXPLAIN " + sql, _driver_params(params)
+                ).all()
+                return [str(row[0]) for row in rows]
             rows = conn.exec_driver_sql(
-                "EXPLAIN QUERY PLAN " + sql, tuple(params or ())
+                "EXPLAIN QUERY PLAN " + sql, _driver_params(params)
             ).all()
         return [str(row[-1]) for row in rows]
     except Exception as exc:  # a plan is best-effort
         return [f"EXPLAIN failed: {type(exc).__name__}: {exc}"[:300]]
 
 
+# PostgreSQL JIT, measured per statement: off; on at the server's own
+# thresholds (what a deployment gets); and forced (jit_above_cost 0), which
+# shows what compiling would cost a statement the thresholds leave alone.
+JIT_MODES: Dict[str, List[str]] = {
+    "off": ["SET jit = off"],
+    "on": ["SET jit = on"],
+    "forced": ["SET jit = on", "SET jit_above_cost = 0"],
+}
+
+
+def _jit_profile(engine: sa.Engine, sql: str, params: Any) -> Dict[str, Any]:
+    """EXPLAIN (ANALYZE, FORMAT JSON) of one read under each JIT mode: plan
+    cost, planning and execution ms, and JIT's own timing when it ran
+    (median of REPS runs)."""
+    out: Dict[str, Any] = {}
+    with engine.connect() as conn:
+        try:
+            for mode, settings in JIT_MODES.items():
+                for setting in settings:
+                    conn.exec_driver_sql(setting)
+                runs = []
+                for _ in range(REPS):
+                    raw = conn.exec_driver_sql(
+                        "EXPLAIN (ANALYZE, FORMAT JSON) " + sql,
+                        _driver_params(params),
+                    ).scalar()
+                    doc = (json.loads(raw) if isinstance(raw, str) else raw)[0]
+                    jit = doc.get("JIT") or {}
+                    timing = jit.get("Timing") or {}
+                    total = timing.get("Total")
+                    runs.append(
+                        {
+                            "cost": doc["Plan"]["Total Cost"],
+                            "plan_ms": doc.get("Planning Time"),
+                            "exec_ms": doc.get("Execution Time"),
+                            "jit_functions": jit.get("Functions"),
+                            "jit_ms": (total if not isinstance(total, dict) else None),
+                        }
+                    )
+                conn.exec_driver_sql("RESET jit")
+                conn.exec_driver_sql("RESET jit_above_cost")
+                out[mode] = {
+                    "cost": runs[0]["cost"],
+                    "jit_functions": runs[0]["jit_functions"],
+                    "plan_ms": round(statistics.median(r["plan_ms"] for r in runs), 3),
+                    "exec_ms": round(statistics.median(r["exec_ms"] for r in runs), 3),
+                    "jit_ms": (
+                        round(statistics.median(r["jit_ms"] for r in runs), 3)
+                        if all(r["jit_ms"] is not None for r in runs)
+                        else None
+                    ),
+                }
+        except Exception as exc:  # a profile is best-effort
+            conn.rollback()
+            out["error"] = f"{type(exc).__name__}: {exc}"[:300]
+        finally:
+            conn.exec_driver_sql("RESET ALL")
+    return out
+
+
 def _flags(plan: List[str]) -> List[str]:
     flags = []
     for line in plan:
+        if line.lstrip().startswith("Seq Scan on"):
+            flags.append("FULL " + line.strip())
         if re.match(r"^SCAN \S+$", line) or re.match(r"^SCAN \S+ AS \S+$", line):
             flags.append("FULL " + line)
         if "TEMP B-TREE" in line:
@@ -1488,6 +1576,38 @@ class TestBenchLatency(ExtensionServerMixin):
                     _log("analyzed", label)
                     report["analyzed"] = analyzed
                     save()
+
+        if _want("jit") and engine.dialect.name == "postgresql":
+            with engine.connect() as conn:
+                report["jit_settings"] = {
+                    name: conn.exec_driver_sql(f"SHOW {name}").scalar()
+                    for name in ("jit", "jit_above_cost", "jit_inline_above_cost")
+                }
+            jit_report: Dict[str, Any] = {}
+            for label, user, method, path, body in self._routes(s):
+                headers = {"Authorization": f"Bearer {user.jwt}"}
+                with trace.capture() as seen:
+                    if method == "GET":
+                        server.get(path, headers=headers)
+                    else:
+                        server.post(path, headers=headers, json=body or {})
+                shapes: Dict[str, Dict[str, Any]] = {}
+                for row in seen:
+                    key = _shape(row["sql"])
+                    if key in shapes or not _is_read(row["sql"]):
+                        continue
+                    shapes[key] = {
+                        "sql_chars": len(row["sql"]),
+                        **_jit_profile(engine, row["sql"], row["params"]),
+                    }
+                jit_report[label] = {
+                    "statements": len(seen),
+                    "reads_profiled": len(shapes),
+                    "shapes": shapes,
+                }
+                _log("jit", label, len(shapes))
+                report["jit"] = jit_report
+                save()
 
         event.remove(engine, "before_cursor_execute", trace.before)
         event.remove(engine, "after_cursor_execute", trace.after)
