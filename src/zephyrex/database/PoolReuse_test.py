@@ -105,10 +105,12 @@ def _backends_used(engine: Engine, checkouts: int) -> List[int]:
         connection.execute(text("SELECT 1"))
     for connection in burst:
         connection.close()
-    pids = []
+    pids: List[int] = []
     for _ in range(checkouts):
         with engine.connect() as connection:
-            pids.append(connection.execute(text("SELECT pg_backend_pid()")).scalar())
+            pids.append(
+                int(connection.execute(text("SELECT pg_backend_pid()")).scalar_one())
+            )
     return pids
 
 
