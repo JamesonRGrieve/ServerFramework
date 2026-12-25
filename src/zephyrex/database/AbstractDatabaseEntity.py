@@ -734,17 +734,47 @@ def _process_nested_objects(data_dict, parent_dto_type):
 
     # Get type hints from the DTO class and all its parent classes (memoized).
     type_hints = _cached_type_hints(parent_dto_type)
+    kinds = _field_kinds(parent_dto_type, type_hints)
 
     for key, value in data_dict.items():
-        if key not in type_hints:
-            # Keep original value if no type hint
+        kind = kinds.get(key)
+        # No hint, None, or a hint the conversion hands back unchanged.
+        if (
+            kind is None
+            or value is None
+            or kind == "same"
+            or (kind == "model" and type(value) in _PLAIN_VALUES)
+        ):
             result[key] = value
             continue
-
-        expected_type = type_hints[key]
-        result[key] = _convert_based_on_type_hint(value, expected_type)
+        result[key] = _convert_based_on_type_hint(value, type_hints[key])
 
     return result
+
+
+# The value types ``_convert_based_on_type_hint`` returns unchanged under a
+# model hint: not a dict and without ``__dict__``.
+_PLAIN_VALUES = frozenset({str, int, float, bool})
+
+_field_kinds_cache: dict[type, dict[str, str]] = {}
+
+
+def _field_kinds(cls: type, type_hints: dict[str, Any]) -> dict[str, str]:
+    """Each hinted field's kind once Optional is unwrapped, per class:
+    ``same`` where ``_convert_based_on_type_hint`` returns every value as it
+    is (Any, str/int/float/bool, an Optional with nothing in it), else the
+    kind (``model`` returns plain values unchanged too). Lets a row's
+    conversion skip the call for most of its columns."""
+    kinds = _field_kinds_cache.get(cls)
+    if kinds is None:
+        kinds = {}
+        for name, hint in type_hints.items():
+            kind, arg = _hint_shape(hint)
+            while kind == "optional" and arg is not None:
+                kind, arg = _hint_shape(arg)
+            kinds[name] = "same" if kind in ("any", "primitive", "optional") else kind
+        _field_kinds_cache[cls] = kinds
+    return kinds
 
 
 def _hint_shape_uncached(type_hint: Any) -> Tuple[str, Any]:

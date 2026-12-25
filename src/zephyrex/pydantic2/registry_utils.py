@@ -1124,6 +1124,12 @@ def register_row_redactor(
     _row_redactors[tablename] = redactor
 
 
+# Values ``obj_to_dict`` returns as they are: assigned inline instead of
+# through a recursive call, which was most of its calls (one per column of
+# every row of a list).
+_PLAIN_TYPES = frozenset({str, int, float, bool, type(None)})
+
+
 def obj_to_dict(obj, _visited=None):
     """
     Convert an entity to a dictionary, handling both DB entities and regular objects.
@@ -1173,7 +1179,11 @@ def obj_to_dict(obj, _visited=None):
         result = {}
         for key, value in obj.items():
             if not key.startswith("_"):
-                result[key] = obj_to_dict(value, _visited)
+                result[key] = (
+                    value
+                    if type(value) in _PLAIN_TYPES
+                    else obj_to_dict(value, _visited)
+                )
         return result
 
     # Handle lists and tuples
@@ -1206,7 +1216,11 @@ def obj_to_dict(obj, _visited=None):
             result = {}
             for key, value in obj.__dict__.items():
                 if not key.startswith("_"):
-                    result[key] = obj_to_dict(value, _visited)
+                    result[key] = (
+                        value
+                        if type(value) in _PLAIN_TYPES
+                        else obj_to_dict(value, _visited)
+                    )
             redactor = _row_redactors.get(
                 getattr(type(obj), "__tablename__", None) or ""
             )
