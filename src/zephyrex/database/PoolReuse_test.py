@@ -64,8 +64,11 @@ def test_a_negative_threshold_is_refused(monkeypatch):
         prepare_threshold()
 
 
-def test_the_manager_builds_its_server_pools_with_the_policy():
+def test_the_manager_builds_its_server_pools_with_the_policy(monkeypatch):
     from zephyrex.database.DatabaseManager import DatabaseManager
+
+    # Settings are read from Environment.settings, as the other tests set them.
+    monkeypatch.setattr(Environment.settings, "DATABASE_PREPARE_THRESHOLD", "1")
 
     env = {
         "DATABASE_TYPE": "postgresql",
@@ -76,7 +79,6 @@ def test_the_manager_builds_its_server_pools_with_the_policy():
         "DATABASE_PORT": "5432",
         "DATABASE_SSL": "disable",
         "DATABASE_MAX_CONNECTIONS": "100",
-        "DATABASE_PREPARE_THRESHOLD": "1",
     }
     with patch.dict(os.environ, env, clear=True):
         manager = DatabaseManager("test.reuse")
