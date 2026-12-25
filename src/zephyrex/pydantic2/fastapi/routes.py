@@ -71,6 +71,7 @@ from .resource import (
     _populate_includes_on_serialized,
     _populate_reverse_includes,
     _field_acl_applies,
+    EncodedJSONResponse,
     apply_field_acl_to_payload,
     create_manager_factory,
     extract_body_data,
@@ -1410,19 +1411,16 @@ def _build_list_route(
 
             fields_selection = _normalize_projection_values(query_params.fields)
 
-            # Item 45 — apply field-level ACL across the list response.
-            # Shared cache so the per-row cost is one dictionary lookup
-            # rather than re-evaluating every restricted-field permission.
+            # Item 45 — apply field-level ACL across the list response, as
+            # one payload: the requester's check is resolved once and the
+            # shared cache makes the per-row cost one dictionary lookup.
             from zephyrex.lib.FieldACL import FieldACLCache
 
             _acl_cache = FieldACLCache()
             if isinstance(serialized_items, list):
-                serialized_items = [
-                    apply_field_acl_to_payload(
-                        item, manager, target_model, cache=_acl_cache
-                    )
-                    for item in serialized_items
-                ]
+                serialized_items = apply_field_acl_to_payload(
+                    serialized_items, manager, target_model, cache=_acl_cache
+                )
 
             if fields_selection:
                 try:
@@ -1452,12 +1450,9 @@ def _build_list_route(
                     serialized_results, include_selection, model_registry, requester_id=getattr(getattr(manager, "requester", None), "id", None), model_class=target_model  # type: ignore[arg-type]
                 )
                 if isinstance(populated_items, list):
-                    populated_items = [
-                        apply_field_acl_to_payload(
-                            item, manager, target_model, cache=_acl_cache
-                        )
-                        for item in populated_items
-                    ]
+                    populated_items = apply_field_acl_to_payload(
+                        populated_items, manager, target_model, cache=_acl_cache
+                    )
                 return JSONResponse(
                     content=jsonable_encoder(
                         {
@@ -1468,23 +1463,20 @@ def _build_list_route(
                     status_code=status.HTTP_200_OK,
                 )
 
+            # Both bodies are model_dump() output and the pagination dict.
             if _field_acl_applies(manager, target_model):
-                return JSONResponse(
-                    content=jsonable_encoder(
-                        {
-                            resource_name_plural: serialized_items,
-                            "pagination": _pagination_meta,
-                        }
-                    ),
+                return EncodedJSONResponse(
+                    content={
+                        resource_name_plural: serialized_items,
+                        "pagination": _pagination_meta,
+                    },
                     status_code=status.HTTP_200_OK,
                 )
-            return JSONResponse(
-                content=jsonable_encoder(
-                    {
-                        **response_model_instance.model_dump(),
-                        "pagination": _pagination_meta,
-                    }
-                ),
+            return EncodedJSONResponse(
+                content={
+                    **response_model_instance.model_dump(),
+                    "pagination": _pagination_meta,
+                },
                 status_code=status.HTTP_200_OK,
             )
         except Exception as err:
