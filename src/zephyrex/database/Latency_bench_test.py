@@ -19,6 +19,12 @@ EXPLAIN text and BENCH_SECTIONS=jit runs every route's distinct reads under
 EXPLAIN ANALYZE with JIT off, on at the server's thresholds, and forced.
 The variants, whatif and analyze sections are SQLite-only.
 
+BENCH_SECTIONS=profile (either database) runs BENCH_PROFILE_ROUTES (default
+the two message lists) BENCH_PROFILE_REQUESTS times (20) with the endpoint
+and its dependencies inline under cProfile, and records self time per
+package (field ACL, JSON encoding, pydantic, SQLAlchemy, driver, the rest
+of zephyrex) next to the database time, plus the top functions.
+
 BENCH_SCALE (required; 10000 measured sf-lat-*) sets the rows per busy table; BENCH_REPS
 (default 5) the timed repetitions per measurement; BENCH_SECTIONS (default
 all: chronos,sweep,order,whatif,variants,analyze) which sections run after
@@ -261,6 +267,148 @@ COMBOS = None if _COMBOS is None else set(_COMBOS.split(",")) - {"none", ""}
 
 def _want(section: str) -> bool:
     return section in SECTIONS
+
+
+# The profile section's routes (labels from _routes) and its request count.
+PROFILE_ROUTES = os.environ.get(
+    "BENCH_PROFILE_ROUTES", "message.list(hot conv),message.list"
+).split(",")
+PROFILE_REQUESTS = int(os.environ.get("BENCH_PROFILE_REQUESTS", "20"))
+
+# Self time is put in the first bucket whose marker is in the function's
+# file or name; builtins (file "~") by their name, e.g. pydantic_core's.
+_BUCKETS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    ("field_acl", ("zephyrex/lib/FieldACL.py",)),
+    ("json_encode", ("fastapi/encoders.py", "/json/", "_json.", "orjson")),
+    ("pydantic", ("pydantic/", "pydantic_core")),
+    ("sqlalchemy", ("sqlalchemy/",)),
+    ("driver", ("psycopg", "asyncpg", "sqlite3")),
+    ("zephyrex", ("zephyrex/",)),
+    ("fastapi_starlette", ("fastapi/", "starlette/", "anyio/")),
+)
+
+
+def _bucket(filename: str, name: str) -> str:
+    where = f"{filename} {name}" if filename == "~" else filename
+    for bucket, markers in _BUCKETS:
+        if any(m in where for m in markers):
+            return bucket
+    return "other"
+
+
+def _func_label(key: Tuple[str, int, str]) -> str:
+    filename, line, name = key
+    if filename == "~":
+        return name
+    tail = filename.split("site-packages/")[-1].split("/src/")[-1]
+    return f"{tail}:{line}:{name}"
+
+
+@contextmanager
+def _inline_threadpool(profiler: Any) -> Iterator[None]:
+    """Run FastAPI's sync endpoints and dependencies inline, under
+    ``profiler``: cProfile sees only the thread that enabled it, and the
+    test client would otherwise run them on anyio's worker threads."""
+    import fastapi.dependencies.utils as dependency_utils
+    import fastapi.routing as routing
+
+    async def inline(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        profiler.enable()
+        try:
+            return func(*args, **kwargs)
+        finally:
+            profiler.disable()
+
+    saved = (routing.run_in_threadpool, dependency_utils.run_in_threadpool)
+    setattr(routing, "run_in_threadpool", inline)
+    setattr(dependency_utils, "run_in_threadpool", inline)
+    try:
+        yield
+    finally:
+        setattr(routing, "run_in_threadpool", saved[0])
+        setattr(dependency_utils, "run_in_threadpool", saved[1])
+
+
+def _profile_route(
+    server: Any,
+    trace: Any,
+    user: Any,
+    method: str,
+    path: str,
+    body: Optional[Dict],
+) -> Dict[str, Any]:
+    """Where a route's time goes outside the database: PROFILE_REQUESTS
+    requests with the endpoint and its dependencies under cProfile, self
+    time summed per package bucket, and the top functions by self and by
+    cumulative time. Times are per request and inflated by the profiler,
+    so read them as shares; ``wall_ms`` is the same request unprofiled."""
+    import cProfile
+    import pstats
+
+    headers = {"Authorization": f"Bearer {user.jwt}"}
+
+    def call() -> Any:
+        if method == "GET":
+            return server.get(path, headers=headers)
+        return server.post(path, headers=headers, json=body or {})
+
+    call()
+    walls = []
+    for _ in range(REPS):
+        start = time.perf_counter()
+        response = call()
+        walls.append((time.perf_counter() - start) * 1000)
+    payload = response.content
+    with _inline_threadpool(cProfile.Profile()):
+        call()  # warm the inline path
+    profiler = cProfile.Profile()
+    db_ms = 0.0
+    profiled_walls = []
+    with _inline_threadpool(profiler):
+        for _ in range(PROFILE_REQUESTS):
+            with trace.capture() as seen:
+                start = time.perf_counter()
+                response = call()
+                profiled_walls.append((time.perf_counter() - start) * 1000)
+            db_ms += sum(r["ms"] for r in seen)
+    stats = getattr(pstats.Stats(profiler), "stats")
+    n = PROFILE_REQUESTS
+    buckets: Dict[str, float] = {}
+    rows = []
+    for key, (_cc, calls, tt, ct, _callers) in stats.items():
+        bucket = _bucket(key[0], key[2])
+        buckets[bucket] = buckets.get(bucket, 0.0) + tt
+        rows.append((key, calls, tt, ct, bucket))
+    total = sum(buckets.values())
+
+    def top(index: int, count: int, only: Optional[str] = None) -> List[Dict]:
+        chosen = [r for r in rows if only is None or only in r[0][0]]
+        chosen.sort(key=lambda r: r[index], reverse=True)
+        return [
+            {
+                "fn": _func_label(r[0]),
+                "bucket": r[4],
+                "calls": round(r[1] / n, 1),
+                "self_ms": round(r[2] * 1000 / n, 3),
+                "cum_ms": round(r[3] * 1000 / n, 3),
+            }
+            for r in chosen[:count]
+        ]
+
+    return {
+        "status": response.status_code,
+        "bytes": len(payload),
+        "wall_ms": round(statistics.median(walls), 2),
+        "profiled_wall_ms": round(statistics.median(profiled_walls), 2),
+        "profiled_ms": round(total * 1000 / n, 2),
+        "db_ms": round(db_ms / n, 2),
+        "buckets_ms": {
+            k: round(v * 1000 / n, 2)
+            for k, v in sorted(buckets.items(), key=lambda kv: -kv[1])
+        },
+        "top_self": top(2, 40),
+        "top_cum_zephyrex": top(3, 40, "zephyrex/"),
+    }
 
 
 @contextmanager
@@ -1609,6 +1757,21 @@ class TestBenchLatency(ExtensionServerMixin):
                 }
                 _log("jit", label, len(shapes))
                 report["jit"] = jit_report
+                save()
+
+        if _want("profile"):
+            profiles: Dict[str, Any] = {}
+            for label, user, method, path, body in self._routes(s):
+                if label not in PROFILE_ROUTES:
+                    continue
+                try:
+                    profiles[label] = _profile_route(
+                        server, trace, user, method, path, body
+                    )
+                except Exception as exc:
+                    profiles[label] = {"error": f"{type(exc).__name__}: {exc}"[:400]}
+                _log("profile", label, profiles[label].get("buckets_ms"))
+                report["profile"] = profiles
                 save()
 
         event.remove(engine, "before_cursor_execute", trace.before)
