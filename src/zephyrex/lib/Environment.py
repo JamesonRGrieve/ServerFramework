@@ -210,6 +210,9 @@ class AppSettings(BaseModel):
     # unset keeps psycopg's 5, "none" never prepares (a pooler that can't
     # hold prepared statements).
     DATABASE_PREPARE_THRESHOLD: str = ""
+    # PostgreSQL JIT on the framework's connections: "off" (default), "on",
+    # or "server" to keep the server's setting (zephyrex.database.PoolReuse).
+    DATABASE_JIT: str = "off"
 
     EXTENSIONS_PATH: str = ""
 

@@ -595,6 +595,7 @@ class DatabaseManager:
                 (self.engine_config, self.async_engine_config),
                 database_type,
                 sync_config=self.engine_config,
+                async_config=self.async_engine_config,
             )
 
         # Test the connection if requested

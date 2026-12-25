@@ -17,7 +17,11 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
 from zephyrex.database import PostgresTestDatabases
-from zephyrex.database.PoolReuse import apply_reuse_policy, prepare_threshold
+from zephyrex.database.PoolReuse import (
+    apply_reuse_policy,
+    jit_setting,
+    prepare_threshold,
+)
 from zephyrex.lib import Environment
 
 
@@ -33,10 +37,13 @@ def test_sqlite_pools_are_left_alone():
 
 def test_server_pools_hand_out_the_last_returned_connection_by_default():
     sync, async_ = _configs()
-    apply_reuse_policy((sync, async_), "postgresql", sync_config=sync)
+    apply_reuse_policy(
+        (sync, async_), "postgresql", sync_config=sync, async_config=async_
+    )
     assert sync["pool_use_lifo"] is True and async_["pool_use_lifo"] is True
-    # psycopg's own threshold stays unless one is configured.
-    assert "connect_args" not in sync
+    # psycopg's own threshold stays unless one is configured; JIT is off.
+    assert sync["connect_args"] == {"options": "-c jit=off"}
+    assert async_["connect_args"] == {"server_settings": {"jit": "off"}}
 
 
 def test_the_setting_restores_fifo(monkeypatch):
@@ -54,7 +61,8 @@ def test_a_prepare_threshold_reaches_the_psycopg_engine_only(
     sync, async_ = _configs()
     sync["connect_args"] = {"kept": 1}
     apply_reuse_policy((sync, async_), "postgresql", sync_config=sync)
-    assert sync["connect_args"] == {"kept": 1, "prepare_threshold": expected}
+    assert sync["connect_args"]["kept"] == 1
+    assert sync["connect_args"]["prepare_threshold"] == expected
     assert "connect_args" not in async_  # asyncpg has its own cache
 
 
@@ -62,6 +70,41 @@ def test_a_negative_threshold_is_refused(monkeypatch):
     monkeypatch.setattr(Environment.settings, "DATABASE_PREPARE_THRESHOLD", "-1")
     with pytest.raises(ValueError):
         prepare_threshold()
+
+
+def test_jit_on_is_passed_and_existing_options_are_kept(monkeypatch):
+    monkeypatch.setattr(Environment.settings, "DATABASE_JIT", "on")
+    sync, async_ = _configs()
+    sync["connect_args"] = {"options": "-c statement_timeout=5000"}
+    async_["connect_args"] = {"server_settings": {"application_name": "app"}}
+    apply_reuse_policy(
+        (sync, async_), "postgresql", sync_config=sync, async_config=async_
+    )
+    assert sync["connect_args"]["options"] == "-c statement_timeout=5000 -c jit=on"
+    assert async_["connect_args"]["server_settings"] == {
+        "application_name": "app",
+        "jit": "on",
+    }
+
+
+@pytest.mark.parametrize(
+    "database_type, raw", [("postgresql", "server"), ("mysql", "off")]
+)
+def test_jit_is_left_to_the_server_or_to_other_databases(
+    monkeypatch, database_type, raw
+):
+    monkeypatch.setattr(Environment.settings, "DATABASE_JIT", raw)
+    sync, async_ = _configs()
+    apply_reuse_policy(
+        (sync, async_), database_type, sync_config=sync, async_config=async_
+    )
+    assert "connect_args" not in sync and "connect_args" not in async_
+
+
+def test_an_unknown_jit_value_is_refused(monkeypatch):
+    monkeypatch.setattr(Environment.settings, "DATABASE_JIT", "maybe")
+    with pytest.raises(ValueError):
+        jit_setting()
 
 
 def test_the_manager_builds_its_server_pools_with_the_policy(monkeypatch):
@@ -84,8 +127,13 @@ def test_the_manager_builds_its_server_pools_with_the_policy(monkeypatch):
         manager = DatabaseManager("test.reuse")
     assert manager.engine_config["pool_use_lifo"] is True
     assert manager.async_engine_config["pool_use_lifo"] is True
-    assert manager.engine_config["connect_args"] == {"prepare_threshold": 1}
-    assert "connect_args" not in manager.async_engine_config
+    assert manager.engine_config["connect_args"] == {
+        "prepare_threshold": 1,
+        "options": "-c jit=off",
+    }
+    assert manager.async_engine_config["connect_args"] == {
+        "server_settings": {"jit": "off"}
+    }
 
 
 def _server_url() -> str:
@@ -147,3 +195,35 @@ def test_a_threshold_of_zero_prepares_on_the_first_run():
         assert prepared >= 1
     finally:
         engine.dispose()
+
+
+def test_the_framework_connections_run_with_jit_off():
+    """Both drivers carry the setting to the server: SHOW jit answers off
+    on a server whose own default is on."""
+    import asyncio
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from zephyrex.database.DatabaseManager import _sync_to_async_url
+
+    url = _server_url()
+    sync, async_ = {"url": url}, {"url": _sync_to_async_url(url)}
+    apply_reuse_policy(
+        (sync, async_), "postgresql", sync_config=sync, async_config=async_
+    )
+    engine = create_engine(sync.pop("url"), **sync)
+    try:
+        with engine.connect() as connection:
+            assert connection.exec_driver_sql("SHOW jit").scalar() == "off"
+    finally:
+        engine.dispose()
+
+    async def show() -> Any:
+        aengine = create_async_engine(async_.pop("url"), **async_)
+        try:
+            async with aengine.connect() as connection:
+                return (await connection.exec_driver_sql("SHOW jit")).scalar()
+        finally:
+            await aengine.dispose()
+
+    assert asyncio.run(show()) == "off"

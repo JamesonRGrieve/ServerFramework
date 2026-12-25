@@ -26,6 +26,14 @@ work; the rest sit idle until load needs them, and the idle-connection ping
   1.21, or 1.21+ in transaction mode without ``max_prepared_statements``).
   It applies to the sync psycopg engines only: asyncpg keeps its own
   statement cache.
+- ``DATABASE_JIT`` (default "off"): PostgreSQL's JIT for the framework's
+  own connections, sync and async. A query whose plan cost passes
+  ``jit_above_cost`` (100000 by default) is compiled before it runs, and
+  compiling costs 45-105 ms a statement where the reads themselves take
+  0.1-55 ms (Latency_bench_test on PostgreSQL 17, 10000 rows a table,
+  2026-12-25: no framework read reached that cost; the highest was 5945,
+  so a statement crosses it only on far bigger tables or a misestimate,
+  and then loses). "on" turns it on; "server" leaves the server's setting.
 """
 
 from __future__ import annotations
@@ -36,6 +44,7 @@ from zephyrex.lib.Environment import env, env_bool
 
 LIFO_SETTING = "DATABASE_POOL_LIFO"
 PREPARE_SETTING = "DATABASE_PREPARE_THRESHOLD"
+JIT_SETTING = "DATABASE_JIT"
 
 #: Distinguishes "not configured" from "never prepare" (None).
 _DEFAULT = object()
@@ -54,13 +63,45 @@ def prepare_threshold() -> Any:
     return value
 
 
+def jit_setting() -> Optional[str]:
+    """ "on" or "off" for the framework's connections, or None to leave the
+    server's own setting."""
+    raw = (env(JIT_SETTING) or "off").strip().lower()
+    if raw == "server":
+        return None
+    if raw not in ("on", "off"):
+        raise ValueError(f"{JIT_SETTING} must be 'off', 'on' or 'server'")
+    return raw
+
+
+def _set_jit(
+    sync_config: Optional[Dict[str, Any]],
+    async_config: Optional[Dict[str, Any]],
+    value: str,
+) -> None:
+    if sync_config is not None:
+        # libpq's startup options; added to any the deployment already set.
+        connect_args = dict(sync_config.get("connect_args") or {})
+        options = str(connect_args.get("options") or "").strip()
+        connect_args["options"] = f"{options} -c jit={value}".strip()
+        sync_config["connect_args"] = connect_args
+    if async_config is not None:
+        connect_args = dict(async_config.get("connect_args") or {})
+        server_settings = dict(connect_args.get("server_settings") or {})
+        server_settings["jit"] = value
+        connect_args["server_settings"] = server_settings
+        async_config["connect_args"] = connect_args
+
+
 def apply_reuse_policy(
     configs: Tuple[Dict[str, Any], ...],
     database_type: str,
     sync_config: Optional[Dict[str, Any]] = None,
+    async_config: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """Set LIFO checkout on every pool in ``configs`` and the prepare
-    threshold on ``sync_config`` (the psycopg engine), for a server
+    """Set LIFO checkout on every pool in ``configs``, the prepare
+    threshold on ``sync_config`` (the psycopg engine), and the JIT setting
+    on ``sync_config`` and ``async_config`` (asyncpg), for a server
     database. SQLite keeps its pools as they are."""
     if database_type == "sqlite":
         return
@@ -76,6 +117,16 @@ def apply_reuse_policy(
         connect_args = dict(sync_config.get("connect_args") or {})
         connect_args["prepare_threshold"] = threshold
         sync_config["connect_args"] = connect_args
+    jit = jit_setting()
+    if database_type == "postgresql" and jit is not None:
+        _set_jit(sync_config, async_config, jit)
 
 
-__all__ = ["LIFO_SETTING", "PREPARE_SETTING", "apply_reuse_policy", "prepare_threshold"]
+__all__ = [
+    "JIT_SETTING",
+    "LIFO_SETTING",
+    "PREPARE_SETTING",
+    "apply_reuse_policy",
+    "jit_setting",
+    "prepare_threshold",
+]

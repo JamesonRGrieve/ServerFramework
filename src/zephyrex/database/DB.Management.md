@@ -156,6 +156,9 @@ Database type determined by `DATABASE_TYPE` environment variable:
 - `DATABASE_SSL`: SSL mode for PostgreSQL
 - `DATABASE_UNIT_OF_WORK_WARN_SECONDS`: a unit of work open longer than this (default 5) logs a warning when it ends
 - `DATABASE_LAZY_BEGIN`: `false` makes every PostgreSQL session read begin a transaction again (default `true`, see *Plain reads without a transaction*)
+- `DATABASE_POOL_LIFO`: every server database pool (sync and async, primary and replicas) hands out the connection returned most recently, so a few connections stay warm and the rest idle (default `true`; `false` restores FIFO). A cold PostgreSQL connection plans a query far slower than a warm one: an indexed join took 8 ms the first time and 0.37 ms after (Zephyrex RPG, dev). `database/PoolReuse.py`
+- `DATABASE_PREPARE_THRESHOLD`: how many times a statement runs on one psycopg connection before psycopg prepares it (unset: psycopg's 5; `0` prepares at once). A prepared statement on its generic plan skips planning (0.02–0.04 ms). `none` never prepares: set it behind a pooler that can't keep prepared statements across its server connections, which is pgbouncer before 1.21, or 1.21+ in transaction mode without `max_prepared_statements`. The asyncpg engine keeps its own statement cache.
+- `DATABASE_JIT`: PostgreSQL's JIT on the framework's connections, sync and async (default `off`; `on`; `server` keeps the server's setting). JIT compiles a query whose plan cost passes `jit_above_cost` (100000 by default), and compiling took 45–105 ms a statement where the framework's reads ran in 0.1–55 ms. On PostgreSQL 17 with 10000 rows a table, no framework read came near the threshold (the highest cost was 5945), so JIT fires only on much bigger tables or a misestimate, and then the request pays for it (`Latency_bench_test`, `BENCH_SECTIONS=jit`).
 
 A server type whose drivers aren't installed fails at startup, naming the package to install (`require_database_type`).
 
