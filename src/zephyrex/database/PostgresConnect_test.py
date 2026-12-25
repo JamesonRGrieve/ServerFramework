@@ -47,7 +47,12 @@ def server_env() -> Dict[str, str]:
 
 
 def _built_url(monkeypatch: pytest.MonkeyPatch, settings: Dict[str, str]) -> URL:
-    """The server's URL for ``settings``, password left to ~/.pgpass."""
+    """The server's URL for ``settings``, password left to ~/.pgpass.
+
+    The plugin redirects get_database_info to its own URL while its run
+    token is set; without the token the framework's URL is built as a
+    deployment builds it."""
+    monkeypatch.delenv(PostgresTestDatabases._RUN_ENV, raising=False)
     for key, value in settings.items():
         monkeypatch.setenv(key, value)
     return make_url(get_database_info()["url"]).set(password=None)
