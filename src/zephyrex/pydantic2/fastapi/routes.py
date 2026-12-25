@@ -14,6 +14,8 @@ from typing import (
     Tuple,
     Type,
     Union,
+    get_args,
+    get_origin,
 )
 
 from zephyrex.lib import Naming
@@ -178,6 +180,59 @@ def _envelope_key(envelope: Any, fallback: str) -> str:
     keys its payload by; ``fallback`` when it does not declare exactly one."""
     fields: List[str] = list(getattr(envelope, "model_fields", None) or {})
     return fields[0] if len(fields) == 1 else fallback
+
+
+_ENVELOPE_HOOKS = (
+    "validators",
+    "field_validators",
+    "root_validators",
+    "model_validators",
+    "field_serializers",
+    "model_serializers",
+)
+
+
+def _plain_envelope_item(envelope: Any, key: str) -> Optional[type]:
+    """The model class of a plain list envelope: one field, ``key``, typed
+    ``List[<model>]``, and no validator or serializer of its own. ``None``
+    for any other envelope."""
+    fields = getattr(envelope, "model_fields", None) or {}
+    if list(fields) != [key]:
+        return None
+    decorators = getattr(envelope, "__pydantic_decorators__", None)
+    if decorators is None or any(
+        getattr(decorators, hook, None) for hook in _ENVELOPE_HOOKS
+    ):
+        return None
+    annotation = fields[key].annotation
+    if get_origin(annotation) is not list:
+        return None
+    (item,) = get_args(annotation) or (None,)
+    if isinstance(item, type) and issubclass(item, RouteModel):
+        return item
+    return None
+
+
+def _list_envelope(
+    envelope: Any, key: str, results: Any
+) -> Tuple[Any, Optional[List[Dict[str, Any]]]]:
+    """The list response envelope and, when it was built straight from the
+    rows, its items as plain dicts (one ``model_dump()`` per row).
+
+    Rows that are instances of exactly the envelope's item model go in as
+    they are: they were validated when the manager built them, and the
+    envelope's dump of them equals each row's own dump. Anything else is
+    dumped and validated into the envelope as before, and the second value
+    is ``None``."""
+    item = _plain_envelope_item(envelope, key)
+    if (
+        item is not None
+        and isinstance(results, list)
+        and all(type(row) is item for row in results)
+    ):
+        instance = envelope(**{key: results})
+        return instance, instance.model_dump()[key]
+    return envelope(**{key: serialize_for_response(results)}), None
 
 
 _BATCH_CREATED = "created"
@@ -1298,11 +1353,9 @@ def _build_list_route(
                     "has_more": (list_offset + _result_count) < _pagination_total,
                 }
 
-            # Serialize list items before constructing response model
-            serialized_results = serialize_for_response(results)
             try:
-                response_model_instance = network_model.ResponsePlural(
-                    **{resource_name_plural: serialized_results}
+                response_model_instance, dumped_items = _list_envelope(
+                    network_model.ResponsePlural, resource_name_plural, results
                 )
             except ValidationError:
                 # Rows the envelope cannot validate are still held to the
@@ -1311,7 +1364,9 @@ def _build_list_route(
                     content=jsonable_encoder(
                         {
                             resource_name_plural: apply_field_acl_to_payload(
-                                serialized_results, manager, target_model
+                                serialize_for_response(results),
+                                manager,
+                                target_model,
                             ),
                             "pagination": _pagination_meta,
                         }
@@ -1319,12 +1374,15 @@ def _build_list_route(
                     status_code=status.HTTP_200_OK,
                 )
 
+            # The includes below write into these dicts; the plain response
+            # at the end, which reuses them, is reached only without includes.
             serialized_items = (
-                serialize_for_response(
+                dumped_items
+                if dumped_items is not None
+                else serialize_for_response(
                     getattr(response_model_instance, resource_name_plural)
                 )
-                or []
-            )
+            ) or []
 
             include_selection = _normalize_projection_values(query_params.include)
 
@@ -1447,7 +1505,7 @@ def _build_list_route(
 
             if include_selection:
                 populated_items = _populate_includes_on_serialized(
-                    serialized_results, include_selection, model_registry, requester_id=getattr(getattr(manager, "requester", None), "id", None), model_class=target_model  # type: ignore[arg-type]
+                    serialize_for_response(results), include_selection, model_registry, requester_id=getattr(getattr(manager, "requester", None), "id", None), model_class=target_model  # type: ignore[arg-type]
                 )
                 if isinstance(populated_items, list):
                     populated_items = apply_field_acl_to_payload(
@@ -1474,7 +1532,11 @@ def _build_list_route(
                 )
             return EncodedJSONResponse(
                 content={
-                    **response_model_instance.model_dump(),
+                    **(
+                        {resource_name_plural: dumped_items}
+                        if dumped_items is not None
+                        else response_model_instance.model_dump()
+                    ),
                     "pagination": _pagination_meta,
                 },
                 status_code=status.HTTP_200_OK,
