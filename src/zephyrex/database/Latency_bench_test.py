@@ -169,11 +169,13 @@ def _jit_profile(engine: sa.Engine, sql: str, params: Any) -> Dict[str, Any]:
                     conn.exec_driver_sql(setting)
                 runs = []
                 for _ in range(REPS):
-                    raw = conn.exec_driver_sql(
+                    raw: Any = conn.exec_driver_sql(
                         "EXPLAIN (ANALYZE, FORMAT JSON) " + sql,
                         _driver_params(params),
-                    ).scalar()
-                    doc = (json.loads(raw) if isinstance(raw, str) else raw)[0]
+                    ).scalar_one()
+                    doc: Dict[str, Any] = (
+                        json.loads(raw) if isinstance(raw, str) else raw
+                    )[0]
                     jit = doc.get("JIT") or {}
                     timing = jit.get("Timing") or {}
                     total = timing.get("Total")
