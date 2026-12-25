@@ -586,6 +586,17 @@ class DatabaseManager:
                 config["pool_size"] = plan.pool_size
                 config["max_overflow"] = plan.max_overflow
 
+            # LIFO checkout and psycopg's prepare threshold keep a worker's
+            # busiest connections warm (zephyrex.database.PoolReuse). The
+            # setup engine above is built before this, as it was.
+            from zephyrex.database.PoolReuse import apply_reuse_policy
+
+            apply_reuse_policy(
+                (self.engine_config, self.async_engine_config),
+                database_type,
+                sync_config=self.engine_config,
+            )
+
         # Test the connection if requested
         if test_connection:
             try:

@@ -203,6 +203,13 @@ class AppSettings(BaseModel):
     # ROLLBACK; anything else begins a transaction first
     # (zephyrex.database.LazyBegin). "false" turns it off.
     DATABASE_LAZY_BEGIN: str = "true"
+    # Pools hand out the most recently returned connection, so a few stay
+    # warm (zephyrex.database.PoolReuse). "false" restores FIFO.
+    DATABASE_POOL_LIFO: str = "true"
+    # psycopg prepares a statement after this many runs on one connection;
+    # unset keeps psycopg's 5, "none" never prepares (a pooler that can't
+    # hold prepared statements).
+    DATABASE_PREPARE_THRESHOLD: str = ""
 
     EXTENSIONS_PATH: str = ""
 
