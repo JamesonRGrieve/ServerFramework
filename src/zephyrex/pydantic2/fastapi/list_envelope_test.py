@@ -77,7 +77,9 @@ def _rows() -> List[_Row]:
 
 
 def _old(envelope: Any, rows: Any) -> Dict[str, Any]:
-    return envelope(**{"rows": serialize_for_response(rows)}).model_dump()
+    instance = envelope(rows=serialize_for_response(rows))
+    dumped: Dict[str, Any] = instance.model_dump()
+    return dumped
 
 
 def test_rows_go_into_a_plain_envelope_as_they_are() -> None:
