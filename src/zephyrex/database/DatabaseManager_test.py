@@ -357,6 +357,61 @@ class TestDatabaseManager:
             "postgresql+psycopg://user:pass@replica.example:5432/app"
         ]
 
+    def test_a_socket_directory_host_connects_over_the_socket(self):
+        """A DATABASE_HOST that is a directory is a unix socket: the path
+        and port go in the query (libpq's and asyncpg's form), so a database
+        on the same host is reached without TCP or TLS. DATABASE_SSL stays
+        in the URL; libpq has nothing to apply it to on a socket."""
+        from sqlalchemy.engine import make_url
+
+        from zephyrex.database.DatabaseManager import _sync_to_async_url
+
+        env = {
+            "DATABASE_TYPE": "postgresql",
+            "DATABASE_NAME": "app",
+            "DATABASE_USER": "user",
+            "DATABASE_PASSWORD": "pass",
+            "DATABASE_HOST": "/var/run/postgresql",
+            "DATABASE_PORT": "5432",
+            "DATABASE_SSL": "require",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            sync_url = make_url(get_database_info()["url"])
+        assert sync_url.host is None
+        assert sync_url.database == "app"
+        assert dict(sync_url.query) == {
+            "host": "/var/run/postgresql",
+            "port": "5432",
+            "sslmode": "require",
+        }
+        async_url = make_url(_sync_to_async_url(sync_url.render_as_string(False)))
+        assert dict(async_url.query) == {
+            "host": "/var/run/postgresql",
+            "port": "5432",
+            "ssl": "require",
+        }
+
+    def test_the_async_url_names_tls_as_asyncpg_does(self):
+        """asyncpg takes ``ssl``, not libpq's ``sslmode``: SQLAlchemy passes
+        query parameters to asyncpg.connect as keywords, and ``sslmode``
+        raised TypeError, so the async engine could not reach a TLS
+        database. The mode itself is unchanged."""
+        from sqlalchemy.engine import make_url
+
+        from zephyrex.database.DatabaseManager import _sync_to_async_url
+
+        for mode in ("require", "verify-full", "prefer"):
+            async_url = make_url(
+                _sync_to_async_url(
+                    f"postgresql+psycopg://u:p%40ss@db.example:5432/app?sslmode={mode}"
+                )
+            )
+            assert dict(async_url.query) == {"ssl": mode}
+            assert async_url.password == "p@ss"
+            assert async_url.host == "db.example"
+        plain = "postgresql+psycopg://u:p@db.example:5432/app"
+        assert _sync_to_async_url(plain) == plain.replace("+psycopg", "+asyncpg")
+
     @pytest.mark.parametrize(
         "database_type, packages",
         [

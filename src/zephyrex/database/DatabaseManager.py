@@ -200,7 +200,17 @@ def get_database_info(db_prefix: str = ""):
         db_port = os.getenv("DATABASE_PORT") or env("DATABASE_PORT")
         db_ssl = os.getenv("DATABASE_SSL") or env("DATABASE_SSL")
 
-        if db_ssl == "disable":
+        if str(db_host).startswith("/"):
+            # A directory is a unix socket: the database is on this host, the
+            # path goes in the query (libpq's and asyncpg's own form) and the
+            # port names the socket file. libpq never uses TLS on a socket
+            # (sslmode is accepted and has nothing to apply to), so a socket
+            # skips TLS per query and per connect without lowering
+            # DATABASE_SSL for anything that still dials TCP.
+            login_uri = f"{db_user}:{db_pass}@/{db_name}?host={db_host}&port={db_port}"
+            if db_ssl != "disable":
+                login_uri += f"&sslmode={db_ssl}"
+        elif db_ssl == "disable":
             login_uri = f"{db_user}:{db_pass}@{db_host}:{db_port}/{db_name}"
         else:
             login_uri = (
@@ -384,8 +394,30 @@ def _sync_to_async_url(sync_url: str) -> str:
     )
     for sync_scheme, async_scheme in _SYNC_TO_ASYNC_SCHEMES:
         if sync_url.startswith(sync_scheme):
-            return sync_url.replace(sync_scheme, async_scheme, 1)
+            async_url = sync_url.replace(sync_scheme, async_scheme, 1)
+            if async_scheme == "postgresql+asyncpg://":
+                async_url = _asyncpg_ssl(async_url)
+            return async_url
     return sync_url
+
+
+def _asyncpg_ssl(url: str) -> str:
+    """``url`` with libpq's ``sslmode`` renamed to asyncpg's ``ssl``.
+
+    SQLAlchemy hands every query parameter to ``asyncpg.connect`` as a
+    keyword, and asyncpg takes the same modes (disable ... verify-full) as
+    ``ssl``: given ``sslmode`` it raises TypeError, so an async engine on a
+    TLS database could not connect at all."""
+    from sqlalchemy.engine import make_url
+
+    parsed = make_url(url)
+    if "sslmode" not in parsed.query:
+        return url
+    mode = parsed.query["sslmode"]
+    parsed = parsed.difference_update_query(["sslmode"]).update_query_dict(
+        {"ssl": mode}
+    )
+    return parsed.render_as_string(hide_password=False)
 
 
 class DatabaseManager:
