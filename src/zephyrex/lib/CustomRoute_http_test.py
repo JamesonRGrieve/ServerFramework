@@ -26,6 +26,7 @@ from zephyrex.extensions.auth_notifications.EXT_Auth_Notifications import (
     EXT_Auth_Notifications,
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route, register_custom_routes
+from zephyrex.lib.ValidationErrors import field_error
 from zephyrex.testing.factories import current_if_match
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -173,6 +174,18 @@ class CustomRouteProbeManager(AbstractBLLManager):
     def refused_plainly(self) -> ProbeOutput:
         raise HTTPException(status_code=404, detail="no such thing")
 
+    @custom_route(
+        method="GET",
+        path="/kinds",
+        output_model=ProbeOutput,
+        authentication_type="none",
+    )
+    def kinds(self, kind: str) -> ProbeOutput:
+        """A required query parameter, and a check no model can make."""
+        if kind not in ("a", "b"):
+            raise field_error(("query", "kind"), "kind is a or b")
+        return ProbeOutput(text=kind)
+
 
 @pytest.fixture(scope="module")
 def probe(model_registry: Any) -> TestClient:
@@ -180,7 +193,7 @@ def probe(model_registry: Any) -> TestClient:
     app = FastAPI()
     app.state.model_registry = model_registry
     router = APIRouter(prefix=PROBE)
-    assert register_custom_routes(router, CustomRouteProbeManager) == 11
+    assert register_custom_routes(router, CustomRouteProbeManager) == 12
     app.include_router(router)
     return TestClient(app)
 
@@ -240,6 +253,37 @@ class TestCustomRouteDispatch:
             headers={**_bearer(admin_a.jwt), "Content-Type": "application/json"},
         )
         assert response.status_code == 400, response.text
+
+    def test_a_check_found_by_hand_answers_the_422_envelope(self, probe):
+        response = probe.get(f"{PROBE}/kinds", params={"kind": "c"})
+        assert response.status_code == 422, response.text
+        assert response.json() == {
+            "detail": {
+                "message": "kind is a or b",
+                "code": "validation_error",
+                "errors": [
+                    {
+                        "type": "value_error",
+                        "loc": ["query", "kind"],
+                        "msg": "kind is a or b",
+                    }
+                ],
+            }
+        }
+        assert probe.get(f"{PROBE}/kinds", params={"kind": "a"}).status_code == 200
+
+    def test_a_missing_required_query_parameter_answers_the_422_envelope(self, probe):
+        response = probe.get(f"{PROBE}/kinds")
+        assert response.status_code == 422, response.text
+        detail = response.json()["detail"]
+        assert detail["code"] == "validation_error"
+        assert detail["errors"] == [
+            {
+                "type": "missing",
+                "loc": ["query", "kind"],
+                "msg": "Missing required query parameter 'kind'",
+            }
+        ]
 
     def test_path_and_query_parameters_reach_the_method(self, probe, admin_a):
         response = probe.get(
