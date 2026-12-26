@@ -25,6 +25,7 @@ from zephyrex.lib import Naming
 from sqlalchemy import (  # Import inspect and Integer
     Integer,
     and_,
+    any_,
     bindparam,
     event,
     exists,
@@ -1968,10 +1969,28 @@ def _build_direct_permission_filter(
     )
 
     return or_(
-        resource_db_cls.id.in_(by_user),
-        resource_db_cls.id.in_(by_team),
-        resource_db_cls.id.in_(by_role),
+        _in_set(resource_db_cls.id, by_user),
+        _in_set(resource_db_cls.id, by_team),
+        _in_set(resource_db_cls.id, by_role),
     )
+
+
+# Whether a grant's ``column IN (SELECT ...)`` is written ``column =
+# ANY((SELECT array_agg(...) ...))`` (#132): PostgreSQL computes the set
+# once and can answer each arm of the OR from the column's index and join
+# them with a BitmapOr, where an IN (subquery) arm makes it read the table.
+# PostgreSQL only; off (the latency bench's "any_array" section times it).
+ANY_ARRAY = False
+
+
+def _in_set(column: Any, chosen: Any) -> Any:
+    """``column IN (chosen)``, or under ANY_ARRAY ``column = ANY`` of the
+    array of ``chosen``'s one column."""
+    if not ANY_ARRAY:
+        return column.in_(chosen)
+    values = chosen.subquery()
+    gathered = select(func.array_agg(list(values.c)[0])).scalar_subquery()
+    return column == any_(gathered)
 
 
 def _inherited_permission_filter(
@@ -2021,7 +2040,7 @@ def _inherited_permission_filter(
             minimum_role=minimum_role,
             db_manager=db_manager,
         )
-        grants.append(ref_column.in_(select(ref_cls.id).where(ref_filter)))
+        grants.append(_in_set(ref_column, select(ref_cls.id).where(ref_filter)))
 
     restrictions = []
     if hasattr(resource_db_cls, "deleted_at"):
