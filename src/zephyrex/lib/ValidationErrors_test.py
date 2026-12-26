@@ -34,7 +34,7 @@ def test_a_field_error_is_a_422_naming_where_and_why() -> None:
     error = field_error(("body", "team_id"), "Team ID is required", MISSING)
     assert error.status_code == 422
     assert error.detail == {
-        "message": "Validation error",
+        "message": "Team ID is required",
         "code": "validation_error",
         "errors": [
             {
@@ -52,8 +52,9 @@ def test_it_answers_in_the_shape_a_model_failure_does() -> None:
     assert manual.status_code == model.status_code
     assert isinstance(model.detail, dict) and isinstance(manual.detail, dict)
     assert manual.detail.keys() == model.detail.keys()
-    assert manual.detail["message"] == model.detail["message"]
     assert manual.detail["code"] == model.detail["code"]
+    # Its message is the check's own words, which a client shows.
+    assert manual.detail["message"] == "Field required"
     (made,) = manual.detail["errors"]
     (found,) = model.detail["errors"]
     assert {"type", "loc", "msg"} <= found.keys()
@@ -76,6 +77,7 @@ def test_several_failures_answer_together() -> None:
         ["body", "invitee_id"],
     ]
     assert all(entry["type"] == "value_error" for entry in error.detail["errors"])
+    assert error.detail["message"] == "Give exactly one; Give exactly one"
 
 
 def test_a_route_passes_it_on_unchanged() -> None:

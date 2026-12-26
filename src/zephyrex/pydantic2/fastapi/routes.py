@@ -120,15 +120,18 @@ def _check_keyset_request(
 ) -> None:
     """A keyset page orders by id and starts at the cursor: an offset, a page
     or another sort cannot apply to it."""
+    # These three stay 400, not 422 (SFO #19): client-framework's list
+    # falls back to offset paging on a 400 from a cursor request, and every
+    # pinned client would throw on a 422.
     if page is not None or "offset" in raw_qp:
-        raise field_error(
-            ("query", "cursor"),
-            "cursor paging takes no offset or page: echo pagination.next_cursor",
+        raise HTTPException(
+            status_code=400,
+            detail="cursor paging takes no offset or page: echo pagination.next_cursor",
         )
     if sort_by not in (None, "id") or (raw_qp.get("sort_order") or "asc") != "asc":
-        raise field_error(
-            ("query", "cursor"),
-            "cursor paging orders by id ascending: drop sort_by/sort_order",
+        raise HTTPException(
+            status_code=400,
+            detail="cursor paging orders by id ascending: drop sort_by/sort_order",
         )
 
 
@@ -144,7 +147,7 @@ def _keyset_after(manager: Any, cursor: str) -> Any:
         try:
             uuid.UUID(cursor)
         except ValueError:
-            raise field_error(("query", "cursor"), "Invalid cursor")
+            raise HTTPException(status_code=400, detail="Invalid cursor")
     return column > cursor
 
 
