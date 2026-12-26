@@ -11,8 +11,8 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from extensions.AbstractExtensionProvider import AbstractStaticExtension
-from lib.Dependencies import Dependencies
+from zephyrex.extensions.AbstractExtensionProvider import AbstractStaticExtension
+from zephyrex.lib.Dependencies import Dependencies
 
 
 class EXT_test_extension(AbstractStaticExtension):

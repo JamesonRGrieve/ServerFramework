@@ -1031,66 +1031,73 @@ class ExtensionRegistry:
             )
         return result
 
+    def extension_class_named(
+        self, extension_name: str
+    ) -> Optional[Type["AbstractStaticExtension"]]:
+        """The extension class called ``extension_name``, found as the loader
+        finds it: the ``EXT_*.py`` files of its directory (a consumer's root
+        first, then the bundled one), the class whose ``name`` matches.
+        ``None`` when there is no such directory or class."""
+        import glob
+        import inspect
+        import os
+
+        from zephyrex.extensions.ExtensionLoader import load_extension_module
+
+        scope_dir = self._extension_dir(extension_name)
+        if not os.path.isdir(scope_dir):
+            return None
+        for file_path in sorted(glob.glob(os.path.join(scope_dir, "EXT_*.py"))):
+            if file_path.endswith("_test.py"):
+                continue
+            module = load_extension_module(
+                os.path.dirname(scope_dir),
+                extension_name,
+                os.path.basename(file_path)[:-3],
+            )
+            for attr in vars(module).values():
+                if (
+                    inspect.isclass(attr)
+                    and issubclass(attr, AbstractStaticExtension)
+                    and attr is not AbstractStaticExtension
+                    and getattr(attr, "name", None) == extension_name
+                ):
+                    return attr
+        return None
+
     def install_extension_dependencies(
         self, extension_names: List[str]
     ) -> Dict[str, bool]:
-        """
-        Install PIP dependencies for the specified extensions.
-
-        Args:
-            extension_names: List of extension names to install dependencies for
-
-        Returns:
-            Dict mapping dependency names to installation success status
-        """
-        import importlib
-
+        """Install the system and PIP dependencies the named extensions
+        declare. Returns each dependency's name mapped to whether it is
+        installed; ``<name>_error`` is False when an extension's lookup or
+        install raised. An extension that cannot be found installs nothing
+        and is logged as a warning."""
         from zephyrex.lib.Dependencies import Dependencies
         from zephyrex.lib.Logging import logger
 
-        results = {}
-
+        results: Dict[str, bool] = {}
         for extension_name in extension_names:
             try:
-                # Try to import the extension module to get its dependencies
-                extension_module_name = (
-                    f"zephyrex.extensions.{extension_name}.EXT_{extension_name}"
-                )
-
-                try:
-                    extension_module = importlib.import_module(extension_module_name)
-                except ImportError:
-                    logger.debug(
-                        f"No EXT module found for {extension_name}, skipping dependency installation"
+                extension_class = self.extension_class_named(extension_name)
+                if extension_class is None:
+                    logger.warning(
+                        f"No extension class found for {extension_name}: "
+                        "its dependencies are not installed"
                     )
                     continue
-
-                # Look for extension class with dependencies
-                for attr_name in dir(extension_module):
-                    attr = getattr(extension_module, attr_name)
-                    if (
-                        hasattr(attr, "__bases__")
-                        and hasattr(attr, "dependencies")
-                        and hasattr(attr, "name")
-                        and attr.name == extension_name
-                    ):
-
-                        dependencies = attr.dependencies
-                        if isinstance(dependencies, Dependencies):
-                            # Install PIP and system dependencies
-                            dep_results = dependencies.install()
-                            results.update(dep_results)
-                            logger.debug(
-                                f"Installed dependencies for {extension_name}: {dep_results}"
-                            )
-                        break
-
+                dependencies = getattr(extension_class, "dependencies", None)
+                if isinstance(dependencies, Dependencies):
+                    installed = dependencies.install()
+                    results.update(installed)
+                    logger.debug(
+                        f"Installed dependencies for {extension_name}: {installed}"
+                    )
             except Exception as e:
                 logger.error(
                     f"Error installing dependencies for extension {extension_name}: {e}"
                 )
                 results[f"{extension_name}_error"] = False
-
         return results
 
     def _discover_extension_abilities(

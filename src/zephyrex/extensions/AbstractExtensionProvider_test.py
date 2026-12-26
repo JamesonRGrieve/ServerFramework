@@ -767,57 +767,52 @@ class TestExtensionRegistry:
         assert result == ["optional_only"]
 
     def test_install_extension_dependencies_returns_empty_for_unknown(self):
-        """Unknown extensions cause a real ImportError; the function returns ``{}``.
+        """An extension that is in no root is not found, and installs nothing."""
+        registry = ExtensionRegistry("")
+        assert registry.extension_class_named("unknown_ext_xyz") is None
+        assert registry.install_extension_dependencies(["unknown_ext_xyz"]) == {}
 
-        Item 72: replaces a previous ``patch('importlib.import_module')``
-        scenario with a real-import path. ``unknown_ext_xyz`` does not exist
-        on the filesystem, so the natural ``ImportError`` flows through and
-        the function's error path is exercised without mocks.
-        """
-        registry = ExtensionRegistry("")  # Empty CSV string
+    def test_a_bundled_extension_is_found_and_its_dependencies_installed(
+        self, monkeypatch
+    ):
+        """SFO #22/#23/#145/#146: the installer looked for
+        ``EXT_<name>.py``, which no bundled extension has (auth_mfa's is
+        ``EXT_Auth_MFA.py``), so it installed nothing. It finds the class
+        the way the loader does and installs what that class declares."""
+        from zephyrex.lib.Dependencies import Dependencies
 
-        # Use a name guaranteed not to exist as a real extension module.
-        result = registry.install_extension_dependencies(["unknown_ext_xyz"])
-        assert result == {}
+        installed = []
+
+        def install(self, only_missing=True):
+            installed.append(self)
+            return {dependency.name: True for dependency in self}
+
+        monkeypatch.setattr(Dependencies, "install", install)
+        registry = ExtensionRegistry("")
+        found = registry.extension_class_named("auth_mfa")
+        assert found is not None and found.__name__ == "EXT_Auth_MFA"
+
+        result = registry.install_extension_dependencies(["auth_mfa"])
+
+        assert installed == [found.dependencies]
+        assert result == {"pyotp": True, "qrcode[pil]": True}
 
     def test_install_extension_dependencies_real_fixture_returns_empty_when_no_deps(
         self,
     ):
-        """Item 72: load the real fixture extension via importlib.
-
-        The fixture lives under ``tests/fixtures/extensions/test_extension/``
-        and declares ``Dependencies([])`` — so the real install path
-        completes without raising and returns an empty dict (no
-        dependencies to install). This exercises the success branch of
-        ``install_extension_dependencies`` against a real module instead
-        of patching importlib.
-        """
-        import sys
+        """The fixture extension under ``tests/fixtures/extensions`` (a
+        consumer root) is found, and its empty Dependencies install
+        nothing."""
         from pathlib import Path
 
-        # Add tests/fixtures/extensions to sys.path so
-        # ``importlib.import_module("zephyrex.extensions.test_extension.EXT_test_extension")``
-        # can find the fixture. The path is restored after the test via
-        # the finally block.
-        repo_root = Path(__file__).resolve().parents[2]
-        fixture_path = str(repo_root / "tests" / "fixtures")
-        added = False
-        if fixture_path not in sys.path:
-            sys.path.insert(0, fixture_path)
-            added = True
-        try:
-            registry = ExtensionRegistry("")
-            result = registry.install_extension_dependencies(["test_extension"])
-            # Empty deps means an empty result dict. The key point is that
-            # the function ran against a real importable module — no
-            # importlib patch.
-            assert result == {}
-        finally:
-            if added:
-                try:
-                    sys.path.remove(fixture_path)
-                except ValueError:
-                    pass
+        repo_root = Path(__file__).resolve().parents[3]
+        root = str(repo_root / "tests" / "fixtures" / "extensions")
+        registry = ExtensionRegistry("", extensions_path=root)
+
+        found = registry.extension_class_named("test_extension")
+
+        assert found is not None and found.__name__ == "EXT_test_extension"
+        assert registry.install_extension_dependencies(["test_extension"]) == {}
 
 
 class TestAbstractProviderInnerClass:
