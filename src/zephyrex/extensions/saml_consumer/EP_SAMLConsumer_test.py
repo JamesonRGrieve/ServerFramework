@@ -507,7 +507,7 @@ class TestSAMLSignIn(ExtensionServerMixin):
         )
         assert (
             Browser(server).login(summary["id"], "//evil.example.test/").status_code
-            == 400
+            == 422
         )
 
     # -- whose account ------------------------------------------------------------

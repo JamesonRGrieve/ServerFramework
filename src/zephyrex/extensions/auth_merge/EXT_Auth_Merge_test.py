@@ -57,7 +57,7 @@ class TestValidation:
         with pytest.raises(HTTPException) as exc_info:
             manager._validate("user-1", "user-1")
         assert exc_info.value.status_code == 422
-        assert "themselves" in exc_info.value.detail
+        assert "themselves" in exc_info.value.detail["message"]
 
 
 class TestMergeHandlerRegistry:
