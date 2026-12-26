@@ -1905,35 +1905,20 @@ def _build_direct_permission_filter(
     Returns:
         SQLAlchemy expression for direct permission checks
     """
-    selects = _direct_grant_selects(
-        user_id, resource_cls, reach, required_permission_level, declarative_base
-    )
-    # The Permission row is owned by the ``acl_rbac`` extension. Without
-    # it loaded, no direct/team/role permission rows exist, so the
-    # caller's overall permission filter is fail-closed by construction.
-    if selects is None:
-        return literal(False)
-    resource_db_cls = _resolve_db_class(resource_cls, declarative_base)
-    if GRANT_UNION:
-        return resource_db_cls.id.in_(union_all(*selects))
-    return or_(*(resource_db_cls.id.in_(chosen) for chosen in selects))
-
-
-def _direct_grant_selects(
-    user_id: str,
-    resource_cls: Type[Any],
-    reach: _TeamReach,
-    required_permission_level: "PermissionType",
-    declarative_base: Any,
-) -> Optional[List[Any]]:
-    """The ids of ``resource_cls`` rows a Permission row grants the user at
-    ``required_permission_level``, as three selects (by user, by team, by
-    role); None without the ``acl_rbac`` extension."""
+    # Local imports to break cycle
+    from zephyrex.database.DatabaseManager import DatabaseManager
     from zephyrex.logic.BLL_Auth import UserTeamModel
 
+    # The Permission row is owned by the ``acl_rbac`` extension. Without
+    # it loaded, no direct/team/role permission rows exist — every branch
+    # below evaluates to ``False`` against an empty exists()-style
+    # ``SELECT 1 WHERE FALSE``, so the caller's overall permission
+    # filter is fail-closed by construction.
     permission_db_class_hook = _acl_hooks["permission_db_class"]
     if permission_db_class_hook is None:
-        return None
+        from sqlalchemy import literal
+
+        return literal(False)
     permission_db_cls = permission_db_class_hook(declarative_base)
     user_team_db_cls = UserTeamModel.DB(declarative_base)
 
@@ -1982,16 +1967,11 @@ def _direct_grant_selects(
         *granted,
     )
 
-    return [by_user, by_team, by_role]
-
-
-# Whether a filter's Permission-row grants are one ``id IN (... UNION ALL
-# ...)``, and an inheriting class (a message) reaches its referenced
-# record's grant through a SELECT of its own ids by the reference column
-# inside that union, so PostgreSQL can serve it from the column's index
-# instead of reading every row (#132, timed and held to the same ids by the
-# latency bench's "union" section). Off.
-GRANT_UNION = False
+    return or_(
+        resource_db_cls.id.in_(by_user),
+        resource_db_cls.id.in_(by_team),
+        resource_db_cls.id.in_(by_role),
+    )
 
 
 def _inherited_permission_filter(
@@ -2023,14 +2003,6 @@ def _inherited_permission_filter(
             declarative_base,
         )
     ]
-    # Under GRANT_UNION every grant is a select of this class's ids, and
-    # they become one IN (... UNION ALL ...).
-    branches = (
-        _direct_grant_selects(
-            user_id, resource_cls, reach, required_permission_level, declarative_base
-        )
-        or []
-    )
     for ref_name in resource_db_cls.permission_references:
         ref_cls = referenced_class(resource_db_cls, ref_name)
         ref_column = getattr(resource_db_cls, f"{ref_name}_id", None)
@@ -2049,13 +2021,7 @@ def _inherited_permission_filter(
             minimum_role=minimum_role,
             db_manager=db_manager,
         )
-        visible = select(ref_cls.id).where(ref_filter)
-        grants.append(ref_column.in_(visible))
-        branches.append(
-            select(resource_db_cls.id).where(ref_column.in_(visible)).correlate(None)
-        )
-    if GRANT_UNION and branches:
-        grants = [resource_db_cls.id.in_(union_all(*branches))]
+        grants.append(ref_column.in_(select(ref_cls.id).where(ref_filter)))
 
     restrictions = []
     if hasattr(resource_db_cls, "deleted_at"):
