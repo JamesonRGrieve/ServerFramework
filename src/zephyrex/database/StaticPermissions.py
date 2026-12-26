@@ -2208,6 +2208,28 @@ def generate_permission_filter(
     return cache.put(key, built) if cache is not None else built
 
 
+# Whether a filter's OR'd grants are written as one ``id IN (SELECT id ...
+# UNION ALL ...)`` rather than an OR (#132, a prototype the latency bench
+# times against the OR on PostgreSQL and checks admits the same ids). Off.
+UNION_GRANTS = False
+
+
+def _grants_union(resource_db_cls: Any, conditions: List[Any]) -> Any:
+    """``resource.id IN (SELECT id FROM resource WHERE c1 UNION ALL ...)``: the
+    same rows as ``or_(*conditions)``, each grant a SELECT of its own, so
+    each can use the index on its own column. PostgreSQL cannot use an index
+    for an OR whose arms include ``IN (subquery)``, and scans the table.
+
+    Each branch selects from the resource table itself and correlates to
+    nothing outside it, so the grants' own correlated subqueries (the team
+    checks, ``_live_team``) bind to the branch's row."""
+    branches = [
+        select(resource_db_cls.id).where(condition).correlate(None)
+        for condition in conditions
+    ]
+    return resource_db_cls.id.in_(union_all(*branches))
+
+
 def _build_permission_filter(
     user_id: str,
     resource_cls: Type[Any],
@@ -2560,7 +2582,11 @@ def _build_permission_filter(
         )
         return false()
 
-    final_filter = or_(*conditions)
+    final_filter = (
+        _grants_union(resource_db_cls, conditions)
+        if UNION_GRANTS and len(conditions) > 1
+        else or_(*conditions)
+    )
 
     # AND restrictions layered on top of the OR'd grants above. Placing these
     # inside the OR list would invert the meaning and grant universal access.
