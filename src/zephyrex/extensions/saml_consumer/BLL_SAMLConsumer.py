@@ -121,6 +121,7 @@ from zephyrex.logic.BLL_Auth import (
 from zephyrex.logic.BLL_Auth.user import issue_browser_session
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
 from zephyrex.pydantic2.registry import BaseModel
+from zephyrex.lib.ValidationErrors import field_error
 
 ROUTE_PREFIX = "/v1/auth/saml/idp"
 GRANT_TYPE = "saml"
@@ -174,16 +175,12 @@ def safe_return_to(value: Optional[str]) -> str:
         or "\\" in value
         or any(ord(c) < 0x20 for c in value)
     ):
-        raise HTTPException(
-            status_code=400, detail="return_to is not an allowed address"
-        )
+        raise field_error(("query", "return_to"), "return_to is not an allowed address")
     parts = urlsplit(value)
     if not parts.scheme and not parts.netloc:
         if value.startswith("/") and not value.startswith("//"):
             return value
-        raise HTTPException(
-            status_code=400, detail="return_to is not an allowed address"
-        )
+        raise field_error(("query", "return_to"), "return_to is not an allowed address")
     allowed = {
         origin
         for origin in (
@@ -199,7 +196,7 @@ def safe_return_to(value: Optional[str]) -> str:
     }
     if _origin(value) in allowed:
         return value
-    raise HTTPException(status_code=400, detail="return_to is not an allowed address")
+    raise field_error(("query", "return_to"), "return_to is not an allowed address")
 
 
 # ---------------------------------------------------------------------------
@@ -652,8 +649,8 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
         """The metadata at ``url``, over HTTPS (plain HTTP only from a host
         the operator allow-listed in EGRESS_ALLOWED_HOSTS): unsigned
         metadata is only as trustworthy as the channel it came over."""
-        insecure = HTTPException(
-            status_code=400, detail="IdP metadata is fetched over https"
+        insecure = field_error(
+            ("body", "metadata_url"), "IdP metadata is fetched over https"
         )
         if not self._trusted_channel(url):
             raise insecure
@@ -672,15 +669,15 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
         if not self._trusted_channel(fetched.url):
             raise insecure
         if fetched.truncated:
-            raise HTTPException(
-                status_code=400,
-                detail=f"IdP metadata is over {MAX_METADATA_BYTES} bytes",
+            raise field_error(
+                ("body", "metadata_url"),
+                f"IdP metadata is over {MAX_METADATA_BYTES} bytes",
             )
         try:
             return fetched.body.decode("utf-8")
         except UnicodeDecodeError as exc:
-            raise HTTPException(
-                status_code=400, detail="IdP metadata is not UTF-8"
+            raise field_error(
+                ("body", "metadata_url"), "IdP metadata is not UTF-8"
             ) from exc
 
     @staticmethod
@@ -962,9 +959,7 @@ class SamlIdentityProviderManager(AbstractBLLManager, RouterMixin):
     ) -> IdentityProviderSummary:
         await call_off_loop(self._require_server_side)
         if bool(body.metadata_url) == bool(body.metadata_xml):
-            raise HTTPException(
-                status_code=400, detail="Give one of metadata_url or metadata_xml"
-            )
+            raise field_error(("body",), "Give one of metadata_url or metadata_xml")
         fields = body.model_dump()
         if body.metadata_url:
             fields["metadata_xml"] = await self.fetch_metadata(body.metadata_url)

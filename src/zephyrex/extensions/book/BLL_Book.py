@@ -32,6 +32,7 @@ from zephyrex.logic.AbstractLogicManager import (
 from zephyrex.logic.BLL_Auth import TeamModel, UserModel
 from zephyrex.pydantic2.fastapi import RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
+from zephyrex.lib.ValidationErrors import field_error
 
 BookStatus = Literal["draft", "review", "editing", "finalized", "published", "archived"]
 MAX_TITLE = 300
@@ -173,8 +174,8 @@ class BookManager(AbstractBLLManager, RouterMixin):
     )
     def export_route(self, book_id: str, format: str = "markdown") -> Response:
         if format not in FORMATS:
-            raise HTTPException(
-                status_code=400, detail=f"format must be one of {', '.join(FORMATS)}"
+            raise field_error(
+                ("query", "format"), f"format must be one of {', '.join(FORMATS)}"
             )
         rendered = render(self.manuscript(book_id), format)
         return Response(

@@ -20,6 +20,7 @@ from zephyrex.logic.BLL_Auth._shared import BaseModel
 from zephyrex.logic.BLL_Auth.user import UserModel
 from zephyrex.logic.BLL_Auth.team import TeamModel, TeamManager
 from zephyrex.logic.BLL_Auth.role import RoleModel, RoleManager
+from zephyrex.lib.ValidationErrors import field_error
 
 
 class UserTeamModel(
@@ -174,9 +175,8 @@ class UserTeamManager(AbstractBLLManager, RouterMixin):
         managers = self._related_managers()
         unknown = relations - set(managers)
         if unknown:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Cannot include {', '.join(sorted(unknown))}",
+            raise field_error(
+                ("query", "include"), f"Cannot include {', '.join(sorted(unknown))}"
             )
 
         def field(record: Any, name: str) -> Any:

@@ -51,6 +51,7 @@ from zephyrex.logic.BLL_Auth import (
     UserTeamManager,
     UserTeamModel,
 )
+from zephyrex.lib.ValidationErrors import field_error
 
 # C-1 — merge target-consent tokens.
 #
@@ -344,8 +345,8 @@ class UserMergeManager(AbstractBLLManager, RouterMixin):
 
     def _validate(self, initiating_user_id: str, target_user_id: str) -> None:
         if initiating_user_id == target_user_id:
-            raise HTTPException(
-                status_code=400, detail="Cannot merge a user with themselves"
+            raise field_error(
+                ("body", "target_user_id"), "Cannot merge a user with themselves"
             )
         UserDB = UserModel.DB(self.model_registry.DB.manager.Base)
         for user_id, role in (
@@ -521,9 +522,9 @@ class UserMergeManager(AbstractBLLManager, RouterMixin):
         if requester is None or requester.id is None:
             raise HTTPException(status_code=401, detail="Authentication required")
         if self.requester.id == body.initiating_user_id:
-            raise HTTPException(
-                status_code=400,
-                detail="Cannot consent to a merge into yourself",
+            raise field_error(
+                ("body", "initiating_user_id"),
+                "Cannot consent to a merge into yourself",
             )
         # Consenting gives this account away: not on a stale session.
         require_recent_authentication(

@@ -21,6 +21,7 @@ from zephyrex.logic.AbstractLogicManager import (
 from zephyrex.logic.BLL_Auth._shared import BaseModel
 from zephyrex.logic.BLL_Auth.team import TeamModel
 from zephyrex.logic.BLL_Auth.team_authority import TeamAuthority
+from zephyrex.lib.ValidationErrors import MISSING, field_error
 
 
 class RoleModel(
@@ -247,7 +248,9 @@ class RoleManager(AbstractBLLManager, RouterMixin):
         """Validate search parameters for business logic rules"""
         if "team_id" in params:
             if params["team_id"] in [None, "", "None"]:
-                raise HTTPException(status_code=400, detail="Team ID cannot be None")
+                raise field_error(
+                    ("body", "team_id"), "Team ID cannot be None", MISSING
+                )
 
 
 RoleModel.Manager = RoleManager

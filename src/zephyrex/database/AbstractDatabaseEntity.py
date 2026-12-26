@@ -73,6 +73,7 @@ from zephyrex.lib.Preconditions import (
 from zephyrex.lib.TypeUnions import is_optional, non_none_args
 from zephyrex.lib.Logging import logger
 from zephyrex.pydantic2.registry import obj_to_dict
+from zephyrex.lib.ValidationErrors import field_error
 
 
 def with_session(func):
@@ -190,9 +191,9 @@ def validate_fields(cls, fields):
     # Check for invalid fields
     invalid_fields = [field for field in fields if field not in valid_columns]
     if invalid_fields:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid field(s) requested: {', '.join(invalid_fields)}",
+        raise field_error(
+            ("query", "fields"),
+            f"Invalid field(s) requested: {', '.join(invalid_fields)}",
         )
 
 

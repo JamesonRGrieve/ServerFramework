@@ -88,6 +88,7 @@ from zephyrex.logic.BLL_Providers import (
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.fastapi.types import RouteType
 from zephyrex.pydantic2.registry import BaseModel
+from zephyrex.lib.ValidationErrors import field_error
 
 PREFIX = "/v1/x509_provider"
 TAGS = ("X.509 Certificate Authority",)
@@ -456,7 +457,7 @@ class X509IssuedCertificateManager(AbstractBLLManager, RouterMixin):
         policy = lifetime_policy_days()
         days = policy if lifetime_days is None else lifetime_days
         if not 1 <= days <= policy:
-            raise HTTPException(status_code=400, detail=f"lifetime_days is 1-{policy}")
+            raise field_error(("body", "lifetime_days"), f"lifetime_days is 1-{policy}")
         return timedelta(days=days)
 
     def _within_rate(self, owner_id: str, now: datetime) -> None:

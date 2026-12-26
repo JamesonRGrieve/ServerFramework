@@ -84,6 +84,7 @@ from zephyrex.logic.BLL_Auth import (
     on_account_deleted,
     refuse_internal_account,
 )
+from zephyrex.lib.ValidationErrors import MISSING, field_error
 
 
 def live_users(model_registry: Any, **match: Any) -> List[UserModel]:
@@ -560,9 +561,7 @@ class ExternalIdentityLinkManager(AbstractBLLManager):
             for column in self.identity_columns
         }
         if not user_id or not all(key.values()):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail=self.names_required
-            )
+            raise field_error(("body",), self.names_required, MISSING)
         columns = self.checked_identity(dict(key))
         self.link_account(user_id)
         if self.linked(**key) is not None:

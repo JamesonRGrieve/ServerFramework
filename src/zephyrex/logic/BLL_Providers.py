@@ -64,6 +64,7 @@ from zephyrex.logic.AbstractLogicManager import (
 from zephyrex.logic.AbstractLogicManager.ownership import each_created, server_side
 from zephyrex.logic.BLL_Auth import TeamModel, UserModel
 from zephyrex.logic.BLL_Extensions import AbilityModel, ExtensionModel
+from zephyrex.lib.ValidationErrors import MISSING, field_error
 
 
 class ManagerContractError(TypeError):
@@ -1427,8 +1428,10 @@ class ProviderInstanceChildManager(AbstractBLLManager):
         from zephyrex.database.StaticPermissions import user_can_edit
 
         if not provider_instance_id:
-            raise HTTPException(
-                status_code=400, detail="provider_instance_id is required"
+            raise field_error(
+                ("body", "provider_instance_id"),
+                "provider_instance_id is required",
+                MISSING,
             )
         requester_id = self.requester.id
         base = self.model_registry.DB.manager.Base
@@ -1473,9 +1476,8 @@ class ProviderInstanceChildManager(AbstractBLLManager):
         instance."""
         existing = self.get(id=id)
         if moved_to is not None and moved_to != existing.provider_instance_id:
-            raise HTTPException(
-                status_code=400,
-                detail="A row stays on its provider instance",
+            raise field_error(
+                ("body", "provider_instance_id"), "A row stays on its provider instance"
             )
         self._require_writable_instance(existing.provider_instance_id)
         return existing
@@ -1891,10 +1893,7 @@ class ProviderInstanceSettingManager(ProviderInstanceChildManager, RouterMixin):
     def create_validation(self, entity: Any) -> None:
         """A setting has a key, on an instance the requester may change."""
         if not entity.key:
-            raise HTTPException(
-                status_code=400,
-                detail="Setting key is required",
-            )
+            raise field_error(("body", "key"), "Setting key is required", MISSING)
         super().create_validation(entity)
 
     def _declared_secret(
@@ -3698,9 +3697,9 @@ class RotationProviderInstanceManager(AbstractBLLManager, RouterMixin):
 
         # Prevent circular parent relationships
         if entity.parent_id == entity.rotation_id:
-            raise HTTPException(
-                status_code=400,
-                detail="A rotation provider instance cannot be its own parent",
+            raise field_error(
+                ("body", "parent_id"),
+                "A rotation provider instance cannot be its own parent",
             )
 
 

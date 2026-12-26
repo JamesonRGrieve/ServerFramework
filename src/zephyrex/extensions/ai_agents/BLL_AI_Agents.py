@@ -104,6 +104,7 @@ from zephyrex.logic.BLL_Providers import (
 )
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
+from zephyrex.lib.ValidationErrors import field_error
 
 EXTENSION_NAME = "ai_agents"
 
@@ -752,8 +753,8 @@ class InvocationInstanceManager(AbstractBLLManager, RouterMixin):
                 "Invocation trigger not found",
             )
             if trigger.agent_id != entity.agent_id:
-                raise HTTPException(
-                    status_code=400, detail="A turn is its trigger's agent's"
+                raise field_error(
+                    ("body", "invocation_trigger_id"), "A turn is its trigger's agent's"
                 )
         if entity.trigger_message_id:
             _visible(
@@ -1136,8 +1137,8 @@ class ProjectManager(AbstractBLLManager, RouterMixin):
         without(kwargs, OWNERSHIP_FIELDS)
         if kwargs.get("parent_id"):
             if kwargs["parent_id"] == id:
-                raise HTTPException(
-                    status_code=400, detail="A project is not its own parent"
+                raise field_error(
+                    ("body", "parent_id"), "A project is not its own parent"
                 )
             _visible(self, kwargs["parent_id"], "Parent project not found")
         return super().update(id, **kwargs)
@@ -1412,8 +1413,8 @@ class ActivityManager(AbstractBLLManager, RouterMixin):
         if entity.parent_id:
             parent = _visible(self, entity.parent_id, "Parent activity not found")
             if parent.invocation_instance_id != entity.invocation_instance_id:
-                raise HTTPException(
-                    status_code=400, detail="An activity is in its parent's turn"
+                raise field_error(
+                    ("body", "parent_id"), "An activity is in its parent's turn"
                 )
         if entity.artifact_id:
             _visible(

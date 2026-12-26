@@ -42,6 +42,7 @@ from zephyrex.extensions.FieldMappings import (
 )
 from zephyrex.lib.Logging import logger
 from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
+from zephyrex.lib.ValidationErrors import MISSING, field_error
 
 T = TypeVar("T")
 
@@ -609,7 +610,7 @@ class AbstractExternalAPIClient(ABC):
             Retrieved entity
         """
         if "id" not in kwargs:
-            raise HTTPException(status_code=400, detail="ID parameter required")
+            raise field_error(("path", "id"), "ID parameter required", MISSING)
 
         try:
             payload = _unwrap_provider_call(
@@ -734,7 +735,7 @@ class AbstractExternalAPIClient(ABC):
             Updated entity
         """
         if "id" not in kwargs:
-            raise HTTPException(status_code=400, detail="ID parameter required")
+            raise field_error(("path", "id"), "ID parameter required", MISSING)
 
         try:
             # Convert internal format to external API format
@@ -782,7 +783,7 @@ class AbstractExternalAPIClient(ABC):
             **kwargs: Must include 'id'
         """
         if "id" not in kwargs:
-            raise HTTPException(status_code=400, detail="ID parameter required")
+            raise field_error(("path", "id"), "ID parameter required", MISSING)
 
         try:
             _unwrap_provider_call(

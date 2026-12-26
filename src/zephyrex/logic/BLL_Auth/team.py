@@ -24,6 +24,7 @@ from zephyrex.logic.BLL_Auth._shared import (
     _metadata_hooks,
     _validate_team_name,
 )
+from zephyrex.lib.ValidationErrors import MISSING, field_error
 
 
 class TeamModel(
@@ -418,7 +419,7 @@ class TeamManager(AbstractBLLManager, RouterMixin):
     def get_metadata(self) -> Dict[str, str]:
         """Get all metadata for the target team (via metadata extension)."""
         if not self.target_team_id:
-            raise HTTPException(status_code=400, detail="Team ID is required")
+            raise field_error(("path", "team_id"), "Team ID is required", MISSING)
         # Reuse the team manager factory so we get the per-team filtered view.
         factory = _metadata_hooks["team_manager_factory"]
         if factory is None:

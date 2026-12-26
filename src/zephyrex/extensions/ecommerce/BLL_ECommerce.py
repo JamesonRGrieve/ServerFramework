@@ -38,6 +38,7 @@ from zephyrex.lib.Environment import env
 from zephyrex.pydantic2.fastapi import RouterMixin
 from zephyrex.pydantic2.fastapi.types import RouteType
 from zephyrex.pydantic2.registry import BaseModel
+from zephyrex.lib.ValidationErrors import field_error
 
 READ_ONLY = [RouteType.GET, RouteType.LIST, RouteType.SEARCH]
 TOP_SKUS = 10
@@ -226,7 +227,7 @@ class StoreOrderManager(AbstractBLLManager, RouterMixin):
         self, days: int = 30, provider_instance_id: Optional[str] = None
     ) -> SalesReport:
         if not 1 <= days <= 365:
-            raise HTTPException(status_code=400, detail="days must be 1-365")
+            raise field_error(("query", "days"), "days must be 1-365")
         from datetime import timedelta
 
         since = datetime.now(UTC) - timedelta(days=days)

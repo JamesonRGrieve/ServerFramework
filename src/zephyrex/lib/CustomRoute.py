@@ -41,6 +41,7 @@ from fastapi import HTTPException, Request, Response, status
 from pydantic import BaseModel, TypeAdapter
 from starlette.concurrency import run_in_threadpool
 
+from zephyrex.lib.ValidationErrors import MISSING, field_error
 from zephyrex.lib.InboundSecurity import carry_rate_limit
 from zephyrex.lib.OffLoop import runs_on_loop
 from zephyrex.lib.Preconditions import (
@@ -384,9 +385,10 @@ class _RouteBinding:
             if value is not None:
                 arguments[name] = adapter.validate_python(value)
             elif required:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail=f"Missing required query parameter '{name}'",
+                raise field_error(
+                    ("query", name),
+                    f"Missing required query parameter '{name}'",
+                    MISSING,
                 )
         if self.input_model is not None:
             body = await self._read_body(request, self.input_model)

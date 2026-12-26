@@ -33,6 +33,7 @@ from zephyrex.extensions.ExternalErrors import (
 from zephyrex.lib.Dependencies import Dependencies
 from zephyrex.lib.ProviderHTTPClient import SSRFGuardError, validate_outbound_url
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
+from zephyrex.lib.ValidationErrors import field_error
 
 CRYPTO_REQUEST_TIMEOUT_SECONDS = 30.0
 DEFAULT_TRANSACTIONS = 10
@@ -229,9 +230,9 @@ class EXT_Crypto(AbstractStaticExtension):
         for provider in cls.providers:
             if provider.name == chain:
                 return provider
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"chain must be one of {', '.join(p.name for p in cls.providers)}",
+        raise field_error(
+            ("body", "chain"),
+            f"chain must be one of {', '.join(p.name for p in cls.providers)}",
         )
 
     @classmethod

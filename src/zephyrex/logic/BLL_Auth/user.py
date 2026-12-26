@@ -82,6 +82,7 @@ from zephyrex.lib.SingleUseToken import (
     read_single_use_token,
     redeem_single_use_token,
 )
+from zephyrex.lib.ValidationErrors import MISSING, field_error
 
 # A compact JWT is three base64url segments joined by two ``.`` separators.
 _JWT_SEPARATOR_COUNT = 2
@@ -1992,8 +1993,8 @@ class UserManager(AbstractBLLManager, RouterMixin):
                     raise HTTPException(status_code=401, detail="Invalid credentials")
 
         else:
-            raise HTTPException(
-                status_code=400, detail="Either password or token is required"
+            raise field_error(
+                ("body", "password"), "Either password or token is required", MISSING
             )
 
         # H-8 — successful auth clears the IP-keyed counter so a user
@@ -2622,30 +2623,20 @@ class UserManager(AbstractBLLManager, RouterMixin):
                 detail="Accounts are created by signing in with single sign-on",
             )
 
-        # Enhanced JSON validation
-        # Check if registration_data is None (happens when JSON parsing fails completely)
+        # JSON that does not parse is answered 400 before this runs (the
+        # app's handler); what arrives here parsed, and is held to its shape.
         if registration_data is None:
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid JSON syntax in request body - no data received",
-            )
-
-        # Check if registration_data is not a dict (malformed JSON might parse to other types)
+            raise field_error(("body",), "A registration has a body", MISSING)
         if not isinstance(registration_data, dict):
-            raise HTTPException(
-                status_code=400,
-                detail=f"Invalid JSON format - expected object, got {type(registration_data).__name__}",
+            raise field_error(
+                ("body",),
+                f"A registration is an object, not {type(registration_data).__name__}",
+                "dict_type",
             )
-
-        # Check for completely empty dict - this often indicates JSON parsing failure
-        # FastAPI converts malformed JSON to empty dict in many cases
         if len(registration_data) == 0:
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid JSON syntax in request body - empty object received",
-            )
+            raise field_error(("body",), "A registration has fields", MISSING)
 
-        # Check if we have any data that looks like it came from malformed JSON
+        # Keys or values no registration form sends
         suspicious_patterns = [
             # Look for keys that don't look like normal field names
             any(not isinstance(key, str) for key in registration_data.keys()),
@@ -2659,9 +2650,8 @@ class UserManager(AbstractBLLManager, RouterMixin):
         ]
 
         if any(suspicious_patterns):
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid JSON syntax in request body - malformed data detected",
+            raise field_error(
+                ("body",), "A registration has unexpected keys or over-long values"
             )
 
         root_id = env("ROOT_ID")

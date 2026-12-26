@@ -51,6 +51,7 @@ from zephyrex.lib.Preconditions import (
     precondition_responses,
 )
 from zephyrex.pydantic2.util import manager_resource_name
+from zephyrex.lib.ValidationErrors import MISSING, field_error
 
 from .changes import build_changes_route
 from .include_deleted import accepts_include_deleted
@@ -120,14 +121,14 @@ def _check_keyset_request(
     """A keyset page orders by id and starts at the cursor: an offset, a page
     or another sort cannot apply to it."""
     if page is not None or "offset" in raw_qp:
-        raise HTTPException(
-            status_code=400,
-            detail="cursor paging takes no offset or page: echo pagination.next_cursor",
+        raise field_error(
+            ("query", "cursor"),
+            "cursor paging takes no offset or page: echo pagination.next_cursor",
         )
     if sort_by not in (None, "id") or (raw_qp.get("sort_order") or "asc") != "asc":
-        raise HTTPException(
-            status_code=400,
-            detail="cursor paging orders by id ascending: drop sort_by/sort_order",
+        raise field_error(
+            ("query", "cursor"),
+            "cursor paging orders by id ascending: drop sort_by/sort_order",
         )
 
 
@@ -143,7 +144,7 @@ def _keyset_after(manager: Any, cursor: str) -> Any:
         try:
             uuid.UUID(cursor)
         except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid cursor")
+            raise field_error(("query", "cursor"), "Invalid cursor")
     return column > cursor
 
 
@@ -2448,9 +2449,10 @@ def _build_batch_delete_route(
         try:
             ids_list = [id.strip() for id in target_ids.split(",") if id.strip()]
             if not ids_list:
-                raise HTTPException(
-                    status_code=400,
-                    detail="No valid IDs provided in target_ids parameter",
+                raise field_error(
+                    ("query", "target_ids"),
+                    "No valid IDs provided in target_ids parameter",
+                    MISSING,
                 )
             _refuse_oversized_batch(len(ids_list))
 

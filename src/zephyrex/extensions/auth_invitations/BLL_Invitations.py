@@ -56,6 +56,7 @@ from zephyrex.database.AbstractDatabaseEntity import current_reader
 from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.pydantic2.registry_utils import register_row_redactor
 from zephyrex.logic.BLL_Auth.team_authority import TeamAuthority
+from zephyrex.lib.ValidationErrors import MISSING, field_error
 
 # A generated code: 8 characters a person can read out (36^8, about 2.8e12),
 # behind the accept and register rate limits. A code the caller chooses
@@ -355,9 +356,9 @@ class InvitationModel(
                 [self.invitation_code is not None, self.invitee_id is not None]
             )
             if methods_provided != 1:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Exactly one of invitation_code or invitee_id must be provided",
+                raise field_error(
+                    ("body",),
+                    "Exactly one of invitation_code or invitee_id must be provided",
                 )
             return self
 
@@ -382,9 +383,9 @@ class InvitationModel(
                 [self.invitation_code is not None, self.invitee_id is not None]
             )
             if methods_provided != 1:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Exactly one of invitation_code or invitee_id must be provided",
+                raise field_error(
+                    ("body",),
+                    "Exactly one of invitation_code or invitee_id must be provided",
                 )
             return self
 
@@ -477,12 +478,16 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
 
     def create_validation(self, entity):
         if entity.team_id and not entity.role_id:
-            raise HTTPException(
-                status_code=400, detail="team_id and role_id must both be provided"
+            raise field_error(
+                ("body", "role_id"),
+                "team_id and role_id must both be provided",
+                MISSING,
             )
         if entity.role_id and not entity.team_id:
-            raise HTTPException(
-                status_code=400, detail="team_id and role_id must both be provided"
+            raise field_error(
+                ("body", "role_id"),
+                "team_id and role_id must both be provided",
+                MISSING,
             )
         if entity.team_id:
             team = TeamModel.DB(self.model_registry.DB.manager.Base).get(
@@ -590,7 +595,7 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
                 _refuse_unanswerable()
             email = kwargs.pop("email")
             if not email:
-                raise HTTPException(status_code=400, detail="empty")
+                raise field_error(("body", "email"), "empty", MISSING)
             emails = [email] if isinstance(email, str) else email
 
             # Fetch every existing invitee across all matching invitations in
@@ -876,9 +881,9 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
                 )
 
         else:
-            raise HTTPException(
-                status_code=400,
-                detail="Exactly one of invitation_code or invitee_id must be provided",
+            raise field_error(
+                ("body",),
+                "Exactly one of invitation_code or invitee_id must be provided",
             )
 
     def accept_invitation(self, code: str, user_id: str) -> Dict[str, Any]:
@@ -906,7 +911,9 @@ class InvitationManager(AbstractBLLManager, RouterMixin):
         fields = body.model_dump() if isinstance(body, BaseModel) else dict(body)
         patch_data = fields.get("invitation")
         if not patch_data:
-            raise HTTPException(status_code=400, detail="Missing invitation data")
+            raise field_error(
+                ("body", "invitation"), "Missing invitation data", MISSING
+            )
         patch_model = InvitationModel.Patch(**patch_data)
         # The code or invitee must belong to the invitation in the path.
         if self._invitation_id_for(patch_model) != id:
@@ -980,7 +987,7 @@ class InviteeManager(AbstractBLLManager):
 
     def create_validation(self, entity):
         if "@" not in entity.email:
-            raise HTTPException(status_code=400, detail="Invalid email format")
+            raise field_error(("body", "email"), "Invalid email format")
         InviteeDB = InviteeModel.DB(self.model_registry.DB.manager.Base)
         # An address is invited once. A row naming an account (an
         # acceptance, a direct invitation) is that account's own: it stands

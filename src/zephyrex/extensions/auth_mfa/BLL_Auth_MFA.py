@@ -44,6 +44,7 @@ from zephyrex.logic.BLL_Auth import (
     UserModel,
     register_mfa_source,
 )
+from zephyrex.lib.ValidationErrors import field_error
 
 # Recovery codes are two dash-joined groups: ``XXXXX-XXXXX``.
 _RECOVERY_CODE_ALPHABET = string.ascii_uppercase + string.digits
@@ -59,8 +60,8 @@ def _totp_digest(algorithm: str) -> Callable[..., Any]:
     ("SHA1"); pyotp's provisioning URI calls it, so a bare name fails."""
     digest = getattr(hashlib, algorithm.lower(), None)
     if digest is None:
-        raise HTTPException(
-            status_code=400, detail=f"Unsupported TOTP algorithm {algorithm}"
+        raise field_error(
+            ("body", "algorithm"), f"Unsupported TOTP algorithm {algorithm}"
         )
     return digest  # type: ignore[no-any-return]
 
@@ -650,12 +651,10 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
             and kwargs["totp_secret"]
             and not is_root_id(self.requester.id)
         ):
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "totp_secret is server-generated; client-supplied "
-                    "values are refused"
-                ),
+            raise field_error(
+                ("body", "totp_secret"),
+                "totp_secret is server-generated; client-supplied "
+                "values are refused",
             )
         if kwargs.get("method_type") in UNDELIVERED_METHOD_TYPES:
             # Nothing sends an email or SMS code yet (send_mfa_code answers
@@ -686,12 +685,10 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
 
         if "totp_secret" in kwargs and kwargs["totp_secret"]:
             if not is_root_id(self.requester.id):
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        "totp_secret cannot be rotated via update; delete "
-                        "the method and create a new one"
-                    ),
+                raise field_error(
+                    ("body", "totp_secret"),
+                    "totp_secret cannot be rotated via update; delete "
+                    "the method and create a new one",
                 )
             kwargs["totp_secret"] = encrypt_totp_secret(kwargs["totp_secret"])
         return super().update(id, **kwargs)

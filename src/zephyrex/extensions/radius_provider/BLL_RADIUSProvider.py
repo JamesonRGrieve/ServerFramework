@@ -32,6 +32,7 @@ from zephyrex.logic.AbstractLogicManager import (
 from zephyrex.logic.BLL_Auth import TeamModel
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
+from zephyrex.lib.ValidationErrors import MISSING, field_error
 
 # RFC 2865 §3 asks for shared secrets of at least 16 octets; shorter ones are
 # open to offline guessing from one captured exchange.
@@ -120,9 +121,9 @@ def normalized_address(address: str) -> str:
     try:
         return str(ipaddress.ip_network(address.strip(), strict=True))
     except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="address is an IP address, or a network in CIDR form "
+        raise field_error(
+            ("body", "address"),
+            "address is an IP address, or a network in CIDR form "
             "with no host bits set",
         )
 
@@ -130,14 +131,16 @@ def normalized_address(address: str) -> str:
 def sealed_secret(secret: str) -> str:
     """A shared secret checked for strength and encrypted for storage."""
     if not MIN_SHARED_SECRET_LENGTH <= len(secret) <= MAX_SHARED_SECRET_LENGTH:
-        raise HTTPException(
-            status_code=400,
-            detail=f"shared_secret is {MIN_SHARED_SECRET_LENGTH}-"
+        raise field_error(
+            ("body", "shared_secret"),
+            f"shared_secret is {MIN_SHARED_SECRET_LENGTH}-"
             f"{MAX_SHARED_SECRET_LENGTH} characters",
         )
     sealed = encrypt_secret(secret)
     if sealed is None:
-        raise HTTPException(status_code=400, detail="shared_secret is required")
+        raise field_error(
+            ("body", "shared_secret"), "shared_secret is required", MISSING
+        )
     return sealed
 
 

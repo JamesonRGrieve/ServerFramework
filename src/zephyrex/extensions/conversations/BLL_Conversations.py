@@ -71,6 +71,7 @@ from zephyrex.logic.EventBus import follow, get_event_bus
 from zephyrex.logic.UserVisibility import require_visible_user
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
+from zephyrex.lib.ValidationErrors import field_error
 
 MAX_THREAD_DEPTH = 10
 MAX_THREAD_MESSAGES = 1000
@@ -556,8 +557,8 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
         written for a user they cannot."""
         requester_id = self.requester.id
         if other_user_id == requester_id:
-            raise HTTPException(
-                status_code=400, detail="A direct message needs another user"
+            raise field_error(
+                ("body", "other_user_id"), "A direct message needs another user"
             )
         require_visible_user(self.model_registry, requester_id, str(other_user_id))
         # The direct conversation whose live members are exactly the pair,
@@ -794,9 +795,8 @@ class MessageManager(AbstractBLLManager, RouterMixin):
         if entity.parent_id:
             parent = self.get(id=entity.parent_id)
             if parent.conversation_id != conversation.id:
-                raise HTTPException(
-                    status_code=400,
-                    detail="A reply is in its parent's conversation",
+                raise field_error(
+                    ("body", "parent_id"), "A reply is in its parent's conversation"
                 )
 
     def create(self, **kwargs: Any) -> Any:
@@ -1106,9 +1106,9 @@ class ArtifactManager(AbstractBLLManager, RouterMixin):
             if fields.get("message_id"):
                 message = messages.get(id=fields["message_id"])
                 if fields.get("conversation_id") not in (None, message.conversation_id):
-                    raise HTTPException(
-                        status_code=400,
-                        detail="An artifact is in its message's conversation",
+                    raise field_error(
+                        ("body", "message_id"),
+                        "An artifact is in its message's conversation",
                     )
                 fields["conversation_id"] = message.conversation_id
             return fields

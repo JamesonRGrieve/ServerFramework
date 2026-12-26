@@ -38,6 +38,7 @@ from zephyrex.logic.AbstractLogicManager import (
     StringSearchModel,
     UpdateMixinModel,
 )
+from zephyrex.lib.ValidationErrors import MISSING, field_error
 
 
 class MetadataModel(
@@ -115,14 +116,16 @@ class MetadataManager(AbstractBLLManager):
         )
         if target:
             if entity.user_id or entity.team_id:
-                raise HTTPException(
-                    status_code=400,
-                    detail="A record's metadata belongs to the record, not a user or team",
+                raise field_error(
+                    ("body",),
+                    "A record's metadata belongs to the record, not a user or team",
                 )
             return
         if not entity.user_id and not entity.team_id:
-            raise HTTPException(
-                status_code=400, detail="Either user_id or team_id must be provided"
+            raise field_error(
+                ("body", "user_id"),
+                "Either user_id or team_id must be provided",
+                MISSING,
             )
 
     def _preference_rows(
@@ -163,8 +166,8 @@ class MetadataManager(AbstractBLLManager):
         SYSTEM) may set it: anyone else is answered as if the user were not
         there, never handed a write made in their name."""
         if not user_id and not team_id:
-            raise HTTPException(
-                status_code=400, detail="Either user_id or team_id is required"
+            raise field_error(
+                ("body", "user_id"), "Either user_id or team_id is required", MISSING
             )
         if (
             user_id
@@ -213,19 +216,19 @@ class TeamMetadataManager(MetadataManager):
 
     def create_validation(self, entity):
         if not hasattr(entity, "team_id") or not entity.team_id:
-            raise HTTPException(
-                status_code=400, detail="team_id is required for team metadata"
+            raise field_error(
+                ("body", "team_id"), "team_id is required for team metadata", MISSING
             )
         super().create_validation(entity)
 
     def set_preference(self, key: str, value: str) -> Dict[str, str]:  # type: ignore[override]
         if not self.target_team_id:
-            raise HTTPException(status_code=400, detail="Team ID is required")
+            raise field_error(("path", "team_id"), "Team ID is required", MISSING)
         return super().set_preference(key, value, team_id=self.target_team_id)
 
     def get_preference(self, key: str) -> Optional[str]:  # type: ignore[override]
         if not self.target_team_id:
-            raise HTTPException(status_code=400, detail="Team ID is required")
+            raise field_error(("path", "team_id"), "Team ID is required", MISSING)
         return super().get_preference(key, team_id=self.target_team_id)
 
 
@@ -234,24 +237,24 @@ class UserMetadataManager(MetadataManager):
 
     def create_validation(self, entity):
         if not hasattr(entity, "user_id") or not entity.user_id:
-            raise HTTPException(
-                status_code=400, detail="user_id is required for user metadata"
+            raise field_error(
+                ("body", "user_id"), "user_id is required for user metadata", MISSING
             )
         super().create_validation(entity)
 
     def set_preference(self, key: str, value: str) -> Dict[str, str]:  # type: ignore[override]
         if not self.target_user_id:
-            raise HTTPException(status_code=400, detail="User ID is required")
+            raise field_error(("path", "user_id"), "User ID is required", MISSING)
         return super().set_preference(key, value, user_id=self.target_user_id)
 
     def get_preference(self, key: str) -> Optional[str]:  # type: ignore[override]
         if not self.target_user_id:
-            raise HTTPException(status_code=400, detail="User ID is required")
+            raise field_error(("path", "user_id"), "User ID is required", MISSING)
         return super().get_preference(key, user_id=self.target_user_id)
 
     def get_preferences(self) -> Dict[str, str]:
         if not self.target_user_id:
-            raise HTTPException(status_code=400, detail="User ID is required")
+            raise field_error(("path", "user_id"), "User ID is required", MISSING)
 
         results = self.search(user_id=self.target_user_id)
 
