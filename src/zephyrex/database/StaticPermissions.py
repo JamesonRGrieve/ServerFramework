@@ -1719,6 +1719,21 @@ def administers_a_team(db: Session, declarative_base: Any, user_id: str) -> bool
     return found.first() is not None
 
 
+def live_membership_filters(user_team_db_cls: Any, declarative_base: Any) -> list[Any]:
+    """The conditions on a membership row (``user_team_db_cls``) that make it
+    grant: enabled, not deleted, not expired, its team not deleted. Put them
+    in the query that reads that row itself: the team check correlates to
+    the membership's own ``team_id``, and SQLAlchemy correlates a subquery
+    only to the SELECT directly around it, so an outer column (roles.team_id)
+    would pull its table into the EXISTS and match any live team."""
+    from zephyrex.logic.BLL_Auth import TeamModel
+
+    return [
+        user_team_db_cls.enabled == True,
+        _active(user_team_db_cls),
+        _live_team(TeamModel.DB(declarative_base), user_team_db_cls.team_id),
+    ]
+
 def _live_membership_in(
     team_id_column: Any,
     user_id: str,
@@ -1729,20 +1744,13 @@ def _live_membership_in(
     through an enabled, unexpired, undeleted membership, the team itself not
     deleted (TeamAuthority's live membership); held under one of
     ``role_ids`` when given (``admin_role_ids``: the team's admins)."""
-    from zephyrex.logic.BLL_Auth import TeamModel, UserTeamModel
+    from zephyrex.logic.BLL_Auth import UserTeamModel
 
-    team_db_cls = TeamModel.DB(declarative_base)
     user_team_db_cls = UserTeamModel.DB(declarative_base)
     conditions = [
         user_team_db_cls.user_id == user_id,
         user_team_db_cls.team_id == team_id_column,
-        user_team_db_cls.enabled == True,
-        _active(user_team_db_cls),
-        # The membership's own team_id (equal to team_id_column above), not
-        # team_id_column: SQLAlchemy correlates a subquery only to the
-        # SELECT directly around it, so an outer column (roles.team_id)
-        # would pull its table into the EXISTS and match any live team.
-        _live_team(team_db_cls, user_team_db_cls.team_id),
+        *live_membership_filters(user_team_db_cls, declarative_base),
     ]
     if role_ids is not None:
         conditions.append(user_team_db_cls.role_id.in_(select(role_ids.c.id)))

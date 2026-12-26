@@ -13,7 +13,6 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
-from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
 from zephyrex.logic.AbstractLogicManager.ownership import server_side
 
@@ -146,31 +145,17 @@ def live_membership_role(
     """The role the user holds in the team through an enabled, unrevoked,
     unexpired membership of a team that is not deleted; None when there is
     no such membership."""
-    from datetime import datetime, timezone
-
-    from zephyrex.logic.BLL_Auth.team import TeamModel
+    from zephyrex.database.StaticPermissions import live_membership_filters
     from zephyrex.logic.BLL_Auth.user_team import UserTeamModel
+    from zephyrex.logic.RootAccess import live_row
 
-    team = TeamModel.DB(model_registry.DB.manager.Base).get(
-        requester_id=env("ROOT_ID"),
-        model_registry=model_registry,
-        id=team_id,
-        allow_nonexistent=True,
-    )
-    if team is None or team["deleted_at"] is not None:
-        return None
-    from zephyrex.logic.RootAccess import live_rows
-
-    for membership in live_rows(
+    membership = live_row(
         UserTeamModel,
         model_registry,
         where=lambda db: [
             db.user_id == user_id,
             db.team_id == team_id,
-            db.enabled == True,
+            *live_membership_filters(db, model_registry.DB.manager.Base),
         ],
-    ):
-        expires_at = membership.expires_at
-        if expires_at is None or ensure_utc(expires_at) > datetime.now(timezone.utc):
-            return str(membership.role_id)
-    return None
+    )
+    return None if membership is None else str(membership.role_id)
