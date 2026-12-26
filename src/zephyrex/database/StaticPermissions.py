@@ -24,9 +24,11 @@ from typing import (
 from zephyrex.lib import Naming
 from sqlalchemy import (  # Import inspect and Integer
     Integer,
+    ARRAY,
     and_,
     any_,
     bindparam,
+    cast,
     event,
     exists,
     false,
@@ -1990,7 +1992,9 @@ def _in_set(column: Any, chosen: Any) -> Any:
         return column.in_(chosen)
     values = chosen.subquery()
     gathered = select(func.array_agg(list(values.c)[0])).scalar_subquery()
-    return column == any_(gathered)
+    # A bare ``ANY (SELECT ...)`` is the subquery form, comparing the column
+    # with the array itself; the cast makes it an array expression.
+    return column == any_(cast(gathered, ARRAY(column.type)))
 
 
 def _inherited_permission_filter(
