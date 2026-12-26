@@ -84,7 +84,8 @@ def test_python_work_in_the_worker_threads_makes_the_loop_late():
         await asyncio.gather(
             *(loop.run_in_executor(pool, _burn, 1.0) for _ in range(BUSY_THREADS))
         )
-        return lag.worst
+        worst: float = lag.worst
+        return worst
 
     with ThreadPoolExecutor(max_workers=BUSY_THREADS) as pool:
         assert asyncio.run(measure()) >= LAG_DEFAULT_MS / 1000
