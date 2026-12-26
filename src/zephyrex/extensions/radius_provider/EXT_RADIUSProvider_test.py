@@ -307,9 +307,9 @@ class TestRADIUSProvider(ExtensionServerMixin):
     @pytest.mark.parametrize(
         "body,status",
         [
-            ({"address": "10.1.2.3/24", "shared_secret": "x" * 16}, 400),
-            ({"address": "not-an-address", "shared_secret": "x" * 16}, 400),
-            ({"address": "10.1.2.0/24", "shared_secret": "too-short"}, 400),
+            ({"address": "10.1.2.3/24", "shared_secret": "x" * 16}, 422),
+            ({"address": "not-an-address", "shared_secret": "x" * 16}, 422),
+            ({"address": "10.1.2.0/24", "shared_secret": "too-short"}, 422),
             ({"address": NAS_HOST, "shared_secret": "x" * 16}, 409),
         ],
         ids=["host-bits", "garbage", "short-secret", "duplicate"],

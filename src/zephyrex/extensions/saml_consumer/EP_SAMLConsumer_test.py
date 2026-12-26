@@ -311,7 +311,7 @@ class TestSAMLSignIn(ExtensionServerMixin):
             json={"name": "Plain", "metadata_url": "http://idp.example.test/metadata"},
             headers=root_headers(),
         )
-        assert response.status_code == 400, response.text
+        assert response.status_code == 422, response.text
         assert "https" in response.text
 
     def test_the_public_listing_names_enabled_idps_only(
@@ -503,7 +503,7 @@ class TestSAMLSignIn(ExtensionServerMixin):
             Browser(server)
             .login(summary["id"], "https://evil.example.test/")
             .status_code
-            == 400
+            == 422
         )
         assert (
             Browser(server).login(summary["id"], "//evil.example.test/").status_code

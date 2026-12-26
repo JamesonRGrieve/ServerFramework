@@ -293,7 +293,7 @@ class TestRecordMetadata(ExtensionServerMixin):
                 target_entity_type="team",
                 target_entity_id=city,
             )
-        assert getattr(refused.value, "status_code", None) == 400
+        assert getattr(refused.value, "status_code", None) == 422
 
     def _batch(self, server: Any, user: Any, rows: Any) -> Any:
         return server.post(

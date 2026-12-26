@@ -100,7 +100,7 @@ class TestMultifactorMethodManager(AbstractBLLTest, ExtensionServerMixin):
                 method_type=MultifactorMethodType.TOTP,
                 totp_secret="ATTACKER-SUPPLIED-SEED",
             )
-        assert exc_info.value.status_code == 400
+        assert exc_info.value.status_code == 422
 
     def test_client_supplied_totp_secret_via_update_rejected_for_non_root(
         self, admin_a, model_registry
@@ -118,7 +118,7 @@ class TestMultifactorMethodManager(AbstractBLLTest, ExtensionServerMixin):
         )
         with pytest.raises(HTTPException) as exc_info:
             manager.update(method.id, totp_secret="ROTATED-ATTACKER-SEED")
-        assert exc_info.value.status_code == 400
+        assert exc_info.value.status_code == 422
 
     def test_verify_totp_code(self, admin_a, model_registry):
         """Test verifying a TOTP code"""

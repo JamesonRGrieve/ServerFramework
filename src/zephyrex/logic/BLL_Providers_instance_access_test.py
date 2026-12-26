@@ -241,7 +241,7 @@ class TestProviderInstanceChildAccess:
                 provider_instance_id=mine.id, key="api_base", value="https://ok"
             )
             for target in (theirs.id, other_of_mine.id):
-                _refused(400, settings.update, row.id, provider_instance_id=target)
+                _refused(422, settings.update, row.id, provider_instance_id=target)
             assert settings.get(id=row.id).provider_instance_id == mine.id
         assert self.stored(model_registry, theirs.id) == {}
 

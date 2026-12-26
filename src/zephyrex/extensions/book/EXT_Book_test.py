@@ -134,7 +134,7 @@ class TestBooks(ExtensionServerMixin):
             params={"format": "docx"},
             headers=auth(admin_a),
         )
-        assert response.status_code == 400
+        assert response.status_code == 422
 
     def test_another_user_sees_nothing(self, server, admin_a, admin_b, book):
         assert (

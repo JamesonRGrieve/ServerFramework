@@ -944,7 +944,7 @@ class TestMetadataManager(AbstractBLLTest):
         )
         with pytest.raises(HTTPException) as exc_info:
             mgr.create(key="test", value="value")
-        assert exc_info.value.status_code == 400
+        assert exc_info.value.status_code == 422
         assert "Either user_id or team_id must be provided" in str(
             exc_info.value.detail
         )

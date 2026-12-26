@@ -353,7 +353,7 @@ class TestConversationAccess(AcquaintedServer):
             },
             headers=auth(admin_a),
         )
-        assert mismatched.status_code == 400, mismatched.text
+        assert mismatched.status_code == 422, mismatched.text
 
     def test_a_direct_message_is_found_from_either_side(self, server, admin_a, admin_b):
         opened = server.post(
@@ -383,7 +383,7 @@ class TestConversationAccess(AcquaintedServer):
             json={"other_user_id": admin_a.id},
             headers=auth(admin_a),
         )
-        assert response.status_code == 400, response.text
+        assert response.status_code == 422, response.text
 
     def test_a_thread(self, server, admin_a, shared):
         root = self._post(server, admin_a, shared["id"], "root").json()["message"]
@@ -416,7 +416,7 @@ class TestConversationAccess(AcquaintedServer):
         root = self._post(server, admin_a, shared["id"]).json()["message"]
         other = self._conversation(server, admin_a, "Other")
         stray = self._post(server, admin_a, other["id"], parent_id=root["id"])
-        assert stray.status_code == 400, stray.text
+        assert stray.status_code == 422, stray.text
 
     def test_a_voice_message_needs_a_transcribing_model(self, server, admin_a, shared):
         response = server.post(

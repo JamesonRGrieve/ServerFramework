@@ -186,7 +186,7 @@ class TestTeamEndpoints(AbstractEPTest):
             f"{endpoint}?include=secrets",
             headers=self._get_appropriate_headers(member.jwt),
         )
-        assert unknown.status_code == 400, unknown.text
+        assert unknown.status_code == 422, unknown.text
 
     def _get_team_users(
         self, server: Any, admin_a: Any, team_a: Any
@@ -3714,7 +3714,7 @@ class TestInvitationEndpoints(AbstractEPTest):
             invitation["id"] in invitation_ids
         ), f"Created invitation {invitation['id']} not found in list: {invitation_ids}"
 
-    def test_PATCH_400_accept_invitation_validation_errors(
+    def test_PATCH_422_accept_invitation_validation_errors(
         self, server: Any, admin_a: Any, team_a: Any
     ) -> None:
         """Test validation errors for invitation acceptance."""
@@ -3728,7 +3728,7 @@ class TestInvitationEndpoints(AbstractEPTest):
             endpoint, json=payload, headers=self._get_appropriate_headers(admin_a.jwt)
         )
         self._assert_response_status(
-            response, 400, "PATCH accept invitation no method", endpoint, payload
+            response, 422, "PATCH accept invitation no method", endpoint, payload
         )
 
         # Test with both invitation_code and invitee_id
@@ -3743,7 +3743,7 @@ class TestInvitationEndpoints(AbstractEPTest):
             endpoint, json=payload, headers=self._get_appropriate_headers(admin_a.jwt)
         )
         self._assert_response_status(
-            response, 400, "PATCH accept invitation both methods", endpoint, payload
+            response, 422, "PATCH accept invitation both methods", endpoint, payload
         )
 
     def test_PATCH_403_accept_invitation_email_mismatch(

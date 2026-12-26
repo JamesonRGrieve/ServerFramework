@@ -197,7 +197,7 @@ class TestAgentAccess(ExtensionServerMixin):
             agent_id=first.id, invocation_type="timer", interval_seconds=60
         )
         refused(
-            {400},
+            {422},
             self._m(InvocationInstanceManager, admin_a, model_registry).create,
             agent_id=second.id,
             invocation_trigger_id=trigger.id,
@@ -277,7 +277,7 @@ class TestAgentAccess(ExtensionServerMixin):
             invocation_instance_id=one.id, ability_id=ability_id, title="t", body="b"
         )
         refused(
-            {400},
+            {422},
             activities.create,
             invocation_instance_id=other.id,
             parent_id=root.id,

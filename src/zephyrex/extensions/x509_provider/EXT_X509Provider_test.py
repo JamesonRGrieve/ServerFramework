@@ -349,7 +349,7 @@ class TestX509Provider(ExtensionServerMixin):
         leaf = leaf_of(shorter.json())
         assert leaf.not_valid_after_utc - leaf.not_valid_before_utc < timedelta(days=3)
         longer = self._issue(server, admin_a, lifetime_days=8)
-        assert longer.status_code == 400
+        assert longer.status_code == 422
 
     def test_publication_urls_point_at_this_ca(self, issued, active):
         leaf = leaf_of(issued)

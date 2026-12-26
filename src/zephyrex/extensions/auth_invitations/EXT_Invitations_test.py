@@ -680,11 +680,21 @@ class TestAnswerWireShape(ExtensionServerMixin):
         assert set(body) == {"success", "message", "team_id", "role_id"}
         assert body["message"] == "Invitation declined successfully via code"
 
-    def test_a_missing_answer_is_a_400(self, server, admin_a, team_a):
+    def test_a_missing_answer_is_a_422(self, server, admin_a, team_a):
         response = server.patch(
             f"/v1/invitation/{uuid.uuid4()}",
             json={},
             headers={"Authorization": f"Bearer {admin_a.jwt}"},
         )
-        assert response.status_code == 400, response.text
-        assert response.json() == {"detail": "Missing invitation data"}
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"] == {
+            "message": "Missing invitation data",
+            "code": "validation_error",
+            "errors": [
+                {
+                    "type": "missing",
+                    "loc": ["body", "invitation"],
+                    "msg": "Missing invitation data",
+                }
+            ],
+        }
