@@ -279,10 +279,10 @@ def deleted_on_behalf_of(user_id: str) -> Iterator[None]:
 def _deleted_by(requester_id: str) -> str:
     """Who a delete by ``requester_id`` is recorded as (see
     ``deleted_on_behalf_of``)."""
-    from zephyrex.database.StaticPermissions import is_root_id, is_system_id
+    from zephyrex.database.StaticPermissions import is_server_id
 
     acting_for = _deleted_on_behalf_of.get()
-    if acting_for and (is_root_id(requester_id) or is_system_id(requester_id)):
+    if acting_for and is_server_id(requester_id):
         return acting_for
     return requester_id
 
@@ -337,10 +337,10 @@ def _require_system_user(cls, requester_id: str, action_verb: str) -> None:
     users) or a server-written one (``server_written``: the server's to
     write, its rows read as any model's). Every create, update and delete,
     batch included, passes here."""
-    from zephyrex.database.StaticPermissions import is_root_id, is_system_id
+    from zephyrex.database.StaticPermissions import is_server_id
 
     if getattr(cls, "system", False) or getattr(cls, "server_written", False):
-        if not (is_root_id(requester_id) or is_system_id(requester_id)):
+        if not is_server_id(requester_id):
             raise HTTPException(
                 status_code=403,
                 detail=f"Only system users can {action_verb} {cls.__name__} records",
@@ -349,7 +349,7 @@ def _require_system_user(cls, requester_id: str, action_verb: str) -> None:
 
 def _check_creator_ownership(entity, requester_id: str) -> None:
     """Raise 403 if the entity was created by ROOT/SYSTEM and requester lacks privileges."""
-    from zephyrex.database.StaticPermissions import is_root_id, is_system_id
+    from zephyrex.database.StaticPermissions import is_root_id, is_server_id
 
     if not hasattr(entity, "created_by_user_id"):
         return
@@ -360,9 +360,7 @@ def _check_creator_ownership(entity, requester_id: str) -> None:
             detail="Only ROOT can modify records created by ROOT",
         )
 
-    if entity.created_by_user_id == env("SYSTEM_ID") and not (
-        is_root_id(requester_id) or is_system_id(requester_id)
-    ):
+    if entity.created_by_user_id == env("SYSTEM_ID") and not is_server_id(requester_id):
         raise HTTPException(
             status_code=403,
             detail="Only system users can modify records created by SYSTEM",
@@ -1201,6 +1199,7 @@ class BaseMixin:
         from zephyrex.database.StaticPermissions import (
             check_access_to_all_referenced_entities,
             is_root_id,
+            is_server_id,
             is_system_id,
             may_name_team,
             user_can_create_referenced_entity,
@@ -1211,7 +1210,7 @@ class BaseMixin:
         # already lets it see every record, and the manager layer checks what
         # it changes). Without this, a seeded row whose class inherits access
         # through a reference (a rotation's instance links) is refused.
-        if is_root_id(user_id) or is_system_id(user_id):
+        if is_server_id(user_id):
             return True
 
         # Check system flag - only ROOT_ID and SYSTEM_ID can create in system-flagged tables
@@ -2094,13 +2093,13 @@ class UpdateMixin(SoftDeleteMixin):
         may answer 304 over a newer bookkeeping value; that is accepted.
         See ``DB.Patterns.md`` (Bookkeeping Writes).
         """
-        from zephyrex.database.StaticPermissions import is_root_id, is_system_id
+        from zephyrex.database.StaticPermissions import is_server_id
 
         db = kwargs.pop("db")
         kwargs.pop("db_manager")
         if kwargs:
             raise TypeError(f"touch() got unexpected arguments {sorted(kwargs)}")
-        if not (is_root_id(requester_id) or is_system_id(requester_id)):
+        if not is_server_id(requester_id):
             raise HTTPException(
                 status_code=403,
                 detail=f"Only the server may touch {cls.__name__}",
@@ -2168,6 +2167,7 @@ class UpdateMixin(SoftDeleteMixin):
             is_any_internal_id,
             referenced_class,
             is_root_id,
+            is_server_id,
             is_system_id,
         )
 
@@ -2234,7 +2234,7 @@ class UpdateMixin(SoftDeleteMixin):
             if (
                 entity.created_by_user_id is not None
                 and entity.created_by_user_id != requester_id
-                and not (is_root_id(requester_id) or is_system_id(requester_id))
+                and not is_server_id(requester_id)
                 and not any(
                     administers_team(db, declarative_base, requester_id, team_id)
                     for team_id in _owning_team_ids()

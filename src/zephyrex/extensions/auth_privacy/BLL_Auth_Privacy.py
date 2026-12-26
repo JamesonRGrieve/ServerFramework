@@ -134,9 +134,9 @@ class DataRegionManager(AbstractBLLManager, RouterMixin):
     ]
 
     def create_validation(self, entity) -> None:
-        from zephyrex.database.StaticPermissions import is_root_id, is_system_id
+        from zephyrex.database.StaticPermissions import is_server_id
 
-        if not (is_root_id(self.requester.id) or is_system_id(self.requester.id)):
+        if not is_server_id(self.requester.id):
             raise HTTPException(
                 status_code=403,
                 detail="Region catalog is administered by ROOT and SYSTEM only",

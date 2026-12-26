@@ -579,12 +579,12 @@ class AbstractDBTest(AbstractTest):
         the app's: its creator as its first admin, written by the server.
         A record naming a team is made by a live member of it (finding 12),
         so a child built on a harness team needs that membership."""
-        from zephyrex.database.StaticPermissions import is_root_id, is_system_id
+        from zephyrex.database.StaticPermissions import is_server_id
         from zephyrex.logic.BLL_Auth import TeamModel, UserTeamModel
 
         if self.class_under_test is not TeamModel:
             return
-        if is_root_id(creator) or is_system_id(creator):
+        if is_server_id(creator):
             return
         team_id = created.get("id") if isinstance(created, dict) else created.id
         UserTeamModel.DB(model_registry.DB.manager.Base).create(

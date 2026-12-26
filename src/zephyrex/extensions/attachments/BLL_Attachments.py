@@ -35,6 +35,7 @@ from sqlalchemy import func
 
 from zephyrex.database.StaticPermissions import (
     is_root_id,
+    is_server_id,
     is_system_id,
     is_template_id,
 )
@@ -84,7 +85,7 @@ def quota_exempt(user_id: str) -> bool:
     shared art system_adopt re-owns to TEMPLATE would otherwise refuse them
     all once it passed one user's figure. The type check and sandboxed
     serving still apply to them."""
-    return is_root_id(user_id) or is_system_id(user_id) or is_template_id(user_id)
+    return is_server_id(user_id) or is_template_id(user_id)
 
 
 # How each allowed type's bytes begin: an upload's bytes must be what its

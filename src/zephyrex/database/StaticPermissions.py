@@ -101,6 +101,12 @@ def is_system_id(user_id: str) -> bool:
     return user_id == SYSTEM_ID
 
 
+def is_server_id(user_id: str) -> bool:
+    """Whether the user ID is the server's own: ROOT or SYSTEM (not
+    TEMPLATE, which owns template rows but acts for no one)."""
+    return user_id in (ROOT_ID, SYSTEM_ID)
+
+
 def is_system_user_id(user_id: str) -> bool:
     """Alias of :func:`is_system_id`. Some callers prefer the
     `_user_` form; both names resolve to the same SYSTEM_ID check so
@@ -218,7 +224,7 @@ def may_name_team(user_id: str, db_cls: Any, team_id: Any, db: Session) -> bool:
     the team live), not of its sub-team or parent team. ROOT and SYSTEM may
     name any team; a row with no team, a table without ``team_id`` and a
     model whose ``team_id`` names an audience are not held to it."""
-    if team_id is None or is_root_id(user_id) or is_system_id(user_id):
+    if team_id is None or is_server_id(user_id):
         return True
     if not hasattr(db_cls, "team_id") or team_id_names_audience(db_cls):
         return True
@@ -237,7 +243,7 @@ def server_row_modifiable_by(user_id: str, created_by_user_id: Optional[str]) ->
     if created_by_user_id == ROOT_ID:
         return is_root_id(user_id)
     if created_by_user_id in (SYSTEM_ID, TEMPLATE_ID):
-        return is_root_id(user_id) or is_system_id(user_id)
+        return is_server_id(user_id)
     return True
 
 
@@ -1035,7 +1041,7 @@ def check_permission(
             if required_level == PermissionType.VIEW:
                 return (PermissionResult.GRANTED, None)
             # For all other operations, only allow system users
-            if not (is_root_id(user_id) or is_system_id(user_id)):
+            if not is_server_id(user_id):
                 return (
                     PermissionResult.DENIED,
                     f"User {user_id} cannot modify system table {record_cls.__name__}",
@@ -1119,7 +1125,7 @@ def check_permission(
             if required_level == PermissionType.VIEW:
                 return (PermissionResult.GRANTED, None)
             # For other operations, only ROOT_ID and SYSTEM_ID
-            if not (is_root_id(user_id) or is_system_id(user_id)):
+            if not is_server_id(user_id):
                 return (
                     PermissionResult.DENIED,
                     f"User {user_id} cannot modify records created by SYSTEM_ID",
@@ -1141,7 +1147,7 @@ def check_permission(
             ]:
                 return (PermissionResult.GRANTED, None)
             # For edit/delete, only ROOT_ID and SYSTEM_ID can modify
-            if not (is_root_id(user_id) or is_system_id(user_id)):
+            if not is_server_id(user_id):
                 return (
                     PermissionResult.DENIED,
                     f"User {user_id} cannot modify records created by TEMPLATE_ID",
@@ -2140,11 +2146,7 @@ def generate_permission_filter(
     """
     if required_permission_level is None:
         required_permission_level = PermissionType.VIEW
-    reach = (
-        None
-        if is_root_id(user_id) or is_system_id(user_id)
-        else _team_reach(user_id, db, declarative_base)
-    )
+    reach = None if is_server_id(user_id) else _team_reach(user_id, db, declarative_base)
     cache = (
         None
         if _visited_classes is not None
@@ -2231,7 +2233,7 @@ def _build_permission_filter(
         if required_permission_level == PermissionType.VIEW:
             return true()  # Allow all users to view system entities
         # For all other operations, only allow system users
-        if not (is_root_id(user_id) or is_system_id(user_id)):
+        if not is_server_id(user_id):
             return false()  # Non-system users can't modify system-flagged tables
 
     if resource_db_cls.__tablename__ == ROLES_TABLE:
@@ -2628,7 +2630,7 @@ def live_team_members_filter(
         _active(user_team_db_cls),
         _live_team(team_db_cls, user_team_db_cls.team_id),
     )
-    if is_root_id(requester_id) or is_system_id(requester_id):
+    if is_server_id(requester_id):
         return exists().where(membership)
     return and_(
         exists().where(membership),

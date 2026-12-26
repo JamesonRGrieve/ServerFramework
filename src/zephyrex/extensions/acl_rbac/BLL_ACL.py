@@ -191,11 +191,12 @@ class PermissionManager(AbstractBLLManager, RouterMixin):
             can_manage_permissions,
             granted_flags,
             is_root_id,
+            is_server_id,
             is_system_id,
         )
 
         requester_id = self.requester.id
-        if not (is_root_id(requester_id) or is_system_id(requester_id)):
+        if not is_server_id(requester_id):
             grant = self.get(id=id)
             for field in self._PLACEMENT:
                 if field in kwargs and str(kwargs[field]) != str(
@@ -239,11 +240,12 @@ class PermissionManager(AbstractBLLManager, RouterMixin):
             PermissionType,
             can_manage_permissions,
             is_root_id,
+            is_server_id,
             is_system_id,
         )
 
         requester_id = self.requester.id
-        if is_root_id(requester_id) or is_system_id(requester_id):
+        if is_server_id(requester_id):
             super().delete(id)
             return
         root_id = env("ROOT_ID")

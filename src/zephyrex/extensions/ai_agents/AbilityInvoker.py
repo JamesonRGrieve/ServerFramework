@@ -54,6 +54,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.database.StaticPermissions import (
     is_root_id,
+    is_server_id,
     is_system_id,
     team_reach_scope,
 )
@@ -169,9 +170,7 @@ def may_grant(
         return True
     if is_open_ability(method):
         return True
-    return granted_by is not None and (
-        is_root_id(granted_by) or is_system_id(granted_by)
-    )
+    return granted_by is not None and is_server_id(granted_by)
 
 
 def coerce_arguments(arguments: ToolArguments) -> Dict[str, Any]:
