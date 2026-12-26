@@ -250,6 +250,37 @@ def _filter_comparisons(manager: Any, given: Any) -> List[Any]:
     return named
 
 
+_SORT_ORDERS = ("asc", "desc")
+
+
+def _sort(
+    manager: Any, sort_by: Optional[str], sort_order: Optional[str]
+) -> Dict[str, Any]:
+    """The order a list field's ``sortBy`` and ``sortOrder`` name (SFO #39),
+    held to the rules REST holds ``sort_by`` to: a field of the model, not
+    write-only, and one the requester may read (an order tells a value as a
+    filter does); ``asc`` or ``desc``."""
+    order = (sort_order or "asc").lower()
+    if order not in _SORT_ORDERS:
+        raise GraphQLError("sortOrder is asc or desc")
+    if sort_by is None:
+        if sort_order is not None:
+            raise GraphQLError("sortOrder needs sortBy")
+        return {}
+    from zephyrex.lib.FieldACL import validate_query_field_access
+    from zephyrex.lib.WriteOnly import write_only_fields
+
+    model_cls = type(manager).Model
+    name = Naming.snakecase(sort_by)
+    if name not in model_cls.model_fields or name in write_only_fields(model_cls):
+        raise GraphQLError(f"Cannot sort by {sort_by}")
+    if validate_query_field_access(
+        model_cls, [name], _field_permission_check(manager), context="sort_by"
+    ):
+        raise GraphQLError(f"Cannot sort by {sort_by}")
+    return {"sort_by": name, "sort_order": order}
+
+
 class SchemaModelSource(Protocol):
     """What schema generation reads from a model registry."""
 
@@ -1577,6 +1608,8 @@ class GraphQLManager(ErrorHandlerMixin):
                 limit: Optional[int] = DEFAULT_PAGE_SIZE,
                 offset: Optional[int] = 0,
                 info: Info = None,  # type: ignore[assignment]
+                sortBy: Optional[str] = None,
+                sortOrder: Optional[str] = None,
                 **kwargs: Optional[str],
             ) -> List[return_type]:  # type: ignore[valid-type]
                 try:
@@ -1604,6 +1637,7 @@ class GraphQLManager(ErrorHandlerMixin):
                             limit=page_limit,
                             include=None,
                             fields=None,
+                            **_sort(manager, sortBy, sortOrder),
                             **filter_params,
                         )
                         return self._apply_field_acl(manager, result)  # type: ignore[no-any-return]
@@ -1628,6 +1662,8 @@ class GraphQLManager(ErrorHandlerMixin):
                 offset: Optional[int] = 0,
                 info: Info = None,  # type: ignore[assignment]
                 include_deleted: bool = False,
+                sort_by: Optional[str] = None,
+                sort_order: Optional[str] = None,
             ) -> List[return_type]:  # type: ignore[valid-type]
                 try:
                     context = self._get_context_from_info(info)
@@ -1641,6 +1677,7 @@ class GraphQLManager(ErrorHandlerMixin):
                     )
 
                     page_limit, page_offset = _page(limit, offset)
+                    order = _sort(manager, sort_by, sort_order)
                     with _deleted_rows(manager, include_deleted):
                         result = manager.list(
                             filters=_filter_comparisons(manager, filter),
@@ -1648,6 +1685,7 @@ class GraphQLManager(ErrorHandlerMixin):
                             limit=page_limit,
                             include=None,
                             fields=None,
+                            **order,
                         )
                     return self._apply_field_acl(manager, result)  # type: ignore[no-any-return]
                 except Exception as e:

@@ -83,6 +83,8 @@ def _manager_for(model, rows: Sequence[BaseModel], log: List[dict], granted: boo
                 "limit": limit,
                 "offset": offset,
                 "per_partition": per_partition,
+                "sort_by": kwargs.get("sort_by"),
+                "sort_order": kwargs.get("sort_order"),
             }
             log.append(entry)
             found = [r for r in rows if all(_matches(r, c) for c in filters or [])]
@@ -202,6 +204,58 @@ def test_a_list_filter_filters():
         resolver(filter=filter_type(name_contains="drawer"), info=_Info(dict(INFO)))
     )
     assert len(result) == 3
+
+
+@pytest.mark.parametrize("order", [None, "desc", "ASC"])
+def test_a_list_is_sorted_by_the_field_it_names(order):
+    """SFO #39: a list field takes sortBy and sortOrder, as REST's sort_by
+    and sort_order."""
+    graphql, _, drawers, log = _graphql([], [])
+    resolver, _ = _list_resolver(graphql, drawers)
+    asyncio.run(resolver(sort_by="name", sort_order=order, info=_Info(dict(INFO))))
+    assert log[0]["sort_by"] == "name"
+    assert log[0]["sort_order"] == (order or "asc").lower()
+
+
+def test_a_list_names_no_order_unless_asked():
+    graphql, _, drawers, log = _graphql([], [])
+    resolver, _ = _list_resolver(graphql, drawers)
+    asyncio.run(resolver(info=_Info(dict(INFO))))
+    assert log[0]["sort_by"] is None and log[0]["sort_order"] is None
+
+
+@pytest.mark.parametrize(
+    "sort_by,sort_order,refusal",
+    [
+        ("nope", None, "Cannot sort by nope"),
+        ("name", "sideways", "sortOrder is asc or desc"),
+        (None, "desc", "sortOrder needs sortBy"),
+    ],
+)
+def test_an_order_rest_would_refuse_is_refused(sort_by, sort_order, refusal):
+    graphql, _, drawers, log = _graphql([], [])
+    resolver, _ = _list_resolver(graphql, drawers)
+    with pytest.raises(GraphQLError, match=refusal):
+        asyncio.run(
+            resolver(sort_by=sort_by, sort_order=sort_order, info=_Info(dict(INFO)))
+        )
+    assert log == []
+
+
+def test_sorting_by_a_field_the_requester_may_not_read_is_refused():
+    """The order of the rows would tell the restricted field's values."""
+    graphql, _, drawers, log = _graphql([], [])
+    resolver, _ = _list_resolver(graphql, drawers)
+    with pytest.raises(GraphQLError, match="Cannot sort by secret"):
+        asyncio.run(resolver(sort_by="secret", info=_Info(dict(INFO))))
+    assert log == []
+
+
+def test_sorting_by_a_restricted_field_is_allowed_to_who_may_read_it():
+    graphql, _, drawers, log = _graphql([], [], granted=True)
+    resolver, _ = _list_resolver(graphql, drawers)
+    asyncio.run(resolver(sort_by="secret", info=_Info(dict(INFO))))
+    assert log[0]["sort_by"] == "secret"
 
 
 def test_a_filter_on_a_field_the_requester_may_not_read_is_refused():
