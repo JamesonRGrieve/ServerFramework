@@ -253,6 +253,31 @@ def _filter_comparisons(manager: Any, given: Any) -> List[Any]:
 _SORT_ORDERS = ("asc", "desc")
 
 
+@strawberry.type
+class BatchCreateOutcome:
+    """One item of a batch create (SFO #17), as REST's batch answers it:
+    ``created`` with its id, or ``error`` with the status and message the
+    single create would have answered (or ``queued``/``silent_dropped``)."""
+
+    index: int
+    outcome: str
+    id: Optional[str] = None
+    status_code: Optional[int] = None
+    message: Optional[str] = None
+
+
+def _batch_outcome(outcome: Dict[str, Any]) -> BatchCreateOutcome:
+    error = outcome.get("error")
+    message = error.get("message") if isinstance(error, dict) else error
+    return BatchCreateOutcome(
+        index=outcome["index"],
+        outcome=outcome["outcome"],
+        id=outcome.get("id"),
+        status_code=outcome.get("status_code") or outcome.get("status"),
+        message=None if message is None else str(message),
+    )
+
+
 def _sort(
     manager: Any, sort_by: Optional[str], sort_order: Optional[str]
 ) -> Dict[str, Any]:
@@ -881,6 +906,10 @@ class GraphQLManager(ErrorHandlerMixin):
                 self._add_create_mutation_resolver(
                     f"create{base_name}", gql_type, manager_class, create_input
                 )
+                if not self._is_self_scoped(manager_class):
+                    self._add_batch_create_mutation_resolver(
+                        f"create{base_name}Batch", manager_class, create_input
+                    )
             if RouteType.UPDATE in operations:
                 self._add_update_mutation_resolver(
                     f"update{base_name}", gql_type, manager_class, update_input
@@ -1835,6 +1864,37 @@ class GraphQLManager(ErrorHandlerMixin):
             except Exception as e:
                 logger.error(f"Error in {field_name} resolver: {e}")
                 raise
+
+        self._mutation_fields[field_name] = _versioned_field(resolver, manager_class)
+
+    def _add_batch_create_mutation_resolver(
+        self,
+        field_name: str,
+        manager_class: Type[ManagerContract],
+        input_type: Type,
+    ) -> None:
+        """A mutation creating many items, each as REST's batch create does
+        (SFO #17): an item that fails is answered in its outcome and the
+        rest go on; at most ``MAX_BATCH_SIZE`` items."""
+        from zephyrex.pydantic2.fastapi.limits import MAX_BATCH_SIZE
+        from zephyrex.pydantic2.fastapi.routes import _create_batch_item
+
+        async def resolver(
+            input: List[input_type], info: Info  # type: ignore[valid-type]
+        ) -> List[BatchCreateOutcome]:
+            if len(input) > MAX_BATCH_SIZE:
+                raise GraphQLError(
+                    f"A batch names at most {MAX_BATCH_SIZE} items, got {len(input)}"
+                )
+            manager, _ = self._authenticated_manager(manager_class, info)
+            return [
+                _batch_outcome(
+                    _create_batch_item(
+                        manager, index, self._convert_input_to_dict(item), {}
+                    )[0]
+                )
+                for index, item in enumerate(input)
+            ]
 
         self._mutation_fields[field_name] = _versioned_field(resolver, manager_class)
 
