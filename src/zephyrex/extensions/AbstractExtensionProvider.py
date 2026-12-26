@@ -679,6 +679,14 @@ class ExtensionRegistry:
         # First, recursively register all dependencies
         self._register_dependencies(extension_class)
 
+        # Methods and properties it adds to managers it extends (SFO #21),
+        # before it counts as registered: a conflict leaves nothing behind.
+        from zephyrex.logic.AbstractLogicManager.members import (
+            install_extension_members,
+        )
+
+        install_extension_members(extension_name, extension_class)
+
         # Now register this extension (dependencies are already in the OrderedSet)
         self.extensions.add(extension_class)
         self._extension_name_map[extension_name] = extension_class

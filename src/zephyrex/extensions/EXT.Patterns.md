@@ -11,18 +11,19 @@ Extensions are the primary mechanism for extending server functionality in Zephy
 2. [Extension Registry](#extension-registry)
 3. [Dependencies Management](#dependencies-management)
 4. [Hook System](#hook-system)
-5. [Ability System](#ability-system)
-6. [Environment Variables](#environment-variables)
-7. [Database Integration](#database-integration)
-8. [Table Extension Mechanisms](#table-extension-mechanisms)
-9. [Seeding System](#seeding-system)
-10. [Root Rotations](#root-rotations)
-11. [Component Organization](#component-organization)
-12. [Creating an Extension](#creating-an-extension)
-13. [External Federation (REST + GraphQL)](#step-5-external-federation-optional)
-14. [Testing Integration](#testing-integration)
-15. [Best Practices](#best-practices)
-16. [Architectural Improvements](#architectural-improvements)
+5. [Adding Methods and Properties to Managers](#adding-methods-and-properties-to-managers)
+6. [Ability System](#ability-system)
+7. [Environment Variables](#environment-variables)
+8. [Database Integration](#database-integration)
+9. [Table Extension Mechanisms](#table-extension-mechanisms)
+10. [Seeding System](#seeding-system)
+11. [Root Rotations](#root-rotations)
+12. [Component Organization](#component-organization)
+13. [Creating an Extension](#creating-an-extension)
+14. [External Federation (REST + GraphQL)](#step-5-external-federation-optional)
+15. [Testing Integration](#testing-integration)
+16. [Best Practices](#best-practices)
+17. [Architectural Improvements](#architectural-improvements)
 
 ## Extension Architecture
 
@@ -421,6 +422,40 @@ def trigger_hook(
 
     return results
 ```
+
+## Adding Methods and Properties to Managers
+
+An extension can add a method or a property to a manager it does not own
+(`logic/AbstractLogicManager/members.py`). Mark it in the extension's class
+body with `manager_member`, naming the manager class; `self` in it is the
+manager:
+
+```python
+from zephyrex.logic.AbstractLogicManager.members import manager_member
+from zephyrex.logic.BLL_Auth.user import UserManager
+
+
+class EXT_Badges(AbstractStaticExtension):
+    name = "badges"
+
+    @manager_member(UserManager)
+    def badge_count(self) -> int:
+        ...
+
+    @manager_member(UserManager)
+    @property
+    def has_badges(self) -> bool:
+        ...
+```
+
+- The registry sets each member on the manager class when it registers the
+  extension, after its dependencies: every manager instance reaches it as
+  it reaches its own methods, with no lookup cost.
+- A name the manager class already answers, its own or another
+  extension's, is refused (`ManagerMemberConflict`) and the extension is not
+  registered; nothing is replaced. Pass `name=` to choose another name.
+- `remove_extension_members(name)` takes an extension's members off again
+  (tests); `extension_members(ManagerClass)` lists who added what.
 
 ## Ability System
 
