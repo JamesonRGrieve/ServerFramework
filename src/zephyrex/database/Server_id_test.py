@@ -15,7 +15,9 @@ from zephyrex.database.StaticPermissions import (
 from zephyrex.lib.Environment import env
 
 
-@pytest.mark.parametrize("who", ["ROOT_ID", "SYSTEM_ID", "TEMPLATE_ID", "user", "empty"])
+@pytest.mark.parametrize(
+    "who", ["ROOT_ID", "SYSTEM_ID", "TEMPLATE_ID", "user", "empty"]
+)
 def test_is_server_id_matches_root_or_system(who: str) -> None:
     plain = {"user": str(uuid.uuid4()), "empty": ""}
     user_id = plain[who] if who in plain else env(who)

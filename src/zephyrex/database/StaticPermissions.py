@@ -2146,7 +2146,9 @@ def generate_permission_filter(
     """
     if required_permission_level is None:
         required_permission_level = PermissionType.VIEW
-    reach = None if is_server_id(user_id) else _team_reach(user_id, db, declarative_base)
+    reach = (
+        None if is_server_id(user_id) else _team_reach(user_id, db, declarative_base)
+    )
     cache = (
         None
         if _visited_classes is not None
