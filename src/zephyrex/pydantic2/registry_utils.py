@@ -33,6 +33,7 @@ from zephyrex.lib.AbstractPydantic2 import (
 )
 from zephyrex.lib.Environment import inflection
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.RequestContext import get_user_timezone
 from zephyrex.lib.TypeUnions import is_union
 from zephyrex.pydantic2.util import (
     is_reference_field_name,
@@ -1130,6 +1131,30 @@ def register_row_redactor(
 _PLAIN_TYPES = frozenset({str, int, float, bool, type(None)})
 
 
+def _iso_datetime(value: datetime) -> str:
+    """``value`` as ISO text, in the requester's timezone when it has one
+    and ``value`` is aware; as stored otherwise, or if the zone is unknown."""
+    try:
+        user_timezone = get_user_timezone()
+        if user_timezone != "UTC" and value.tzinfo is not None:
+            return value.astimezone(ZoneInfo(user_timezone)).isoformat()
+    except Exception:
+        pass
+    return value.isoformat()
+
+
+def _field_value(value: Any, visited: set) -> Any:
+    """One attribute or key of a row, for ``obj_to_dict``: plain values as
+    they are, datetimes (two on nearly every row) as ISO text without a
+    recursive call, anything else converted."""
+    kind = type(value)
+    if kind in _PLAIN_TYPES:
+        return value
+    if kind is datetime:
+        return _iso_datetime(value)
+    return obj_to_dict(value, visited)
+
+
 def obj_to_dict(obj, _visited=None):
     """
     Convert an entity to a dictionary, handling both DB entities and regular objects.
@@ -1156,20 +1181,7 @@ def obj_to_dict(obj, _visited=None):
 
     # Handle dates and times
     if isinstance(obj, datetime):
-        # Convert datetime to user's timezone before serialization
-        try:
-            from zephyrex.lib.RequestContext import get_user_timezone
-
-            user_timezone = get_user_timezone()
-            if user_timezone != "UTC" and obj.tzinfo is not None:
-                # Convert from UTC to user's timezone
-                user_tz = ZoneInfo(user_timezone)
-                obj_in_user_tz = obj.astimezone(user_tz)
-                return obj_in_user_tz.isoformat()
-        except Exception:
-            # If any error occurs, fall back to default behavior
-            pass
-        return obj.isoformat()
+        return _iso_datetime(obj)
 
     if isinstance(obj, (date, time)):
         return obj.isoformat()
@@ -1179,11 +1191,7 @@ def obj_to_dict(obj, _visited=None):
         result = {}
         for key, value in obj.items():
             if not key.startswith("_"):
-                result[key] = (
-                    value
-                    if type(value) in _PLAIN_TYPES
-                    else obj_to_dict(value, _visited)
-                )
+                result[key] = _field_value(value, _visited)
         return result
 
     # Handle lists and tuples
@@ -1216,11 +1224,7 @@ def obj_to_dict(obj, _visited=None):
             result = {}
             for key, value in obj.__dict__.items():
                 if not key.startswith("_"):
-                    result[key] = (
-                        value
-                        if type(value) in _PLAIN_TYPES
-                        else obj_to_dict(value, _visited)
-                    )
+                    result[key] = _field_value(value, _visited)
             redactor = _row_redactors.get(
                 getattr(type(obj), "__tablename__", None) or ""
             )

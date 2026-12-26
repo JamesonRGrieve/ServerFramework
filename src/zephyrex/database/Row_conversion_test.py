@@ -14,6 +14,7 @@ from zephyrex.database.AbstractDatabaseEntity import (
     _field_kinds,
     _process_nested_objects,
 )
+from zephyrex.lib.RequestContext import clear_request_context, set_request_user
 from zephyrex.pydantic2.registry_utils import obj_to_dict
 
 
@@ -119,3 +120,18 @@ def test_an_entity_converts_its_plain_and_other_values() -> None:
         "items": [1, "two"],
         "inner": {"k": 1, "when": "2026-01-01T00:00:00"},
     }
+
+
+def test_datetimes_are_given_in_the_requesters_timezone() -> None:
+    entity = _Entity()
+    try:
+        set_request_user({"user_id": "u1", "timezone": "America/Denver"})
+        local = obj_to_dict(entity)
+        set_request_user({"user_id": "u1", "timezone": "Not/AZone"})
+        unknown = obj_to_dict(entity)
+    finally:
+        clear_request_context()
+    assert local["at"] == "2026-12-24T17:00:00-07:00"
+    # A naive datetime has no zone to convert from: it is given as stored.
+    assert local["inner"]["when"] == "2026-01-01T00:00:00"
+    assert unknown["at"] == "2026-12-25T00:00:00+00:00"
