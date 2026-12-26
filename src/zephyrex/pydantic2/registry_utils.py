@@ -1143,18 +1143,6 @@ def _iso_datetime(value: datetime) -> str:
     return value.isoformat()
 
 
-def _field_value(value: Any, visited: set) -> Any:
-    """One attribute or key of a row, for ``obj_to_dict``: plain values as
-    they are, datetimes (two on nearly every row) as ISO text without a
-    recursive call, anything else converted."""
-    kind = type(value)
-    if kind in _PLAIN_TYPES:
-        return value
-    if kind is datetime:
-        return _iso_datetime(value)
-    return obj_to_dict(value, visited)
-
-
 def obj_to_dict(obj, _visited=None):
     """
     Convert an entity to a dictionary, handling both DB entities and regular objects.
@@ -1190,8 +1178,17 @@ def obj_to_dict(obj, _visited=None):
     if isinstance(obj, dict):
         result = {}
         for key, value in obj.items():
-            if not key.startswith("_"):
-                result[key] = _field_value(value, _visited)
+            if key.startswith("_"):
+                continue
+            # Plain values (most columns) as they are and datetimes (two on
+            # nearly every row) as ISO text, each without a call into here.
+            kind = type(value)
+            if kind in _PLAIN_TYPES:
+                result[key] = value
+            elif kind is datetime:
+                result[key] = _iso_datetime(value)
+            else:
+                result[key] = obj_to_dict(value, _visited)
         return result
 
     # Handle lists and tuples
@@ -1223,8 +1220,17 @@ def obj_to_dict(obj, _visited=None):
         if hasattr(obj, "__dict__"):
             result = {}
             for key, value in obj.__dict__.items():
-                if not key.startswith("_"):
-                    result[key] = _field_value(value, _visited)
+                if key.startswith("_"):
+                    continue
+                # Plain values (most columns) as they are and datetimes (two on
+                # nearly every row) as ISO text, each without a call into here.
+                kind = type(value)
+                if kind in _PLAIN_TYPES:
+                    result[key] = value
+                elif kind is datetime:
+                    result[key] = _iso_datetime(value)
+                else:
+                    result[key] = obj_to_dict(value, _visited)
             redactor = _row_redactors.get(
                 getattr(type(obj), "__tablename__", None) or ""
             )
