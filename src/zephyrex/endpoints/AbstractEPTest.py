@@ -4017,7 +4017,6 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
 
         return self.tracked_entities[save_key]
 
-
     @pytest.mark.dependency(depends=["test_GET_200_list"], scope="class")
     def test_POST_200_search(
         self,

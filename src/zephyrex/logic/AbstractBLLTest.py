@@ -1101,7 +1101,6 @@ class AbstractBLLTest(AbstractTest):
         )
         self._batch_delete_assert(entity_ids, admin_a.id, model_registry=model_registry)
 
-
     def test_hooks(self, admin_a, team_a, server, model_registry):
         """Test that the new hook_bll system is properly configured."""
         self.server = server
