@@ -1993,8 +1993,10 @@ class UserManager(AbstractBLLManager, RouterMixin):
                     raise HTTPException(status_code=401, detail="Invalid credentials")
 
         else:
-            raise field_error(
-                ("body", "password"), "Either password or token is required", MISSING
+            # Credentials come in the Authorization header: an auth answer,
+            # so 400 like the header's other refusals, not a field's 422.
+            raise HTTPException(
+                status_code=400, detail="Either password or token is required"
             )
 
         # H-8 — successful auth clears the IP-keyed counter so a user
