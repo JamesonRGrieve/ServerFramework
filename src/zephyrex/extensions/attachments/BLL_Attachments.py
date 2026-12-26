@@ -54,6 +54,7 @@ from zephyrex.logic.AbstractLogicManager import (
 from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
 from zephyrex.pydantic2.registry import BaseModel
+from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 
 # The largest file accepted: a picture or a short document.
 MAX_ASSET_BYTES = 10 * 1024 * 1024
@@ -131,6 +132,16 @@ class AssetModel(ApplicationModel, UpdateMixinModel, metaclass=ModelMeta):
     path: str = Field(..., description="Its path in that provider's store")
 
     table_comment: ClassVar[str] = "Uploaded files, stored in cloud storage"
+    # An uploader's own live assets: the upload quota sums them
+    # (``stored_bytes``) and an uploader's reads are scoped to them. Its
+    # migration (002_attachments_assets_uploader) builds it CONCURRENTLY.
+    table_indexes: ClassVar[Tuple[TableIndex, ...]] = (
+        TableIndex(
+            name="ix_assets_created_by_live",
+            columns=("created_by_user_id",),
+            where="deleted_at IS NULL",
+        ),
+    )
 
     class Create(BaseModel):
         # Set by the server: an asset is made only by the upload route.

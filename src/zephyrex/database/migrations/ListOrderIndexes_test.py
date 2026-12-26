@@ -144,6 +144,17 @@ CASES: Dict[str, Tuple[str, List[Tuple[str, str, Tuple[str, ...], Optional[str]]
             ),
         ],
     ),
+    "attachments": (
+        "002_assets_uploader_index.py",
+        [
+            (
+                "ix_assets_created_by_live",
+                "assets",
+                ("created_by_user_id",),
+                LIVE,
+            )
+        ],
+    ),
     # Declared only: auth_lockout 001 already builds it (not partial).
     "auth_lockout": (
         "",
