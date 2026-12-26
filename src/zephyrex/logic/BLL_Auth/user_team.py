@@ -119,8 +119,14 @@ class UserTeamManager(AbstractBLLManager, RouterMixin):
 
         # Only check permissions after confirming the record exists
         if "team_id" in kwargs:
-            if not self.DB.user_has_read_access(
-                self.requester.id, kwargs.get("team_id"), self.db
+            # The model's check (membership of the team), not the table
+            # class's: that one takes a record id and a db_manager, and was
+            # called without one (TypeError, a 500).
+            if not UserTeamModel.user_has_read_access(
+                self.requester.id,
+                kwargs.get("team_id"),
+                self.db,
+                model_registry=self.model_registry,
             ):
                 raise HTTPException(status_code=403, detail="get - not permissable")
 

@@ -67,3 +67,16 @@ def test_a_membership_got_by_id_carries_its_team_and_role(
     )
     read = manager.get(id=membership["row"].id, include=["team", "role"])
     _check(read, membership)
+
+
+def test_a_membership_got_by_id_and_team_checks_the_requesters_membership(
+    server: Any, model_registry: Any, membership: Dict[str, Any]
+) -> None:
+    """``get(id=…, team_id=…)`` checks that the requester belongs to the
+    team. It called the table class's read check, which needs a
+    ``db_manager`` it was not given, so it raised TypeError (a 500)."""
+    member = UserTeamManager(
+        requester_id=membership["user"], model_registry=model_registry
+    )
+    read = member.get(id=membership["row"].id, team_id=membership["team"])
+    assert str(read.id) == str(membership["row"].id)
