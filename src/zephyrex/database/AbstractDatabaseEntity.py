@@ -395,6 +395,59 @@ def _check_version(entity) -> None:
         raise StaleVersionError(table, str(entity.id))
 
 
+def _write_target(
+    cls,
+    db: Session,
+    db_manager,
+    requester_id: str,
+    permission,
+    filters,
+    check_permissions: bool,
+    criteria: Dict[str, Any],
+    allow_nonexistent: bool,
+    purpose: str,
+    action_verb: str,
+    multiple: HTTPException,
+) -> Any:
+    """The one row ``update`` or ``delete`` writes: found by ``criteria`` and
+    ``filters`` under the requester's ``permission`` filter, locked when the
+    request holds it to a version, then held to the server-only, creator and
+    version checks. ``None`` when it is missing and ``allow_nonexistent``;
+    otherwise a missing row is 404 and several are ``multiple``."""
+    additional_filters = []
+    if check_permissions:
+        from zephyrex.database.StaticPermissions import generate_permission_filter
+
+        additional_filters.append(
+            generate_permission_filter(
+                requester_id,
+                cls,
+                db,
+                db_manager.Base,
+                permission,
+                db_manager=db_manager,
+            )
+        )
+    query = _locked_for(
+        build_query(db, cls, filters=filters + additional_filters, **criteria),
+        cls,
+        criteria.get("id"),
+    )
+    try:
+        entity = query.one()
+    except NoResultFound:
+        if allow_nonexistent:
+            logger.debug(f"{cls.__name__} not found for {purpose}. Skipping.")
+            return None
+        raise HTTPException(status_code=404, detail=f"{cls.__name__} not found")
+    except MultipleResultsFound:
+        raise multiple
+    _require_system_user(cls, requester_id, action_verb)
+    _check_creator_ownership(entity, requester_id)
+    _check_version(entity)
+    return entity
+
+
 def _delete_each(cls, db: Session, requester_id: str, conditions, hooks) -> int:
     """``delete_where``'s per-row path: ``delete``'s checks and hooks for each
     row the conditions match, one commit for all."""
@@ -1924,56 +1977,25 @@ class UpdateMixin(SoftDeleteMixin):
         # Validate fields parameter
         validate_fields(cls, fields)
 
-        # Use injected database session and manager from decorator
-        # db and db_manager are already available from @with_session
-        declarative_base = db_manager.Base
-
-        # cls is already the SQLAlchemy model class
-        db_cls = cls
-
-        # Build the query to find the entity
-        additional_filters = []
-        if check_permissions:
-            # Generate permission filter for EDIT access
-            from zephyrex.database.StaticPermissions import generate_permission_filter
-
-            permission_filter = generate_permission_filter(
-                requester_id,
-                cls,
-                db,
-                declarative_base,
-                PermissionType.EDIT,
-                db_manager=db_manager,
-            )
-            additional_filters.append(permission_filter)
-
-        query = _locked_for(
-            build_query(
-                db,
-                db_cls,
-                filters=filters + additional_filters,
-                **kwargs,
-            ),
-            db_cls,
-            kwargs.get("id"),
-        )
-
-        try:
-            entity = query.one()
-        except NoResultFound:
-            if allow_nonexistent:
-                logger.debug(f"{cls.__name__} not found for update. Skipping.")
-                return None  # type: ignore[return-value]
-            raise HTTPException(status_code=404, detail=f"{cls.__name__} not found")
-        except MultipleResultsFound:
-            raise HTTPException(
+        entity = _write_target(
+            cls,
+            db,
+            db_manager,
+            requester_id,
+            PermissionType.EDIT,
+            filters,
+            check_permissions,
+            kwargs,
+            allow_nonexistent,
+            purpose="update",
+            action_verb="modify",
+            multiple=HTTPException(
                 status_code=403,
                 detail=f"Permission denied: Multiple {cls.__name__} matched query criteria",
-            )
-
-        _require_system_user(cls, requester_id, "modify")
-        _check_creator_ownership(entity, requester_id)
-        _check_version(entity)
+            ),
+        )
+        if entity is None:
+            return None  # type: ignore[return-value]
 
         # Copy updated properties to avoid modifying the input
         updated = dict(new_properties)
@@ -2157,51 +2179,24 @@ class UpdateMixin(SoftDeleteMixin):
         # db and db_manager are already available from @with_session
         declarative_base = db_manager.Base
 
-        # Get the SQLAlchemy model
-        db_cls = cls
-
-        # Build the query with permission checks
-        additional_filters = []
-        if check_permissions:
-            # Generate permission filter for DELETE access
-            from zephyrex.database.StaticPermissions import generate_permission_filter
-
-            permission_filter = generate_permission_filter(
-                requester_id,
-                cls,
-                db,
-                declarative_base,
-                PermissionType.DELETE,
-                db_manager=db_manager,
-            )
-            additional_filters.append(permission_filter)
-
-        query = _locked_for(
-            build_query(
-                db,
-                db_cls,
-                filters=filters + additional_filters,
-                **kwargs,
-            ),
-            db_cls,
-            kwargs.get("id"),
-        )
-
-        try:
-            entity = query.one()
-        except NoResultFound:
-            if allow_nonexistent:
-                logger.debug(f"{cls.__name__} not found for deletion. Skipping.")
-                return
-            raise HTTPException(status_code=404, detail=f"{cls.__name__} not found")
-        except MultipleResultsFound:
-            raise HTTPException(
+        entity = _write_target(
+            cls,
+            db,
+            db_manager,
+            requester_id,
+            PermissionType.DELETE,
+            filters,
+            check_permissions,
+            kwargs,
+            allow_nonexistent,
+            purpose="deletion",
+            action_verb="delete",
+            multiple=HTTPException(
                 status_code=500, detail=f"Multiple {cls.__name__} found"
-            )
-
-        _require_system_user(cls, requester_id, "delete")
-        _check_creator_ownership(entity, requester_id)
-        _check_version(entity)
+            ),
+        )
+        if entity is None:
+            return
 
         # Non-system users can only delete records they created, except
         # that an admin of the record's team may delete it: the DELETE
