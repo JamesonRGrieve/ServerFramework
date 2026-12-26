@@ -19,6 +19,13 @@ EXPLAIN text and BENCH_SECTIONS=jit runs every route's distinct reads under
 EXPLAIN ANALYZE with JIT off, on at the server's thresholds, and forced.
 The variants, whatif and analyze sections are SQLite-only.
 
+BENCH_SECTIONS=union (either database) builds the filter with
+StaticPermissions.UNION_GRANTS on (the whole OR of grants as one id IN
+(... UNION ALL ...)), then with GRANT_UNION on (the Permission-row grants
+and an inheriting class's reference so), times and plans each as the
+filter section does, and checks each admits the same ids for every table
+and user (#132).
+
 BENCH_SECTIONS=profile (either database) runs BENCH_PROFILE_ROUTES (default
 the two message lists) BENCH_PROFILE_REQUESTS times (20) with the endpoint
 and its dependencies inline under cProfile, and records self time per
@@ -1167,6 +1174,11 @@ class TestBenchLatency(ExtensionServerMixin):
         _log("engine", engine.url.render_as_string(hide_password=True))
         start = time.perf_counter()
         s = self._seed(server, model_registry, engine)
+        if engine.dialect.name == "postgresql":
+            # Plans on fresh tables rest on default row estimates; a live
+            # database has statistics, so the bench takes them too.
+            with engine.begin() as conn:
+                conn.exec_driver_sql("ANALYZE")
         report: Dict[str, Any] = {
             "seed_s": round(time.perf_counter() - start, 1),
             "rows": s["rows"],
@@ -1479,6 +1491,26 @@ class TestBenchLatency(ExtensionServerMixin):
             save()
         report["filter"] = self._filter_alone(model_registry, engine, s, trace)
         save()
+
+        if _want("union"):
+            # #132: the grants as id IN (... UNION ALL ...), at the top of
+            # the filter (UNION_GRANTS) or for the Permission rows and an
+            # inheriting class's reference (GRANT_UNION), each timed and
+            # planned like the filter above and held to the same ids.
+            base = model_registry.DB.manager.Base
+            or_ids = self._id_sets(model_registry, engine, s)
+            report["union"] = {}
+            for switch in ("UNION_GRANTS", "GRANT_UNION"):
+                with _patched({switch: True}, base):
+                    union_ids = self._id_sets(model_registry, engine, s)
+                    union_filter = self._filter_alone(model_registry, engine, s, trace)
+                equal = {key: union_ids[key] == or_ids[key] for key in or_ids}
+                report["union"][switch] = {
+                    "filter": union_filter,
+                    "ids_equal": equal,
+                    "all_ids_equal": all(equal.values()),
+                }
+                save()
 
         if _want("sweep"):
             # N+1: statements against page size.
