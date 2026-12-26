@@ -60,16 +60,31 @@ def test_python_work_in_the_worker_threads_makes_the_loop_late():
     """Sync routes run in the worker's thread pool, not on the loop: their
     Python work still holds the GIL the loop needs, so the loop answers
     late, past the default threshold, with as many busy threads as one
-    deployment had (28)."""
+    deployment had (28).
+
+    The worst lag over the whole burn is what is held to the threshold, not
+    ``recent()``'s last second: on a loaded runner the burn outlasts that
+    window, which then held only its tail, as threads finished, and read
+    60 ms twice (zxs-full-55 and 56)."""
+
+    class _Worst(LoopLag):
+        """A LoopLag that also keeps the worst lag it ever noted (its own
+        samples hold only the last window)."""
+
+        worst = 0.0
+
+        def note(self, lag: float, now: Any = None) -> None:
+            self.worst = max(self.worst, lag)
+            super().note(lag, now)
 
     async def measure() -> float:
-        lag = LoopLag()
+        lag = _Worst()
         lag.ensure_running()
         loop = asyncio.get_running_loop()
         await asyncio.gather(
             *(loop.run_in_executor(pool, _burn, 1.0) for _ in range(BUSY_THREADS))
         )
-        return lag.recent()
+        return lag.worst
 
     with ThreadPoolExecutor(max_workers=BUSY_THREADS) as pool:
         assert asyncio.run(measure()) >= LAG_DEFAULT_MS / 1000
