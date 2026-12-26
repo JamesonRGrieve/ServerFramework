@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, ClassVar, Dict, List, Optional, Set, Type, Union
 
 from fastapi import HTTPException
 
 from pydantic import Field
 
-from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Preconditions import expect_route_record
 from zephyrex.logic.BLL_Auth.team_authority import TeamAuthority
@@ -94,36 +93,15 @@ class UserTeamModel(
         else:
             # For backward compatibility, if neither is provided, we'll need it later
             Base = None
-        from zephyrex.database.StaticPermissions import is_root_id, is_system_user_id
+        from zephyrex.database.StaticPermissions import is_live_member, is_server_id
 
-        # ROOT_ID can access everything
-        if is_root_id(user_id):
+        # The server's own requesters (ROOT, SYSTEM) read every membership.
+        if is_server_id(user_id):
             return True
 
-        # SYSTEM_ID can access most things
-        if is_system_user_id(user_id):
-            return True
-
-        if Base is None and db_manager:
-            Base = db_manager.Base
-
-        # Only a live membership grants: enabled, not deleted, not expired.
-        UserTeamDB = cls.DB(Base)
-        memberships = (
-            db.query(UserTeamDB)
-            .filter(
-                UserTeamDB.user_id == user_id,
-                UserTeamDB.team_id == team_id,
-                UserTeamDB.enabled == True,
-                UserTeamDB.deleted_at.is_(None),
-            )
-            .all()
-        )
-        now = datetime.now(timezone.utc)
-        return any(
-            membership.expires_at is None or ensure_utc(membership.expires_at) > now
-            for membership in memberships
-        )
+        # Only a live membership of a live team grants: enabled, not deleted,
+        # not expired, the team itself not deleted.
+        return is_live_member(db, Base, user_id, team_id)
 
 
 class UserTeamManager(AbstractBLLManager, RouterMixin):

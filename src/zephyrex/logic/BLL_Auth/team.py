@@ -56,16 +56,11 @@ class TeamModel(
             PermissionResult,
             PermissionType,
             check_permission,
-            is_root_id,
-            is_system_user_id,
+            is_server_id,
         )
 
-        # ROOT_ID has read access to everything
-        if is_root_id(user_id):
-            return True
-
-        # SYSTEM_ID has read access to all teams
-        if is_system_user_id(user_id):
+        # ROOT and SYSTEM read every team.
+        if is_server_id(user_id):
             return True
 
         # Get the team to check creator and deletion rules

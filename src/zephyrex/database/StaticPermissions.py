@@ -1755,15 +1755,31 @@ def administers_team(
     """Whether ``user_id`` administers the live team ``team_id``: a live
     membership of it under the admin role or one that extends it (the rule
     the team-record DELETE filter applies)."""
+    return is_live_member(
+        db,
+        declarative_base,
+        user_id,
+        team_id,
+        role_ids=admin_role_ids(declarative_base),
+    )
+
+
+def is_live_member(
+    db: Session,
+    declarative_base: Any,
+    user_id: str,
+    team_id: Any,
+    role_ids: Optional[CTE] = None,
+) -> bool:
+    """Whether ``user_id`` belongs to the live team ``team_id`` through an
+    enabled, unexpired, undeleted membership (``_live_membership_in``); held
+    under one of ``role_ids`` when given."""
     if not team_id:
         return False
     found = db.execute(
         select(literal(1)).where(
             _live_membership_in(
-                literal(str(team_id)),
-                user_id,
-                declarative_base,
-                role_ids=admin_role_ids(declarative_base),
+                literal(str(team_id)), user_id, declarative_base, role_ids=role_ids
             )
         )
     )

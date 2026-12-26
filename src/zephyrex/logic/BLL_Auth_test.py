@@ -4613,6 +4613,38 @@ class TestOnlyLiveMembershipsCount:
         self.set_membership(model_registry, membership, **change)
         assert reads() is False
 
+    def test_a_deleted_team_grants_no_read(self, server, model_registry):
+        """A live membership of a deleted team reads nothing: the same live
+        membership every other team check uses (``is_live_member``)."""
+        from zephyrex.logic.BLL_Auth import TeamModel, UserTeamModel
+
+        member = create_user(server)
+        team: Any = TeamModel.DB(model_registry.DB.manager.Base).create(
+            requester_id=env("ROOT_ID"),
+            model_registry=model_registry,
+            return_type="dto",
+            override_dto=TeamModel,
+            name=f"deleted-team-{uuid.uuid4().hex[:8]}",
+        )
+        self.join(model_registry, member.id, str(team.id), env("USER_ROLE_ID"))
+        TeamDB = TeamModel.DB(model_registry.DB.manager.Base)
+
+        def reads() -> bool:
+            with model_registry.DB.manager._get_db_session() as session:
+                return bool(
+                    UserTeamModel.user_has_read_access(
+                        member.id, str(team.id), session, model_registry=model_registry
+                    )
+                )
+
+        assert reads() is True
+        with model_registry.DB.manager._get_db_session() as session:
+            session.query(TeamDB).filter(TeamDB.id == str(team.id)).update(
+                {TeamDB.deleted_at: datetime(2026, 1, 1, tzinfo=timezone.utc)},
+                synchronize_session=False,
+            )
+        assert reads() is False
+
     def test_role_delete_reparents_only_live_memberships(
         self, server, admin_a, team_a, model_registry
     ):
