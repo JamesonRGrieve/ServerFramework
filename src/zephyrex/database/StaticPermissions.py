@@ -1734,6 +1734,7 @@ def live_membership_filters(user_team_db_cls: Any, declarative_base: Any) -> lis
         _live_team(TeamModel.DB(declarative_base), user_team_db_cls.team_id),
     ]
 
+
 def _live_membership_in(
     team_id_column: Any,
     user_id: str,
