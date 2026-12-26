@@ -698,8 +698,8 @@ class AbstractDBTest(AbstractTest):
         self.tracked_entities[save_key] = result
         return result
 
-    # @pytest.mark.dependency(depends=["test_CRUD_create"])
     @pytest.mark.parametrize("return_type", sorted(["dict", "db", "model"]))
+    @pytest.mark.dependency(depends=["test_CRUD_create"], scope="class")
     def test_CRUD_get(self, server, admin_a, team_a, return_type):
         self.db = (
             server.app.state.model_registry.database_manager.get_session()
@@ -729,6 +729,7 @@ class AbstractDBTest(AbstractTest):
         self.tracked_entities[key] = self.db.get(self.sqlalchemy_model, entity_id)
         return self.tracked_entities[key]
 
+    @pytest.mark.dependency(depends=["test_ORM_create"], scope="class")
     def test_ORM_get(self, server, admin_a, team_a):
         self.db = (
             server.app.state.model_registry.database_manager.get_session()
@@ -812,8 +813,8 @@ class AbstractDBTest(AbstractTest):
         self.tracked_entities["CRUD_list_" + return_type] = result
         return result
 
-    # @pytest.mark.dependency(depends=["test_CRUD_create"])
     @pytest.mark.parametrize("return_type", sorted(["dict", "db", "model"]))
+    @pytest.mark.dependency(depends=["test_CRUD_create"], scope="class")
     def test_CRUD_list(self, server, admin_a, team_a, return_type):
         self.db = (
             server.app.state.model_registry.database_manager.get_session()
@@ -848,7 +849,7 @@ class AbstractDBTest(AbstractTest):
         self.tracked_entities["ORM_list"] = self.db.query(self.sqlalchemy_model).all()
         self.db.commit()
 
-    # @pytest.mark.dependency(depends=["test_ORM_create"])
+    @pytest.mark.dependency(depends=["test_ORM_create"], scope="class")
     def test_ORM_list(self, server, admin_a, team_a):
         self.db = (
             server.app.state.model_registry.database_manager.get_session()
@@ -884,7 +885,7 @@ class AbstractDBTest(AbstractTest):
             user_id, model_registry
         )
 
-    # @pytest.mark.dependency(depends=["test_CRUD_create"])
+    @pytest.mark.dependency(depends=["test_CRUD_create"], scope="class")
     def test_CRUD_count(self, server, admin_a, team_a):
         self.db = (
             server.app.state.model_registry.database_manager.get_session()
@@ -918,6 +919,7 @@ class AbstractDBTest(AbstractTest):
         ).count()
         self.db.commit()
 
+    @pytest.mark.dependency(depends=["test_ORM_create"], scope="class")
     def test_ORM_count(self, server, admin_a, team_a):
         self.db = (
             server.app.state.model_registry.database_manager.get_session()
@@ -954,7 +956,7 @@ class AbstractDBTest(AbstractTest):
             id=self.tracked_entities["CRUD_exists"]["id"],
         )
 
-    # @pytest.mark.dependency(depends=["test_CRUD_create"])
+    @pytest.mark.dependency(depends=["test_CRUD_create"], scope="class")
     def test_CRUD_exists(self, server, admin_a, team_a):
         self.db = (
             server.app.state.model_registry.database_manager.get_session()
@@ -991,6 +993,7 @@ class AbstractDBTest(AbstractTest):
         self.db.commit()
         return self.tracked_entities[key + "_result"]
 
+    @pytest.mark.dependency(depends=["test_ORM_create"], scope="class")
     def test_ORM_exists(self, server, admin_a, team_a):
         self.db = (
             server.app.state.model_registry.database_manager.get_session()
@@ -1079,8 +1082,8 @@ class AbstractDBTest(AbstractTest):
         )
         return resolved_data
 
-    # @pytest.mark.dependency(depends=["test_CRUD_create"])
     @pytest.mark.parametrize("return_type", sorted(["dict", "db", "model"]))
+    @pytest.mark.dependency(depends=["test_CRUD_get"], scope="class")
     def test_CRUD_update(self, server, admin_a, team_a, return_type):
         self.db = (
             server.app.state.model_registry.database_manager.get_session()
@@ -1112,7 +1115,7 @@ class AbstractDBTest(AbstractTest):
         self.tracked_entities["ORM_update"] = entity
         return {"name": "Updated ORM Name", "description": "Updated ORM Description"}
 
-    # @pytest.mark.dependency(depends=["test_ORM_create"])
+    @pytest.mark.dependency(depends=["test_ORM_get"], scope="class")
     def test_ORM_update(self, server, admin_a, team_a):
         self.db = (
             server.app.state.model_registry.database_manager.get_session()
@@ -1157,7 +1160,7 @@ class AbstractDBTest(AbstractTest):
             id=self.tracked_entities["CRUD_delete"]["id"],
         )
 
-    # @pytest.mark.dependency(depends=["test_CRUD_create"])
+    @pytest.mark.dependency(depends=["test_CRUD_get"], scope="class")
     def test_CRUD_delete(self, server, admin_a, team_a):
         self.db = (
             server.app.state.model_registry.database_manager.get_session()
@@ -1178,7 +1181,7 @@ class AbstractDBTest(AbstractTest):
         self._CRUD_delete(admin_a.id, team_a.id)
         self._delete_assert(admin_a.id, "CRUD_delete")
 
-    # @pytest.mark.dependency(depends=["test_CRUD_delete", "test_CRUD_get"])
+    @pytest.mark.dependency(depends=["test_CRUD_get"], scope="class")
     def test_CRUD_soft_delete(self, server, admin_a, team_a):
         self.db = (
             server.app.state.model_registry.database_manager.get_session()
@@ -1229,7 +1232,7 @@ class AbstractDBTest(AbstractTest):
         self.db.commit()
         self.tracked_entities["ORM_delete"] = True
 
-    # @pytest.mark.dependency(depends=["test_ORM_create"])
+    @pytest.mark.dependency(depends=["test_ORM_get"], scope="class")
     def test_ORM_delete(self, server, admin_a, team_a):
         self.db = (
             server.app.state.model_registry.database_manager.get_session()

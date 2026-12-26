@@ -1144,7 +1144,7 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
         self.tracked_entities[save_key] = self._assert_entity_in_response(response)
         return self.tracked_entities[save_key]
 
-    # @pytest.mark.dependency(depends=["test_POST_201"])
+    @pytest.mark.dependency(depends=["test_POST_201"], scope="class")
     def test_GET_200_id(self, server: Any, admin_a: Any, team_a: Any):
         """Test getting a single entity by ID."""
         self._create(server, admin_a.jwt, admin_a.id, key="get")
@@ -1165,7 +1165,6 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
             save_key="get_links_result",
         )
 
-    # @pytest.mark.dependency(depends=["test_POST_201"])
     def test_GET_200_fields(
         self, server: Any, admin_a: Any, team_a: Any, field_name: str
     ):
@@ -1206,7 +1205,6 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
                     not other_fields
                 ), f"Response should only contain {fields_list}, but also contains: {other_fields}"
 
-    # @pytest.mark.dependency(depends=["test_POST_201"])
     def test_GET_200_includes(
         self, server: Any, admin_a: Any, team_a: Any, navigation_property: Any
     ):
@@ -1354,7 +1352,6 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
                 fields_param in entity for entity in entities
             ), f"List response should retain field '{fields_param}' when includes are used"
 
-    # @pytest.mark.dependency(depends=["test_POST_201"])
     def test_POST_200_search_includes(
         self, server: Any, admin_a: Any, team_a: Any, navigation_property: Any
     ):
@@ -1514,7 +1511,7 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
         )
         return self.tracked_entities[save_key]
 
-    # @pytest.mark.dependency(depends=["test_POST_201"])
+    @pytest.mark.dependency(depends=["test_POST_201"], scope="class")
     def test_GET_200_list(self, server: Any, admin_a: Any, team_a: Any):
         """Test listing entities."""
         # Create three test entities individually
@@ -1526,7 +1523,6 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
         self._list(server, admin_a.jwt, admin_a.id, team_a.id)
         self._list_assert("list_result")
 
-    # @pytest.mark.dependency(depends=["test_POST_201"])
     def test_GET_200_list_pagination(self, server: Any, admin_a: Any, team_a: Any):
         """Test paginated listing of entities."""
         # Create test entities (at least 5)
@@ -1563,7 +1559,6 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
             second_page_ids
         ), "Pages should not contain overlapping entities"
 
-    # @pytest.mark.dependency(depends=["test_POST_201"])
     def test_POST_200_search_pagination(self, server: Any, admin_a: Any, team_a: Any):
         """Test paginated search of entities."""
         # Create test entities (at least 5)
@@ -1692,7 +1687,6 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
             response_eq.status_code == 200
         ), f"Filter operator __eq on {field} returned {response_eq.status_code}: {response_eq.text}"
 
-    # @pytest.mark.dependency(depends=["test_POST_201"])
     def test_GET_200_list_via_parent_team(
         self, server: Any, admin_a: Any, admin_b: Any, team_a: Any, team_b: Any
     ):
@@ -1719,7 +1713,6 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
             e["id"] == entity["id"] for e in self.tracked_entities["parent_team_list"]
         ), "Entity should be visible in list to team member"
 
-    # @pytest.mark.dependency(depends=["test_POST_201"])
     def test_GET_404_list_no_parent_team(
         self, server: Any, admin_a: Any, user_b: Any, team_a: Any
     ):
@@ -1760,7 +1753,6 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
                 response.status_code == 404
             ), f"Expected 404 for unauthorized access (prevents info leakage), got {response.status_code}"
 
-    # @pytest.mark.dependency(depends=["test_POST_201"])
     def test_GET_200_id_via_parent_team(
         self, server: Any, admin_a: Any, admin_b: Any, team_a: Any, team_b: Any
     ):
@@ -1789,7 +1781,6 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
             self.get_detail_endpoint(entity["id"], {}),
         )
 
-    # @pytest.mark.dependency(depends=["test_POST_201"])
     def test_GET_404_id_no_parent_team(
         self, server: Any, admin_a: Any, user_b: Any, team_a: Any
     ):
@@ -1830,7 +1821,6 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
             self.get_detail_endpoint(fake_id, {}),
         )
 
-    # @pytest.mark.dependency(depends=["test_POST_201"])
     def test_GET_404_other_user(
         self, server: Any, admin_a: Any, user_b: Any, team_a: Any
     ):
@@ -2169,7 +2159,7 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
         else:
             return response
 
-    # @pytest.mark.dependency(depends=["test_POST_201"])
+    @pytest.mark.dependency(depends=["test_GET_200_id"], scope="class")
     def test_PUT_200(self, server: Any, admin_a: Any, team_a: Any):
         """Test updating an entity."""
         self._create(server, admin_a.jwt, admin_a.id, team_a.id, key="update")
@@ -2277,7 +2267,6 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
                 f"stored as {stored_value!r}"
             )
 
-    # @pytest.mark.dependency(depends=["test_POST_201"])
     def test_PUT_400(self, server: Any, admin_a: Any, team_a: Any):
         """Test updating an entity with syntactically incorrect JSON."""
         self._create(server, admin_a.jwt, admin_a.id, team_a.id, key="update_malformed")
@@ -2381,7 +2370,6 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
             f"Response: {response.text}"
         )
 
-    # @pytest.mark.dependency(depends=["test_POST_201"])
     def test_PUT_404_other_user(
         self, server: Any, admin_a: Any, user_b: Any, team_a: Any
     ):
@@ -2681,14 +2669,13 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
 
         return response
 
-    # @pytest.mark.dependency(depends=["test_POST_201"])
+    @pytest.mark.dependency(depends=["test_GET_200_id"], scope="class")
     def test_DELETE_204(self, server: Any, admin_a: Any, team_a: Any):
         """Test deleting an entity."""
         self._create(server, admin_a.jwt, admin_a.id, team_a.id, key="delete")
         self._delete(server, admin_a.jwt, admin_a.id, team_a.id)
         self._delete_assert("delete", server, admin_a.jwt)
 
-    # @pytest.mark.dependency(depends=["test_POST_201"])
     def test_DELETE_404_other_user(
         self, server: Any, admin_a: Any, user_b: Any, team_a: Any
     ):
@@ -3570,12 +3557,12 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
             )
             return response
 
+    @pytest.mark.dependency(depends=["test_POST_201"], scope="class")
     def test_POST_201_batch(self, server: Any, admin_a: Any, team_a: Any):
         """Test batch creation of entities."""
         self._batch_create(server, admin_a.jwt, admin_a.id, team_a.id)
         self._batch_create_assert("batch_create_result")
 
-    # @pytest.mark.dependency(depends=["test_POST_201_batch"])
     def test_POST_201_batch_minimal(self, server: Any, admin_a: Any, team_a: Any):
         """Test batch creation of entities with only required fields."""
         self._batch_create(
@@ -3836,7 +3823,10 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
 
         return self.tracked_entities[save_key]
 
-    # @pytest.mark.dependency(depends=["test_POST_201_batch"])
+    @pytest.mark.dependency(
+        depends=["test_POST_201_batch", "test_GET_200_list", "test_PUT_200"],
+        scope="class",
+    )
     def test_PUT_200_batch(self, server: Any, admin_a: Any, team_a: Any):
         """Test batch update of entities."""
         # Create entities to update
@@ -3919,7 +3909,10 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
             response, 204, "DELETE batch", self.get_list_endpoint(path_parent_ids)
         )
 
-    # @pytest.mark.dependency(depends=["test_POST_201_batch"])
+    @pytest.mark.dependency(
+        depends=["test_POST_201_batch", "test_GET_200_list", "test_DELETE_204"],
+        scope="class",
+    )
     def test_DELETE_204_batch(self, server: Any, admin_a: Any, team_a: Any):
         """Test batch deletion of entities."""
         # Create entities to delete
@@ -4024,8 +4017,8 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
 
         return self.tracked_entities[save_key]
 
-    # @pytest.mark.dependency(depends=["test_POST_201"])
 
+    @pytest.mark.dependency(depends=["test_GET_200_list"], scope="class")
     def test_POST_200_search(
         self,
         server: Any,
@@ -4328,7 +4321,6 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
 
         return self.tracked_entities[save_key]
 
-    # @pytest.mark.dependency(depends=["test_POST_201"])
     def test_GET_200_filter(self, server: Any, admin_a: Any, team_a: Any):
         """Test filtering entities."""
         # Create an entity with a known value to filter by

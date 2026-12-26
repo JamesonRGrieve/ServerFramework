@@ -397,7 +397,6 @@ class AbstractBLLTest(AbstractTest):
     def abstract_creation_method(self):
         return self._create
 
-    # @pytest.mark.dependency(name="test_create")
     def test_create(self, admin_a, team_a, server, model_registry):
         self.server = server
         self.model_registry = model_registry
@@ -434,7 +433,7 @@ class AbstractBLLTest(AbstractTest):
         entity_id = self.tracked_entities[get_key].id
         self.tracked_entities[save_key] = manager.get(id=entity_id)
 
-    # @pytest.mark.dependency(depends=["test_create"])
+    @pytest.mark.dependency(depends=["test_create"], scope="class")
     def test_get(self, admin_a, team_a, server, model_registry):
         self.server = server
         self.model_registry = model_registry
@@ -480,7 +479,7 @@ class AbstractBLLTest(AbstractTest):
         )
         self.tracked_entities["list_result"] = manager.list()
 
-    # @pytest.mark.dependency(depends=["test_create"])
+    @pytest.mark.dependency(depends=["test_create"], scope="class")
     def test_list(self, admin_a, team_a, server, model_registry):
         self.server = server
         self.model_registry = model_registry
@@ -603,6 +602,7 @@ class AbstractBLLTest(AbstractTest):
 
         return parent_data
 
+    @pytest.mark.dependency(depends=["test_list"], scope="class")
     def test_search(
         self, admin_a, team_a, server, model_registry, search_field, search_operator
     ):
@@ -843,7 +843,7 @@ class AbstractBLLTest(AbstractTest):
         )
         return update_data
 
-    # @pytest.mark.dependency(depends=["test_create"])
+    @pytest.mark.dependency(depends=["test_get"], scope="class")
     def test_update(self, admin_a, team_a, server, model_registry):
         self.server = server
         self.model_registry = model_registry
@@ -939,7 +939,7 @@ class AbstractBLLTest(AbstractTest):
 
         self.tracked_entities["batch_update_result"] = manager.batch_update(items)
 
-    # @pytest.mark.dependency(depends=["test_create"])
+    @pytest.mark.dependency(depends=["test_list", "test_update"], scope="class")
     def test_batch_update(self, admin_a, team_a, server, model_registry):
         self.server = server
         self.model_registry = model_registry
@@ -1007,7 +1007,7 @@ class AbstractBLLTest(AbstractTest):
         manager.delete(id=entity_id)
         return entity_id
 
-    # @pytest.mark.dependency(depends=["test_create"])
+    @pytest.mark.dependency(depends=["test_get"], scope="class")
     def test_delete(self, admin_a, team_a, server, model_registry):
         self.server = server
         self.model_registry = model_registry
@@ -1071,7 +1071,7 @@ class AbstractBLLTest(AbstractTest):
 
         return entity_ids
 
-    # @pytest.mark.dependency(depends=["test_create"])
+    @pytest.mark.dependency(depends=["test_list", "test_delete"], scope="class")
     def test_batch_delete(self, admin_a, team_a, server, model_registry):
         self.server = server
         self.model_registry = model_registry
@@ -1101,7 +1101,6 @@ class AbstractBLLTest(AbstractTest):
         )
         self._batch_delete_assert(entity_ids, admin_a.id, model_registry=model_registry)
 
-    # @pytest.mark.dependency(depends=["test_create"])
 
     def test_hooks(self, admin_a, team_a, server, model_registry):
         """Test that the new hook_bll system is properly configured."""

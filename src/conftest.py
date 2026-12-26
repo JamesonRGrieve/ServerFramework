@@ -16,6 +16,7 @@ pytest_plugins = [
     "conftest_serial",
     "zephyrex.testing.fixtures",
     "zephyrex.testing.hangguard",
+    "zephyrex.testing.dependencies",
 ]
 
 # Test-only crypto material. Set BEFORE any application imports so the
