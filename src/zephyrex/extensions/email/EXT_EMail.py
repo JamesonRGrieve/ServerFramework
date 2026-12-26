@@ -1274,11 +1274,10 @@ class EXT_EMail(AbstractStaticExtension):
 
     @classmethod
     @AbstractStaticExtension.hook("bll", "invitations", "invitation", "create", "after")
-    def send_invitation_email(cls, entity, **kwargs):
-        """
-        Hook to send invitation email after invitation is created.
-        This demonstrates how extensions can hook into core functionality.
-        """
+    def send_invitation_email(cls, entity, has_account: bool = False, **kwargs):
+        """Queue the invitation email for a new invitee. Someone who already
+        has an account is asked to sign in and accept (SFO #266); anyone
+        else is invited to join."""
         try:
             if cls.root is None:
                 return
@@ -1290,12 +1289,23 @@ class EXT_EMail(AbstractStaticExtension):
                     "team": team_name,
                 }
             )
-            body = (
-                f"You've been invited to join {team_name}.\n\n"
-                f"Click here to accept: {env('FRONTEND_URL')}/accept-invitation?{query}\n\n"
-                "This invitation expires in 7 days."
-            )
-            cls.queue_email(entity.email, f"You've been invited to {team_name}", body)
+            link = f"{env('FRONTEND_URL')}/accept-invitation?{query}"
+            if has_account:
+                subject = f"Sign in to join {team_name}"
+                body = (
+                    f"You've been invited to join {team_name}.\n\n"
+                    "You already have an account: sign in, then accept the "
+                    f"invitation here: {link}\n\n"
+                    "This invitation expires in 7 days."
+                )
+            else:
+                subject = f"You've been invited to {team_name}"
+                body = (
+                    f"You've been invited to join {team_name}.\n\n"
+                    f"Click here to accept: {link}\n\n"
+                    "This invitation expires in 7 days."
+                )
+            cls.queue_email(entity.email, subject, body)
             logger.info(f"Invitation email queued for {entity.email}")
         except Exception as e:
             logger.error(f"Failed to queue invitation email: {e}")

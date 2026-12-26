@@ -100,3 +100,28 @@ class TestEmailManager(AbstractBLLTest, ExtensionServerMixin):
         assert sent["sender"] == SENDER
         assert sent["subject"] == f"You've been invited to {team_a.name}"
         assert "accept-invitation?" in sent["text_body"]
+        assert "already have an account" not in sent["text_body"]
+
+    def test_someone_with_an_account_is_asked_to_sign_in_and_accept(
+        self, admin_a, admin_b, team_a, model_registry, account_in_the_root_rotation
+    ):
+        """SFO #266: an invitee who already has an account gets their own
+        wording, asking them to sign in and accept, not to join."""
+        account = account_in_the_root_rotation
+        with InvitationManager(
+            model_registry=model_registry,
+            requester_id=admin_a.id,
+        ) as manager:
+            invitation = manager.create(
+                team_id=team_a.id,
+                role_id=env("USER_ROLE_ID"),
+                email=admin_b.email,
+            )
+        assert invitation is not None
+
+        assert account.wait_for(1, timeout=DELIVERY_TIMEOUT_SECONDS)
+        (sent,) = account.sent
+        assert sent["to"] == [admin_b.email]
+        assert sent["subject"] == f"Sign in to join {team_a.name}"
+        assert "already have an account: sign in" in sent["text_body"]
+        assert "accept-invitation?" in sent["text_body"]
