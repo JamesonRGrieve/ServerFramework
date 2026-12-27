@@ -27,7 +27,7 @@ replaced. :func:`remove_extension_members` takes an extension's members off
 again.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # Every installed member: (manager class, name) -> the extension that added it.
@@ -40,18 +40,19 @@ class ManagerMemberConflict(Exception):
 
 @dataclass(frozen=True)
 class ManagerMember:
-    """A method or property an extension adds to ``target``."""
+    """A method or property an extension adds to ``target``. ``name`` is
+    None until :func:`declared_members` gives it the attribute's name."""
 
     target: type
-    name: str
+    name: Optional[str]
     member: Any
 
 
 def manager_member(
     target: type, name: Optional[str] = None
 ) -> Callable[[Any], ManagerMember]:
-    """Mark a function or property in an extension's class body as a member
-    of ``target`` (a manager class), under ``name`` or its own name."""
+    """Declare a function or property as a member of ``target`` (a manager
+    class), under ``name`` or the extension attribute it is assigned to."""
 
     def mark(member: Any) -> ManagerMember:
         function = member.fget if isinstance(member, property) else member
@@ -59,41 +60,43 @@ def manager_member(
             raise TypeError(
                 f"manager_member takes a function or a property, not {member!r}"
             )
-        return ManagerMember(target, name or function.__name__, member)
+        return ManagerMember(target, name, member)
 
     return mark
 
 
 def declared_members(extension_class: type) -> List[ManagerMember]:
     """The members ``extension_class`` declares, in its class body's order
-    (its bases' first)."""
+    (its bases' first), each named by ``name=`` or its attribute."""
     found: Dict[str, ManagerMember] = {}
     for klass in reversed(extension_class.__mro__):
         for attribute, value in vars(klass).items():
             if isinstance(value, ManagerMember):
-                found[attribute] = value
+                found[attribute] = replace(value, name=value.name or attribute)
     return list(found.values())
 
 
 def install_extension_members(extension_name: str, extension_class: type) -> None:
     """Set each member ``extension_class`` declares on its manager class.
     All or none: a conflict is found before any member is set."""
-    members = declared_members(extension_class)
-    for member in members:
-        owner = _INSTALLED.get((member.target, member.name))
+    members = [
+        (m.target, str(m.name), m.member) for m in declared_members(extension_class)
+    ]
+    for target, name, _ in members:
+        owner = _INSTALLED.get((target, name))
         if owner == extension_name:
             continue
-        if owner is not None or hasattr(member.target, member.name):
+        if owner is not None or hasattr(target, name):
             by = f"extension {owner!r}" if owner else "the class itself"
             raise ManagerMemberConflict(
-                f"Extension {extension_name!r} adds {member.name!r} to "
-                f"{member.target.__name__}, which {by} already answers"
+                f"Extension {extension_name!r} adds {name!r} to "
+                f"{target.__name__}, which {by} already answers"
             )
-    for member in members:
-        if (member.target, member.name) in _INSTALLED:
+    for target, name, member in members:
+        if (target, name) in _INSTALLED:
             continue
-        setattr(member.target, member.name, member.member)
-        _INSTALLED[(member.target, member.name)] = extension_name
+        setattr(target, name, member)
+        _INSTALLED[(target, name)] = extension_name
 
 
 def extension_members(target: type) -> Dict[str, str]:

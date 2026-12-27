@@ -49,7 +49,7 @@ class Adds(AbstractStaticExtension):
 
     doubled = manager_member(Target)(_doubled)
     is_big = manager_member(Target)(property(_is_big))
-    tripled = manager_member(Target, name="tripled")(_three_times)
+    three_times = manager_member(Target, name="tripled")(_three_times)
 
 
 @pytest.fixture
