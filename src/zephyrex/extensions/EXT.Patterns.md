@@ -426,27 +426,34 @@ def trigger_hook(
 ## Adding Methods and Properties to Managers
 
 An extension can add a method or a property to a manager it does not own
-(`logic/AbstractLogicManager/members.py`). Mark it in the extension's class
-body with `manager_member`, naming the manager class; `self` in it is the
-manager:
+(`logic/AbstractLogicManager/members.py`). Write the member as a function
+whose first argument is the manager, typed as the manager class, and declare
+it in the extension's class body with `manager_member`; wrap a property in
+`property()`:
 
 ```python
 from zephyrex.logic.AbstractLogicManager.members import manager_member
 from zephyrex.logic.BLL_Auth.user import UserManager
 
 
+def _badge_count(users: UserManager) -> int:
+    ...
+
+
+def _has_badges(users: UserManager) -> bool:
+    ...
+
+
 class EXT_Badges(AbstractStaticExtension):
     name = "badges"
 
-    @manager_member(UserManager)
-    def badge_count(self) -> int:
-        ...
-
-    @manager_member(UserManager)
-    @property
-    def has_badges(self) -> bool:
-        ...
+    badge_count = manager_member(UserManager)(_badge_count)
+    has_badges = manager_member(UserManager)(property(_has_badges))
 ```
+
+Module-level functions keep mypy's checks: a method written in the
+extension's body would have the extension as `self`, and mypy refuses a
+decorator stacked on `@property`.
 
 - The registry sets each member on the manager class when it registers the
   extension, after its dependencies: every manager instance reaches it as

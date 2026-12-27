@@ -29,24 +29,27 @@ class Target:
         return "own"
 
 
+def _doubled(target: Target) -> int:
+    return target.value * 2
+
+
+def _is_big(target: Target) -> bool:
+    return target.value > 10
+
+
+def _three_times(target: Target) -> int:
+    return target.value * 3
+
+
 class Adds(AbstractStaticExtension):
     name: ClassVar[str] = "sfo21_adds"
     description: ClassVar[str] = "adds to Target"
     version: ClassVar[str] = "0.0.1"
     dependencies: ClassVar[Dependencies] = Dependencies([])
 
-    @manager_member(Target)
-    def doubled(self) -> int:
-        return self.value * 2
-
-    @manager_member(Target)
-    @property
-    def is_big(self) -> bool:
-        return self.value > 10
-
-    @manager_member(Target, name="tripled")
-    def three_times(self) -> int:
-        return self.value * 3
+    doubled = manager_member(Target)(_doubled)
+    is_big = manager_member(Target)(property(_is_big))
+    tripled = manager_member(Target, name="tripled")(_three_times)
 
 
 @pytest.fixture

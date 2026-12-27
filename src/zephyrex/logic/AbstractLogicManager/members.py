@@ -2,20 +2,21 @@
 """Methods and properties an extension adds to a manager it does not own
 (SFO #21).
 
-An extension marks a function or a property in its class body with
-:func:`manager_member`, naming the manager class it extends::
+An extension declares a member with :func:`manager_member`, naming the
+manager class it extends. The function takes the manager as its first
+argument; a property is wrapped in ``property()``::
+
+    def _badge_count(users: UserManager) -> int:
+        ...
+
+    def _has_badges(users: UserManager) -> bool:
+        ...
 
     class EXT_Badges(AbstractStaticExtension):
         name = "badges"
 
-        @manager_member(UserManager)
-        def badge_count(self) -> int:  # ``self`` is the UserManager
-            ...
-
-        @manager_member(UserManager)
-        @property
-        def has_badges(self) -> bool:
-            ...
+        badge_count = manager_member(UserManager)(_badge_count)
+        has_badges = manager_member(UserManager)(property(_has_badges))
 
 When the registry registers the extension (after its dependencies), each
 marked member is set on the manager class as an ordinary class attribute:
