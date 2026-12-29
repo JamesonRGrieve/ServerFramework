@@ -262,11 +262,11 @@ class TestWhatItCloses:
         there are too many names to remember."""
         base = world.registry.DB.manager.Base
         looked_up = []
-        real = SP._denial_names
+        real = SP._denials_walk
 
-        def names(denial_db_cls, user_id, *rest):
-            looked_up.append(user_id)
-            return real(denial_db_cls, user_id, *rest)
+        def walk(*args):
+            looked_up.append(True)
+            return real(*args)
 
         def reached(who) -> bool:
             looked_up.clear()
@@ -285,15 +285,15 @@ class TestWhatItCloses:
         ):
             denial = deny(world, world.owner, **whom)
             with monkeypatch.context() as counted:
-                counted.setattr(SP, "_denial_names", names)
+                counted.setattr(SP, "_denials_walk", walk)
                 assert reached(world.member), whom
-                assert looked_up == [world.member.id]
+                assert looked_up == [True]
                 assert not reached(world.stranger)
                 assert looked_up == []
                 counted.setattr(SP, "MAX_DENIED_SUBJECTS", 0)
                 counted.setattr(SP, "DENIALS_SEEN_TTL_SECONDS", 0.0)
                 assert not reached(world.stranger)
-                assert looked_up == [world.stranger.id]
+                assert looked_up == [True]
             assert remove(world, world.owner, denial).status_code == 200
 
     def test_more_than_a_request_carries_still_hold(self, world, monkeypatch):

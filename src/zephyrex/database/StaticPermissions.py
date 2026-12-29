@@ -1668,6 +1668,10 @@ _REACH_USER = "zephyrex_reach_user_id"
 # table again rather than carry every id.
 MAX_RESOLVED_DENIALS = 200
 _REACH_WALK_ATTR = "_zephyrex_reach_walk"
+# The noes naming the bound user, whose teams and their parents are bound
+# too; kept on the base like the walk, and as costly to build.
+_REACH_UP = "zephyrex_reach_up"
+_DENIALS_WALK_ATTR = "_zephyrex_denials_walk"
 
 
 def _reach_walk(declarative_base: Any) -> Any:
@@ -1721,6 +1725,29 @@ def _denied_subjects(
     return subjects
 
 
+def _denials_walk(denial_db_cls: Any, declarative_base: Any) -> Any:
+    """The statement reading the live noes naming the user bound to
+    ``_REACH_USER``, reached by the teams bound to ``_REACH_UP``."""
+    kept = declarative_base.__dict__.get(_DENIALS_WALK_ATTR)
+    if kept is not None and kept[0] is denial_db_cls:
+        return kept[1]
+    up: BindParameter[Any] = bindparam(_REACH_UP, expanding=True)
+    naming = select(
+        denial_db_cls.resource_type,
+        denial_db_cls.resource_id,
+        *(getattr(denial_db_cls, level.denial_field) for level in PermissionType),
+    ).where(
+        _denial_names(
+            denial_db_cls,
+            bindparam(_REACH_USER),
+            lambda team_id: team_id.in_(up),
+            declarative_base,
+        )
+    )
+    setattr(declarative_base, _DENIALS_WALK_ATTR, (denial_db_cls, naming))
+    return naming
+
+
 def _denials_naming(
     user_id: str, up: tuple, db: Session, declarative_base: Any, memo: _ReachMemo
 ) -> Optional[tuple]:
@@ -1736,16 +1763,11 @@ def _denials_naming(
     if subjects is not None and subjects.isdisjoint((str(user_id), *map(str, up))):
         return ()
     flags = [level.denial_field for level in PermissionType]
-    naming = select(
-        denial_db_cls.resource_type,
-        denial_db_cls.resource_id,
-        *(getattr(denial_db_cls, flag) for flag in flags),
-    ).where(
-        _denial_names(
-            denial_db_cls, user_id, lambda team_id: team_id.in_(up), declarative_base
-        )
-    )
-    found = db.execute(naming.limit(MAX_RESOLVED_DENIALS + 1)).all()
+    naming = _denials_walk(denial_db_cls, declarative_base)
+    found = db.execute(
+        naming.limit(MAX_RESOLVED_DENIALS + 1),
+        {_REACH_USER: user_id, _REACH_UP: list(up)},
+    ).all()
     if len(found) > MAX_RESOLVED_DENIALS:
         return None
     return tuple(
