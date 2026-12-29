@@ -340,11 +340,9 @@ class HookedRoute(APIRoute):
 
         async def hooked(request: Request) -> Response:
             mark = getattr(endpoint, ROUTE_MARK, None)
-            hooks = (
-                mark[0]._hook_registry.layer_hooks(ROUTE_LAYER, mark[1])
-                if mark is not None and hasattr(mark[0], "_hook_registry")
-                else None
-            )
+            if mark is None or not hasattr(mark[0], "_hook_registry"):
+                return await handle(request)
+            hooks = mark[0]._hook_registry.layer_hooks(ROUTE_LAYER, mark[1])
             if hooks is None:
                 return await handle(request)
             context = RouteHookContext(mark[0], mark[1], request)
