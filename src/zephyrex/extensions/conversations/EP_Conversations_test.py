@@ -135,6 +135,10 @@ PROBED_WITH_A_RECORDING = (
     "probed with transcription stubbed, in "
     "extensions/conversations/Voice_requester_test.py"
 )
+PROBED_WITH_BRANCHES = (
+    "probed on a conversation with branches, in "
+    "extensions/conversations/Branches_test.py"
+)
 
 
 def _probe_thread(context: ProbeContext) -> Any:
@@ -193,6 +197,10 @@ class TestConversationEndpoints(AbstractEPTest, ExtensionServerMixin):
         "ConversationManager.direct_message_route": _probe_direct_message,
         "ConversationManager.export_route": _probe_export,
         "ConversationManager.import_route": _probe_import,
+    }
+    query_probes_pending = {
+        "ConversationManager.switch_branch_route": PROBED_WITH_BRANCHES,
+        "ConversationManager.messages_route": PROBED_WITH_BRANCHES,
     }
 
     # Parent entities for conversations. `user_id` is genuinely optional on
@@ -486,7 +494,10 @@ class TestMessageEndpoints(AbstractEPTest, ExtensionServerMixin):
     }
     unique_fields = []
     query_probes = {"MessageManager.thread_route": _probe_thread}
-    query_probes_pending = {"MessageManager.voice_route": PROBED_WITH_A_RECORDING}
+    query_probes_pending = {
+        "MessageManager.voice_route": PROBED_WITH_A_RECORDING,
+        "MessageManager.rewrite_route": PROBED_WITH_BRANCHES,
+    }
 
     # Tests to skip (if any)
     _skip_tests = [

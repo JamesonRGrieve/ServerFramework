@@ -10,7 +10,8 @@ is sent in a request's body, never in a URL, which logs and Referer headers
 repeat: a client's link should carry it in the fragment (after ``#``).
 
 A reader gets the conversation as a file (``ConversationFile``: names, no ids
-or addresses), with the messages posted up to when the share was made. What
+or addresses), with the messages posted up to when the share was made, in the
+branch the conversation was on then: its other branches are never shared. What
 is written later is never shared by it: a new message is left out, and so is
 the text of one edited since; a deleted message is gone.
 
@@ -84,6 +85,9 @@ class ConversationShareModel(
     )
     expires_at: Optional[datetime] = Field(
         None, description="When the share ends; none: when it is deleted"
+    )
+    branch_id: Optional[str] = Field(
+        None, description="The branch it shares; none: the first line"
     )
 
     table_comment: ClassVar[str] = "Read-only links to conversations"
@@ -163,7 +167,8 @@ class ConversationShareManager(AbstractBLLManager, RouterMixin):
         conversations = ConversationManager(
             requester_id=requester_id, model_registry=self.model_registry
         )
-        if conversations.get(id=conversation_id).user_id != requester_id:
+        conversation = conversations.get(id=conversation_id)
+        if conversation.user_id != requester_id:
             raise HTTPException(
                 status_code=403, detail="Only the owner shares a conversation"
             )
@@ -184,7 +189,7 @@ class ConversationShareManager(AbstractBLLManager, RouterMixin):
                 detail=f"This conversation has {MAX_SHARES} shares; delete one first",
             )
         # One too long to read is refused now, not when a reader opens it.
-        save(conversations, conversation_id)
+        save(conversations, conversation_id, branch_id=conversation.branch_id)
         token = secrets.token_urlsafe(TOKEN_BYTES)
         row = create_as(
             ConversationShareModel,
@@ -194,6 +199,7 @@ class ConversationShareManager(AbstractBLLManager, RouterMixin):
             user_id=requester_id,
             token_hash=secret_digest(token),
             expires_at=expires_at,
+            branch_id=conversation.branch_id,
         )
         announce(conversation_id, SHARE_CREATED, conversation_id)
         return ConversationShared(
@@ -259,7 +265,12 @@ class ConversationShareManager(AbstractBLLManager, RouterMixin):
             requester_id=share.user_id, model_registry=self.model_registry
         )
         try:
-            return save(conversations, share.conversation_id, until=share.created_at)
+            return save(
+                conversations,
+                share.conversation_id,
+                until=share.created_at,
+                branch_id=share.branch_id,
+            )
         except HTTPException as error:
             if error.status_code in (403, 404):
                 raise refused from None

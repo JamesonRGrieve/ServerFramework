@@ -161,6 +161,21 @@ The schema is `ConversationFile` (`ConversationFile.py`): people by name only, u
 messages. A loaded message has `imported_author` and `written_at`, what the file says; it is
 never credited to an account. Feedback, artifacts and deleted messages are not in the file.
 
+### Branches
+- `POST /v1/message/{id}/rewrite` `{content}` - The author says a message another way (201): a new branch leaves before it
+- `POST /v1/conversation/branch` `{conversation_id, after_message_id}` - A new branch after a message; `null`: from the start
+- `GET /v1/conversation/branch?conversation_id=...` - The branches: `parent_id` (the branch it left; `null`: the first line) and `after_message_id`
+- `PUT /v1/conversation/{id}/branch` `{branch_id}` - Put the conversation on a branch; `null`: the first line
+- `GET /v1/conversation/{id}/messages?branch_id=&before=&limit=` - `{branch_id, messages, earlier}`, the last messages of a branch, oldest first (`first`: the first line; left out: the one it is on)
+
+A conversation starts as one line. A branch shows its own messages and, up to where it left,
+those of the branch it left; nothing is copied, changed or lost. A conversation is on one
+branch at a time (`branch_id` on it), for everyone in it: whoever can post there makes and
+switches branches, and the live feed says `branch.switched`. New messages go in that branch
+unless they name another. The abilities, a saved file and a share read the branch it is on; a
+share keeps to the one it was made on. `GET /v1/message` lists every branch's messages, each
+with its `branch_id`. At most 200 branches per conversation; none is deleted on its own.
+
 ### Sharing by Link
 - `POST /v1/conversation/share/new` - The owner shares a conversation (201); the answer's `token` is shown once
 - `GET /v1/conversation/share` - The requester's own shares, never their tokens

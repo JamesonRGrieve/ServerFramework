@@ -163,6 +163,15 @@ route of the extension, and doesn't reach a member's agents outside the team.
   a reply). A turn whose server died is left out after 30 minutes. A reply
   streamed word by word is `lib/DetachedStreams`: begin, follow from any
   frame, stop.
+- `POST /v1/conversation_agent/answer-again` `{message_id}`: have a message
+  answered again, by the agents that answer in its conversation; an agent's
+  answer stands for the message it answers. 202 with `{conversation_id,
+  message_id, branch_id}`: the conversation is now on that new branch
+  (EXT.conversations.md, Branches), the answers go there, and those there
+  were stay in the old one. For anyone who can post there; 409 when no agent
+  answers. An agent's answer always goes in the branch of the message it
+  answers (or the one it was asked for in), whatever branch the conversation
+  has been put on since.
 - `GET /v1/agent/{agent_id}/abilities`: the agent's tools.
 - `GET /v1/activity/hierarchy/{invocation_instance_id}`: a turn's activity
   trees.

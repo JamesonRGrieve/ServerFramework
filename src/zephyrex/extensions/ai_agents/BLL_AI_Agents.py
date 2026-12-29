@@ -59,6 +59,7 @@ from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptManager, PromptM
 from zephyrex.extensions.conversations.BLL_Conversations import (
     ArtifactManager,
     ArtifactModel,
+    ConversationBranchManager,
     ConversationManager,
     ConversationModel,
     MessageManager,
@@ -729,6 +730,11 @@ class InvocationInstanceModel(
     trigger_message_id: Optional[str] = Field(
         None, description="The conversation message that fired this turn"
     )
+    reply_branch_id: Optional[str] = Field(
+        None,
+        description="Set by the server: the conversation's branch the answer goes "
+        "in; none: its message's",
+    )
     payload: Optional[str] = Field(
         None, description="Prompt/context handed to this specific firing"
     )
@@ -1100,6 +1106,20 @@ class ConversationAgentModel(
         auto_respond: Optional[bool] = None
 
 
+class AnswerAgain(RouteModel):
+    message_id: str = Field(
+        ..., description="An agent's answer, or the message to answer"
+    )
+
+
+class AnsweringAgain(RouteModel):
+    conversation_id: str
+    message_id: str = Field(..., description="The message being answered again")
+    branch_id: str = Field(
+        ..., description="Where the new answers go; the conversation is on it now"
+    )
+
+
 class ConversationAgentManager(AbstractBLLManager, RouterMixin):
     _model = ConversationAgentModel
 
@@ -1147,6 +1167,59 @@ class ConversationAgentManager(AbstractBLLManager, RouterMixin):
             else []
         )
         return [text for text in (named, *(p.content for p in own)) if text]
+
+    def answer_again(self, message_id: str) -> AnsweringAgain:
+        """Have a message answered again (or, given an agent's answer, the
+        message it answers), by the agents that answer in its conversation,
+        in a new branch after it: the answers there are stay. Whoever may
+        post in the conversation may."""
+        messages = _as(MessageManager, self)
+        message = messages.get(id=message_id)
+        if message.user_id is None:
+            asked = messages.recent(
+                message.conversation_id,
+                1,
+                message.branch_id,
+                before=message_id,
+                filters=[messages.DB.user_id.is_not(None)],
+            )
+            if not asked:
+                raise HTTPException(
+                    status_code=409, detail="This answers no one's message"
+                )
+            message = asked[0]
+        if not _woken_seats(self.model_registry, message):
+            raise HTTPException(
+                status_code=409, detail="No agent answers in this conversation"
+            )
+        branch = _as(ConversationBranchManager, self).create(
+            conversation_id=message.conversation_id, after_message_id=message.id
+        )
+        from zephyrex.logic.BackgroundWork import fire_and_forget
+
+        fire_and_forget(
+            _wake_agents_for(self.model_registry, message, branch.id),
+            owner=getattr(self.model_registry, "database_manager", None),
+        )
+        return AnsweringAgain(
+            conversation_id=message.conversation_id,
+            message_id=message.id,
+            branch_id=branch.id,
+        )
+
+    @custom_route(
+        method="POST",
+        path="/answer-again",
+        input_model=AnswerAgain,
+        output_model=AnsweringAgain,
+        status_code=202,
+        authentication_type="jwt",
+        openapi_tags=("Conversation Agents",),
+        summary="Have a message answered again, in a new branch of its conversation",
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
+    )
+    def answer_again_route(self, body: AnswerAgain) -> AnsweringAgain:
+        return self.answer_again(body.message_id)
 
 
 class ProviderInstanceAgentModel(
@@ -2086,7 +2159,9 @@ def fire_conversation_message_turns(context: HookContext) -> None:
     fire_and_forget(wake(), owner=getattr(registry, "database_manager", None))
 
 
-async def _wake_agents_for(registry: Any, message: Any) -> None:
+async def _wake_agents_for(
+    registry: Any, message: Any, reply_branch_id: Optional[str] = None
+) -> None:
     from zephyrex.extensions.ai_agents.AgentTurnExecutor import fire_turn
     from zephyrex.extensions.ai_agents.EventSources import count_firing
 
@@ -2101,6 +2176,7 @@ async def _wake_agents_for(registry: Any, message: Any) -> None:
                 message.content,
                 trigger_id=listening[0].id if listening else None,
                 trigger_message_id=message.id,
+                reply_branch_id=reply_branch_id,
             )
         except HTTPException as refused:
             logger.warning(

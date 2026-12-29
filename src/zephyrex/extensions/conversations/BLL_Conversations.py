@@ -25,6 +25,11 @@ on the same feed (``announce``). A
 participant who is removed, or a conversation deleted, ends the streams it
 closes.
 
+A conversation can go on in another way after any message: a branch (see
+``Branches``). It is on one branch at a time, for everyone in it; new messages
+go there, and what reads "the conversation" (the abilities, a saved file, a
+share) reads that one.
+
 A conversation is saved as a file by anyone who can read it, and loaded as a
 new conversation of whoever loads it (see ``ConversationFile``).
 """
@@ -46,6 +51,7 @@ from pydantic import BaseModel as RouteModel
 from pydantic import Field, model_validator
 from sqlalchemy import exists, select, true
 
+from zephyrex.extensions.conversations.Branches import CURRENT, shown_in, up_to
 from zephyrex.extensions.conversations.ConversationFile import (
     ConversationFile,
     load,
@@ -57,6 +63,7 @@ from zephyrex.lib.Environment import env_int
 from zephyrex.lib.EventStream import event_stream
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Preconditions import expect_route_record
+from zephyrex.lib.RecordTarget import can_edit
 from zephyrex.lib.Rooms import room_of
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -76,18 +83,28 @@ from zephyrex.logic.AbstractLogicManager.ownership import (
 )
 from zephyrex.logic.BLL_Auth import TeamModel, UserModel
 from zephyrex.logic.EventBus import follow, get_event_bus
+from zephyrex.logic.RootAccess import root_update
 from zephyrex.logic.UserVisibility import require_visible_user
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
+from zephyrex.pydantic2.fastapi.types import RouteType
 from zephyrex.pydantic2.registry import BaseModel
 from zephyrex.lib.ValidationErrors import field_error
 
 MAX_THREAD_DEPTH = 10
 MAX_THREAD_MESSAGES = 1000
+MAX_BRANCHES = 200
+BRANCHES_STAY = "A branch stays as long as its conversation"
+# Messages of a branch one request reads.
+MAX_SHOWN = 200
+# What names a conversation's first line where a branch's id is expected.
+FIRST_LINE = "first"
 
 # The live feed's event types.
 MESSAGE_CREATED = "message.created"
 MESSAGE_UPDATED = "message.updated"
 MESSAGE_DELETED = "message.deleted"
+# The id is the branch's, or the conversation's for its first line.
+BRANCH_SWITCHED = "branch.switched"
 PARTICIPANT_REMOVED = "participant.removed"
 CONVERSATION_DELETED = "conversation.deleted"
 # How often an idle feed sends a comment, so proxies keep it open and a
@@ -352,6 +369,9 @@ class ConversationModel(
     is_group_chat: bool = Field(
         False, description="Whether this conversation is a group chat"
     )
+    branch_id: Optional[str] = Field(
+        None, description="The branch it is on now; none: the first line"
+    )
 
     table_comment: ClassVar[str] = (
         "Conversations represent structured discussions between users"
@@ -421,6 +441,58 @@ class ConversationUserModel(
         favourite: Optional[bool] = None
 
 
+class ConversationBranchModel(
+    ApplicationModel,
+    UpdateMixinModel,
+    ParentMixinModel.Optional,
+    ConversationModel.Reference,
+    metaclass=ModelMeta,
+):
+    """Where a conversation goes on in another way (see ``Branches``).
+    ``parent_id`` is the branch it left; none: the first line."""
+
+    after_message_id: Optional[str] = Field(
+        None, description="The last message shared with it; none: it shares none"
+    )
+    after_created_at: Optional[datetime] = Field(
+        None, description="When that message was posted"
+    )
+
+    table_comment: ClassVar[str] = (
+        "Where a conversation goes on in another way after a message"
+    )
+    permission_references: ClassVar[List[str]] = ["conversation"]
+
+    class Create(BaseModel, ConversationModel.Reference.ID):
+        after_message_id: Optional[str] = Field(
+            None,
+            description="The last message the branch shares; none: it starts afresh",
+        )
+
+    class Update(BaseModel):
+        pass
+
+    class Search(
+        ApplicationModel.Search,
+        UpdateMixinModel.Search,
+        ParentMixinModel.Search,
+        ConversationModel.Reference.ID.Search,
+    ):
+        after_message_id: Optional[StringSearchModel] = None
+
+
+class SwitchBranch(RouteModel):
+    branch_id: Optional[str] = Field(
+        ..., description="A branch of the conversation; null: the first line"
+    )
+
+
+class ConversationMessages(RouteModel):
+    branch_id: Optional[str] = Field(None, description="The branch shown")
+    messages: List["MessageModel"] = Field(..., description="Oldest first")
+    earlier: bool = Field(..., description="Whether there are earlier ones")
+
+
 class ParticipantRequest(RouteModel):
     user_id: str = Field(..., min_length=1, description="The user to add")
 
@@ -472,6 +544,33 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
         return ArtifactManager(
             requester_id=self.requester.id, model_registry=self.model_registry
         )
+
+    @property
+    def branches(self) -> "ConversationBranchManager":
+        return ConversationBranchManager(
+            requester_id=self.requester.id, model_registry=self.model_registry
+        )
+
+    def switch_branch(self, conversation_id: str, branch_id: Optional[str]) -> Any:
+        """Put the conversation on one of its branches, for everyone in it:
+        who may post in it may."""
+        self.get(id=conversation_id)
+        if not server_side(self.requester.id) and not can_edit(
+            self.model_registry,
+            str(self.requester.id),
+            "conversation",
+            conversation_id,
+        ):
+            raise HTTPException(
+                status_code=403, detail="Only who can post here switches branches"
+            )
+        if branch_id is not None:
+            self.branches.require(conversation_id, branch_id)
+        root_update(
+            ConversationModel, self.model_registry, conversation_id, branch_id=branch_id
+        )
+        announce(conversation_id, BRANCH_SWITCHED, branch_id or conversation_id)
+        return self.get(id=conversation_id)
 
     @property
     def conversation_users(self) -> "ConversationUserManager":
@@ -655,6 +754,53 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
         )
 
     @custom_route(
+        method="PUT",
+        path="/{conversation_id}/branch",
+        input_model=SwitchBranch,
+        output_model=ConversationModel,
+        authentication_type="jwt",
+        openapi_tags=("Conversations",),
+        summary="Put a conversation on one of its branches, for everyone in it",
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
+    )
+    def switch_branch_route(
+        self, conversation_id: str, body: SwitchBranch
+    ) -> ConversationModel:
+        switched: ConversationModel = self.switch_branch(
+            conversation_id, body.branch_id
+        )
+        return switched
+
+    @custom_route(
+        method="GET",
+        path="/{conversation_id}/messages",
+        output_model=ConversationMessages,
+        authentication_type="jwt",
+        openapi_tags=("Conversations",),
+        summary="The last messages of the branch a conversation is on, or of another",
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
+    )
+    def messages_route(
+        self,
+        conversation_id: str,
+        branch_id: Optional[str] = None,
+        before: Optional[str] = None,
+        limit: int = 50,
+    ) -> ConversationMessages:
+        """``branch_id``: ``first`` for the first line; left out, the branch
+        the conversation is on. ``before``: a message's id, for the ones
+        before it."""
+        if not 1 <= limit <= MAX_SHOWN:
+            raise field_error(("query", "limit"), f"This is 1-{MAX_SHOWN}")
+        shown = self.get(id=conversation_id).branch_id
+        if branch_id is not None:
+            shown = None if branch_id == FIRST_LINE else branch_id
+        found = self.messages.recent(conversation_id, limit + 1, shown, before)
+        return ConversationMessages(
+            branch_id=shown, messages=found[-limit:], earlier=len(found) > limit
+        )
+
+    @custom_route(
         method="GET",
         path="/{conversation_id}/export",
         output_model=ConversationFile,
@@ -764,6 +910,71 @@ class ConversationUserManager(AbstractBLLManager, RouterMixin):
         super().delete(id)
 
 
+class ConversationBranchManager(AbstractBLLManager, RouterMixin):
+    """A conversation's branches: made by whoever may post in it, which puts
+    the conversation on the new one. None is changed or deleted: what they
+    show goes on being the conversation's."""
+
+    _model = ConversationBranchModel
+
+    prefix: ClassVar[Optional[str]] = "/v1/conversation/branch"
+    tags: ClassVar[Optional[List[str]]] = ["Conversation Branches"]
+    auth_type: ClassVar[AuthType] = AuthType.JWT
+    routes_to_register: ClassVar[Optional[List[RouteType]]] = [
+        RouteType.GET,
+        RouteType.LIST,
+        RouteType.CREATE,
+    ]
+
+    @property
+    def _conversations(self) -> ConversationManager:
+        return ConversationManager(
+            requester_id=self.requester.id, model_registry=self.model_registry
+        )
+
+    def create_validation(self, entity: Any) -> None:
+        self._conversations.get(id=entity.conversation_id)
+        if self.count(conversation_id=entity.conversation_id) >= MAX_BRANCHES:
+            raise HTTPException(
+                status_code=409,
+                detail=f"A conversation has at most {MAX_BRANCHES} branches",
+            )
+
+    def create(self, **kwargs: Any) -> Any:
+        """A branch after a message of the conversation (or from its start),
+        which the conversation is then on."""
+
+        def leaving(fields: Dict[str, Any]) -> Dict[str, Any]:
+            fields["parent_id"] = fields["after_created_at"] = None
+            after = fields.get("after_message_id")
+            # Anything malformed is left for validation (422).
+            if isinstance(after, str):
+                message = self._conversations.messages.get(id=after)
+                if message.conversation_id != fields.get("conversation_id"):
+                    raise field_error(
+                        ("body", "after_message_id"),
+                        "This message is in another conversation",
+                    )
+                fields["parent_id"] = message.branch_id
+                fields["after_created_at"] = message.created_at
+            return fields
+
+        with self.trusted_fields("parent_id", "after_created_at"):
+            result = super().create(**each_created(kwargs, leaving))
+        for branch in created_records(result):
+            self._conversations.switch_branch(branch.conversation_id, branch.id)
+        return result
+
+    def delete(self, id: str) -> None:
+        """Never: the branches that leave it show its messages."""
+        raise HTTPException(status_code=405, detail=BRANCHES_STAY)
+
+    def require(self, conversation_id: str, branch_id: str) -> None:
+        """404 unless it is a branch of the conversation."""
+        if not self.list(id=branch_id, conversation_id=conversation_id, limit=1):
+            raise HTTPException(status_code=404, detail="Branch not found")
+
+
 class MessageModel(
     ApplicationModel,
     UpdateMixinModel,
@@ -788,6 +999,9 @@ class MessageModel(
         None,
         description="When it was written, according to the file it was loaded from",
     )
+    branch_id: Optional[str] = Field(
+        None, description="The branch the message is in; none: the first line"
+    )
 
     table_comment: ClassVar[str] = (
         "Messages represent individual communications within conversations, "
@@ -809,6 +1023,10 @@ class MessageModel(
         user_id: Optional[str] = Field(
             None, description="Set by the server: the poster, or none for an agent"
         )
+        branch_id: Optional[str] = Field(
+            None,
+            description="The branch to post in; none: the one the conversation is on",
+        )
 
     class Update(BaseModel):
         content: Optional[str] = Field(None, description="New content for the message")
@@ -823,6 +1041,15 @@ class MessageModel(
         content: Optional[StringSearchModel] = None
         user_id: Optional[StringSearchModel] = None
         is_deleted: Optional[bool] = None
+        branch_id: Optional[StringSearchModel] = None
+
+
+# It names MessageModel, defined after the manager whose route answers it.
+ConversationMessages.model_rebuild()
+
+
+class RewriteMessage(RouteModel):
+    content: str = Field(..., min_length=1, description="What it says instead")
 
 
 class VoiceMessageRequest(RouteModel):
@@ -859,22 +1086,54 @@ class MessageManager(AbstractBLLManager, RouterMixin):
                 raise field_error(
                     ("body", "parent_id"), "A reply is in its parent's conversation"
                 )
+        if entity.branch_id and entity.branch_id != conversation.branch_id:
+            self._branches.require(conversation.id, entity.branch_id)
+
+    @property
+    def _branches(self) -> ConversationBranchManager:
+        return ConversationBranchManager(
+            requester_id=self.requester.id, model_registry=self.model_registry
+        )
+
+    def _current_branch(self, conversation_id: Any) -> Optional[str]:
+        """The branch the conversation is on; None too for what names no
+        conversation, which validation answers."""
+        if not isinstance(conversation_id, str):
+            return None
+        conversation = ConversationManager(
+            requester_id=self.requester.id, model_registry=self.model_registry
+        ).get(id=conversation_id)
+        branch_id: Optional[str] = conversation.branch_id
+        return branch_id
 
     def create(self, **kwargs: Any) -> Any:
         """Messages by the requester (ROOT and SYSTEM name the author, or
-        none). Agent replies to new messages are the ``ai_agents``
-        extension's create hook."""
+        none), in the branch named or the one the conversation is on. Agent
+        replies to new messages are the ``ai_agents`` extension's create
+        hook."""
         authored = owned_by(self.requester.id, server_may_leave_unowned=True)
-        result = super().create(**each_created(kwargs, authored))
+
+        def placed(fields: Dict[str, Any]) -> Dict[str, Any]:
+            fields = authored(fields)
+            if not fields.get("branch_id"):
+                fields["branch_id"] = self._current_branch(
+                    fields.get("conversation_id")
+                )
+            return fields
+
+        result = super().create(**each_created(kwargs, placed))
         for message in created_records(result):
             announce(message.conversation_id, MESSAGE_CREATED, message.id)
         return result
 
     def create_agent_message(self, **kwargs: Any) -> Any:
         """A message an agent posts, with no author, into a conversation
-        the requester (the agent's user) can post in."""
+        the requester (the agent's user) can post in. ``branch_id=None`` is
+        the first line; left out, the branch the conversation is on."""
         kwargs.pop("entities", None)
         kwargs["user_id"] = None
+        if "branch_id" not in kwargs:
+            kwargs["branch_id"] = self._current_branch(kwargs.get("conversation_id"))
         result = super().create(**kwargs)
         for message in created_records(result):
             announce(message.conversation_id, MESSAGE_CREATED, message.id)
@@ -941,15 +1200,82 @@ class MessageManager(AbstractBLLManager, RouterMixin):
             level = [reply.id for reply in replies]
         return thread
 
-    def recent(self, conversation_id: str, limit: int) -> List[MessageModel]:
-        """The last ``limit`` messages of a conversation, oldest first."""
+    def shown(self, conversation_id: str, branch_id: Optional[str]) -> Any:
+        """The filter for the messages a branch shows (None: the first
+        line); 404 for a branch the conversation doesn't have."""
+        branches: Dict[str, Any] = {}
+        if branch_id is not None:
+            found = self._branches.list(conversation_id=conversation_id)
+            branches = {str(branch.id): branch for branch in found}
+            if branch_id not in branches:
+                raise HTTPException(status_code=404, detail="Branch not found")
+        return shown_in(self.DB, branches, branch_id)
+
+    def recent(
+        self,
+        conversation_id: str,
+        limit: int,
+        branch_id: Optional[str] = CURRENT,
+        before: Optional[str] = None,
+        **where: Any,
+    ) -> List[MessageModel]:
+        """The last ``limit`` messages of a branch (the one the conversation
+        is on, unless named; None: the first line), oldest first; with
+        ``before``, of those before that message."""
+        if branch_id is CURRENT:
+            branch_id = self._current_branch(conversation_id)
+        filters = [self.shown(conversation_id, branch_id)]
+        if before is not None:
+            limiting = self.get(id=before)
+            filters.append(
+                up_to(self.DB, limiting.created_at, limiting.id, itself=False)
+            )
         newest = self.list(
             conversation_id=conversation_id,
+            filters=filters + list(where.pop("filters", [])),
             sort_by="created_at",
             sort_order="desc",
             limit=limit,
+            **where,
         )
         return list(reversed(newest))
+
+    def rewrite(self, message_id: str, content: str) -> MessageModel:
+        """The requester's message said another way, in a new branch that
+        leaves before it: the old one and what followed stay."""
+        message = self.get(id=message_id)
+        if message.user_id != self.requester.id:
+            raise HTTPException(
+                status_code=403, detail="Only the author rewrites a message"
+            )
+        previous = self.recent(
+            message.conversation_id, 1, message.branch_id, before=message_id
+        )
+        branch = self._branches.create(
+            conversation_id=message.conversation_id,
+            after_message_id=previous[0].id if previous else None,
+        )
+        rewritten: MessageModel = self.create(
+            conversation_id=message.conversation_id,
+            content=content,
+            parent_id=message.parent_id,
+            branch_id=branch.id,
+        )
+        return rewritten
+
+    @custom_route(
+        method="POST",
+        path="/{message_id}/rewrite",
+        input_model=RewriteMessage,
+        output_model=MessageModel,
+        status_code=201,
+        authentication_type="jwt",
+        openapi_tags=("Messages",),
+        summary="Say a message of yours another way and go on from there, in a new branch",
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
+    )
+    def rewrite_route(self, message_id: str, body: RewriteMessage) -> MessageModel:
+        return self.rewrite(message_id, body.content)
 
     @custom_route(
         method="GET",

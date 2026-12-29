@@ -6,7 +6,8 @@ The file is :class:`ConversationFile` as JSON. ``format`` and ``version`` say
 what it is; a change an older reader would get wrong raises ``version``. It
 names people by the name the person saving it sees, never by id or address.
 Authors and messages carry a ``ref`` of the file's own. Not in it: deleted
-messages, participants who wrote nothing, feedback and artifacts.
+messages, participants who wrote nothing, feedback, artifacts, and the
+branches the conversation isn't on.
 
 A file is only what someone says a conversation was. So nothing loaded is
 credited to an account of this server: every loaded message has
@@ -25,6 +26,7 @@ from pydantic import BaseModel as RouteModel
 from pydantic import Field, model_validator
 from sqlalchemy import insert
 
+from zephyrex.extensions.conversations.Branches import CURRENT
 from zephyrex.lib.DateTimeUtils import ensure_utc, utc_now
 from zephyrex.logic.BLL_Auth import UserModel
 
@@ -94,18 +96,26 @@ class ConversationFile(RouteModel):
 
 
 def save(
-    manager: Any, conversation_id: str, until: Optional[datetime] = None
+    manager: Any,
+    conversation_id: str,
+    until: Optional[datetime] = None,
+    branch_id: Optional[str] = CURRENT,
 ) -> ConversationFile:
-    """The conversation as a file, for anyone who can read it. With
+    """The conversation as a file, for anyone who can read it: the branch it
+    is on, or the one named (None: the first line). With
     ``until``, as strangers may read it: only the messages posted by then,
     without the text of one edited since (what it said then is not kept),
     and no usernames, which are half of a sign-in."""
     conversation = manager.get(id=conversation_id)
-    posted = manager.messages.DB.created_at
+    if branch_id is CURRENT:
+        branch_id = conversation.branch_id
+    filters = [manager.messages.shown(conversation_id, branch_id)]
+    if until is not None:
+        filters.append(manager.messages.DB.created_at <= until)
     found = manager.messages.list(
         conversation_id=conversation_id,
         is_deleted=False,
-        filters=[] if until is None else [posted <= until],
+        filters=filters,
         sort_by="created_at",
         sort_order="asc",
         limit=MAX_FILE_MESSAGES + 1,

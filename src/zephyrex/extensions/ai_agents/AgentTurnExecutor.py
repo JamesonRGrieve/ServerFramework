@@ -533,12 +533,31 @@ class AgentTurnExecutor(ManagerAccess):
             return "No conversation available to speak into; message not sent.", False
         try:
             self._as(MessageManager, turn.acting).create_agent_message(
-                conversation_id=conversation_id, content=text
+                conversation_id=conversation_id,
+                content=text,
+                **self._reply_branch(turn, conversation_id),
             )
         except HTTPException as refused:
             raise ToolInvocationError(f"speak refused: {refused.detail}") from None
         self._record(turn, tool, SPEAK_ABILITY, text, ActivityState.SUCCESS)
         return "Message sent.", True
+
+    def _reply_branch(self, turn: TurnContext, conversation_id: str) -> Dict[str, Any]:
+        """The branch the turn's answer goes in: the one it was asked for,
+        else its message's, though the conversation went to another one
+        since. Nothing for a conversation the turn isn't about: the agent
+        speaks in the branch that one is on."""
+        instance = turn.instance
+        if not instance.trigger_message_id:
+            return {}
+        asked = live_row(
+            MessageModel,
+            self.model_registry,
+            where=lambda db: [db.id == instance.trigger_message_id],
+        )
+        if asked is None or str(asked.conversation_id) != conversation_id:
+            return {}
+        return {"branch_id": instance.reply_branch_id or asked.branch_id}
 
     def _long_term(self, acting: str) -> MemoryManager:
         """Long-term memory (the ai_memories store), kept for the agent's
@@ -1187,13 +1206,20 @@ async def fire_turn(
     *,
     trigger_id: Optional[str] = None,
     trigger_message_id: Optional[str] = None,
+    reply_branch_id: Optional[str] = None,
     executor: Optional[AgentTurnExecutor] = None,
 ) -> Any:
     """One turn of the agent, its owner's: made as them, run, and returned
     finished (succeeded or failed). HTTPException when the turn cannot be
     made (the agent is gone, or its owner may no longer run it)."""
     owner, instances, instance = await call_off_loop(
-        _made_turn, model_registry, agent_id, payload, trigger_id, trigger_message_id
+        _made_turn,
+        model_registry,
+        agent_id,
+        payload,
+        trigger_id,
+        trigger_message_id,
+        reply_branch_id,
     )
     runner = executor or AgentTurnExecutor(
         model_registry=model_registry, requester_id=owner
@@ -1208,6 +1234,7 @@ def _made_turn(
     payload: Optional[str],
     trigger_id: Optional[str],
     trigger_message_id: Optional[str],
+    reply_branch_id: Optional[str] = None,
 ) -> Tuple[str, Any, Any]:
     """The turn's owner, their instance manager, and the instance made."""
     root = env("ROOT_ID")
@@ -1217,10 +1244,11 @@ def _made_turn(
     instances = InvocationInstanceManager(
         requester_id=owner, model_registry=model_registry
     )
-    instance = instances.create(
+    instance = instances.create_trusted(
         agent_id=agent.id,
         invocation_trigger_id=trigger_id,
         trigger_message_id=trigger_message_id,
+        reply_branch_id=reply_branch_id,
         payload=payload,
     )
     return owner, instances, instance
