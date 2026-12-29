@@ -3,10 +3,11 @@
 through its tokenizer's chat template (rendered sandboxed), and raw text
 completion."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, Dict, List, Optional, Set, Tuple
 
+from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ai.EXT_AI import (
     CHAT,
     TEXT_COMPLETION,
@@ -15,15 +16,29 @@ from zephyrex.extensions.ai.EXT_AI import (
     flatten_messages,
 )
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
-from zephyrex.extensions.local_ai.LocalAI import checked_temperature
-from zephyrex.extensions.local_ai_torch.Torch import PRETRAINED, AbstractTorchProvider
+from zephyrex.extensions.local_ai.LocalAI import (
+    ROPE_SETTINGS,
+    YARN,
+    checked_temperature,
+)
+from zephyrex.extensions.local_ai.LocalModels import misconfigured
+from zephyrex.extensions.local_ai_torch.Torch import (
+    PRETRAINED,
+    TORCH_SETTINGS,
+    AbstractTorchProvider,
+)
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
+
+CACHES = ("full", "fp8", "offloaded")
+MAX_BEAMS = 16
 
 
 @dataclass(frozen=True)
 class TextModel:
     model: Any
     tokenizer: Any
+    # What every generation is told besides: its beams and its cache.
+    generation: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -75,6 +90,7 @@ def generate(
             max_new_tokens=max_new_tokens,
             max_time=seconds,
             pad_token_id=pad if pad is not None else tokenizer.eos_token_id,
+            **text_model.generation,
             **sampling,
         )
     new = output[0][prompt_length:].tolist()
@@ -93,12 +109,96 @@ class PRV_Torch_TextGeneration(AbstractTorchProvider):
     description: ClassVar[str] = "Chat and text completion with a transformers model"
     _abilities: ClassVar[Set[str]] = {CHAT, TEXT_COMPLETION}
 
+    instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
+        *TORCH_SETTINGS,
+        InstanceSetting(
+            "cache",
+            "How the model keeps the text it has read: full, fp8 (8 bits a "
+            "value: less memory, less exact) or offloaded (in the server's "
+            "memory between uses: slower, on a cuda device only)",
+            default="full",
+        ),
+        InstanceSetting(
+            "beams",
+            "How many answers are tried side by side, the likeliest kept; each "
+            f"takes a cache and time of its own (1 to {MAX_BEAMS})",
+            default="1",
+        ),
+        *ROPE_SETTINGS,
+    )
+
     @classmethod
     def load_model(cls, instance: ProviderInstanceModel, directory: Path) -> Any:
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
-        model = cls.pretrained(AutoModelForCausalLM, instance, directory)
-        return TextModel(model, AutoTokenizer.from_pretrained(directory, **PRETRAINED))
+        beams = cls.beams(instance)
+        kept = cls.one_of(instance, "cache", CACHES)
+        if kept == "offloaded" and not cls.wants_gpu(instance):
+            raise misconfigured("cache offloaded is for a cuda device", cls.name)
+        options: Dict[str, Any] = {}
+        scaling = cls.rope_scaling(instance)
+        if scaling is not None:
+            options["config"] = cls.stretched(directory, *scaling)
+        model = cls.pretrained(AutoModelForCausalLM, instance, directory, **options)
+        generation: Dict[str, Any] = {"num_beams": beams} if beams > 1 else {}
+        if kept == "offloaded":
+            generation["cache_implementation"] = "offloaded"
+        elif kept == "fp8":
+            cls.check_fp8(model)
+            generation["cache_implementation"] = "quantized"
+            generation["cache_config"] = {"backend": "fp8"}
+        tokenizer = AutoTokenizer.from_pretrained(directory, **PRETRAINED)
+        return TextModel(model, tokenizer, generation)
+
+    @classmethod
+    def beams(cls, instance: ProviderInstanceModel) -> int:
+        chosen = (cls.setting(instance, "beams") or "1").strip()
+        if not chosen.isdigit() or not 1 <= int(chosen) <= MAX_BEAMS:
+            raise misconfigured(
+                f"beams is a whole number from 1 to {MAX_BEAMS}", cls.name
+            )
+        return int(chosen)
+
+    @classmethod
+    def check_fp8(cls, model: Any) -> None:
+        """Refuse, when the model loads and not at its first answer, one
+        whose cache transformers can't keep in 8 bits."""
+        from transformers import QuantizedCache
+
+        try:
+            QuantizedCache(backend="fp8", config=model.config)
+        except (TypeError, ValueError) as exc:
+            raise misconfigured(
+                f"this model can't use cache fp8 here: {exc}", cls.name
+            ) from exc
+
+    @classmethod
+    def stretched(cls, directory: Path, method: str, times: float) -> Any:
+        """The model's configuration, set to read ``times`` the length it
+        was trained on."""
+        from transformers import AutoConfig
+
+        config = AutoConfig.from_pretrained(directory, **PRETRAINED)
+        text = config.get_text_config(decoder=True)
+        rope = getattr(text, "rope_parameters", None) or {}
+        length = rope.get("original_max_position_embeddings") or getattr(
+            text, "max_position_embeddings", None
+        )
+        # Neither a model without rotary positions, nor one with several kinds.
+        if not rope.get("rope_theta") or not isinstance(length, int):
+            raise misconfigured("rope_scaling doesn't suit this model", cls.name)
+        chosen = {
+            "rope_type": method,
+            "rope_theta": rope["rope_theta"],
+            "factor": times,
+        }
+        if "partial_rotary_factor" in rope:
+            chosen["partial_rotary_factor"] = rope["partial_rotary_factor"]
+        if method == YARN:
+            chosen["original_max_position_embeddings"] = length
+        text.rope_parameters = chosen
+        text.max_position_embeddings = int(length * times)
+        return config
 
     @classmethod
     def text_model(cls, value: Any) -> TextModel:

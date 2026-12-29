@@ -69,6 +69,9 @@ def test_a_gguf_models_layers_and_their_size():
     }
     # The cache: keys and values, 1024 wide, 2 bytes each, per token.
     assert gguf_layers(metadata, 32 * GIB, 1000) == (32, GIB + 1000 * 1024 * 4)
+    # A smaller cache, and one kept off the GPU.
+    assert gguf_layers(metadata, 32 * GIB, 1000, 0.5) == (32, GIB + 1000 * 1024)
+    assert gguf_layers(metadata, 32 * GIB, 1000, 0) == (32, GIB)
     assert gguf_layers({"general.architecture": "llama"}, GIB, 1000) is None
 
 

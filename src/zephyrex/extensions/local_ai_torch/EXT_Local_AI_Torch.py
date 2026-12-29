@@ -9,6 +9,11 @@ checked as the ``local_ai`` base describes, run on the instance's
 run a repository's own code. Chat answers in the ``ai`` extension's
 neutral shape; a local model takes neither images nor tools.
 Transcription reads WAV (PCM) audio.
+
+A text model keeps what it has read in ``cache``: ``fp8`` takes less
+memory, ``offloaded`` leaves a GPU to the model. ``beams`` above 1 tries
+that many answers side by side (beam search). ``rope_scaling`` with
+``rope_factor`` stretches it to longer texts than it was trained on.
 """
 
 from typing import Any, ClassVar, Dict, Optional, Set

@@ -47,7 +47,14 @@ def bindings(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             pass
 
     found = SimpleNamespace(
-        Llama=Llama, calls=calls, llama_supports_gpu_offload=lambda: True
+        Llama=Llama,
+        calls=calls,
+        llama_supports_gpu_offload=lambda: True,
+        # llama.cpp's own numbers.
+        GGML_TYPE_Q8_0=8,
+        GGML_TYPE_Q4_0=2,
+        LLAMA_ROPE_SCALING_TYPE_LINEAR=1,
+        LLAMA_ROPE_SCALING_TYPE_YARN=2,
     )
     monkeypatch.setattr(GGUF, "llama_cpp", lambda: found)
     return found
@@ -109,9 +116,55 @@ def test_auto_with_a_model_that_hides_its_layers(load, gpus, bindings):
     assert load(gpu_layers="auto")["n_gpu_layers"] == 0
 
 
+MEMORY = {
+    "type_k",
+    "type_v",
+    "flash_attn",
+    "offload_kqv",
+    "rope_scaling_type",
+    "rope_freq_scale",
+}
+
+
+def test_llama_cpps_own_defaults_stay(load):
+    assert not MEMORY & set(load())
+
+
+def test_a_smaller_cache_and_one_off_the_gpu(load):
+    told = load(cache_type="q8_0")
+    assert (told["type_k"], told["type_v"], told["flash_attn"]) == (8, 8, True)
+    assert "offload_kqv" not in told
+    told = load(cache_type="q4_0", cache_device="cpu")
+    assert (told["type_k"], told["offload_kqv"]) == (2, False)
+
+
+def test_auto_layers_count_the_cache_kept_on_the_gpu(load, gpus, bindings):
+    """At this length one layer's cache is 3 GiB: two fit on a GPU with 8
+    free, and all four on it at half the size."""
+    del gpus[1]
+    bindings.Llama.metadata = {**METADATA, "llama.embedding_length": "1024"}
+    length = str(3 * GIB // (2 * 1024 * 2))
+    auto = {"gpu_layers": "auto", "context_length": length}
+    assert load(**auto)["n_gpu_layers"] == 2
+    assert load(**auto, cache_type="q8_0")["n_gpu_layers"] == 4
+    assert load(**auto, cache_device="cpu")["n_gpu_layers"] == 4
+
+
+def test_a_model_stretched_to_longer_texts(load):
+    told = load(rope_scaling="yarn", rope_factor="4")
+    assert (told["rope_scaling_type"], told["rope_freq_scale"]) == (2, 0.25)
+    assert load(rope_scaling="linear", rope_factor="2")["rope_scaling_type"] == 1
+
+
 @pytest.mark.parametrize(
     "chosen, said",
     [
+        ({"cache_type": "q2"}, "cache_type is one of f16, q8_0, q4_0"),
+        ({"cache_device": "disk"}, "cache_device is one of"),
+        ({"rope_scaling": "yarn"}, "go together"),
+        ({"rope_factor": "2"}, "go together"),
+        ({"rope_scaling": "yarn", "rope_factor": "1"}, "above 1"),
+        ({"rope_scaling": "ntk", "rope_factor": "2"}, "rope_scaling is one of"),
         ({"gpu_layers": "auto", "gpu_split": "1,1"}, "not auto"),
         ({"gpu_layers": "9", "gpu_split": "half"}, "a share per GPU"),
         ({"gpu_layers": "many"}, "whole number"),

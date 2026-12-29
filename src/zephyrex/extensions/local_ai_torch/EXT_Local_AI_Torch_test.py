@@ -227,6 +227,70 @@ class TestModels:
         assert answer["finish_reason"] == "length"
         assert answer["usage"]["output_tokens"] < 2000
 
+    @pytest.mark.parametrize(
+        "chosen",
+        [
+            {"cache": "fp8"},
+            {"beams": "3"},
+            {"cache": "fp8", "beams": "2"},
+            {"rope_scaling": "yarn", "rope_factor": "4"},
+            {"rope_scaling": "linear", "rope_factor": "2"},
+        ],
+    )
+    async def test_the_memory_settings_still_answer(self, provider_instance, chosen):
+        instance = provider_instance(
+            PRV_Torch_TextGeneration,
+            settings=settings(QWEN, max_tokens="8", **chosen),
+        )
+        try:
+            await PRV_Torch_TextGeneration.load(instance)
+            generation = LOADED_MODELS.get(str(instance.id)).value.generation
+            answer = await PRV_Torch_TextGeneration.continue_text(
+                instance, "Hello there", None, 0
+            )
+        finally:
+            LOADED_MODELS.unload(str(instance.id))
+        assert 0 < answer["usage"]["output_tokens"] <= 8
+        assert generation.get("num_beams", 1) == int(chosen.get("beams", "1"))
+        assert ("cache_config" in generation) == ("cache" in chosen)
+
+    async def test_a_stretched_model_reads_that_much_more(self, provider_instance):
+        plain, stretched = (
+            provider_instance(PRV_Torch_TextGeneration, settings=settings(QWEN, **more))
+            for more in ({}, {"rope_scaling": "yarn", "rope_factor": "4"})
+        )
+        try:
+            await PRV_Torch_TextGeneration.load(plain)
+            before = LOADED_MODELS.get(str(plain.id)).value.model.config
+            await PRV_Torch_TextGeneration.load(stretched)
+            after = LOADED_MODELS.get(str(stretched.id)).value.model.config
+        finally:
+            for instance in (plain, stretched):
+                LOADED_MODELS.unload(str(instance.id))
+        trained = before.max_position_embeddings
+        assert after.max_position_embeddings == 4 * trained
+        assert after.rope_parameters["rope_type"] == "yarn"
+        assert after.rope_parameters["original_max_position_embeddings"] == trained
+
+    @pytest.mark.parametrize(
+        "chosen, said",
+        [
+            ({"cache": "tiny"}, "cache is one of full, fp8, offloaded"),
+            ({"cache": "offloaded"}, "for a cuda device"),
+            ({"beams": "0"}, "from 1 to 16"),
+            ({"beams": "17"}, "from 1 to 16"),
+            ({"rope_factor": "4"}, "go together"),
+        ],
+    )
+    async def test_memory_settings_that_cannot_work(
+        self, provider_instance, chosen, said
+    ):
+        instance = provider_instance(
+            PRV_Torch_TextGeneration, settings=settings(QWEN, **chosen)
+        )
+        with pytest.raises(PermanentExternalError, match=said):
+            await PRV_Torch_TextGeneration.load(instance)
+
     async def test_embeddings(self, models):
         found = await EXT_Local_AI_Torch.embed(
             [

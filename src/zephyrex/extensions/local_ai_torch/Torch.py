@@ -133,17 +133,22 @@ class AbstractTorchProvider(AbstractLocalAIProvider):
 
     @classmethod
     def pretrained(
-        cls, auto_class: Any, instance: ProviderInstanceModel, directory: Path
+        cls,
+        auto_class: Any,
+        instance: ProviderInstanceModel,
+        directory: Path,
+        **options: Any,
     ) -> Any:
         """The weights in ``directory`` loaded by the transformers
         ``auto_class``, from safetensors only, on the instance's device
-        for inference. Loaded before the tokenizer or processor, so a
-        model refused here reads nothing else."""
+        for inference; ``options`` go to it too. Loaded before the
+        tokenizer or processor, so a model refused here reads nothing
+        else."""
         import torch
 
         device, dtype = cls.device(instance), cls.dtype(instance)
         model = auto_class.from_pretrained(
-            directory, dtype=dtype, use_safetensors=True, **PRETRAINED
+            directory, dtype=dtype, use_safetensors=True, **options, **PRETRAINED
         )
         if not isinstance(model, torch.nn.Module):
             raise TypeError(f"{cls.name} loaded a {type(model).__name__}")

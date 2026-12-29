@@ -15,6 +15,12 @@ the NVIDIA GPUs have free when the model is loaded, a margin left alone, and
 splits them by that memory (see ``local_ai.Placement``). Where there is no
 such GPU, or llama.cpp was built without GPU support, it runs on the CPU.
 
+What a model keeps of the text it has read grows with ``context_length``.
+``cache_type`` ``q8_0`` or ``q4_0`` keeps it smaller, and ``cache_device``
+``cpu`` keeps it off the GPU; ``auto`` counts either. ``rope_scaling`` with
+``rope_factor`` stretches a model to longer texts than it was trained on:
+raise ``context_length`` with it.
+
 The extension sets up no llama.cpp prompt cache. If one is added, a
 ``LlamaDiskCache`` keeps its entries in ``diskcache``, which unpickles
 what it reads (CVE-2025-69872, no fixed release): its directory must be

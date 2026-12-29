@@ -33,6 +33,7 @@ from typing import (
     Dict,
     List,
     Optional,
+    Sequence,
     Set,
     Tuple,
     Type,
@@ -122,6 +123,22 @@ LOCAL_MODEL_SETTINGS: Tuple[InstanceSetting, ...] = (
     ),
 )
 
+LINEAR, YARN = "linear", "yarn"
+MAX_ROPE_FACTOR = 64.0
+# For a format whose models can read texts longer than they were trained on.
+ROPE_SETTINGS: Tuple[InstanceSetting, ...] = (
+    InstanceSetting(
+        "rope_scaling",
+        "Stretch the model to texts longer than it was trained on: yarn, or "
+        "linear for a model tuned that way (empty: as the model says). "
+        "Answers get less exact the further it is stretched",
+    ),
+    InstanceSetting(
+        "rope_factor",
+        "With rope_scaling, how many times longer, such as 4",
+    ),
+)
+
 
 def bounded_number(
     value: Optional[str], default: float, ceiling: float, what: str, provider: str
@@ -193,6 +210,33 @@ class AbstractLocalAIProvider(AbstractAIProvider):
             "timeout_seconds",
             cls.name,
         )
+
+    @classmethod
+    def one_of(
+        cls, instance: ProviderInstanceModel, key: str, choices: Sequence[str]
+    ) -> str:
+        """The setting ``key``, one of ``choices``: the first when unset."""
+        chosen = (cls.setting(instance, key) or choices[0]).strip().lower()
+        if chosen not in choices:
+            raise misconfigured(f"{key} is one of {', '.join(choices)}", cls.name)
+        return chosen
+
+    @classmethod
+    def rope_scaling(
+        cls, instance: ProviderInstanceModel
+    ) -> Optional[Tuple[str, float]]:
+        """How the model is stretched to longer texts (``ROPE_SETTINGS``):
+        the method and how many times; None as the model says."""
+        method = cls.setting(instance, "rope_scaling")
+        factor = cls.setting(instance, "rope_factor")
+        if not method and not factor:
+            return None
+        if not method or not factor:
+            raise misconfigured("rope_scaling and rope_factor go together", cls.name)
+        times = bounded_number(factor, 1.0, MAX_ROPE_FACTOR, "rope_factor", cls.name)
+        if times <= 1:
+            raise misconfigured("rope_factor is above 1", cls.name)
+        return cls.one_of(instance, "rope_scaling", (LINEAR, YARN)), times
 
     @classmethod
     def directory(cls, instance: ProviderInstanceModel) -> Path:

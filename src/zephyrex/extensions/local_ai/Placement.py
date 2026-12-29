@@ -52,11 +52,15 @@ def _count(metadata: Mapping[str, str], key: str) -> Optional[int]:
 
 
 def gguf_layers(
-    metadata: Mapping[str, str], file_bytes: int, context: int
+    metadata: Mapping[str, str],
+    file_bytes: int,
+    context: int,
+    cache_value_bytes: float = KV_BYTES_PER_VALUE,
 ) -> Optional[Tuple[int, int]]:
     """A GGUF model's layers (its output layer counted as one, as llama.cpp
-    does) and the bytes each needs, its share of the context's cache
-    included; None when its metadata does not say how many it has."""
+    does) and the bytes each needs on the GPU, its share of the context's
+    cache included at ``cache_value_bytes`` a value (0: kept in the server's
+    memory); None when its metadata does not say how many it has."""
     blocks = _count(metadata, "block_count")
     if blocks is None:
         return None
@@ -65,7 +69,7 @@ def gguf_layers(
     kv_heads = _count(metadata, "attention.head_count_kv")
     if heads and kv_heads:
         width = width * kv_heads // heads
-    cache = 2 * context * width * KV_BYTES_PER_VALUE
+    cache = int(2 * context * width * cache_value_bytes)
     return blocks + 1, file_bytes // (blocks + 1) + cache
 
 

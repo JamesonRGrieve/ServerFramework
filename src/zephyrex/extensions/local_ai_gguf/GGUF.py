@@ -29,12 +29,14 @@ from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.extensions.local_ai.Hardware import nvidia_gpus
 from zephyrex.extensions.local_ai.LocalAI import (
     LOCAL_MODEL_SETTINGS,
+    ROPE_SETTINGS,
     AbstractLocalAIProvider,
     bounded_number,
     checked_temperature,
 )
 from zephyrex.extensions.local_ai.LocalModels import misconfigured
 from zephyrex.extensions.local_ai.Placement import (
+    KV_BYTES_PER_VALUE,
     Placement,
     UnknownGPUOrder,
     checked_split,
@@ -73,6 +75,10 @@ MAX_CONTEXT_LENGTH = 1024 * 1024
 MAX_THREADS = 1024
 MAX_GPU_LAYERS = 100000
 AUTO = "auto"
+# Bytes a cached value takes in each type llama.cpp may keep it in, the
+# default first: blocks of 32 values with a 2-byte scale.
+CACHE_VALUE_BYTES = {"f16": KV_BYTES_PER_VALUE, "q8_0": 34 / 32, "q4_0": 18 / 32}
+CACHE_DEVICES = ("gpu", "cpu")
 GGUF_GPU_INSTALL = (
     "Install llama-cpp-python built for the GPU: "
     "https://github.com/abetlen/llama-cpp-python#supported-backends"
@@ -165,6 +171,19 @@ class AbstractGGUFProvider(AbstractLocalAIProvider):
             "Each GPU's share of the offloaded layers, such as 3,1 (empty: "
             "llama.cpp chooses; auto layers are split by free memory)",
         ),
+        InstanceSetting(
+            "cache_type",
+            "How exactly the model keeps the text it has read: f16, or q8_0 "
+            "(about half the memory) or q4_0 (about a quarter, less exact)",
+            default="f16",
+        ),
+        InstanceSetting(
+            "cache_device",
+            "Where it keeps it: gpu (beside the offloaded layers), or cpu (the "
+            "server's memory: slower, and leaves the GPU to the model)",
+            default="gpu",
+        ),
+        *ROPE_SETTINGS,
     )
     # Held from measuring free memory until the model is loaded, so two
     # models loading at once never both count on the same memory.
@@ -247,7 +266,12 @@ class AbstractGGUFProvider(AbstractLocalAIProvider):
             for f in cls.spec(instance).files
             if f.path.endswith(".gguf")
         )
-        sized = gguf_layers(metadata, weights, cls.context_length(instance))
+        sized = gguf_layers(
+            metadata,
+            weights,
+            cls.context_length(instance),
+            cls.gpu_cache_value_bytes(instance),
+        )
         if sized is None:
             logger.warning(
                 "%s does not say how many layers it has: it runs on the CPU",
@@ -307,7 +331,47 @@ class AbstractGGUFProvider(AbstractLocalAIProvider):
             tensor_split=list(placed.shares) if any(placed.shares) else None,
             embedding=cls.embedding,
             verbose=False,
+            **cls.cache_arguments(instance),
+            **cls.rope_arguments(instance),
         )
+
+    @classmethod
+    def cache_arguments(cls, instance: ProviderInstanceModel) -> Dict[str, Any]:
+        """How llama.cpp keeps the text a model has read, where the instance
+        says other than llama.cpp's defaults. A smaller cache needs flash
+        attention: without it llama.cpp refuses to store the values so."""
+        found: Dict[str, Any] = {}
+        chosen = cls.one_of(instance, "cache_type", tuple(CACHE_VALUE_BYTES))
+        if chosen != "f16":
+            kind = getattr(llama_cpp(), f"GGML_TYPE_{chosen.upper()}")
+            found.update(type_k=kind, type_v=kind, flash_attn=True)
+        if cls.one_of(instance, "cache_device", CACHE_DEVICES) == "cpu":
+            found["offload_kqv"] = False
+        return found
+
+    @classmethod
+    def rope_arguments(cls, instance: ProviderInstanceModel) -> Dict[str, Any]:
+        """llama.cpp takes the scale as a fraction, and the length the model
+        was trained on from its file."""
+        scaling = cls.rope_scaling(instance)
+        if scaling is None:
+            return {}
+        method, times = scaling
+        return {
+            "rope_scaling_type": getattr(
+                llama_cpp(), f"LLAMA_ROPE_SCALING_TYPE_{method.upper()}"
+            ),
+            "rope_freq_scale": 1 / times,
+        }
+
+    @classmethod
+    def gpu_cache_value_bytes(cls, instance: ProviderInstanceModel) -> float:
+        """What one cached value takes on the GPU: nothing kept elsewhere."""
+        if cls.one_of(instance, "cache_device", CACHE_DEVICES) == "cpu":
+            return 0
+        return CACHE_VALUE_BYTES[
+            cls.one_of(instance, "cache_type", tuple(CACHE_VALUE_BYTES))
+        ]
 
     @classmethod
     def close_model(cls, value: Any) -> None:
