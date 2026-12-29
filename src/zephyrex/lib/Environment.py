@@ -206,6 +206,9 @@ class AppSettings(BaseModel):
     # Pools hand out the most recently returned connection, so a few stay
     # warm (zephyrex.database.PoolReuse). "false" restores FIFO.
     DATABASE_POOL_LIFO: str = "true"
+    # A connection kept out of its pool longer than this is logged as a
+    # possible leak (zephyrex.database.PoolMonitor). "0" turns it off.
+    DATABASE_POOL_LEAK_SECONDS: str = "60"
     # psycopg prepares a statement after this many runs on one connection;
     # unset keeps psycopg's 5, "none" never prepares (a pooler that can't
     # hold prepared statements).

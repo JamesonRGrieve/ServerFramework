@@ -1331,6 +1331,11 @@ def build_app(model_registry: ModelRegistry):
                 render_metrics_exposition,
             )
 
+            # The pools' gauges as they are now, not as the last checkout left
+            # them.
+            pool_monitor = model_registry.DB.manager.pool_monitor
+            if pool_monitor is not None:
+                pool_monitor.refresh()
             exposition = render_metrics_exposition()
             if exposition is None:
                 raise HTTPException(

@@ -156,11 +156,39 @@ Database type determined by `DATABASE_TYPE` environment variable:
 - `DATABASE_SSL`: SSL mode for PostgreSQL
 - `DATABASE_UNIT_OF_WORK_WARN_SECONDS`: a unit of work open longer than this (default 5) logs a warning when it ends
 - `DATABASE_LAZY_BEGIN`: `false` makes every PostgreSQL session read begin a transaction again (default `true`, see *Plain reads without a transaction*)
+- `DATABASE_POOL_SIZE`, `DATABASE_POOL_MAX_OVERFLOW`, `DATABASE_POOL_SHARE`, `DATABASE_MAX_CONNECTIONS`, `DATABASE_POOL_LEAK_SECONDS`: see *Connection pools*
 - `DATABASE_POOL_LIFO`: every server database pool (sync and async, primary and replicas) hands out the connection returned most recently, so a few connections stay warm and the rest idle (default `true`; `false` restores FIFO). A cold PostgreSQL connection plans a query far slower than a warm one: an indexed join took 8 ms the first time and 0.37 ms after (Zephyrex RPG, dev). `database/PoolReuse.py`
 - `DATABASE_PREPARE_THRESHOLD`: how many times a statement runs on one psycopg connection before psycopg prepares it (unset: psycopg's 5; `0` prepares at once). A prepared statement on its generic plan skips planning (0.02–0.04 ms). `none` never prepares: set it behind a pooler that can't keep prepared statements across its server connections, which is pgbouncer before 1.21, or 1.21+ in transaction mode without `max_prepared_statements`. The asyncpg engine keeps its own statement cache.
 - `DATABASE_JIT`: PostgreSQL's JIT on the framework's connections, sync and async (default `off`; `on`; `server` keeps the server's setting). JIT compiles a query whose plan cost passes `jit_above_cost` (100000 by default), and compiling took 45–105 ms a statement where the framework's reads ran in 0.1–55 ms. On PostgreSQL 17 with 10000 rows a table, no framework read came near the threshold (the highest cost was 5945), so JIT fires only on much bigger tables or a misestimate, and then the request pays for it (`Latency_bench_test`, `BENCH_SECTIONS=jit`).
 
 A server type whose drivers aren't installed fails at startup, naming the package to install (`require_database_type`).
+
+### Connection pools
+
+**Sizing (`PoolSizing.py`).** Leave the sizes unset on a server database: at boot each worker reads the server's connection limit, keeps `DATABASE_POOL_SHARE` of it (default 0.8) for this app, and splits that over `UVICORN_WORKERS` and the sync and async engines, at most 20 + 30 overflow each.
+
+| Deployment | Settings |
+|---|---|
+| One app on its own database server | None |
+| Several apps on one server | `DATABASE_POOL_SHARE` in each, adding up to less than 1 |
+| A pooler in front (pgbouncer) | `DATABASE_MAX_CONNECTIONS`: the client connections the pooler gives this app |
+| Fixed sizes | `DATABASE_POOL_SIZE`, `DATABASE_POOL_MAX_OVERFLOW`, per engine and per worker; the boot log warns when they can exceed the server's limit |
+| SQLite | None; always 10 + 20 |
+
+Each read replica gets pools of the same size as the primary's, against its own server.
+
+**Monitoring (`PoolMonitor.py`).** Each worker reports its pools to the metrics backend (the `observability` extension's `METRICS_BACKEND`), labelled `pool`: `primary`, `primary_async`, `replica_1`, `replica_1_async` and so on, numbered as in `DB_REPLICA_URLS`.
+
+| Metric | Meaning |
+|---|---|
+| `database_pool_size` | Connections the pool may hold open |
+| `database_pool_capacity` | The same plus its overflow: at this many in use, the next request waits |
+| `database_pool_in_use` | Checked out now |
+| `database_pool_idle` | Open and waiting |
+| `database_pool_longest_held_seconds` | Age of the oldest checkout |
+| `database_pool_leaks_total` | Checkouts reported as possible leaks |
+
+A connection out longer than `DATABASE_POOL_LEAK_SECONDS` (default 60; `0` turns it off) is logged once, with the file and line that took it, or `unknown` for most async checkouts. The numbers are refreshed by every `/metrics` scrape, and by a checkout at most every 15 seconds. With several workers, a scrape shows the worker that answered it.
 
 ### Database Properties
 Each `DatabaseManager` instance provides access to:

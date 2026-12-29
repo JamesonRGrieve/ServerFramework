@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 
 from zephyrex.database.LazyBegin import lazy_begin_engine
+from zephyrex.database.PoolMonitor import PoolMonitor
 from zephyrex.database.PoolPing import (
     PING_IDLE_SECONDS_DEFAULT,
     apply_ping_policy,
@@ -443,6 +444,8 @@ class DatabaseManager:
         self._session_factory: Optional[sessionmaker] = None
         self._async_session_factory: Optional[async_sessionmaker] = None
         self._worker_initialized = False
+        # The worker's pools, watched (zephyrex.database.PoolMonitor).
+        self.pool_monitor: Optional[PoolMonitor] = None
         self.rollback: Optional[RollbackScope] = None
 
         # Item 54 — read-replica routing state.
@@ -685,6 +688,9 @@ class DatabaseManager:
         # Create engines using pre-configured settings
         self.engine = self._new_engine(self.engine_config)
         self.async_engine = self._new_async_engine(self.async_engine_config)
+        self.pool_monitor = PoolMonitor()
+        self.pool_monitor.watch("primary", self.engine)
+        self.pool_monitor.watch("primary_async", self.async_engine)
 
         # Create session factories
         # Plain reads skip BEGIN/ROLLBACK on PostgreSQL (database.LazyBegin);
@@ -713,12 +719,15 @@ class DatabaseManager:
         self._replica_async_engines.clear()
         self._replica_async_session_factories.clear()
 
-        for url in self.replica_urls:
+        # A replica is watched by its place in DB_REPLICA_URLS: a URL holds
+        # credentials, and the name becomes a metric label.
+        for number, url in enumerate(self.replica_urls, start=1):
             try:
                 cfg = dict(self.engine_config)
                 cfg["url"] = url
                 engine = self._new_engine(cfg)
                 self._replica_engines[url] = engine
+                self.pool_monitor.watch(f"replica_{number}", engine)
                 self._replica_session_factories[url] = sessionmaker(
                     autocommit=False,
                     autoflush=False,
@@ -730,6 +739,7 @@ class DatabaseManager:
                 async_cfg["url"] = _sync_to_async_url(url)
                 async_engine = self._new_async_engine(async_cfg)
                 self._replica_async_engines[url] = async_engine
+                self.pool_monitor.watch(f"replica_{number}_async", async_engine)
                 self._replica_async_session_factories[url] = async_sessionmaker(
                     async_engine,
                     class_=AsyncSession,
@@ -846,6 +856,7 @@ class DatabaseManager:
         self._replica_async_engines.clear()
         self._replica_async_session_factories.clear()
         self._replica_pool = None
+        self.pool_monitor = None
 
         # Dispose setup engine if it exists
         if self._setup_engine:
