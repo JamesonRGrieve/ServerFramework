@@ -22,6 +22,10 @@ Clients request a format in three (prioritized) ways:
 1. URL suffix -- ``/items.toon``, ``/items.yaml``, etc.
 2. ``Accept`` header -- standard HTTP content negotiation.
 3. Default -- ``application/json`` when neither is present.
+
+``case=`` on the ``Accept`` entry asks for the response's field names in
+another case, in any format: ``application/json; case=camel`` (``snake``, the
+default, ``camel``, ``pascal``, ``kebab`` or ``scream``; see ``FieldCase``).
 """
 
 from __future__ import annotations
@@ -41,6 +45,7 @@ from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from toon_format import decode as toon_decode
 from toon_format import encode as toon_encode
+from zephyrex.lib.FieldCase import CASES, DEFAULT_CASE, renamed
 from zephyrex.lib.InboundSecurity import (
     configured_max_body_bytes,
     request_body_cap,
@@ -376,11 +381,25 @@ def resolve_response_format(
                 return key
 
     # 2. Accept header.
-    if not accept or accept == "*/*":
-        return DEFAULT_FORMAT
+    return _accepted(accept)[0]
 
-    # Parse quality-weighted Accept entries.
+
+def resolve_field_case(accept: str | None) -> str | None:
+    """The case the ``Accept`` header's chosen entry asks field names in
+    (``application/json; case=camel``; see ``FieldCase``), or None for one
+    there is not (→ caller should return 406)."""
+    case = _accepted(accept)[1]
+    return case if case in CASES else None
+
+
+def _accepted(accept: str | None) -> tuple[str | None, str]:
+    """The format and field case of the ``Accept`` entry with the highest
+    quality; no format when none is offered."""
+    if not accept or accept == "*/*":
+        return DEFAULT_FORMAT, DEFAULT_CASE
+
     best_key: str | None = None
+    best_case = DEFAULT_CASE
     best_q: float = -1.0
     for entry in accept.split(","):
         entry = entry.strip()
@@ -389,6 +408,7 @@ def resolve_response_format(
         parts = entry.split(";")
         media = parts[0].strip().lower()
         q = 1.0
+        case = DEFAULT_CASE
         for param in parts[1:]:
             param = param.strip()
             if param.startswith("q="):
@@ -396,19 +416,19 @@ def resolve_response_format(
                     q = float(param[2:])
                 except ValueError:
                     q = 0.0
+            elif param.lower().startswith("case="):
+                case = param[len("case=") :].strip(' "').lower()
         if media == "*/*":
-            if q > best_q:
-                best_q = q
-                best_key = DEFAULT_FORMAT
-            continue
-        offered = (
-            DEFAULT_FORMAT if _is_json_suffix(media) else _MEDIA_TYPE_MAP.get(media)
-        )
+            offered: str | None = DEFAULT_FORMAT
+        elif _is_json_suffix(media):
+            # Another standard's document (SCIM, say): its names are its own.
+            offered, case = DEFAULT_FORMAT, DEFAULT_CASE
+        else:
+            offered = _MEDIA_TYPE_MAP.get(media)
         if offered is not None and q > best_q:
-            best_q = q
-            best_key = offered
+            best_q, best_key, best_case = q, offered, case
 
-    return best_key
+    return best_key, best_case
 
 
 def strip_format_suffix(path: str) -> str:
@@ -431,15 +451,29 @@ def _transcode_to_json(raw_body: bytes, fmt: str) -> bytes:
     return json.dumps(deserialize(raw_body, fmt)).encode("utf-8")
 
 
-def _transcode_from_json(body: bytes, fmt: str) -> tuple[bytes, str] | None:
+def _transcode_from_json(
+    body: bytes, fmt: str, case: str = DEFAULT_CASE, model: Any = None
+) -> tuple[bytes, str] | None:
     """A JSON response body re-serialized as ``fmt``, with its media type,
+    its field names (as the route's response ``model`` has them) in ``case``,
     or None when the body is not JSON."""
     try:
         data = json.loads(body)
     except (json.JSONDecodeError, UnicodeDecodeError):
         return None
+    if case != DEFAULT_CASE:
+        data = renamed(data, case, None if model is None else (model,))
     serialized, mime = serialize(data, fmt)
     return serialized.encode("utf-8"), mime
+
+
+def _is_plain_json(start: Message) -> bool:
+    """Whether a response's start declares ``application/json`` itself."""
+    for name, value in start.get("headers", []):
+        if name.lower() == b"content-type":
+            media = value.decode("latin-1").split(";")[0].strip().lower()
+            return bool(media == MIME_JSON)
+    return False
 
 
 async def _read_capped_body(scope: Scope, receive: Receive, send: Send) -> bytes | None:
@@ -521,7 +555,8 @@ class ContentNegotiationMiddleware:
         # --- determine response format early -------------------------------
         accept_value = headers.get(b"accept", b"").decode("latin-1")
         resp_fmt = suffix_fmt or resolve_response_format(accept_value or None)
-        if resp_fmt is None:
+        case = resolve_field_case(accept_value or None)
+        if resp_fmt is None or case is None:
             # 406 Not Acceptable -- short-circuit.
             response = Response(
                 content=json.dumps({"detail": "Not Acceptable"}),
@@ -603,18 +638,26 @@ class ContentNegotiationMiddleware:
             receive = _replay(json_body)
 
         # --- response body transcoding -------------------------------------
-        if resp_fmt == "json":
+        if resp_fmt == "json" and case == DEFAULT_CASE:
             # No transcoding needed -- pass through.
             await self.app(scope, receive, send)
             return
 
         # Capture the response so we can re-serialize the body.
         response_started = False
+        untouched = False
         initial_message: dict[str, Any] = {}
         response_body_parts: list[bytes] = []
 
         async def _capture_send(message: Message) -> None:
-            nonlocal response_started, initial_message
+            nonlocal response_started, initial_message, untouched
+            if message["type"] == "http.response.start" and resp_fmt == "json":
+                # Only field names to rename: a file or another standard's
+                # document is sent on as it comes, never held.
+                untouched = not _is_plain_json(message)
+            if untouched:
+                await send(message)
+                return
             if message["type"] == "http.response.start":
                 response_started = True
                 initial_message = message  # type: ignore[assignment]
@@ -635,8 +678,14 @@ class ContentNegotiationMiddleware:
 
             try:
                 # Re-serializing is CPU work: off the loop.
+                # A refusal is not the route's declared answer.
+                model = (
+                    getattr(scope.get("route"), "response_model", None)
+                    if initial_message.get("status", 200) < 400
+                    else None
+                )
                 transcoded = await anyio.to_thread.run_sync(
-                    _transcode_from_json, body, resp_fmt
+                    _transcode_from_json, body, resp_fmt, case, model
                 )
             except Exception:
                 transcoded = None

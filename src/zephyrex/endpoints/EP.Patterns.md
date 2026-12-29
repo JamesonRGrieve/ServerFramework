@@ -62,6 +62,20 @@ A batch create, update or delete names at most 100 items (`MAX_BATCH_SIZE`,
 {"item": {"status": "active", "min_price": 10}}
 ```
 
+### Field names in another case
+
+```bash
+# GET /items/{id}   Accept: application/json; case=camel
+{"item": {"id": "uuid", "createdAt": "...", "settings": {"their_key": 1}}}
+```
+
+`case=` is `snake` (the default), `camel`, `pascal`, `kebab` or `scream`, on
+any response format (`application/yaml; case=camel`); another value is a 406.
+Only responses change: request bodies, query parameters and the `fields` they
+name stay snake_case. Keys that are data (a settings object, records by id)
+are never renamed, nor are files, streams and other standards' documents
+(`application/scim+json`).
+
 ## Authentication Cheatsheet
 
 | Scenario               | Config                                                                                 |
