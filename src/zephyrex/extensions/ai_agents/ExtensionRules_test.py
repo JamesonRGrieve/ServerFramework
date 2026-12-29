@@ -17,7 +17,12 @@ from zephyrex.extensions.ai_agents.BLL_AI_ExtensionRules import switched_off
 from zephyrex.extensions.ai_agents.EXT_AI_Agents import EXT_AI_Agents
 from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Extensions import ExtensionManager
-from zephyrex.testing.factories import add_user_to_team, create_team, create_user
+from zephyrex.testing.factories import (
+    add_user_to_team,
+    create_team,
+    create_user,
+    current_if_match,
+)
 
 TEAM_RULES = "/v1/team-extension"
 CHOICES = "/v1/user-extension"
@@ -26,6 +31,11 @@ TOOL = "list_agents"
 
 def auth(user: Any) -> Dict[str, str]:
     return {"Authorization": f"Bearer {user.jwt}"}
+
+
+def saving(server: Any, user: Any, path: str) -> Dict[str, str]:
+    """``user``'s headers to change the record at ``path`` as they read it."""
+    return {**auth(user), **current_if_match(server, path, auth(user))}
 
 
 class TestExtensionRules(ExtensionServerMixin):
@@ -105,10 +115,11 @@ class TestExtensionRules(ExtensionServerMixin):
         assert self._tools(server, member, own) == []
 
         for rule, tools in (("on", [TOOL]), ("user", []), ("off", [])):
+            path = f"{TEAM_RULES}/{rule_id}"
             changed = server.put(
-                f"{TEAM_RULES}/{rule_id}",
+                path,
                 json={"team_extension": {"rule": rule}},
-                headers=auth(admin),
+                headers=saving(server, admin, path),
             )
             assert changed.status_code == 200, changed.text
             assert self._tools(server, member, agent) == tools, rule
@@ -139,12 +150,16 @@ class TestExtensionRules(ExtensionServerMixin):
         assert server.get(path, headers=auth(member)).status_code == 200
         assert server.get(path, headers=auth(outsider)).status_code == 404
         changed = server.put(
-            path, json={"team_extension": {"rule": "on"}}, headers=auth(member)
+            path,
+            json={"team_extension": {"rule": "on"}},
+            headers=saving(server, member, path),
         )
         assert changed.status_code == 403, changed.text
-        assert server.delete(path, headers=auth(member)).status_code == 403
+        refused = server.delete(path, headers=saving(server, member, path))
+        assert refused.status_code == 403, refused.text
         assert switched_off(model_registry, team.id, member.id) == {"ai_agents"}
-        assert server.delete(path, headers=auth(admin)).status_code == 204
+        removed = server.delete(path, headers=saving(server, admin, path))
+        assert removed.status_code == 204, removed.text
         assert switched_off(model_registry, team.id, member.id) == set()
 
     def test_a_user_chooses_for_themselves_only(self, server, people, model_registry):

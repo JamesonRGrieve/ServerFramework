@@ -12,6 +12,7 @@ The shared rule itself (visibility, live rows, enabled, use access, the
 provider offering the ability) is tested where it lives."""
 
 import inspect
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
@@ -128,6 +129,9 @@ def test_the_local_models_listed_are_the_usable_ones(monkeypatch):
         providers=[Local, Remote],
         instances_of=lambda requester_id: entries,
     )
+    for helper in ("_local_providers", "_visible_models"):
+        function = AbstractLocalAIExtension.__dict__[helper].__func__
+        setattr(extension, helper, partial(function, extension))
     asked: List[Any] = []
 
     def usable(registry, requester, ids, **rules):

@@ -80,6 +80,7 @@ from zephyrex.testing.factories import (
     create_user,
     current_if_match,
     generate_test_email,
+    if_match_of,
     internal_account_email,
 )
 
@@ -1046,11 +1047,15 @@ class TestWhichAccount(OAuthCase):
             ids.append(linked.json()["id"])
         return user, provider, ids
 
-    def _pause(self, flow: Flow, user: Any, identity_id: str, paused: bool) -> Any:
+    def _pause(
+        self, flow: Flow, user: Any, identity_id: str, paused: bool, owner: Any = None
+    ) -> Any:
+        """``user`` pauses the account at the version its owner reads."""
+        [row] = [i for i in flow.identities((owner or user).id) if i.id == identity_id]
         return flow.server.put(
             f"{OAUTH_PREFIX}/identity/{identity_id}/paused",
             json={"paused": paused},
-            headers={"Authorization": f"Bearer {user.jwt}"},
+            headers={"Authorization": f"Bearer {user.jwt}", **if_match_of(row)},
         )
 
     def _token(self, flow: Flow, user: Any) -> str:
@@ -1092,7 +1097,10 @@ class TestWhichAccount(OAuthCase):
     def test_only_its_owner_pauses_it(self, flow, linked):
         user, _, (first, _) = linked
         other = create_user(flow.server)
-        assert self._pause(flow, other, first, True).status_code in (403, 404)
+        assert self._pause(flow, other, first, True, owner=user).status_code in (
+            403,
+            404,
+        )
         assert not any(i.paused for i in flow.identities(user.id))
 
     def test_connected_accounts_are_the_only_ones_used(self, flow, linked):
@@ -1364,10 +1372,12 @@ def _probe_link_callback(context: ProbeContext) -> Any:
 
 def _probe_paused(context: ProbeContext) -> Any:
     reset_rate_limit_counts()
+    path = f"{OAUTH_PREFIX}/identity/{context.extra['identity']}"
+    version = current_if_match(context.server, path, context.headers)
     return context.server.put(
-        f"{OAUTH_PREFIX}/identity/{context.extra['identity']}/paused",
+        f"{path}/paused",
         json={"paused": True},
-        headers=context.headers,
+        headers={**context.headers, **version},
     )
 
 
