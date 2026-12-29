@@ -21,6 +21,11 @@ from typing import Any, ClassVar, Dict, List, Optional, Self
 from fastapi import HTTPException
 from pydantic import Field, model_validator
 
+from zephyrex.extensions.ExternalErrors import BaseExternalError
+from zephyrex.extensions.meta_logging.InfluxAuditStore import (
+    audit_store,
+    unavailable,
+)
 from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.lib.InboundSecurity import within_limit
 from zephyrex.logic.AbstractLogicManager.ownership import server_side
@@ -182,6 +187,19 @@ class SystemLogModel(ApplicationModel, UpdateMixinModel, metaclass=ModelMeta):
         request_id: Optional[StringSearchModel] = None
 
 
+# What ``list`` and ``search`` take besides criteria: the page, and what only
+# the database can shape an answer by.
+PAGING_OPTIONS = (
+    "limit",
+    "offset",
+    "page",
+    "page_size",
+    "pageSize",
+    "sort_by",
+    "sort_order",
+)
+SHAPING_OPTIONS = ("include", "fields", "filters", "include_deleted", "per_partition")
+
 AUDIT_APPEND_ONLY_DETAIL = "Audit log entries are append-only"
 
 
@@ -192,6 +210,107 @@ class AuditLogManager(AbstractBLLManager[AuditLogModel]):
     its own registered callable, not through this manager."""
 
     _model = AuditLogModel
+
+    def _stored(
+        self,
+        criteria: Dict[str, Any],
+        *,
+        sort_by: Optional[str] = None,
+        sort_order: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> Optional[List[AuditLogModel]]:
+        """The matching entries of an app whose audit log is in InfluxDB:
+        those stored there and those still waiting to be sent, in order, at
+        most ``limit``. None when the audit log is the table alone. Under the
+        VIEW rule of the table: a person reads the entries they wrote, the
+        server's own reads (ROOT, SYSTEM) all of them."""
+        store = audit_store(self.model_registry)
+        if store is None:
+            return None
+        given = {name: value for name, value in criteria.items() if value is not None}
+        order = sort_by or "created_at"
+        descending = (sort_order or "asc").lower() == "desc"
+        # The waiting rows first: an entry sent between the two reads is then
+        # in both, and counted once; the other way round it would be in
+        # neither.
+        waiting = (
+            super().list(**given)
+            if not any(isinstance(value, dict) for value in given.values())
+            else super().search(**given)
+        )
+        if not server_side(self.requester.id):
+            given["created_by_user_id"] = self.requester.id
+        try:
+            sent = store.read(given, sort_by=order, descending=descending, limit=limit)
+        except BaseExternalError as error:
+            raise unavailable(error) from error
+        found = {entry.id: entry for entry in waiting}
+        for entry in sent:
+            found[entry["id"]] = AuditLogModel.model_validate(entry)
+
+        def position(entry: AuditLogModel) -> Any:
+            value = getattr(entry, order)
+            if isinstance(value, datetime) and value.tzinfo is None:
+                value = value.replace(tzinfo=timezone.utc)
+            return ("" if value is None else value, entry.id)
+
+        entries = sorted(found.values(), key=position, reverse=descending)
+        return entries if limit is None else entries[:limit]
+
+    def _paged(self, options: Dict[str, Any]) -> Optional[List[AuditLogModel]]:
+        """``list``'s and ``search``'s answer from InfluxDB, or None."""
+        criteria = dict(options)
+        paging = {name: criteria.pop(name, None) for name in PAGING_OPTIONS}
+        shaping = {name: criteria.pop(name, None) for name in SHAPING_OPTIONS}
+        if audit_store(self.model_registry) is None:
+            return None
+        refused = sorted(name for name, value in shaping.items() if value)
+        if refused:
+            raise HTTPException(
+                status_code=422,
+                detail=f"The audit log in InfluxDB does not take: {refused}",
+            )
+        offset = paging["offset"] or 0
+        limit = paging["limit"]
+        size = paging["page_size"] or paging["pageSize"]
+        page = paging["page"]
+        if page is not None and size is not None:
+            limit = size
+            if page < 0:
+                pages = max(1, -(-len(self._stored(criteria) or []) // size))
+                page = max(0, pages + page) + 1
+            offset = (page - 1) * size
+        entries = self._stored(
+            criteria,
+            sort_by=paging["sort_by"],
+            sort_order=paging["sort_order"],
+            limit=None if limit is None else offset + limit,
+        )
+        return None if entries is None else entries[offset:]
+
+    def get(self, **kwargs: Any) -> AuditLogModel:
+        if kwargs.get("id") is not None:
+            stored = self._paged(kwargs)
+            if stored is not None:
+                if not stored:
+                    raise HTTPException(
+                        status_code=404, detail="Audit log entry not found"
+                    )
+                return stored[0]
+        entry: AuditLogModel = super().get(**kwargs)
+        return entry
+
+    def list(self, **kwargs: Any) -> List[AuditLogModel]:
+        stored = self._paged(kwargs)
+        return super().list(**kwargs) if stored is None else stored
+
+    def search(self, **kwargs: Any) -> List[AuditLogModel]:
+        stored = self._paged(kwargs)
+        return super().search(**kwargs) if stored is None else stored
+
+    def count(self, **kwargs: Any) -> int:
+        stored = self._stored(kwargs)
+        return super().count(**kwargs) if stored is None else len(stored)
 
     def log_audit_event(self, event: AuditLogModel.Create) -> AuditLogModel:
         """Persist one audit event (the entry point for audit producers such

@@ -4,7 +4,7 @@
 
 `meta_logging` owns the framework's durable audit and system log records: two
 database tables and the managers over them, and the hooks that fill the audit log. It
-has no providers, endpoints, dependencies or lifecycle work.
+has no providers or endpoints. `database` is an optional dependency, for InfluxDB.
 
 ## Components
 
@@ -12,6 +12,7 @@ has no providers, endpoints, dependencies or lifecycle work.
 |------|----------|
 | `EXT_Meta_Logging.py` | `EXT_Meta_Logging` — name, version, description only. |
 | `BLL_Meta_Logging.py` | `AuditLogModel`, `SystemLogModel`, `AuditLogManager`, `SystemLogManager`, and the hooks bound to both managers. |
+| `InfluxAuditStore.py`, `SVC_AuditShipping.py` | The audit log in InfluxDB, and the service that sends it there. |
 | `BLL_Audit_Flows.py` | The hook and the observer that record changes and sign-ins. |
 | `migrations/versions/` | `audit_logs` and `system_logs` tables (branch `ext_meta_logging`). |
 
@@ -65,6 +66,27 @@ A field's value is never recorded. An entry is written after the change is
 committed; failing to write one is logged and undoes nothing. Not recorded:
 reads, dry runs, and a change refused by an error. `AUDIT_LOG_CHANGES=false`
 turns the first source off.
+
+## The audit log in InfluxDB
+
+An app that loads `database` and whose root InfluxDB instance (or the
+`INFLUXDB_URL`, `INFLUXDB_TOKEN`, `INFLUXDB_ORG` and `INFLUXDB_BUCKET` it falls
+back to) names a 2.x server keeps its audit log there (`InfluxAuditStore.py`).
+
+- An entry is first a row of `audit_logs`. The `audit_shipping` service sends
+  waiting rows every 5 seconds, in one worker of the server, and removes each
+  once InfluxDB has confirmed it. While InfluxDB is away entries wait there: none
+  is lost and no action is refused.
+- `AuditLogManager`'s `get`, `list`, `search` and `count` answer sent and waiting
+  entries as one log, or 503 while InfluxDB is away. They filter and sort by
+  `action`, `resource_type`, `resource_id`, `user_id`, `created_by_user_id`,
+  `success`, `privacy_impact`, `timestamp`, `created_at` and `id`; anything else
+  is a 422.
+- `purge_entries` removes named entries, for a retention registration's `delete`.
+- The bucket's own retention must be at least as long as the audit log's:
+  InfluxDB drops what is older without asking.
+- System logs stay in the database, and so does everything in an app with
+  InfluxDB 1.x or none.
 
 ## Out of scope
 
