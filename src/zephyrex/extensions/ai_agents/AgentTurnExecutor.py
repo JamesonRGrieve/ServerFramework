@@ -850,9 +850,12 @@ class AgentTurnExecutor(ManagerAccess):
     def _thinking_rotation(self, agent: Any, acting: str, ability: str) -> Any:
         """What the agent thinks over for ``ability``: its usable pinned
         instances, overriding its rotation, or (pinned to none) its
-        rotation. A pinned agent none of whose instances is usable, or an
-        agent with neither, cannot think: a permanent error."""
-        pinned = self._as(ProviderInstanceAgentManager, acting).pinned(agent.id)
+        rotation, without the instances switched off for the agent. A pinned
+        agent none of whose instances is usable, or an agent with neither,
+        cannot think: a permanent error."""
+        pinned, off = self._as(ProviderInstanceAgentManager, acting).pinned_and_off(
+            agent.id
+        )
         if pinned:
             usable = self._usable_pinned(agent, acting, pinned, ability)
             if not usable:
@@ -870,6 +873,13 @@ class AgentTurnExecutor(ManagerAccess):
             )
         if not agent.rotation_id:
             raise PermanentExternalError("the agent has no rotation configured")
+        if off:
+            return RotationWithoutInstances(
+                model_registry=self.model_registry,
+                requester_id=acting,
+                rotation_id=agent.rotation_id,
+                off=off,
+            )
         return RotationManager(
             requester_id=acting,
             target_id=agent.rotation_id,
@@ -1099,6 +1109,34 @@ class PinnedInstanceRotation(RotationManager):
 
     def _get_ordered_rotation_provider_instances(self) -> List[PinnedLink]:
         return list(self._links)
+
+
+class RotationWithoutInstances(RotationManager):
+    """A stored rotation, in its order, without the provider instances
+    switched off for the agent that thinks on it."""
+
+    def __init__(
+        self, model_registry: Any, requester_id: str, rotation_id: str, off: Set[str]
+    ) -> None:
+        super().__init__(
+            model_registry=model_registry,
+            requester_id=requester_id,
+            target_id=rotation_id,
+        )
+        self._off = off
+
+    def _get_ordered_rotation_provider_instances(self) -> List[Any]:
+        kept = [
+            link
+            for link in super()._get_ordered_rotation_provider_instances()
+            if link.provider_instance_id not in self._off
+        ]
+        if not kept:
+            raise PermanentExternalError(
+                "every provider instance of the agent's rotation is switched "
+                "off for the agent"
+            )
+        return kept
 
 
 async def fire_turn(

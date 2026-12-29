@@ -161,6 +161,75 @@ class TestPinnedInstances(ExtensionServerMixin):
         assert outcome["status"] == "succeeded", outcome
         assert server.called() == ["pinned"]
 
+    def _switch_off(
+        self, agent: Any, instance: Any, owner: Any, model_registry: Any
+    ) -> Any:
+        return ProviderInstanceAgentManager(
+            requester_id=owner.id, model_registry=model_registry
+        ).create(agent_id=agent.id, provider_instance_id=instance.id, enabled=False)
+
+    async def test_an_instance_switched_off_for_one_agent_leaves_its_rotation(
+        self, admin_a, model_registry, models
+    ):
+        server = models(["first", "second"])
+        first = model_instance(model_registry, admin_a, server.base_url("first"))
+        second = model_instance(model_registry, admin_a, server.base_url("second"))
+        rotation = self._rotation_over(first, admin_a, model_registry)
+        links = RotationProviderInstanceManager(
+            requester_id=admin_a.id, model_registry=model_registry
+        )
+        [head] = links.list(rotation_id=rotation.id)
+        links.create(
+            rotation_id=rotation.id,
+            provider_instance_id=second.id,
+            parent_id=head.id,
+        )
+        without = self._agent(admin_a, model_registry, rotation_id=rotation.id)
+        other = self._agent(admin_a, model_registry, rotation_id=rotation.id)
+        off = self._switch_off(without, first, admin_a, model_registry)
+        outcome = await self._turn(without, admin_a, model_registry)
+        assert outcome["status"] == "succeeded", outcome
+        assert server.called() == ["second"]
+        # For that agent only, and until it is switched on (a pin) or the
+        # link is deleted.
+        await self._turn(other, admin_a, model_registry)
+        assert server.called() == ["second", "first"]
+        ProviderInstanceAgentManager(
+            requester_id=admin_a.id, model_registry=model_registry
+        ).delete(off.id)
+        await self._turn(without, admin_a, model_registry)
+        assert server.called() == ["second", "first", "first"]
+
+    async def test_a_rotation_all_switched_off_fails_clearly(
+        self, admin_a, model_registry, models
+    ):
+        server = models(["only"])
+        only = model_instance(model_registry, admin_a, server.base_url("only"))
+        rotation = self._rotation_over(only, admin_a, model_registry)
+        agent = self._agent(admin_a, model_registry, rotation_id=rotation.id)
+        self._switch_off(agent, only, admin_a, model_registry)
+        outcome = await self._turn(agent, admin_a, model_registry)
+        assert outcome["status"] == "failed"
+        assert "switched off for the agent" in outcome["turn"].error
+        assert server.called() == []
+
+    async def test_a_pin_switched_off_is_no_pin(self, admin_a, model_registry, models):
+        server = models(["off", "on"])
+        off = model_instance(model_registry, admin_a, server.base_url("off"))
+        on = model_instance(model_registry, admin_a, server.base_url("on"))
+        agent = self._agent(admin_a, model_registry)
+        self._pin(agent, off, admin_a, model_registry)
+        self._pin(agent, on, admin_a, model_registry)
+        links = ProviderInstanceAgentManager(
+            requester_id=admin_a.id, model_registry=model_registry
+        )
+        [link] = links.list(agent_id=agent.id, provider_instance_id=off.id)
+        links.update(link.id, enabled=False)
+        assert links.pinned_and_off(agent.id) == ([on.id], {off.id})
+        outcome = await self._turn(agent, admin_a, model_registry)
+        assert outcome["status"] == "succeeded", outcome
+        assert server.called() == ["on"]
+
     async def test_a_disabled_pinned_instance_is_skipped(
         self, admin_a, model_registry, models
     ):

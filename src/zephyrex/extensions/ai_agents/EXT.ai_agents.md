@@ -63,6 +63,12 @@ framework's retry, failover and typed-error policy; when none is usable the
 turn fails with a permanent error saying so. A pinned instance must be
 visible to both whoever links it and the agent's owner.
 
+A link with `enabled` false is no pin: it switches the instance off for that
+agent alone, which then never thinks on it, its rotation's included (an
+agent whose every pin is off thinks on its rotation, without them). It says
+what the agent thinks on, not what the abilities it calls use: those run as
+its owner, over the owner's instances.
+
 ## Access
 
 - An agent and a project belong to their creator (ROOT and SYSTEM may name

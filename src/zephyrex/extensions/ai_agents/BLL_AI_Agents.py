@@ -946,27 +946,38 @@ class ProviderInstanceAgentModel(
     ProviderInstanceModel.Reference,
     metaclass=ModelMeta,
 ):
+    enabled: bool = Field(
+        True,
+        description="True: a pin. False: the instance is switched off for this "
+        "agent, which never thinks on it, its rotation's included",
+    )
+
     table_comment: ClassVar[str] = (
         "A ProviderInstanceAgent pins an Agent to a ProviderInstance: an agent "
-        "with any thinks only on those instances, in the order linked, instead "
-        "of its rotation."
+        "with any enabled thinks only on those instances, in the order linked, "
+        "instead of its rotation. One not enabled is no pin: it keeps the agent "
+        "off that instance, in its rotation too."
     )
     permission_references: ClassVar[List[str]] = ["agent"]
 
     class Create(
         BaseModel, AgentModel.Reference.ID, ProviderInstanceModel.Reference.ID
     ):
-        pass
+        enabled: bool = Field(
+            True, description="False: switched off for this agent, not pinned"
+        )
 
     class Update(BaseModel):
-        pass
+        enabled: Optional[bool] = Field(
+            None, description="False: switched off for this agent, not pinned"
+        )
 
     class Search(
         ApplicationModel.Search,
         AgentModel.Reference.ID.Search,
         ProviderInstanceModel.Reference.ID.Search,
     ):
-        pass
+        enabled: Optional[bool] = None
 
 
 def _agent_and_instance_visible(manager: AbstractBLLManager, entity: Any) -> None:
@@ -994,15 +1005,17 @@ class ProviderInstanceAgentManager(AbstractBLLManager, RouterMixin):
     def create_validation(self, entity: Any) -> None:
         _agent_and_instance_visible(self, entity)
 
-    def pinned(self, agent_id: str) -> List[str]:
-        """The instances the agent is pinned to, in the order linked."""
-        ordered: List[str] = []
-        for link in self.list(
-            agent_id=agent_id, sort_by="created_at", sort_order="asc"
-        ):
-            if link.provider_instance_id not in ordered:
-                ordered.append(link.provider_instance_id)
-        return ordered
+    def pinned_and_off(self, agent_id: str) -> Tuple[List[str], Set[str]]:
+        """The instances the agent is pinned to, in the order linked, and
+        those switched off for it. One linked both ways is off."""
+        links = self.list(agent_id=agent_id, sort_by="created_at", sort_order="asc")
+        off = {link.provider_instance_id for link in links if not link.enabled}
+        pinned = dict.fromkeys(
+            link.provider_instance_id
+            for link in links
+            if link.provider_instance_id not in off
+        )
+        return list(pinned), off
 
 
 class ProviderInstanceAgentAbilityModel(

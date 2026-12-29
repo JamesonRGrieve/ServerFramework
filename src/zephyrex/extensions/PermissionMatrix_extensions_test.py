@@ -529,11 +529,6 @@ MANAGER_NOT_ASKED: Dict[Tuple[str, str, str], str] = {
         "EDIT",
     ): "its Update takes no field that grants nothing",
     (
-        "ai_agents",
-        "provider_instance_agents",
-        "EDIT",
-    ): "its Update takes no field that grants nothing",
-    (
         "ai_chains",
         "chain_step_results",
         "EDIT",
