@@ -15,6 +15,7 @@ import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 
+from zephyrex.extensions.conversations import BLL_Conversations
 from zephyrex.extensions.conversations.BLL_Conversations import (
     FEED,
     MESSAGE_CREATED,
@@ -164,6 +165,32 @@ class TestConversationFeed(AcquaintedServer):
         assert not any("vault" in frame for frame in feed.frames)
         await feed.close()
         assert user_b.id not in FEED.listening(table["id"])
+
+    async def test_someone_denied_the_conversation_stops_hearing(
+        self, server, admin_a, user_b, table, monkeypatch
+    ):
+        """An explicit no announces nothing, so the feed asks again."""
+        denied = await self._follow(server, user_b, table["id"])
+        owner = await self._follow(server, admin_a, table["id"])
+        monkeypatch.setattr(BLL_Conversations, "FEED_ACCESS_RECHECK_SECONDS", 0.0)
+        announce(table["id"], "chat_message.created", "line-1")
+        assert (await denied.event())["id"] == "line-1"
+        made = server.post(
+            "/v1/access-denial",
+            json={
+                "resource_type": "conversations",
+                "resource_id": table["id"],
+                "user_id": user_b.id,
+                "deny_view": True,
+            },
+            headers=auth(admin_a),
+        )
+        assert made.status_code < 300, made.text
+        announce(table["id"], "chat_message.created", "line-2")
+        assert await denied.ended()
+        assert user_b.id not in FEED.listening(table["id"])
+        assert [(await owner.event())["id"] for _ in range(2)] == ["line-1", "line-2"]
+        await owner.close()
 
     async def test_a_removed_participant_stops_hearing(
         self, server, admin_a, user_b, table

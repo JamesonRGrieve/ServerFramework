@@ -41,6 +41,7 @@ import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from typing import (
     Annotated,
     Any,
@@ -76,6 +77,7 @@ from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env_int
 from zephyrex.lib.EventStream import event_stream
 from zephyrex.lib.FileFields import FileField
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Preconditions import expect_route_record
 from zephyrex.lib.RecordTarget import can_edit
@@ -127,6 +129,9 @@ CONVERSATION_DELETED = "conversation.deleted"
 # How often an idle feed sends a comment, so proxies keep it open and a
 # vanished client is noticed.
 FEED_KEEPALIVE_SECONDS = 15.0
+# How often a feed checks that its follower may still read the conversation: a
+# share taken back, or an explicit no, announces nothing to end it.
+FEED_ACCESS_RECHECK_SECONDS = 60.0
 # How many undelivered events one stream may queue before it is closed as too
 # slow to keep up (the client reconnects and reads what it missed over REST).
 FEED_QUEUE_SIZE = 256
@@ -350,11 +355,30 @@ def announce(conversation_id: str, type: str, id: str) -> None:
     )
 
 
+def _may_read(model_registry: Any, user_id: str, conversation_id: str) -> bool:
+    """Whether the user may read the conversation now, asked afresh: not
+    through the request's manager, which the stream outlives."""
+    try:
+        with ConversationManager(
+            requester_id=user_id, model_registry=model_registry
+        ) as conversations:
+            conversations.get(id=conversation_id)
+    except HTTPException as refused:
+        if refused.status_code in (401, 403, 404):
+            return False
+        raise
+    return True
+
+
 async def _follow(
-    request: Request, conversation_id: str, queue: "asyncio.Queue[Optional[str]]"
+    request: Request,
+    conversation_id: str,
+    queue: "asyncio.Queue[Optional[str]]",
+    may_read: Callable[[], bool],
 ) -> AsyncIterator[str]:
     try:
         yield ": connected\n\n"
+        checked = time.monotonic()
         while True:
             try:
                 frame = await asyncio.wait_for(
@@ -363,10 +387,13 @@ async def _follow(
             except TimeoutError:
                 if await request.is_disconnected():
                     return
-                yield ": keepalive\n\n"
-                continue
+                frame = ": keepalive\n\n"
             if frame is None:
                 return
+            if time.monotonic() - checked >= FEED_ACCESS_RECHECK_SECONDS:
+                checked = time.monotonic()
+                if not await call_off_loop(may_read):
+                    return
             yield frame
     finally:
         FEED.leave(conversation_id, queue)
@@ -879,7 +906,19 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
         # gets the same 404 as for a conversation that doesn't exist.
         self.get(id=conversation_id)
         queue = FEED.join(conversation_id, str(self.requester.id))
-        return event_stream(_follow(request, conversation_id, queue))
+        return event_stream(
+            _follow(
+                request,
+                conversation_id,
+                queue,
+                partial(
+                    _may_read,
+                    self.model_registry,
+                    str(self.requester.id),
+                    conversation_id,
+                ),
+            )
+        )
 
 
 class ConversationUserManager(AbstractBLLManager, RouterMixin):

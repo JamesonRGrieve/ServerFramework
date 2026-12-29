@@ -2120,18 +2120,116 @@ def _unbound_by_denial(
     return unbound
 
 
+def _denied_ids(
+    user_id: str,
+    resource_db_cls: Any,
+    denial_db_cls: Any,
+    reach: _TeamReach,
+    declarative_base: Any,
+    level: PermissionType,
+) -> Any:
+    """The ids of ``resource_db_cls`` a live no at ``level`` names
+    ``user_id`` for, whether or not it binds them. A no to VIEW is a no to
+    every level."""
+    flags = {PermissionType.VIEW.denial_field, level.denial_field}
+    return select(denial_db_cls.resource_id).where(
+        denial_db_cls.resource_type == resource_db_cls.__tablename__,
+        or_(*(getattr(denial_db_cls, flag).is_(True) for flag in sorted(flags))),
+        _denial_names(denial_db_cls, user_id, reach, declarative_base),
+    )
+
+
+def _bound_records(
+    user_id: str,
+    resource_db_cls: Any,
+    denial_db_cls: Any,
+    reach: _TeamReach,
+    declarative_base: Any,
+    level: PermissionType,
+    seen: frozenset,
+) -> Any:
+    """A select of the records of ``resource_db_cls`` a no keeps ``user_id``
+    from, found from the denials (few), not by asking each record; or None
+    where nothing can be denied."""
+    if resource_db_cls in seen:
+        return None
+    if inherits_access(resource_db_cls):
+        below = [
+            column.in_(bound)
+            for column, bound in _bound_parents(
+                user_id,
+                resource_db_cls,
+                denial_db_cls,
+                reach,
+                declarative_base,
+                level,
+                seen,
+            )
+        ]
+        if not below:
+            return None
+        return select(resource_db_cls.id).where(or_(*below)).correlate(None)
+    if not deniable(resource_db_cls):
+        return None
+    named = _denied_ids(
+        user_id, resource_db_cls, denial_db_cls, reach, declarative_base, level
+    )
+    return (
+        select(resource_db_cls.id)
+        .where(
+            resource_db_cls.id.in_(named),
+            *(
+                not_(unbound)
+                for unbound in _unbound_by_denial(
+                    resource_db_cls, user_id, declarative_base
+                )
+            ),
+        )
+        .correlate(None)
+    )
+
+
+def _bound_parents(
+    user_id: str,
+    resource_db_cls: Any,
+    denial_db_cls: Any,
+    reach: _TeamReach,
+    declarative_base: Any,
+    level: PermissionType,
+    seen: frozenset,
+) -> List[tuple[Any, Any]]:
+    """For each record ``resource_db_cls`` inherits its access from: the
+    column naming it, and the select of those a no keeps ``user_id`` from."""
+    found = []
+    for ref_name in resource_db_cls.permission_references:
+        ref_cls = referenced_class(resource_db_cls, ref_name)
+        ref_column = getattr(resource_db_cls, f"{ref_name}_id", None)
+        if ref_cls is None or ref_column is None:
+            continue
+        bound = _bound_records(
+            user_id,
+            ref_cls,
+            denial_db_cls,
+            reach,
+            declarative_base,
+            level,
+            seen | {resource_db_cls},
+        )
+        if bound is not None:
+            found.append((ref_column, bound))
+    return found
+
+
 def _denials_kept(
     user_id: str,
     resource_db_cls: Any,
     reach: _TeamReach,
     declarative_base: Any,
     level: PermissionType,
-    _seen: frozenset = frozenset(),
 ) -> List[Any]:
     """The restrictions that keep every record of ``resource_db_cls`` whose
     explicit no binds ``user_id`` at ``level`` out of their reach: ANDed on
-    the grants, never among them. A no to VIEW is a no to everything. None
-    where nothing can be denied.
+    the grants, never among them. None where nothing can be denied.
 
     The denied ids are one uncorrelated ``NOT IN (SELECT ...)``, built once
     per statement and live in each: a filter kept in the cache names no
@@ -2140,42 +2238,29 @@ def _denials_kept(
     A record that inherits its access is denied where a record it inherits
     from is, judged by who owns that one, not by who wrote the child."""
     denial_db_cls = _denial_class(declarative_base)
-    if denial_db_cls is None or resource_db_cls in _seen:
+    if denial_db_cls is None:
         return []
     if inherits_access(resource_db_cls):
-        kept: List[Any] = []
-        for ref_name in resource_db_cls.permission_references:
-            ref_cls = referenced_class(resource_db_cls, ref_name)
-            ref_column = getattr(resource_db_cls, f"{ref_name}_id", None)
-            if ref_cls is None or ref_column is None:
-                continue
-            above = _denials_kept(
+        return [
+            or_(column.is_(None), column.not_in(bound))
+            for column, bound in _bound_parents(
                 user_id,
-                ref_cls,
+                resource_db_cls,
+                denial_db_cls,
                 reach,
                 declarative_base,
                 level,
-                _seen | {resource_db_cls},
+                frozenset(),
             )
-            if above:
-                denied_parents = (
-                    select(ref_cls.id).where(not_(and_(*above))).correlate(None)
-                )
-                kept.append(
-                    or_(ref_column.is_(None), ref_column.not_in(denied_parents))
-                )
-        return kept
+        ]
     if not deniable(resource_db_cls):
         return []
-    flags = {PermissionType.VIEW.denial_field, level.denial_field}
-    denied = select(denial_db_cls.resource_id).where(
-        denial_db_cls.resource_type == resource_db_cls.__tablename__,
-        or_(*(getattr(denial_db_cls, flag).is_(True) for flag in sorted(flags))),
-        _denial_names(denial_db_cls, user_id, reach, declarative_base),
+    named = _denied_ids(
+        user_id, resource_db_cls, denial_db_cls, reach, declarative_base, level
     )
     return [
         or_(
-            resource_db_cls.id.not_in(denied),
+            resource_db_cls.id.not_in(named),
             *_unbound_by_denial(resource_db_cls, user_id, declarative_base),
         )
     ]
@@ -2224,6 +2309,32 @@ def unbound_by_denial(
             exists().where(and_(record_db_cls.id == record_id, or_(*unbound)))
         ).scalar()
     )
+
+
+def named_with_team(
+    user_id: str,
+    team_id: str,
+    role_id: Optional[str],
+    db: Session,
+    declarative_base: Any,
+) -> bool:
+    """Whether a denial naming the team (with ``role_id``, that role in it)
+    would name ``user_id``, as ``_denial_names`` reads one."""
+    if role_id is None:
+        reach = _team_reach(user_id, db, declarative_base)
+        return bool(db.execute(select(reach.up(literal(str(team_id))))).scalar())
+    from zephyrex.logic.BLL_Auth import UserTeamModel
+
+    membership = UserTeamModel.DB(declarative_base)
+    held = exists().where(
+        and_(
+            membership.user_id == user_id,
+            membership.team_id == team_id,
+            membership.role_id == role_id,
+            *live_membership_filters(membership, declarative_base),
+        )
+    )
+    return bool(db.query(held).scalar())
 
 
 def named_by_denial(

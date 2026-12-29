@@ -72,7 +72,7 @@ in `check_permission` alike:
 - Making, listing and removing one takes SHARE on the record in one's own
   right. On a record ROOT, SYSTEM or the template account wrote, it takes the
   server: everyone holds SHARE on a template. Nobody removes one that binds
-  them. The table itself is closed to everyone but the server.
+  them, so nobody makes one on their own team or role. The table itself is closed to everyone but the server.
 - A record that inherits its access is denied through its parent, judged by
   the parent's owner: the author of a message does not see a conversation
   they are denied. It cannot be denied by itself, nor can system tables,
@@ -80,7 +80,8 @@ in `check_permission` alike:
 - A record with an owner or a team of its own does not follow the denial of
   a record it merely points at.
 - It holds from the next statement on: a cached filter names no denial. What
-  the server sent before stays sent. A public link to the record works for
+  the server sent before stays sent. A conversation's or a room's live stream
+  that is already open ends within a minute, as its access is rechecked. A public link to the record works for
   anyone who has it, a denied person too, so remove the link as well.
 - With no row it changes nothing. If the table cannot be read, the check
   errs and nothing is shown.

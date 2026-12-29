@@ -268,6 +268,24 @@ class TestWhomItNames:
         deny(world, world.sharer, expected=422, user_id=world.admin.id)
         deny(world, world.sharer, expected=422, user_id=world.sharer.id)
 
+    def test_a_maker_is_not_shut_out_with_their_team(self, world):
+        """They could not undo it: whom a denial binds never removes it."""
+        everyone = {"team_id": world.team.id}
+        deny(world, world.sharer, expected=422, **everyone)
+        deny(
+            world,
+            world.sharer,
+            expected=422,
+            role_id=env("USER_ROLE_ID"),
+            **everyone,
+        )
+        assert reaches(world, world.sharer)
+        # A role they do not hold, and an admin no denial binds, may.
+        deny(world, world.sharer, role_id=env("ADMIN_ROLE_ID"), **everyone)
+        deny(world, world.admin, **everyone)
+        assert not reaches(world, world.member)
+        assert reaches(world, world.admin)
+
     def test_it_names_one_of_a_user_or_a_team_and_something(self, world):
         member, team = world.member.id, world.team.id
         deny(world, world.owner, expected=422)

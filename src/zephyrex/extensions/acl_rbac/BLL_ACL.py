@@ -494,9 +494,13 @@ class AccessDenialManager(AbstractBLLManager, RouterMixin):
         return record_cls
 
     def _require_deniable_person(self, denial: DenialRequest, record_cls: Any) -> None:
-        """A denial names someone the requester can see, not themselves, and
-        not someone it could never bind."""
-        from zephyrex.database.StaticPermissions import unbound_by_denial
+        """A denial names someone the requester can see, not themselves (by
+        name, team or role: they could not remove it), and not someone it
+        could never bind."""
+        from zephyrex.database.StaticPermissions import (
+            named_with_team,
+            unbound_by_denial,
+        )
 
         requester_id = str(self.requester.id)
         base = self.model_registry.DB.manager.Base
@@ -512,7 +516,17 @@ class AccessDenialManager(AbstractBLLManager, RouterMixin):
                 allow_nonexistent=True,
             ):
                 raise HTTPException(status_code=404, detail=missing)
-        if not denial.user_id:
+        if denial.team_id:
+            with self.read_session() as session:
+                shut_out = named_with_team(
+                    requester_id, denial.team_id, denial.role_id, session, base
+                ) and not unbound_by_denial(
+                    requester_id, record_cls, denial.resource_id, session, base
+                )
+            if shut_out:
+                raise field_error(
+                    ("team_id",), "This would shut you out too: you are in that team"
+                )
             return
         if denial.user_id == requester_id:
             raise field_error(("user_id",), "You cannot shut yourself out")
