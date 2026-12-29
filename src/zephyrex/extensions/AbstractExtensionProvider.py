@@ -1881,7 +1881,7 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
         from zephyrex.lib.ProviderHTTPClient import ProviderHTTPClient
 
         return ProviderHTTPClient(
-            policy=cls.http_policy(instance, timeout),
+            policy=cls.http_policy(instance, timeout=timeout),
             provider_name=cls.name,
             provider=cls,
         )
