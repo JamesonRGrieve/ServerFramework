@@ -167,10 +167,18 @@ never credited to an account. Feedback, artifacts and deleted messages are not i
 - `DELETE /v1/conversation/share/{id}` - End a share
 - `POST /v1/conversation/share/open` - No account needed: the shared conversation as a `ConversationFile`
 
-A share holds the messages posted before it was made; later ones are never in it, while an
-edit or deletion of an earlier one shows. `expires_at` is optional. The token goes in the
-body, never in a URL: a client's link carries it after `#`. A share that is unknown, ended or
-expired, or whose conversation or owner is gone, is one same 404. See `BLL_ConversationShares`.
+A share holds the messages posted before it was made, never later ones; one edited since is
+`withheld` (no text), a deleted one is gone. It ends after 30 days unless `expires_at` says
+otherwise (`null`: never), and for good when the conversation is deleted. At most 20 at once
+per conversation. The token goes in the body, never in a URL: a client's link carries it after
+`#`. A share that is unknown, ended or expired, or whose conversation or owner is gone, is one
+same 404. Opening is limited per address and per share. See `BLL_ConversationShares`.
+
+### Favourites
+- `PUT /v1/conversation/user/{id}` with `favourite` - A participant marks the conversation for themselves
+- `GET /v1/conversation/user?user_id=...&favourite=true` - Their favourites
+
+Tags on a conversation are the `meta_labels` extension's, as on any record.
 
 ### Message Threading
 - `GET /v1/conversations/{conversation_id}/messages/{message_id}/thread` - Get message thread

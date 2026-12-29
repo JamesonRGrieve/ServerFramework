@@ -151,6 +151,27 @@ class TestConversationAccess(AcquaintedServer):
         response = server.get(f"/v1/conversation/{shared['id']}", headers=auth(user_b))
         assert response.status_code == 200, response.text
 
+    def test_a_favourite_is_each_participants_own(
+        self, server, admin_a, user_b, shared
+    ):
+        mine = self._membership(server, user_b, shared["id"], user_b.id)
+        assert mine["favourite"] is False
+        url = f"/v1/conversation/user/{mine['id']}"
+        body = {"conversation_user": {"favourite": True}}
+        # Not even the conversation's owner marks it for someone else.
+        refused = server.put(url, json=body, headers=self._saving(server, admin_a, url))
+        assert refused.status_code == 403, refused.text
+        marked = server.put(url, json=body, headers=self._saving(server, user_b, url))
+        assert marked.status_code == 200, marked.text
+        found = server.get(
+            "/v1/conversation/user",
+            params={"user_id": user_b.id, "favourite": True},
+            headers=auth(user_b),
+        )
+        assert [m["id"] for m in found.json()["conversation_users"]] == [mine["id"]]
+        owners = self._membership(server, admin_a, shared["id"], admin_a.id)
+        assert owners["favourite"] is False
+
     def test_a_participant_who_is_no_user_is_refused_not_a_500(
         self, server, admin_a, shared
     ):

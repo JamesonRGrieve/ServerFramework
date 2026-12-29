@@ -448,6 +448,11 @@ MANAGER_STRICTER: Dict[Tuple[str, str, str], Tuple[frozenset, str]] = {
         )
         for level in ("VIEW", "EDIT", "DELETE", "CREATE")
     },
+    ("conversations", "conversation_users", "EDIT"): (
+        frozenset({"creator", "root"}),
+        "a membership holds only its participant's own favourite mark "
+        "(Zephyrex Server, 2026-12-29)",
+    ),
     ("conversations", "messages", "EDIT"): (
         frozenset({"creator", "root"}),
         "a message is its author's: a team admin cannot rewrite what a member "
@@ -593,11 +598,6 @@ MANAGER_NOT_ASKED: Dict[Tuple[str, str, str], str] = {
         "conversation_users",
         "DELETE",
     ): "400: The owner cannot leave their conversation",
-    (
-        "conversations",
-        "conversation_users",
-        "EDIT",
-    ): "its Update takes no field that grants nothing",
     (
         "ecommerce",
         "store_orders",

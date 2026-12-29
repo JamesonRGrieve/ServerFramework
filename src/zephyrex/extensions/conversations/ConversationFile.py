@@ -58,6 +58,10 @@ class FileMessage(RouteModel):
     content: str
     written_at: Optional[datetime] = None
     edited_at: Optional[datetime] = None
+    withheld: bool = Field(
+        False,
+        description="The text is left out: it was edited after it was shared",
+    )
 
 
 class ConversationFile(RouteModel):
@@ -92,8 +96,10 @@ class ConversationFile(RouteModel):
 def save(
     manager: Any, conversation_id: str, until: Optional[datetime] = None
 ) -> ConversationFile:
-    """The conversation as a file, for anyone who can read it; with
-    ``until``, only the messages posted by then."""
+    """The conversation as a file, for anyone who can read it. With
+    ``until``, as strangers may read it: only the messages posted by then,
+    without the text of one edited since (what it said then is not kept),
+    and no usernames, which are half of a sign-in."""
     conversation = manager.get(id=conversation_id)
     posted = manager.messages.DB.created_at
     found = manager.messages.list(
@@ -112,7 +118,9 @@ def save(
             "can be saved as a file",
         )
     names = _names(
-        manager, {m.user_id for m in found if m.user_id and not m.imported_author}
+        manager,
+        {m.user_id for m in found if m.user_id and not m.imported_author},
+        usernames=until is None,
     )
     authors: Dict[Any, FileAuthor] = {}
     refs: Dict[str, str] = {}
@@ -127,15 +135,21 @@ def save(
             FileAuthor(ref=f"a{len(authors) + 1}", kind=kind, name=name[:MAX_NAME]),
         )
         refs[str(message.id)] = f"m{number}"
+        withheld = (
+            until is not None
+            and message.edited_at is not None
+            and ensure_utc(message.edited_at) > ensure_utc(until)
+        )
         messages.append(
             FileMessage(
                 ref=f"m{number}",
                 author=author.ref,
                 # A reply to a deleted message stands on its own.
                 parent=refs.get(str(message.parent_id)),
-                content=message.content,
+                content="" if withheld else message.content,
                 written_at=_aware(message.written_at or message.created_at),
                 edited_at=_aware(message.edited_at),
+                withheld=withheld,
             )
         )
     return ConversationFile(
@@ -211,8 +225,9 @@ def _utc(moment: Optional[datetime]) -> Optional[datetime]:
     return None if moment is None else ensure_utc(moment).astimezone(timezone.utc)
 
 
-def _names(manager: Any, user_ids: Iterable[str]) -> Dict[str, str]:
-    """Each user's name as the requester may see it."""
+def _names(manager: Any, user_ids: Iterable[str], *, usernames: bool) -> Dict[str, str]:
+    """Each user's name as the requester may see it; a username stands in
+    for a missing one only where ``usernames``."""
     wanted = [str(user_id) for user_id in user_ids]
     names = {user_id: UNKNOWN_PERSON for user_id in wanted}
     if not wanted:
@@ -227,6 +242,9 @@ def _names(manager: Any, user_ids: Iterable[str]) -> Dict[str, str]:
     ):
         full = " ".join(part for part in (user.first_name, user.last_name) if part)
         names[str(user.id)] = (
-            user.display_name or full or user.username or UNKNOWN_PERSON
+            user.display_name
+            or full
+            or (user.username if usernames else None)
+            or UNKNOWN_PERSON
         )
     return names

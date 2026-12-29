@@ -6,8 +6,11 @@ from datetime import timedelta
 from typing import Any, Dict, Iterator, Optional
 
 import pytest
+from fastapi import HTTPException
 
+from zephyrex.extensions.conversations import BLL_ConversationShares
 from zephyrex.extensions.conversations.BLL_ConversationShares import (
+    SHARE_OPENS_PER_MINUTE,
     ConversationShareManager,
     ConversationShareModel,
 )
@@ -19,7 +22,7 @@ from zephyrex.extensions.conversations.Conversations_access_test import (
 from zephyrex.lib.DateTimeUtils import utc_now
 from zephyrex.lib.InboundSecurity import rate_limit_counter
 from zephyrex.logic.BLL_Auth import UserModel
-from zephyrex.logic.RootAccess import live_row, root_update
+from zephyrex.logic.RootAccess import live_row, root_delete, root_update
 from zephyrex.testing.factories import current_if_match
 from zephyrex.testing.QueryProbes import (
     ProbeContext,
@@ -113,6 +116,71 @@ class TestConversationShares(AcquaintedServer):
         messages.delete(messages.recent(conversation.id, 10)[0].id)
         assert self._contents(server, share["token"]) == ["Hi"]
 
+    def test_what_an_edit_says_later_is_not_shared(self, server, admin_a, conversation):
+        share = self._shared(server, admin_a, conversation.id)
+        messages = self._manager(server, admin_a).messages
+        first = messages.recent(conversation.id, 10)[0]
+        messages.update(first.id, content="Rewritten")
+        response = self._open(server, share["token"])
+        assert "Rewritten" not in response.text
+        edited, untouched = response.json()["messages"]
+        assert (edited["content"], edited["withheld"]) == ("", True)
+        assert (untouched["content"], untouched["withheld"]) == ("Hi", False)
+        # Shared again, it is what the owner now shares.
+        again = self._shared(server, admin_a, conversation.id)
+        assert self._contents(server, again["token"]) == ["Rewritten", "Hi"]
+
+    def test_a_username_is_not_shared(self, server, admin_a, conversation):
+        registry = server.app.state.model_registry
+        before = live_row(UserModel, registry, where=lambda db: [db.id == admin_a.id])
+        assert before is not None
+        nameless = {"display_name": None, "first_name": None, "last_name": None}
+        root_update(
+            UserModel, registry, admin_a.id, username="sign-in-half", **nameless
+        )
+        try:
+            share = self._shared(server, admin_a, conversation.id)
+            assert "sign-in-half" not in self._open(server, share["token"]).text
+        finally:
+            named = {field: getattr(before, field) for field in nameless}
+            root_update(
+                UserModel, registry, admin_a.id, username=before.username, **named
+            )
+
+    def test_one_share_is_opened_only_so_often(self, server, admin_a, conversation):
+        """Whatever addresses its readers come from."""
+        share = self._shared(server, admin_a, conversation.id)
+        shares = ConversationShareManager(
+            requester_id=admin_a.id, model_registry=server.app.state.model_registry
+        )
+        for _ in range(SHARE_OPENS_PER_MINUTE):
+            shares.open(share["token"])
+        with pytest.raises(HTTPException) as refused:
+            shares.open(share["token"])
+        assert refused.value.status_code == 429
+
+    def test_a_share_ends_by_itself_unless_told_not_to(
+        self, server, admin_a, conversation
+    ):
+        left_out = self._shared(server, admin_a, conversation.id)
+        assert left_out["expires_at"] is not None
+        told = self._share(server, admin_a, conversation.id, expires_at=None)
+        assert told.status_code == 201 and told.json()["expires_at"] is None
+
+    def test_only_so_many_shares_at_once(
+        self, server, admin_a, conversation, monkeypatch
+    ):
+        monkeypatch.setattr(BLL_ConversationShares, "MAX_SHARES", 2)
+        first = self._shared(server, admin_a, conversation.id)
+        self._shared(server, admin_a, conversation.id)
+        assert self._share(server, admin_a, conversation.id).status_code == 409
+        root_delete(
+            ConversationShareModel,
+            server.app.state.model_registry,
+            where=lambda db: [db.id == first["id"]],
+        )
+        self._shared(server, admin_a, conversation.id)
+
     def test_the_token_is_kept_nowhere(self, server, admin_a, conversation):
         share = self._shared(server, admin_a, conversation.id)
         row = live_row(
@@ -172,6 +240,12 @@ class TestConversationShares(AcquaintedServer):
         share = self._shared(server, admin_a, conversation.id)
         self._manager(server, admin_a).delete(conversation.id)
         assert self._contents(server, share["token"]) is None
+        # For good: the share itself is gone, not only what it showed.
+        assert not live_row(
+            ConversationShareModel,
+            server.app.state.model_registry,
+            where=lambda db: [db.id == share["id"]],
+        )
 
     def test_an_inactive_owner_shares_nothing(self, server, admin_a, conversation):
         share = self._shared(server, admin_a, conversation.id)

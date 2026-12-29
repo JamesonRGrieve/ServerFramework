@@ -9,13 +9,17 @@ repeat: a client's link should carry it in the fragment (after ``#``).
 
 A reader gets the conversation as a file (``ConversationFile``: names, no ids
 or addresses), with the messages posted up to when the share was made. What
-is posted later is never shared by it; an edit or a deletion of an earlier
-message does show. A share ends when its owner deletes it or its time is up,
-and gives nothing while the conversation is deleted or its owner's account is
-deleted or inactive. Every refusal is the same 404."""
+is written later is never shared by it: a new message is left out, and so is
+the text of one edited since; a deleted message is gone.
+
+A share ends when its owner deletes it, when its time is up
+(``DEFAULT_DAYS`` unless its owner says otherwise) and for good when the
+conversation is deleted; it gives nothing while its owner's account is
+deleted or inactive. Every refusal is the same 404. Opening is limited per
+address and, as a token can be passed around, per share."""
 
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, ClassVar, List, Optional
 
 from fastapi import HTTPException
@@ -29,17 +33,20 @@ from zephyrex.extensions.conversations.BLL_Conversations import (
 from zephyrex.extensions.conversations.ConversationFile import ConversationFile, save
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.DateTimeUtils import ensure_utc, utc_now
-from zephyrex.lib.InboundSecurity import rate_limit
+from zephyrex.lib.InboundSecurity import rate_limit, within_limit
 from zephyrex.lib.SecretDigest import secret_digest
 from zephyrex.lib.ValidationErrors import field_error
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
+    HookContext,
+    HookTiming,
     ModelMeta,
     UpdateMixinModel,
+    hook_bll,
 )
 from zephyrex.logic.BLL_Auth import UserModel
-from zephyrex.logic.RootAccess import create_as, live_row
+from zephyrex.logic.RootAccess import create_as, live_row, root_delete, root_id
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.fastapi.types import RouteType
 from zephyrex.pydantic2.registry import BaseModel
@@ -47,6 +54,9 @@ from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 
 TOKEN_BYTES = 32
 OPEN_RATE_LIMIT = "30/min"
+SHARE_OPENS_PER_MINUTE = 30
+MAX_SHARES = 20
+DEFAULT_DAYS = 30
 
 
 class ConversationShareModel(
@@ -90,7 +100,9 @@ class ConversationShareModel(
 class ShareConversation(RouteModel):
     conversation_id: str = Field(..., description="A conversation of yours")
     expires_at: Optional[datetime] = Field(
-        None, description="When the share ends; none: when you delete it"
+        None,
+        description=f"When the share ends: {DEFAULT_DAYS} days from now if left "
+        "out; null: only when you delete it",
     )
 
 
@@ -138,6 +150,20 @@ class ConversationShareManager(AbstractBLLManager, RouterMixin):
             )
         if expires_at is not None and ensure_utc(expires_at) <= utc_now():
             raise field_error(("body", "expires_at"), "This time has passed")
+        held = self.DB.count(
+            requester_id=root_id(),
+            model_registry=self.model_registry,
+            filters=[
+                self.DB.conversation_id == conversation_id,
+                self.DB.deleted_at.is_(None),
+                self.DB.expires_at.is_(None) | (self.DB.expires_at > utc_now()),
+            ],
+        )
+        if held >= MAX_SHARES:
+            raise HTTPException(
+                status_code=409,
+                detail=f"This conversation has {MAX_SHARES} shares; delete one first",
+            )
         # One too long to read is refused now, not when a reader opens it.
         save(conversations, conversation_id)
         token = secrets.token_urlsafe(TOKEN_BYTES)
@@ -169,6 +195,16 @@ class ConversationShareManager(AbstractBLLManager, RouterMixin):
             share.expires_at is not None and ensure_utc(share.expires_at) <= utc_now()
         ):
             raise refused
+        if not within_limit(
+            f"conversation-share:{share.id}",
+            SHARE_OPENS_PER_MINUTE,
+            60,
+            fail_closed=True,
+        ):
+            raise HTTPException(
+                status_code=429,
+                detail="This is being opened too often; try again in a minute",
+            )
         owner = live_row(
             UserModel,
             self.model_registry,
@@ -198,7 +234,10 @@ class ConversationShareManager(AbstractBLLManager, RouterMixin):
         expose_in=(ExposeIn.REST, ExposeIn.SDK),
     )
     def share_route(self, body: ShareConversation) -> ConversationShared:
-        return self.share(body.conversation_id, body.expires_at)
+        ends = body.expires_at
+        if "expires_at" not in body.model_fields_set:
+            ends = utc_now() + timedelta(days=DEFAULT_DAYS)
+        return self.share(body.conversation_id, ends)
 
     @custom_route(
         method="POST",
@@ -213,3 +252,15 @@ class ConversationShareManager(AbstractBLLManager, RouterMixin):
     @rate_limit(OPEN_RATE_LIMIT, scope="(ip, endpoint)")
     def open_route(self, body: OpenShare) -> ConversationFile:
         return self.open(body.token)
+
+
+@hook_bll(ConversationManager.delete, timing=HookTiming.AFTER)
+def end_shares_of_a_deleted_conversation(context: HookContext) -> None:
+    """For good: restoring the conversation does not share it again."""
+    deleted = context.kwargs.get("id") or (context.args[0] if context.args else None)
+    if deleted:
+        root_delete(
+            ConversationShareModel,
+            context.manager.model_registry,
+            where=lambda db: [db.conversation_id == str(deleted)],
+        )

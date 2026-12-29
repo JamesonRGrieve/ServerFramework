@@ -396,6 +396,10 @@ class ConversationUserModel(
     ConversationModel.Reference,
     metaclass=ModelMeta,
 ):
+    favourite: bool = Field(
+        False, description="Whether the participant marked it as a favourite"
+    )
+
     table_comment: ClassVar[str] = (
         "Associative entity managing the many-to-many relationship between users and "
         "conversations. Represents a user's participation in a conversation."
@@ -406,7 +410,7 @@ class ConversationUserModel(
         pass
 
     class Update(BaseModel):
-        pass
+        favourite: Optional[bool] = Field(None, description="Mark it as a favourite")
 
     class Search(
         ApplicationModel.Search,
@@ -414,7 +418,7 @@ class ConversationUserModel(
         UserModel.Reference.ID.Search,
         ConversationModel.Reference.ID.Search,
     ):
-        pass
+        favourite: Optional[bool] = None
 
 
 class ParticipantRequest(RouteModel):
@@ -733,6 +737,19 @@ class ConversationUserManager(AbstractBLLManager, RouterMixin):
                     self.model_registry, membership.conversation_id, membership.user_id
                 )
         return result
+
+    def update(self, id: str, **kwargs: Any) -> Any:
+        """Only the participant changes their own membership: what it holds
+        (a favourite) is theirs, not the conversation's."""
+        membership = self.get(id=id)
+        if (
+            not server_side(self.requester.id)
+            and membership.user_id != self.requester.id
+        ):
+            raise HTTPException(
+                status_code=403, detail="Only the participant changes their membership"
+            )
+        return super().update(id, **kwargs)
 
     def delete(self, id: str) -> None:
         """Deleting a membership removes the participant, under the same
