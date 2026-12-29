@@ -1,12 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""What this server has to run models on: its processor, memory, NVIDIA
-GPUs and their driver (as ``nvidia-smi`` reports them)."""
+"""What this server has to run models on: its processor, memory, and GPUs.
+
+NVIDIA's are listed as ``nvidia-smi`` reports them, with their driver. AMD's
+and Intel's are read from what Linux says of each card (``/sys/class/drm``),
+which needs no tool of theirs installed. Its driver says how much memory an
+AMD card has and uses; Intel's say no such thing there, so that is None."""
 
 import os
 import platform
 import re
 import shutil
 import subprocess
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import psutil
@@ -82,6 +87,64 @@ def nvidia_gpus() -> List[Dict[str, Any]]:
     )
 
 
+DRM_CARDS = Path("/sys/class/drm")
+_CARD = re.compile(r"card\d+")
+_PCI_VENDORS = {"0x1002": "amd", "0x8086": "intel"}
+
+
+def _said(path: Path) -> Optional[str]:
+    """What one of the kernel's files says; None when it isn't there."""
+    try:
+        return path.read_text().strip() or None
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _bytes_said(path: Path) -> Optional[int]:
+    said = _said(path)
+    return int(said) if said is not None and said.isdigit() else None
+
+
+def _bus_address(device: Path) -> str:
+    return os.path.basename(os.path.realpath(device))
+
+
+def drm_gpus(cards: Optional[Path] = None) -> List[Dict[str, Any]]:
+    """The AMD and Intel GPUs here, by their place on the bus, each vendor's
+    numbered from 0 as its own tools do."""
+    root = DRM_CARDS if cards is None else cards
+    try:
+        # A card's connectors (card0-DP-1) are listed beside it.
+        found = [entry for entry in root.iterdir() if _CARD.fullmatch(entry.name)]
+    except OSError:
+        return []
+    devices = sorted((entry / "device" for entry in found), key=_bus_address)
+    counted = {vendor: 0 for vendor in _PCI_VENDORS.values()}
+    gpus: List[Dict[str, Any]] = []
+    for device in devices:
+        vendor = _PCI_VENDORS.get(_said(device / "vendor") or "")
+        if vendor is None:
+            continue
+        total = _bytes_said(device / "mem_info_vram_total")
+        used = _bytes_said(device / "mem_info_vram_used")
+        model = _said(device / "device") or "unknown"
+        gpus.append(
+            {
+                "index": counted[vendor],
+                "name": _said(device / "product_name")
+                or f"{'AMD' if vendor == 'amd' else 'Intel'} GPU {model}",
+                "vendor": vendor,
+                "memory_total_bytes": total,
+                "memory_used_bytes": used,
+                "memory_free_bytes": (
+                    None if total is None or used is None else max(0, total - used)
+                ),
+            }
+        )
+        counted[vendor] += 1
+    return gpus
+
+
 def nvidia_driver() -> Optional[Dict[str, Optional[str]]]:
     """The NVIDIA driver running here (see :func:`parse_nvidia_driver`)."""
     return parse_nvidia_driver(_nvidia_smi())
@@ -96,6 +159,6 @@ def detect() -> Dict[str, Any]:
         "physical_cpu_count": psutil.cpu_count(logical=False) or 0,
         "memory_total_bytes": memory.total,
         "memory_available_bytes": memory.available,
-        "gpus": nvidia_gpus(),
+        "gpus": nvidia_gpus() + drm_gpus(),
         "nvidia_driver": nvidia_driver(),
     }

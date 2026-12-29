@@ -280,8 +280,7 @@ class AbstractLocalAIProvider(AbstractAIProvider):
 
     @classmethod
     def wants_gpu(cls, instance: ProviderInstanceModel) -> bool:
-        """Whether the instance's settings ask to run on an NVIDIA GPU (or,
-        for a format that offloads, on any)."""
+        """Whether the instance's settings ask to run on a GPU."""
         return False
 
     @classmethod

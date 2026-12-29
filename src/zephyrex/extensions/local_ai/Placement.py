@@ -7,12 +7,25 @@ A margin of each GPU's free memory is left alone: the runtime's own buffers
 grow as it works, and free memory may be in pieces too small for a layer."""
 
 import os
+import threading
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 MARGIN_FRACTION = 0.1
 MARGIN_BYTES = 512 * 1024**2
 KV_BYTES_PER_VALUE = 2  # half precision, what llama.cpp keeps by default
+
+
+# Held from measuring free memory until the model is loaded, so two models
+# loading at once, of any format, never both count on the same memory.
+PLACING = threading.Lock()
+# What tells an AMD program which cards to use, by numbers of its own.
+AMD_CHOICES = (
+    "ROCR_VISIBLE_DEVICES",
+    "HIP_VISIBLE_DEVICES",
+    "GPU_DEVICE_ORDINAL",
+    "GGML_VK_VISIBLE_DEVICES",
+)
 
 
 class UnknownGPUOrder(ValueError):
@@ -93,6 +106,30 @@ def in_cuda_order(gpus: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "CUDA_VISIBLE_DEVICES must list GPUs by nvidia-smi's numbers"
         )
     return [by_index[name] for name in names]
+
+
+def in_amd_order(gpus: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """AMD ``gpus`` (by bus) in the order a program numbers them, which is
+    known only of cards all alike with none chosen."""
+    if len(gpus) > 1 and (
+        len({gpu["name"] for gpu in gpus}) > 1
+        or any(os.environ.get(name) is not None for name in AMD_CHOICES)
+    ):
+        raise UnknownGPUOrder(
+            "which of this server's AMD GPUs is which can't be told: set "
+            "gpu_layers to a number, and gpu_split to share them out"
+        )
+    return gpus
+
+
+def roomiest(needed: int, free: Mapping[str, int]) -> Optional[str]:
+    """The card of ``free`` (each one's free bytes) with the most room, if
+    it holds ``needed`` bytes; None when none does. The one with the most
+    room, not the tightest fit, so models spread over the cards."""
+    if not free:
+        return None
+    best = max(free, key=lambda card: free[card])
+    return best if usable_bytes(free[best]) >= needed else None
 
 
 def checked_split(value: str) -> Tuple[float, ...]:

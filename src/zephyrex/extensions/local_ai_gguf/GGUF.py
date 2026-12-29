@@ -6,7 +6,6 @@ llama.cpp's bindings are imported on first use (a model load, a chat), never
 at import: a process without them, or whose CPU they can't run on, still
 imports the extension, its providers and everything that lists them."""
 
-import threading
 import time
 from pathlib import Path
 from typing import (
@@ -26,7 +25,7 @@ import numpy as np
 import numpy.typing as npt
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
-from zephyrex.extensions.local_ai.Hardware import nvidia_gpus
+from zephyrex.extensions.local_ai.Hardware import drm_gpus, nvidia_gpus
 from zephyrex.extensions.local_ai.LocalAI import (
     LOCAL_MODEL_SETTINGS,
     ROPE_SETTINGS,
@@ -37,11 +36,13 @@ from zephyrex.extensions.local_ai.LocalAI import (
 from zephyrex.extensions.local_ai.LocalModels import misconfigured
 from zephyrex.extensions.local_ai.Placement import (
     KV_BYTES_PER_VALUE,
+    PLACING,
     Placement,
     UnknownGPUOrder,
     checked_split,
     fit,
     gguf_layers,
+    in_amd_order,
     in_cuda_order,
 )
 from zephyrex.extensions.local_ai.Requirements import GPURuntime
@@ -163,7 +164,7 @@ class AbstractGGUFProvider(AbstractLocalAIProvider):
         InstanceSetting(
             "gpu_layers",
             "Layers to offload to the GPU (0: CPU only; auto: as many as fit in "
-            "the memory the NVIDIA GPUs have free)",
+            "the memory the NVIDIA GPUs have free, or without one the AMD GPUs)",
             default="0",
         ),
         InstanceSetting(
@@ -185,9 +186,6 @@ class AbstractGGUFProvider(AbstractLocalAIProvider):
         ),
         *ROPE_SETTINGS,
     )
-    # Held from measuring free memory until the model is loaded, so two
-    # models loading at once never both count on the same memory.
-    _placing: ClassVar[threading.Lock] = threading.Lock()
 
     @classmethod
     def model_file(cls, instance: ProviderInstanceModel, directory: Path) -> Path:
@@ -246,7 +244,15 @@ class AbstractGGUFProvider(AbstractLocalAIProvider):
         if not llama_cpp().llama_supports_gpu_offload():
             return Placement(0)
         try:
-            gpus = in_cuda_order(nvidia_gpus())
+            # NVIDIA cards all hidden from CUDA mean none, not the AMD ones.
+            nvidia = nvidia_gpus()
+            gpus = (
+                in_cuda_order(nvidia)
+                if nvidia
+                else in_amd_order(
+                    [gpu for gpu in drm_gpus() if gpu["memory_free_bytes"] is not None]
+                )
+            )
         except UnknownGPUOrder as exc:
             raise misconfigured(str(exc), cls.name) from exc
         if not gpus:
@@ -315,7 +321,7 @@ class AbstractGGUFProvider(AbstractLocalAIProvider):
     @classmethod
     def load_model(cls, instance: ProviderInstanceModel, directory: Path) -> Any:
         if cls.places_itself(instance):
-            with AbstractGGUFProvider._placing:
+            with PLACING:
                 return cls._load(instance, directory)
         return cls._load(instance, directory)
 

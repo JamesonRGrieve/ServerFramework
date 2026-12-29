@@ -30,6 +30,7 @@ def gpus(monkeypatch: pytest.MonkeyPatch) -> List[Dict[str, Any]]:
         {"index": 1, "name": "RTX 3090", "memory_free_bytes": 8 * GIB},
     ]
     monkeypatch.setattr(GGUF, "nvidia_gpus", lambda: found)
+    monkeypatch.setattr(GGUF, "drm_gpus", lambda: [])
     return found
 
 
@@ -109,6 +110,20 @@ def test_auto_without_a_usable_gpu_runs_on_the_cpu(load, gpus, bindings):
     gpus.clear()
     told = load(gpu_layers="auto")
     assert (told["n_gpu_layers"], told["tensor_split"]) == (0, None)
+
+
+def test_auto_uses_amd_cards_where_there_is_no_nvidia_one(load, gpus, monkeypatch):
+    cards = [
+        {"name": "Radeon", "memory_free_bytes": 8 * GIB},
+        {"name": "Intel GPU 0x56a0", "memory_free_bytes": None},
+    ]
+    monkeypatch.setattr(GGUF, "drm_gpus", lambda: cards)
+    # NVIDIA's are there, only hidden: that is no reason to take another's.
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    assert load(gpu_layers="auto")["n_gpu_layers"] == 0
+    gpus.clear()
+    told = load(gpu_layers="auto")
+    assert (told["n_gpu_layers"], told["tensor_split"]) == (4, [4])
 
 
 def test_auto_with_a_model_that_hides_its_layers(load, gpus, bindings):

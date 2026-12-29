@@ -12,10 +12,13 @@ at module import: loading the extension and discovering its providers
 (every app that names it, every test that boots one) must not pay torch's
 import, which on a busy or cold host takes minutes."""
 
+import json
+import math
 import re
 import sys
+from contextlib import nullcontext
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, ClassVar, ContextManager, Dict, Optional, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import PermanentExternalError
@@ -24,12 +27,14 @@ from zephyrex.extensions.local_ai.LocalAI import (
     AbstractLocalAIProvider,
 )
 from zephyrex.extensions.local_ai.LocalModels import misconfigured
+from zephyrex.extensions.local_ai.Placement import PLACING, roomiest
 from zephyrex.extensions.local_ai.Requirements import (
     GPURuntime,
     explain,
     gpu_requirement,
 )
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
+from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 if TYPE_CHECKING:
@@ -53,18 +58,66 @@ TORCH_DEPENDENCIES = Dependencies(
 )
 
 TORCH_GPU_INSTALL = (
-    "Install a CUDA build of PyTorch: https://pytorch.org/get-started/locally/"
+    "Install a build of PyTorch for this server's GPU (CUDA for NVIDIA, ROCm "
+    "for AMD, XPU for Intel): https://pytorch.org/get-started/locally/"
 )
-_DEVICE = re.compile(r"^(cpu|mps|cuda(:[0-9]{1,2})?)$")
+AUTO = "auto"
+DEVICES = "cpu, cuda, cuda:N, xpu, xpu:N, mps or auto"
+_DEVICE = re.compile(r"^(auto|cpu|mps|(cuda|xpu)(:[0-9]{1,2})?)$")
+DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2}
 DTYPES: Tuple[str, ...] = ("float32", "float16", "bfloat16")
 # What every from_pretrained call is given: the verified files only, and
 # none of a repository's own code.
 PRETRAINED: Dict[str, Any] = {"local_files_only": True, "trust_remote_code": False}
 TORCH_SETTINGS: Tuple[InstanceSetting, ...] = (
     *LOCAL_MODEL_SETTINGS,
-    InstanceSetting("device", "cpu, cuda, cuda:N or mps", default="cpu"),
+    InstanceSetting(
+        "device",
+        f"{DEVICES}. An AMD card is cuda too, with PyTorch's ROCm build, and an "
+        "Intel one xpu. auto: the card with the most free memory, or the CPU "
+        "when none holds the model",
+        default="cpu",
+    ),
     InstanceSetting("dtype", "float32, float16 or bfloat16", default="float32"),
 )
+
+
+def weights_bytes(directory: Path, value_bytes: int) -> int:
+    """What the model in ``directory`` takes in memory with ``value_bytes``
+    to a number, from the headers of its safetensors files: they may keep
+    their numbers in another precision than the model is loaded in."""
+    total = 0
+    for path in directory.rglob("*.safetensors"):
+        with path.open("rb") as file:
+            length = int.from_bytes(file.read(8), "little")
+            if length > path.stat().st_size:
+                raise ValueError(f"{path.name} is not a safetensors file")
+            header = json.loads(file.read(length))
+        for name, tensor in header.items():
+            if name == "__metadata__":
+                continue
+            start, end = tensor["data_offsets"]
+            whole = not str(tensor["dtype"]).startswith(("F", "BF"))
+            total += end - start if whole else math.prod(tensor["shape"]) * value_bytes
+    return total
+
+
+def free_cards(torch_module: Any) -> Dict[str, int]:
+    """Each card PyTorch can use here, by its device name, and its free
+    bytes: asked of PyTorch itself, so the numbers are its own."""
+    found: Dict[str, int] = {}
+    for kind in ("cuda", "xpu"):
+        cards = getattr(torch_module, kind, None)
+        if cards is None or not cards.is_available():
+            continue
+        for number in range(cards.device_count()):
+            try:
+                found[f"{kind}:{number}"] = int(cards.mem_get_info(number)[0])
+            except (AttributeError, RuntimeError) as exc:
+                logger.warning(
+                    "%s:%d does not say what memory it has free: %s", kind, number, exc
+                )
+    return found
 
 
 class AbstractTorchProvider(AbstractLocalAIProvider):
@@ -77,35 +130,49 @@ class AbstractTorchProvider(AbstractLocalAIProvider):
     def device_name(cls, instance: ProviderInstanceModel) -> str:
         chosen = cls.setting(instance, "device") or "cpu"
         if not _DEVICE.match(chosen):
-            raise misconfigured("device is cpu, cuda, cuda:N or mps", cls.name)
+            raise misconfigured(f"device is {DEVICES}", cls.name)
         return chosen
 
     @classmethod
-    def device(cls, instance: ProviderInstanceModel) -> "torch.device":
+    def device(cls, instance: ProviderInstanceModel, directory: Path) -> "torch.device":
+        """Where the model in ``directory`` is to run: for ``auto``, as the
+        memory free now allows."""
         chosen = cls.device_name(instance)
         import torch
 
+        if chosen == AUTO:
+            value_bytes = DTYPE_BYTES[cls.dtype_name(instance)]
+            needed = weights_bytes(directory, value_bytes)
+            chosen = roomiest(needed, free_cards(torch)) or "cpu"
+            logger.info("%s: on %s", instance.name, chosen)
         return torch.device(chosen)
 
     @classmethod
     def wants_gpu(cls, instance: ProviderInstanceModel) -> bool:
-        return (cls.setting(instance, "device") or "cpu").startswith("cuda")
+        """``auto`` asks for none: it runs on the CPU where there is none."""
+        return (cls.setting(instance, "device") or "cpu").startswith(("cuda", "xpu"))
 
     @classmethod
     def gpu_runtime(cls) -> Optional[GPURuntime]:
         import torch
 
         built_for: Optional[str] = torch.version.cuda
+        # The ROCm build names the HIP it is for; the XPU build, its toolkit.
+        others = (getattr(torch.version, name, None) for name in ("hip", "xpu"))
         return GPURuntime(
-            "PyTorch", built_for is not None, TORCH_GPU_INSTALL, built_for
+            "PyTorch",
+            built_for is not None or any(others),
+            TORCH_GPU_INSTALL,
+            built_for,
         )
 
     @classmethod
     def check_runnable(cls, instance: ProviderInstanceModel) -> None:
-        """A model set to run on ``cuda`` needs a CUDA build of PyTorch and
-        a driver new enough for it: without them loading it fails only after
-        its files are downloaded, and says less."""
-        if not cls.device_name(instance).startswith("cuda"):
+        """A model set to run on a GPU needs a build of PyTorch that can use
+        one, and a CUDA build a driver new enough: without them loading it
+        fails only after its files are downloaded, and says less."""
+        cls.device_name(instance)
+        if not cls.wants_gpu(instance):
             return
         runtime = cls.gpu_runtime()
         if runtime is None:
@@ -118,10 +185,15 @@ class AbstractTorchProvider(AbstractLocalAIProvider):
             )
 
     @classmethod
-    def dtype(cls, instance: ProviderInstanceModel) -> "torch.dtype":
+    def dtype_name(cls, instance: ProviderInstanceModel) -> str:
         chosen = cls.setting(instance, "dtype") or "float32"
         if chosen not in DTYPES:
             raise misconfigured(f"dtype is one of {', '.join(DTYPES)}", cls.name)
+        return chosen
+
+    @classmethod
+    def dtype(cls, instance: ProviderInstanceModel) -> "torch.dtype":
+        chosen = cls.dtype_name(instance)
         import torch
 
         dtypes: Dict[str, torch.dtype] = {
@@ -146,18 +218,25 @@ class AbstractTorchProvider(AbstractLocalAIProvider):
         else."""
         import torch
 
-        device, dtype = cls.device(instance), cls.dtype(instance)
-        model = auto_class.from_pretrained(
-            directory, dtype=dtype, use_safetensors=True, **options, **PRETRAINED
+        dtype = cls.dtype(instance)
+        placing: ContextManager[Any] = (
+            PLACING if cls.device_name(instance) == AUTO else nullcontext()
         )
-        if not isinstance(model, torch.nn.Module):
-            raise TypeError(f"{cls.name} loaded a {type(model).__name__}")
-        return model.to(device).eval()
+        with placing:
+            device = cls.device(instance, directory)
+            model = auto_class.from_pretrained(
+                directory, dtype=dtype, use_safetensors=True, **options, **PRETRAINED
+            )
+            if not isinstance(model, torch.nn.Module):
+                raise TypeError(f"{cls.name} loaded a {type(model).__name__}")
+            return model.to(device).eval()
 
     @classmethod
     def close_model(cls, value: Any) -> None:
         super().close_model(value)
         # A model was loaded, so torch is imported; never import it here.
         loaded = sys.modules.get("torch")
-        if loaded is not None and loaded.cuda.is_available():
-            loaded.cuda.empty_cache()
+        for kind in ("cuda", "xpu"):
+            cards = getattr(loaded, kind, None)
+            if cards is not None and cards.is_available():
+                cards.empty_cache()

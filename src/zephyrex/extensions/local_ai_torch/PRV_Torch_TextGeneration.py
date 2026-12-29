@@ -133,7 +133,7 @@ class PRV_Torch_TextGeneration(AbstractTorchProvider):
 
         beams = cls.beams(instance)
         kept = cls.one_of(instance, "cache", CACHES)
-        if kept == "offloaded" and not cls.wants_gpu(instance):
+        if kept == "offloaded" and not cls.device_name(instance).startswith("cuda"):
             raise misconfigured("cache offloaded is for a cuda device", cls.name)
         options: Dict[str, Any] = {}
         scaling = cls.rope_scaling(instance)
