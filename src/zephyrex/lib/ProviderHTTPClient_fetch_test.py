@@ -4,12 +4,19 @@ followed and each one checked by the SSRF guard (a public page cannot
 bounce the server into a private address), redirect loops, and typed
 errors."""
 
+import asyncio
+from typing import AsyncIterator
+
+import httpx
 import pytest
 
 from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
+    PermanentExternalError,
     RateLimitExternalError,
+    TransientExternalError,
 )
+from zephyrex.lib import ProviderHTTPClient as module
 from zephyrex.lib.ProviderHTTPClient import ClientPolicy, ProviderHTTPClient
 
 BIG_BYTES = 2 * 1024 * 1024
@@ -26,6 +33,8 @@ ROUTES = {
     "/loop": (302, {"Location": "/loop"}, b""),
     "/missing": (404, {"Content-Type": "text/plain"}, b"no such page"),
     "/busy": (429, {"Retry-After": "7"}, b"slow down"),
+    "/json": (200, {"Content-Type": "application/json"}, b'{"a": 1}'),
+    "/big-error": (404, {"Content-Type": "text/plain"}, b"x" * BIG_BYTES),
 }
 
 
@@ -83,3 +92,49 @@ async def test_a_private_address_is_refused_without_an_allowance(
     server = local_http_server(ROUTES, allow=False)
     with pytest.raises(InvalidInputExternalError, match="SSRF"):
         await client.fetch(f"{server.base_url}/small", max_bytes=CAP)
+
+
+class Endless(httpx.AsyncByteStream):
+    """A body that never ends; ``sent`` is how many chunks were taken."""
+
+    def __init__(self, chunk: bytes, wait: float = 0) -> None:
+        self.chunk, self.wait, self.sent = chunk, wait, 0
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        while True:
+            await asyncio.sleep(self.wait)
+            self.sent += 1
+            yield self.chunk
+
+
+def _answering(monkeypatch: pytest.MonkeyPatch, body: httpx.AsyncByteStream) -> None:
+    made = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=body))
+    )
+    monkeypatch.setattr(module, "get_async_client", lambda policy: made)
+
+
+async def test_a_capped_call_reads_an_answer_within_the_cap(client, base):
+    assert await client.get(f"{base}/json", max_bytes=CAP) == {"a": 1}
+    assert await client.get(f"{base}/small", max_bytes=5) == "hello"
+
+
+async def test_a_capped_call_stops_at_the_cap(client, monkeypatch):
+    body = Endless(b"x" * 100)
+    _answering(monkeypatch, body)
+    with pytest.raises(PermanentExternalError, match="over the 1000 bytes allowed"):
+        await client.get("https://api.example/x", max_bytes=CAP)
+    assert body.sent == CAP // 100 + 1
+
+
+async def test_a_capped_call_has_one_deadline_for_the_whole_answer(client, monkeypatch):
+    """Each wait is short; the answer as a whole never ends."""
+    _answering(monkeypatch, Endless(b"x", wait=0.02))
+    with pytest.raises(TransientExternalError, match="Timeout calling"):
+        await client.get("https://api.example/x", max_bytes=10**6, deadline_ms=200)
+
+
+async def test_a_long_refusal_is_still_a_refusal(client, base):
+    with pytest.raises(InvalidInputExternalError) as raised:
+        await client.get(f"{base}/big-error", max_bytes=CAP)
+    assert raised.value.upstream_status == 404

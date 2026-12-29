@@ -10,11 +10,14 @@ from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Tuple
 
 import pytest
+from fastapi import HTTPException
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.auth_mfa import BLL_Auth_MFA
 from zephyrex.extensions.auth_mfa.BLL_Auth_MFA import (
     EMAIL_CODE_SENDS,
+    MAX_UNPROVEN_EMAIL_METHODS,
+    UNPROVEN_ADDRESS_SENDS,
     MultifactorEmailCodeModel,
     MultifactorMethodManager,
     email_codes_available,
@@ -23,9 +26,14 @@ from zephyrex.extensions.auth_mfa.BLL_Auth_MFA import (
 )
 from zephyrex.extensions.auth_mfa.EXT_Auth_MFA import EXT_Auth_MFA
 from zephyrex.extensions.email.EXT_EMail import EXT_EMail
+from zephyrex.extensions.meta_logging.BLL_Meta_Logging import AuditLogManager
 from zephyrex.lib.DateTimeUtils import utc_now
 from zephyrex.lib.Environment import env
-from zephyrex.lib.InboundSecurity import reset_lockout_state, reset_rate_limit_counts
+from zephyrex.lib.InboundSecurity import (
+    reset_lockout_state,
+    reset_rate_limit_counts,
+    within_limit,
+)
 from zephyrex.lib.SingleUseToken import issue_single_use_token
 from zephyrex.logic.BLL_Auth.user import MFA_CHALLENGE_AUDIENCE
 from zephyrex.testing.factories import TEST_PASSWORD, create_user
@@ -69,7 +77,7 @@ def _wrong(code: str) -> str:
 
 class TestEmailCodes(ExtensionServerMixin):
     extension_class = EXT_Auth_MFA
-    with_optional_extensions = ("email",)
+    with_optional_extensions = ("email", "meta_logging")
 
     def _user(self, server: Any) -> Any:
         user = create_user(
@@ -83,10 +91,10 @@ class TestEmailCodes(ExtensionServerMixin):
     def _headers(self, user: Any) -> Dict[str, str]:
         return {"Authorization": f"Bearer {user.jwt}"}
 
-    def _method(self, server: Any, user: Any) -> str:
+    def _method(self, server: Any, user: Any, address: str = "") -> str:
         method = MultifactorMethodManager(
             requester_id=user.id, model_registry=server.app.state.model_registry
-        ).create(method_type="email", identifier=user.email)
+        ).create(method_type="email", identifier=address or user.email)
         return str(method.id)
 
     def _enrolled(self, server: Any, outbox: List[Mail]) -> Tuple[Any, str]:
@@ -217,6 +225,72 @@ class TestEmailCodes(ExtensionServerMixin):
         refused = server.post(f"{MFA}/{ids[0]}/send", headers=headers)
         assert refused.status_code == 429, refused.text
         assert len(outbox) == EMAIL_CODE_SENDS
+
+    def test_an_unproven_address_is_limited_whoever_asks(self, server, outbox):
+        """Many accounts can't fill one stranger's mailbox."""
+        name = f"victim_{uuid.uuid4().hex[:8]}"
+        accounts = UNPROVEN_ADDRESS_SENDS // EMAIL_CODE_SENDS + 1
+        answers = []
+        for n in range(accounts):
+            user = self._user(server)
+            method_id = self._method(server, user, f"{name}+{n}@example.com")
+            # Not over HTTP: the limit per caller's address would answer first.
+            methods = MultifactorMethodManager(
+                requester_id=user.id, model_registry=server.app.state.model_registry
+            )
+            for _ in range(EMAIL_CODE_SENDS):
+                try:
+                    methods.send_mfa_code(method_id)
+                    answers.append(200)
+                except HTTPException as refused:
+                    answers.append(refused.status_code)
+        assert answers == [200] * UNPROVEN_ADDRESS_SENDS + [429] * EMAIL_CODE_SENDS
+        assert len(outbox) == UNPROVEN_ADDRESS_SENDS
+
+    def test_a_proven_address_is_not_held_up_by_strangers(self, server, outbox):
+        owner, method_id = self._enrolled(server, outbox)
+        for _ in range(UNPROVEN_ADDRESS_SENDS):
+            within_limit(
+                f"mfa-email-address:{BLL_Auth_MFA._mailbox(owner.email)}",
+                UNPROVEN_ADDRESS_SENDS,
+                BLL_Auth_MFA.UNPROVEN_ADDRESS_WINDOW_SECONDS,
+                fail_closed=True,
+            )
+        stranger = self._user(server)
+        others = self._method(server, stranger, owner.email)
+        refused = server.post(f"{MFA}/{others}/send", headers=self._headers(stranger))
+        assert refused.status_code == 429, refused.text
+        sent = server.post(f"{MFA}/{method_id}/send", headers=self._headers(owner))
+        assert sent.status_code == 200, sent.text
+
+    def test_sending_is_limited_per_address_of_the_caller(self):
+        send = MultifactorMethodManager.send_mfa_code_route
+        assert getattr(send, "_rate_limit_scope") == "ip"
+
+    def test_few_methods_may_wait_for_their_first_code(self, server, outbox):
+        user, _ = self._enrolled(server, outbox)
+        for n in range(MAX_UNPROVEN_EMAIL_METHODS):
+            self._method(server, user, f"waiting_{n}@example.com")
+        with pytest.raises(HTTPException) as refused:
+            self._method(server, user, "one_more@example.com")
+        assert refused.value.status_code == 409
+
+    def test_proving_and_disabling_are_in_the_audit_log(self, server, outbox):
+        user, method_id = self._enrolled(server, outbox)
+        headers = self._headers(user)
+        server.post(f"{MFA}/{method_id}/send", headers=headers)
+        disabled = server.post(
+            f"{MFA}/{method_id}/disable", json={"code": outbox[-1][1]}, headers=headers
+        )
+        assert disabled.status_code == 200, disabled.text
+        entries = AuditLogManager(
+            requester_id=env("ROOT_ID"), model_registry=server.app.state.model_registry
+        ).list(resource_id=method_id, action="update")
+        assert {entry.user_id for entry in entries} == {user.id}
+        assert sorted(entry.additional_data["fields"] for entry in entries) == [
+            ["is_enabled", "is_primary"],
+            ["verification"],
+        ]
 
     def test_a_method_s_address_cannot_be_moved(self, server, outbox):
         user, method_id = self._enrolled(server, outbox)

@@ -58,6 +58,7 @@ from pydantic import BaseModel
 
 from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
+    PermanentExternalError,
     RateLimitExternalError,
     TransientExternalError,
     map_upstream_status,
@@ -840,6 +841,47 @@ def _maybe_parse_model(
     return model.model_validate(response.json())
 
 
+async def _send(
+    client: httpx.AsyncClient,
+    provider: Optional[str],
+    max_bytes: Optional[int],
+    method: str,
+    url: str,
+    *,
+    timeout: float,
+    **sending: Any,
+) -> httpx.Response:
+    """One request's response, read whole; past ``max_bytes`` a refusal's body
+    is cut there and any other answer raises ``PermanentExternalError``."""
+    if max_bytes is None:
+        return await client.request(method, url, timeout=timeout, **sending)
+    body = bytearray()
+    async with asyncio.timeout(timeout):
+        async with client.stream(method, url, timeout=timeout, **sending) as answer:
+            async for chunk in answer.aiter_bytes():
+                body.extend(chunk)
+                if len(body) <= max_bytes:
+                    continue
+                if answer.is_success:
+                    raise PermanentExternalError(
+                        f"The answer of {_where(url)} is over the {max_bytes} "
+                        "bytes allowed",
+                        provider=provider,
+                    )
+                del body[max_bytes:]
+                break
+    # The body is decoded and complete: what described its transfer is gone.
+    kept = [
+        (name, value)
+        for name, value in answer.headers.multi_items()
+        if name.lower()
+        not in ("content-encoding", "content-length", "transfer-encoding")
+    ]
+    return httpx.Response(
+        answer.status_code, headers=kept, content=bytes(body), request=answer.request
+    )
+
+
 # ----- Client ---------------------------------------------------------------
 
 
@@ -1103,8 +1145,14 @@ class ProviderHTTPClient:
         data: Any = None,
         params: Optional[Mapping[str, Any]] = None,
         headers: Optional[Mapping[str, str]] = None,
+        max_bytes: Optional[int] = None,
         **kwargs: Any,
     ) -> Any:
+        """The answer to one call: its JSON (else its text), ``model`` read
+        from it, or the response itself (``raw``). With ``max_bytes`` a longer
+        answer raises ``PermanentExternalError`` without being read to its
+        end, and the timeout covers the whole answer, not each wait for data:
+        for an address the server's operator did not choose."""
         # H-2 — refuse outbound to internal/loopback/link-local before we
         # spend pool slots, time budget, or auth headers on the request.
         await self._check_before_send(url)
@@ -1117,7 +1165,10 @@ class ProviderHTTPClient:
         self._acquire_rate_token(deadline_ms)
         client = get_async_client(self.policy)
         try:
-            response = await client.request(
+            response = await _send(
+                client,
+                self.provider_name,
+                max_bytes,
                 method,
                 url,
                 headers=merged_headers,
@@ -1129,7 +1180,7 @@ class ProviderHTTPClient:
             )
         except SSRFGuardError as exc:
             raise _refused(exc, self.provider_name) from exc
-        except httpx.TimeoutException as exc:
+        except (httpx.TimeoutException, TimeoutError) as exc:
             raise TransientExternalError(
                 f"Timeout calling {method} {_where(url)}",
                 provider=self.provider_name,

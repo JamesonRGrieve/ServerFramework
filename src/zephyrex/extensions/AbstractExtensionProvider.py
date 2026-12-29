@@ -1867,15 +1867,20 @@ class AbstractStaticProvider(AbstractStaticExtensionSystemComponent):
         )
 
     @classmethod
-    def http(cls, instance: Optional[ProviderInstanceModel] = None) -> Any:
+    def http(
+        cls,
+        instance: Optional[ProviderInstanceModel] = None,
+        timeout: Optional[float] = None,
+    ) -> Any:
         """This provider's ``ProviderHTTPClient``: SSRF-guarded, typed
         errors on non-2xx (which drive the rotation), and a User-Agent
         naming this software. ``instance`` matters only to a provider with
-        a ``tls_verify_setting``."""
+        a ``tls_verify_setting``; ``timeout`` replaces the class's
+        ``http_timeout_seconds``."""
         from zephyrex.lib.ProviderHTTPClient import ProviderHTTPClient
 
         return ProviderHTTPClient(
-            policy=cls.http_policy(instance),
+            policy=cls.http_policy(instance, timeout),
             provider_name=cls.name,
             provider=cls,
         )

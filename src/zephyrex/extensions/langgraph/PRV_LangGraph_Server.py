@@ -5,7 +5,8 @@ LangSmith's own) through its HTTP API.
 ``url`` is the server's address; its API key, when it wants one, goes in the
 ``x-api-key`` header. A server on a private network must be named in
 ``EGRESS_ALLOWED_HOSTS``. An answer is handed on, to an agent's turn that
-re-sends and stores it, only within ``MAX_ANSWER_CHARACTERS``."""
+re-sends and stores it, only within ``MAX_ANSWER_CHARACTERS``, and read no
+further than that: the address is its user's choice."""
 
 import json
 from typing import Any, ClassVar, Dict, List, Optional, Tuple
@@ -17,6 +18,7 @@ from zephyrex.extensions.ExternalErrors import (
 )
 from zephyrex.extensions.langgraph.EXT_LangGraph import (
     MAX_AGENTS,
+    RUN_TIMEOUT_SECONDS,
     AbstractLangGraphProvider,
 )
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
@@ -42,6 +44,7 @@ class PRV_LangGraph_Server(AbstractLangGraphProvider):
         method: str,
         path: str,
         body: Optional[Dict[str, Any]] = None,
+        timeout: Optional[float] = None,
     ) -> Any:
         base = str(cls.setting(instance, "url") or "").strip().rstrip("/")
         if not base:
@@ -49,12 +52,14 @@ class PRV_LangGraph_Server(AbstractLangGraphProvider):
                 "LangGraph server address not configured", provider=cls.name
             )
         key = cls.setting(instance, "api_key")
-        answer = await cls.http(instance).request(
+        answer = await cls.http(instance, timeout).request(
             method,
             f"{base}{path}",
             json=body,
             headers={"x-api-key": key} if key else None,
+            max_bytes=MAX_ANSWER_CHARACTERS,
         )
+        # Escaped as it is handed on, it may be longer than it came.
         size = len(json.dumps(answer, default=str))
         if size > MAX_ANSWER_CHARACTERS:
             raise PermanentExternalError(
@@ -103,7 +108,9 @@ class PRV_LangGraph_Server(AbstractLangGraphProvider):
         thread_id: Optional[str],
     ) -> Any:
         where = f"/threads/{thread_id}" if thread_id is not None else ""
-        state = await cls.send(instance, "POST", f"{where}/runs/wait", asked)
+        state = await cls.send(
+            instance, "POST", f"{where}/runs/wait", asked, RUN_TIMEOUT_SECONDS
+        )
         # A run that failed is still answered with 200.
         failed = state.get(FAILED) if isinstance(state, dict) else None
         if failed is not None:

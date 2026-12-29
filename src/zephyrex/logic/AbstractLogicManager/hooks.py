@@ -291,6 +291,7 @@ class HookRegistry:
             "after": list(after or []),
             "blocking": blocking,
             "extension": _hook_extension_name(hook_func),
+            "owner": _owning_extension(hook_func),
         }
 
         self.hooks[method_name][timing].append(hook_info)
@@ -365,6 +366,29 @@ def _hook_extension_name(func: Callable) -> str:
             return parts[idx + 1]
     # Fall back to the leaf module name -- gives a stable per-file token.
     return parts[-1] if parts else ""
+
+
+def _owning_extension(func: Callable[..., Any]) -> Optional[str]:
+    """The extension whose package defines ``func`` (modules are named
+    ``[zephyrex.]extensions.<name>.<file>``); None for the framework's own
+    code, helpers beside the extensions included."""
+    module = getattr(func, "__module__", "") or ""
+    parts = module.removeprefix("zephyrex.").split(".")
+    return parts[1] if parts[0] == "extensions" and len(parts) > 2 else None
+
+
+def _in_this_app(hook_info: Dict[str, Any], context: Any) -> bool:
+    """Whether the app making the call loaded the hook's extension. The hook
+    tables are the process's: another app's extension registers there too. A
+    call whose app is not known runs every hook."""
+    owner = hook_info.get("owner")
+    if owner is None:
+        return True
+    registry = getattr(context, "model_registry", None) or getattr(
+        getattr(context, "manager", None), "model_registry", None
+    )
+    extensions = getattr(registry, "extension_registry", None)
+    return extensions is None or owner in extensions.extension_names
 
 
 def _sort_hooks_topologically(hooks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -759,7 +783,7 @@ def auto_register_hooks(manager_class: Type["AbstractBLLManager"]) -> None:
 
 
 def _should_execute_hook(hook_info: Dict[str, Any], context: HookContext) -> bool:
-    """Whether the hook's condition lets it run.
+    """Whether the hook is this app's and its condition lets it run.
 
     A condition that raises fails closed for a blocking hook: the error
     propagates and the operation does not run, exactly as if the hook body
@@ -767,6 +791,8 @@ def _should_execute_hook(hook_info: Dict[str, Any], context: HookContext) -> boo
     kwarg would be skipped and the operation would proceed unvalidated. A
     non-blocking hook is logged and skipped. Blocking resolves as for the
     hook body (Item 22): BEFORE hooks block by default, AFTER hooks do not."""
+    if not _in_this_app(hook_info, context):
+        return False
     condition = hook_info.get("condition")
     if condition is None:
         return True

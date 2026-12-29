@@ -735,7 +735,11 @@ async def note_request(context: RouteHookContext) -> None:
 | Async | AFTER only | both |
 | Not covered | `touch`, and queries built by hand on a session | GraphQL: hook the logic layer to see both |
 
-What a database hook itself reads or writes runs no database hooks. These
+An extension's hooks, on any of the three layers, run only in apps that loaded
+the extension, though the hook tables are shared by every app in the process.
+
+What a database hook itself reads or writes runs no database hooks, so a rule
+that must hold for other hooks' writes too belongs in `hook_bll`. These
 layers are busier than the logic one (one request can make many reads), so
 keep the hooks short.
 

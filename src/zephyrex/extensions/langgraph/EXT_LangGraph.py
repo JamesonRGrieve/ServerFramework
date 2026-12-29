@@ -108,7 +108,6 @@ class AbstractLangGraphProvider(AbstractStaticProvider):
         "read_langgraph_thread",
     }
     _env: ClassVar[Dict[str, Any]] = {}
-    http_timeout_seconds: ClassVar[float] = RUN_TIMEOUT_SECONDS
 
     @classmethod
     @abstractmethod

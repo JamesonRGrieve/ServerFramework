@@ -94,6 +94,10 @@ class RouteHookContext:
         self.manager = manager
         self.method_name = operation
         self.request = request
+        app = request.scope.get("app")
+        self.model_registry = getattr(
+            getattr(app, "state", None), "model_registry", None
+        )
         self.response: Optional[Response] = None
         self.error: Optional[Exception] = None
         self.timing = HookTiming.BEFORE
@@ -144,7 +148,8 @@ def hook_db(
     ``delete_where`` is one operation however many rows it deletes. A write's
     AFTER hooks wait for the commit of an open unit of work and are left out
     of a dry run, as ``hook_bll``'s are. What a hook itself reads or writes
-    runs no database hooks. Queries built by hand on a session and
+    runs no database hooks, so a hook here can't enforce a rule on what other
+    hooks write: enforce with ``hook_bll``. Queries built by hand on a session and
     ``touch`` (bookkeeping) are not operations and run none."""
     declared = getattr(getattr(manager, "_model", None), "Manager", None)
     if isinstance(declared, type) and not issubclass(declared, manager):

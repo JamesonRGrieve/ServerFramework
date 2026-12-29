@@ -870,7 +870,10 @@ class InvocationInstanceManager(AbstractBLLManager, RouterMixin):
                 db.status == RUNNING,
                 db.started_at > utc_now() - LONGEST_REPLY,
                 db.trigger_message_id.in_(
-                    select(message.id).where(message.conversation_id == conversation_id)
+                    select(message.id).where(
+                        message.conversation_id == conversation_id,
+                        message.deleted_at.is_(None),
+                    )
                 ),
             ],
             order_by=[self.DB.started_at],

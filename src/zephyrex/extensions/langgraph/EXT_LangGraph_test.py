@@ -20,6 +20,7 @@ from zephyrex.extensions.ExternalErrors import (
 )
 from zephyrex.extensions.langgraph import PRV_LangGraph_Server as module
 from zephyrex.extensions.langgraph.EXT_LangGraph import (
+    RUN_TIMEOUT_SECONDS,
     EXT_LangGraph,
     last_words,
     outcome,
@@ -197,8 +198,17 @@ class TestServer:
     ) -> None:
         monkeypatch.setattr(module, "MAX_ANSWER_CHARACTERS", 10)
         stand_in.on(HOST, httpx.Response(200, json=SAID))
-        with pytest.raises(PermanentExternalError, match="over the 10 allowed"):
+        with pytest.raises(PermanentExternalError, match="over the 10 bytes allowed"):
             await PRV_LangGraph_Server.run(server, {}, None)
+
+    async def test_only_a_run_may_take_minutes(
+        self, server: Any, stand_in: StandIn
+    ) -> None:
+        stand_in.on(HOST, httpx.Response(200, json={"thread_id": THREAD}))
+        await PRV_LangGraph_Server.start(server)
+        await PRV_LangGraph_Server.run(server, {}, None)
+        waits = [r.extensions["timeout"]["read"] for r in stand_in.to(HOST)]
+        assert waits == [30.0, RUN_TIMEOUT_SECONDS]
 
     async def test_no_address(self, provider_instance: Any) -> None:
         unset = provider_instance(PRV_LangGraph_Server, settings={"url": ""})

@@ -14,6 +14,7 @@ from zephyrex.extensions.ai_agents.BLL_AI_Agents import (
     AgentManager,
     InvocationInstanceManager,
 )
+from zephyrex.extensions.ai_agents.BLL_AI_ExtensionRules import TeamExtensionManager
 from zephyrex.extensions.ai_agents.ConversationTags import INSTRUCTIONS, chosen_tags
 from zephyrex.extensions.ai_agents.EXT_AI_Agents import EXT_AI_Agents
 from zephyrex.extensions.conversations.BLL_Conversations import ConversationManager
@@ -21,6 +22,7 @@ from zephyrex.extensions.meta_labels.BLL_Meta_Labels import (
     LabelLinkManager,
     LabelManager,
 )
+from zephyrex.logic.BLL_Extensions import ExtensionManager
 
 
 @pytest.mark.parametrize(
@@ -111,6 +113,24 @@ class TestConversationTags(ExtensionServerMixin):
         agent = self._agent(admin_a, model_registry)
         asked = await self._turn(agent, admin_a, model_registry, question, "[]")
         assert asked == []
+
+    async def test_none_are_kept_where_the_tags_are_switched_off(
+        self, server, admin_a, team_a, model_registry, tags, question
+    ):
+        agent = self._agent(admin_a, model_registry, keeps_tags=True, team_id=team_a.id)
+        [labels] = ExtensionManager.as_system(model_registry).list(name="meta_labels")
+        rule = TeamExtensionManager(
+            requester_id=admin_a.id, model_registry=model_registry
+        ).create(team_id=team_a.id, extension_id=labels.id, rule="off")
+        names = json.dumps([tags["billing"]])
+        try:
+            asked = await self._turn(agent, admin_a, model_registry, question, names)
+        finally:
+            TeamExtensionManager(
+                requester_id=admin_a.id, model_registry=model_registry
+            ).delete(id=rule.id)
+        assert asked == []
+        assert self._on(admin_a, model_registry, question) == {}
 
     async def test_it_changes_only_its_own_tags(
         self, admin_a, model_registry, tags, question

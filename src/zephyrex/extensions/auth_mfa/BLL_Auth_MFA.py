@@ -49,6 +49,7 @@ from zephyrex.logic.AbstractLogicManager import (
     UpdateMixinModel,
     hook_bll,
 )
+from zephyrex.logic.AbstractLogicManager.hooks import call_with_hooks
 from zephyrex.logic.BLL_Auth import (
     MFAMethodSource,
     OneTimeTokenMixin,
@@ -114,10 +115,16 @@ class MultifactorMethodType:
 
 
 EMAIL_CODE_DIGITS = 6
-# Codes one user may have sent, over all their methods: a code goes to an
-# address its user typed, so this also bounds what a stranger can be sent.
+# Codes one user may have sent, over all their methods.
 EMAIL_CODE_SENDS = 5
 EMAIL_CODE_SEND_WINDOW_SECONDS = 600
+# Codes an address nobody has proven may be sent, whoever asks: its user only
+# typed it, so it may be a stranger's. A proven address is left out, or anyone
+# could use up its owner's codes and keep them from signing in.
+UNPROVEN_ADDRESS_SENDS = 10
+UNPROVEN_ADDRESS_WINDOW_SECONDS = 86400
+# Email methods one user may have waiting for their first code.
+MAX_UNPROVEN_EMAIL_METHODS = 3
 
 
 def email_codes_available(model_registry: Any) -> bool:
@@ -149,6 +156,13 @@ def _email_address(value: str) -> str:
             ("body", "identifier"), f"Invalid email format: {exc}"
         ) from exc
     return address
+
+
+def _mailbox(address: str) -> str:
+    """What an address's sends are counted under: its fingerprint, the same
+    for every ``+tag`` of one mailbox."""
+    local, _, domain = address.strip().lower().rpartition("@")
+    return OneTimeTokenMixin.fingerprint(f"mfa-mail:{local.split('+')[0]}@{domain}")
 
 
 # Security and audit hooks for MFA operations
@@ -514,6 +528,7 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
         plain_error_detail=True,
         summary="Send a code to an email MFA method",
     )
+    @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
     def send_mfa_code_route(
         self, mfa_method_id: str, body: MFARouteBody = None
     ) -> Dict[str, str]:
@@ -640,16 +655,19 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
 
     def _set_state(self, mfa_method_id: str, **properties: Any) -> None:
         """Write server-owned method state (verification, is_enabled): never
-        client-updatable, so it bypasses the Update body. ``last_used`` is
-        bookkeeping, written with ``touch``."""
-        # Direct write (no manager hooks): state the login and
-        # verify paths set; no hook reacts to it.
-        self.DB.update(
-            requester_id=self.requester.id,
-            model_registry=self.model_registry,
-            id=mfa_method_id,
-            new_properties=properties,
-        )
+        client-updatable, so it bypasses the Update body, not the hooks on
+        ``update``: the audit log records it as any other change.
+        ``last_used`` is bookkeeping, written with ``touch``."""
+
+        def write(id: str, **new_properties: Any) -> Any:
+            return self.DB.update(
+                requester_id=self.requester.id,
+                model_registry=self.model_registry,
+                id=id,
+                new_properties=new_properties,
+            )
+
+        call_with_hooks(self, "update", (), {"id": mfa_method_id, **properties}, write)
 
     def __init__(
         self,
@@ -759,7 +777,24 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
             # Bound to the caller; a different user_id is refused (403) by
             # the _CALLER_OWNED_FIELDS check.
             kwargs["user_id"] = kwargs.get("user_id") or self.requester.id
+            if kwargs.get("method_type") == MultifactorMethodType.EMAIL:
+                self._refuse_more_unproven()
         return super().create(**kwargs)
+
+    def _refuse_more_unproven(self) -> None:
+        waiting = self.list(
+            user_id=self.requester.id,
+            method_type=MultifactorMethodType.EMAIL,
+            verification=False,
+        )
+        if len(waiting) >= MAX_UNPROVEN_EMAIL_METHODS:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"{len(waiting)} email methods are waiting for their first "
+                    "code: verify or delete one before adding another"
+                ),
+            )
 
     def update(self, id: str, **kwargs):
         """Update MFA method.
@@ -883,12 +918,20 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(status_code=409, detail="MFA method is disabled")
         if not method.identifier or not email_codes_available(self.model_registry):
             raise HTTPException(status_code=503, detail="Email codes are not available")
-        if not within_limit(
+        allowed = within_limit(
             f"mfa-email-code:{method.user_id}",
             EMAIL_CODE_SENDS,
             EMAIL_CODE_SEND_WINDOW_SECONDS,
             fail_closed=True,
-        ):
+        )
+        if allowed and not method.verification:
+            allowed = within_limit(
+                f"mfa-email-address:{_mailbox(method.identifier)}",
+                UNPROVEN_ADDRESS_SENDS,
+                UNPROVEN_ADDRESS_WINDOW_SECONDS,
+                fail_closed=True,
+            )
+        if not allowed:
             raise HTTPException(
                 status_code=429,
                 detail="Too many codes requested. Please wait before trying again.",

@@ -146,8 +146,10 @@ class ChainWebhookManager(AbstractBLLManager, RouterMixin):
     auth_type: ClassVar[AuthType] = AuthType.JWT
 
     def create(self, **kwargs: Any) -> Any:
-        """Webhooks owned by the requester (ROOT and SYSTEM may name another)."""
-        return super().create(**each_created(kwargs, owned_by(self.requester.id)))
+        """Webhooks owned by the requester. A call from outside runs as the
+        owner, so that is never ROOT or SYSTEM: they name a user."""
+        owned = owned_by(self.requester.id, owner_never_internal=True)
+        return super().create(**each_created(kwargs, owned))
 
     def create_validation(self, entity: Any) -> None:
         """It names one chain its maker may run, or one prompt they can read."""

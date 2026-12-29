@@ -5,19 +5,25 @@ boundary (``ScriptedChat``)."""
 
 import json
 import uuid
+from types import SimpleNamespace
 from typing import Any, Dict, Iterator, Optional, Tuple
 
 import pytest
+from fastapi import HTTPException
 
 from zephyrex.extensions.ai_agents.EventSources_test import signed
 from zephyrex.extensions.ai_chains import BLL_AI_ChainWebhooks
 from zephyrex.extensions.ai_chains.BLL_AI_Chains import ChainManager, ChainRunManager
-from zephyrex.extensions.ai_chains.BLL_AI_ChainWebhooks import ChainWebhookModel
+from zephyrex.extensions.ai_chains.BLL_AI_ChainWebhooks import (
+    ChainWebhookManager,
+    ChainWebhookModel,
+)
 from zephyrex.extensions.ai_chains.chain_fixtures_test import (
     ChainFixtures,
     ScriptedChat,
 )
 from zephyrex.extensions.ExternalErrors import TransientExternalError
+from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
 from zephyrex.lib.SecretEncryption import decrypt_secret
 from zephyrex.logic.BLL_Auth import UserModel
@@ -214,6 +220,16 @@ class TestChainWebhooks(ChainFixtures):
         for target in ({"chain_id": chain.id}, {"prompt_id": prompt.id}):
             refused = self._make(server, admin_b, **target)
             assert refused.status_code == 404, refused.text
+
+    def test_the_server_s_own_accounts_own_none(self, admin_a, model_registry, chain):
+        """A call from outside runs as the owner: never as ROOT."""
+        root = SimpleNamespace(id=env("ROOT_ID"))
+        webhooks = self._m(ChainWebhookManager, root, model_registry)
+        with pytest.raises(HTTPException) as refused:
+            webhooks.create(chain_id=chain.id)
+        assert refused.value.status_code == 403
+        made = webhooks.create(chain_id=chain.id, user_id=admin_a.id)
+        assert made.user_id == admin_a.id
 
     def test_the_secret_is_the_owners_alone_and_kept_encrypted(
         self, server, admin_a, admin_b, model_registry, chain

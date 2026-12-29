@@ -2,7 +2,7 @@
 """Hooks on database operations (``hook_db``) and REST routes (``hook_route``)."""
 
 import uuid
-from typing import Any, Iterator, List, Tuple
+from typing import Any, Callable, Iterator, List, Optional, Tuple
 
 import pytest
 from fastapi import HTTPException
@@ -16,6 +16,7 @@ from zephyrex.logic.AbstractLogicManager import (
     hook_db,
     hook_route,
 )
+from zephyrex.logic.AbstractLogicManager.hooks import _owning_extension
 from zephyrex.logic.BLL_Auth import TeamManager
 from zephyrex.pydantic2.fastapi.routes_test import OwnerManager, WidgetManager, _client
 
@@ -219,3 +220,65 @@ class TestRoutes:
         )
         assert answer.status_code == 200, answer.text
         assert seen == ["list"]
+
+
+class TestOneAppsHooks:
+    """The hook tables are the process's; an extension's hooks are not."""
+
+    @pytest.fixture(params=["loaded", "not_loaded"])
+    def owner(self, request, model_registry) -> str:
+        loaded = sorted(model_registry.loaded_extension_names())
+        assert loaded
+        return loaded[0] if request.param == "loaded" else "another_apps"
+
+    def _of(self, owner: str, ran: List[str]) -> Callable[[Any], None]:
+        """A hook as ``owner``'s module would define it."""
+
+        def note(context: Any) -> None:
+            ran.append(context.method_name)
+
+        note.__module__ = f"zephyrex.extensions.{owner}.BLL_Hooks"
+        return note
+
+    def test_on_the_database(self, model_registry, owner) -> None:
+        ran: List[str] = []
+        hook_db(TeamManager, "list")(self._of(owner, ran))
+        _teams(model_registry).list(name="nobody")
+        assert ran == ([] if owner == "another_apps" else ["list"])
+
+    def test_on_a_route(self, server, admin_a, owner) -> None:
+        ran: List[str] = []
+        hook_route(TeamManager, "list")(self._of(owner, ran))
+        answer = server.get(
+            "/v1/team", headers={"Authorization": f"Bearer {admin_a.jwt}"}
+        )
+        assert answer.status_code == 200, answer.text
+        assert ran == ([] if owner == "another_apps" else ["list"])
+
+    def test_on_the_logic_layer(self, model_registry, owner) -> None:
+        ran: List[str] = []
+        registry = TeamManager._hook_registry
+        note = self._of(owner, ran)
+        registry.register_hook(TeamManager, "list", "before", note)
+        try:
+            _teams(model_registry).list(name="nobody")
+        finally:
+            hooks = registry.hooks["list"]["before"]
+            hooks[:] = [hook for hook in hooks if hook["func"] is not note]
+            registry._invalidate()
+        assert ran == ([] if owner == "another_apps" else ["list"])
+
+    @pytest.mark.parametrize(
+        "module, owner",
+        [
+            ("zephyrex.extensions.payment.BLL_Payment", "payment"),
+            ("extensions.payment.BLL_Payment", "payment"),
+            ("zephyrex.extensions.MirrorLifecycle", None),
+            ("zephyrex.logic.BLL_Auth.user", None),
+            ("acme.extensions.payment.hooks", None),
+        ],
+    )
+    def test_whose_a_hook_is(self, module: str, owner: Optional[str]) -> None:
+        note = self._of("any", [])
+        note.__module__ = module
+        assert _owning_extension(note) == owner

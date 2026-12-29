@@ -197,6 +197,8 @@ is_valid = recovery_manager.verify_recovery_code(method_id, "ABCD-1234")
 ### Emailed Codes
 - Six random digits, stored only as a keyed hash, spent by first use
 - A new code replaces the one before it; five sends per user per ten minutes
+- An address nobody has proven yet is sent at most ten codes a day, whoever asks (`+tags` count as one mailbox); a proven address is not, so nobody can use up its owner's codes
+- A user may have three email methods waiting for their first code
 - The first correct code proves the address; the address cannot be changed after enrolment
 - An email method adds little to a sign-in that itself only proves the same mailbox (a magic link)
 

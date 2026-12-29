@@ -74,7 +74,9 @@ from zephyrex.extensions.ai_agents.BLL_AI_Agents import (
     ProviderInstanceAgentManager,
     tool_names,
 )
+from zephyrex.extensions.ai_agents.BLL_AI_ExtensionRules import switched_off
 from zephyrex.extensions.ai_agents.ConversationTags import (
+    META_LABELS,
     chosen_tags,
     put_tags,
     tag_question,
@@ -255,6 +257,11 @@ class AgentTurnExecutor(ManagerAccess):
                 if not agent.keeps_tags:
                     return
                 acting = agent.user_id or self.requester_id
+                off = await call_off_loop(
+                    switched_off, self.model_registry, agent.team_id, acting
+                )
+                if META_LABELS in off:
+                    return
                 question = await call_off_loop(
                     tag_question,
                     self.model_registry,
