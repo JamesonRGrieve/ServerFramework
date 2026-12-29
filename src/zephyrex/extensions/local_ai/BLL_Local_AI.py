@@ -55,6 +55,7 @@ from zephyrex.logic.BackgroundJob import (
     start_job,
 )
 from zephyrex.logic.BLL_Auth import UserModel
+from zephyrex.logic.RootAccess import live_row
 from zephyrex.pydantic2.fastapi import RouterMixin
 from zephyrex.pydantic2.fastapi.types import RouteType
 from zephyrex.pydantic2.registry import BaseModel
@@ -132,14 +133,20 @@ class ModelDownloadManager(AbstractBLLManager, RouterMixin):
         """Queue a model's files, or answer with the requester's own request
         for them that is still open."""
         _local_model(self.model_registry, self.requester.id, provider_instance_id)
-        asked = ModelDownloadManager.trusted(self.model_registry)
-        for row in asked.list(
-            user_id=self.requester.id, provider_instance_id=provider_instance_id
-        ):
-            if row.state not in (QUEUED, RUNNING):
-                continue
+        row = live_row(
+            ModelDownloadModel,
+            self.model_registry,
+            where=lambda db: [
+                db.user_id == self.requester.id,
+                db.provider_instance_id == provider_instance_id,
+                db.state.in_((QUEUED, RUNNING)),
+            ],
+        )
+        if row is not None:
             if row.state == QUEUED and priority > row.priority:
-                return asked.update(id=row.id, priority=priority)
+                return ModelDownloadManager.trusted(self.model_registry).update(
+                    id=row.id, priority=priority
+                )
             return row
         return self.create(
             provider_instance_id=provider_instance_id,
