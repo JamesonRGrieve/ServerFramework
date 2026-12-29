@@ -20,6 +20,7 @@ from zephyrex.database.PoolMonitor import (
     PoolMonitor,
     leak_seconds,
 )
+from zephyrex.lib import Environment
 from zephyrex.lib.Metrics import (
     InMemoryMetricsBackend,
     get_metrics_backend,
@@ -228,7 +229,7 @@ def test_a_pool_without_a_size_is_left_out(tmp_path: Path) -> None:
     "raw, seconds", [("", LEAK_SECONDS_DEFAULT), ("0", 0.0), ("2.5", 2.5)]
 )
 def test_the_setting(monkeypatch: pytest.MonkeyPatch, raw: str, seconds: float) -> None:
-    monkeypatch.setenv("DATABASE_POOL_LEAK_SECONDS", raw)
+    monkeypatch.setattr(Environment.settings, "DATABASE_POOL_LEAK_SECONDS", raw)
     assert leak_seconds() == seconds
 
 
@@ -236,6 +237,6 @@ def test_the_setting(monkeypatch: pytest.MonkeyPatch, raw: str, seconds: float) 
 def test_a_setting_that_is_no_duration_is_refused(
     monkeypatch: pytest.MonkeyPatch, raw: str
 ) -> None:
-    monkeypatch.setenv("DATABASE_POOL_LEAK_SECONDS", raw)
+    monkeypatch.setattr(Environment.settings, "DATABASE_POOL_LEAK_SECONDS", raw)
     with pytest.raises(ValueError, match="DATABASE_POOL_LEAK_SECONDS"):
         leak_seconds()
