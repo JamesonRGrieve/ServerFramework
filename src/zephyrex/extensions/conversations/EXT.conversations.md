@@ -153,6 +153,14 @@ rule (a shared live team hierarchy, either direction). Anyone else is a 404, the
 as a missing user, and nothing is written. ROOT and SYSTEM see everyone, which is how the
 server seats participants on its own account.
 
+### A Conversation as a File
+- `GET /v1/conversation/{conversation_id}/export` - The conversation as a versioned JSON file, for anyone who can read it
+- `POST /v1/conversation/import` - A new conversation of the caller's from such a file (201), whole or not at all
+
+The schema is `ConversationFile` (`ConversationFile.py`): people by name only, up to 10000
+messages. A loaded message has `imported_author` and `written_at`, what the file says; it is
+never credited to an account. Feedback, artifacts and deleted messages are not in the file.
+
 ### Message Threading
 - `GET /v1/conversations/{conversation_id}/messages/{message_id}/thread` - Get message thread
 

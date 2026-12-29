@@ -24,6 +24,9 @@ extension keeping its own records for a conversation announces their changes
 on the same feed (``announce``). A
 participant who is removed, or a conversation deleted, ends the streams it
 closes.
+
+A conversation is saved as a file by anyone who can read it, and loaded as a
+new conversation of whoever loads it (see ``ConversationFile``).
 """
 
 import asyncio
@@ -43,6 +46,11 @@ from pydantic import BaseModel as RouteModel
 from pydantic import Field, model_validator
 from sqlalchemy import exists, select, true
 
+from zephyrex.extensions.conversations.ConversationFile import (
+    ConversationFile,
+    load,
+    save,
+)
 from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env_int
@@ -644,6 +652,33 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
 
     @custom_route(
         method="GET",
+        path="/{conversation_id}/export",
+        output_model=ConversationFile,
+        authentication_type="jwt",
+        openapi_tags=("Conversations",),
+        summary="A conversation as a file, to load again with /import",
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
+    )
+    def export_route(self, conversation_id: str) -> ConversationFile:
+        return save(self, conversation_id)
+
+    @custom_route(
+        method="POST",
+        path="/import",
+        input_model=ConversationFile,
+        output_model=ConversationModel,
+        status_code=201,
+        authentication_type="jwt",
+        openapi_tags=("Conversations",),
+        summary="A new conversation of yours from a file /export made",
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
+    )
+    def import_route(self, body: ConversationFile) -> ConversationModel:
+        loaded: ConversationModel = load(self, body)
+        return loaded
+
+    @custom_route(
+        method="GET",
         path="/{conversation_id}/events",
         authentication_type="jwt",
         expose_in=(ExposeIn.REST,),
@@ -726,6 +761,15 @@ class MessageModel(
     is_deleted: bool = Field(False, description="Whether message is soft deleted")
     user_id: Optional[str] = Field(
         None, description="The user who wrote the message; none for an agent"
+    )
+    # Set only by loading a conversation from a file (ConversationFile).
+    imported_author: Optional[str] = Field(
+        None,
+        description="Who wrote the message, according to the file it was loaded from",
+    )
+    written_at: Optional[datetime] = Field(
+        None,
+        description="When it was written, according to the file it was loaded from",
     )
 
     table_comment: ClassVar[str] = (

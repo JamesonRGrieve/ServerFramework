@@ -105,6 +105,32 @@ def _probe_direct_message(context: ProbeContext) -> Any:
     )
 
 
+def _probe_import(context: ProbeContext) -> Any:
+    return context.server.post(
+        "/v1/conversation/import",
+        json={
+            "format": "zephyrex.conversation",
+            "version": 1,
+            "conversation": {"name": "Probe"},
+            "authors": [{"ref": "a", "kind": "user", "name": "Ada"}],
+            "messages": [
+                {"ref": "1", "author": "a", "content": "Hello"},
+                {"ref": "2", "author": "a", "content": "Again", "parent": "1"},
+            ],
+        },
+        headers=context.headers,
+    )
+
+
+def _probe_export(context: ProbeContext) -> Any:
+    """One conversation with messages in it, the same one every call."""
+    if "saved" not in context.extra:
+        context.extra["saved"] = _probe_import(context).json()["id"]
+    return context.server.get(
+        f"/v1/conversation/{context.extra['saved']}/export", headers=context.headers
+    )
+
+
 PROBED_WITH_A_RECORDING = (
     "probed with transcription stubbed, in "
     "extensions/conversations/Voice_requester_test.py"
@@ -165,6 +191,8 @@ class TestConversationEndpoints(AbstractEPTest, ExtensionServerMixin):
         "ConversationManager.add_participant_route": _probe_add_participant,
         "ConversationManager.remove_participant_route": _probe_remove_participant,
         "ConversationManager.direct_message_route": _probe_direct_message,
+        "ConversationManager.export_route": _probe_export,
+        "ConversationManager.import_route": _probe_import,
     }
 
     # Parent entities for conversations. `user_id` is genuinely optional on
