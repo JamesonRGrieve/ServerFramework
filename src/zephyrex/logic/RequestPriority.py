@@ -20,10 +20,10 @@ call that arrives later than that, however urgent.
 
 What a call is (``origin``) is what the code making it says, with
 ``calling_as`` (an agent's turn says ``agent``); else ``request`` for a
-request and the jobs it starts, and ``background`` outside one. What its user is (``role``, ``team``, and what extensions add
-with ``register_priority_fact``, as payment adds ``subscription``) is looked
-up only when a call has to wait and a rule asks, and kept
-``CACHE_SECONDS``.
+request and the jobs it starts, and ``background`` outside one. What its user
+is (``role``, ``team``, and what extensions add with
+``register_priority_fact``, as payment adds ``subscription``) is looked up
+only when a call has to wait and a rule asks, and kept ``CACHE_SECONDS``.
 """
 
 from __future__ import annotations
@@ -33,7 +33,17 @@ import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+)
 
 from zephyrex.lib.DateTimeUtils import utc_now
 from zephyrex.lib.Logging import logger
@@ -165,7 +175,7 @@ def priority_of(
 ) -> int:
     """The most urgent priority ``rules`` give the call. Reads the database:
     call it off the event loop."""
-    given = []
+    given: List[int] = []
     for kind, values in rules.items():
         if kind == ORIGIN:
             found = frozenset({origin})
