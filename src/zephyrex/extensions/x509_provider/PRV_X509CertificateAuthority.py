@@ -61,11 +61,12 @@ class PRV_X509CertificateAuthority(AbstractStaticProvider):
 
     @classmethod
     def certificate(
-        cls, instance: Optional[ProviderInstanceModel]
+        cls, instance: Optional[ProviderInstanceModel], pem: Optional[str] = None
     ) -> Optional[x509.Certificate]:
         """The CA certificate ``instance`` holds (the environment's, for
-        None), without touching its key; None when it holds none."""
-        pem = cls.setting(instance, CERTIFICATE_SETTING)
+        None), without touching its key; None when it holds none. ``pem`` is
+        its certificate setting, where the caller has already read it."""
+        pem = pem or cls.setting(instance, CERTIFICATE_SETTING)
         if not pem:
             return None
         try:

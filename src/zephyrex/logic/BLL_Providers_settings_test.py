@@ -6,6 +6,7 @@ import uuid
 import pytest
 
 from zephyrex.lib.Environment import env
+from zephyrex.lib.QueryBudget import query_scope
 from zephyrex.logic.BLL_Providers import (
     ProviderInstanceManager,
     ProviderInstanceModel,
@@ -47,6 +48,30 @@ def test_returns_the_instance_setting(instance):
 def test_returns_the_default_for_a_missing_setting(instance):
     assert instance.get_setting("from_email") is None
     assert instance.get_setting("from_email", "x@example.com") == "x@example.com"
+
+
+def test_many_instances_settings_are_one_read(instance):
+    manager = ProviderInstanceManager(
+        model_registry=ModelRegistry.attached(), requester_id=env("ROOT_ID")
+    )
+    others = [
+        manager.create(
+            name=f"settings_instance_{uuid.uuid4().hex}",
+            provider_id=instance.provider_id,
+        )
+        for _ in range(3)
+    ]
+    _add_setting(instance, "from_email", "first@example.com")
+    _add_setting(others[0], "from_email", "second@example.com")
+    _add_setting(others[1], "reply_to", "other@example.com")
+    ids = [str(each.id) for each in (instance, *others)]
+
+    with query_scope("settings", mode="log") as report:
+        found = ProviderInstanceModel.settings_of(ids, "from_email")
+
+    assert found == {ids[0]: "first@example.com", ids[1]: "second@example.com"}
+    assert report is not None and report.statements == 1
+    assert ProviderInstanceModel.settings_of([], "from_email") == {}
 
 
 def test_ignores_other_keys(instance):

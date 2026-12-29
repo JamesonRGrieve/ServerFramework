@@ -322,10 +322,17 @@ class Authorities:
 
     def _holders(self) -> List[Tuple[Optional[ProviderInstanceModel], Any]]:
         """Each instance (and the environment, as None) with the CA
-        certificate it holds, keys untouched."""
+        certificate it holds, keys untouched. The certificates are one
+        read, however many CAs there are."""
         holders: List[Tuple[Optional[ProviderInstanceModel], Any]] = []
-        for instance in [*self.instances(), None]:
-            certificate = PRV_X509CertificateAuthority.certificate(instance)
+        instances = self.instances()
+        held = ProviderInstanceModel.settings_of(
+            [str(instance.id) for instance in instances], CERTIFICATE_SETTING
+        )
+        for instance in [*instances, None]:
+            certificate = PRV_X509CertificateAuthority.certificate(
+                instance, held.get(str(instance.id)) if instance is not None else None
+            )
             if certificate is not None:
                 holders.append((instance, certificate))
         return holders

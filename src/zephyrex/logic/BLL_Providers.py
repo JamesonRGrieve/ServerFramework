@@ -1237,28 +1237,38 @@ class ProviderInstanceModel(
         before it did. A deleted row does not apply (ROOT's reads include
         deleted rows, so they are filtered out).
         """
+        return self.settings_of([str(self.id)], key).get(str(self.id), default)
+
+    @staticmethod
+    def settings_of(instance_ids: List[str], key: str) -> Dict[str, str]:
+        """Each instance's value for ``key``, by instance id, in one read:
+        for code that looks at many instances. One without the setting is
+        absent. Read as :meth:`get_setting` reads it."""
+        from zephyrex.lib.SecretEncryption import decrypt_secret
         from zephyrex.pydantic2.registry import ModelRegistry
 
         registry = ModelRegistry.attached()
         if registry is None:
             raise RuntimeError("No app registry attached to read provider settings")
-        rows = ProviderInstanceSettingModel.DB(registry.DB.manager.Base).list(
+        if not instance_ids:
+            return {}
+        db = ProviderInstanceSettingModel.DB(registry.DB.manager.Base)
+        rows = db.list(
             requester_id=env("ROOT_ID"),
             model_registry=registry,
             return_type="dto",
             override_dto=ProviderInstanceSettingModel,
-            provider_instance_id=self.id,
+            filters=[db.provider_instance_id.in_(instance_ids)],
             key=key,
             deleted_at=None,
         )
-        from zephyrex.lib.SecretEncryption import decrypt_secret
-
+        found: Dict[str, str] = {}
         for row in rows:
-            if row.value is not None:
-                return (
-                    decrypt_secret(str(row.value)) if row.write_only else str(row.value)
-                )
-        return default
+            owner = str(row.provider_instance_id)
+            if row.value is not None and owner not in found:
+                value = str(row.value)
+                found[owner] = decrypt_secret(value) if row.write_only else value
+        return found
 
     class Create(BaseModel):
         name: str
