@@ -190,6 +190,7 @@ EXPECTED: Dict[str, Dict[str, Rule]] = {
         "calendar_accounts": OWN_RECORD,
     },
     "conversations": {
+        "answer_choices": INHERITED_TEAM_RECORD,
         "artifacts": INHERITED_TEAM_RECORD,
         "conversation_branches": INHERITED_TEAM_RECORD,
         "conversation_shares": OWN_RECORD,
@@ -588,6 +589,11 @@ MANAGER_NOT_ASKED: Dict[Tuple[str, str, str], str] = {
         "cost_summaries",
         "EDIT",
     ): "405: Cost summaries are written by the roll-up service only",
+    (
+        "conversations",
+        "answer_choices",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
     (
         "conversations",
         "conversation_branches",

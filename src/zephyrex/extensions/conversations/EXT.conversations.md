@@ -176,6 +176,12 @@ unless they name another. The abilities, a saved file and a share read the branc
 share keeps to the one it was made on. `GET /v1/message` lists every branch's messages, each
 with its `branch_id`. At most 200 branches per conversation; none is deleted on its own.
 
+### Two Answers to Choose From
+Have a message answered again (`ai_agents`: `POST /v1/conversation_agent/answer-again`) and
+show both answers: the one in the message's branch and the one in the new branch. Then:
+- `POST /v1/answer-choice` `{conversation_id, message_id, branch_id, other_branch_id}` - The better answer's branch and the other's (`null`: the first line); the conversation is put on the better one
+- `GET /v1/answer-choice?conversation_id=...` - Who chose what, for everyone who can read the conversation; the latest stands
+
 ### Sharing by Link
 - `POST /v1/conversation/share/new` - The owner shares a conversation (201); the answer's `token` is shown once
 - `GET /v1/conversation/share` - The requester's own shares, never their tokens
