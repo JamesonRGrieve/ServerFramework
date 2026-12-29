@@ -25,6 +25,10 @@ and its dependencies inline under cProfile, and records self time per
 package (field ACL, JSON encoding, pydantic, SQLAlchemy, driver, the rest
 of zephyrex) next to the database time, plus the top functions.
 
+BENCH_SECTIONS=denials (either database) times every route and the filter
+three ways on the same rows: without the explicit noes' rule, with it and no
+denial, and with BENCH_DENIALS of them (1000), a tenth naming the reader.
+
 BENCH_SCALE (required; 10000 measured sf-lat-*) sets the rows per busy table; BENCH_REPS
 (default 5) the timed repetitions per measurement; BENCH_SECTIONS (default
 all: chronos,sweep,order,whatif,variants,analyze) which sections run after
@@ -78,6 +82,7 @@ pytestmark = pytest.mark.skipif(
 # Conversations the 1-team user owns: Chronos's heaviest owner-scoped list
 # (tasks, up to ~2000 a user, walked 100 at a time by offset).
 OWNED = int(os.environ.get("BENCH_OWNED", "2000"))
+DENIALS = int(os.environ.get("BENCH_DENIALS", "1000"))
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 rng = random.Random(1234)
 
@@ -1160,6 +1165,74 @@ class TestBenchLatency(ExtensionServerMixin):
         return out
 
     @pytest.mark.timeout(3 * 3600)
+    def _denials(
+        self,
+        registry: Any,
+        engine: sa.Engine,
+        s: Dict[str, Any],
+        timing: Callable[[], Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """What the explicit noes cost: each measured twice, in turn, so
+        that a machine warming up does not favour the last."""
+        from zephyrex.extensions.acl_rbac.BLL_ACL import AccessDenialModel
+
+        base = registry.DB.manager.Base
+        t = self._tables(registry)
+        table = AccessDenialModel.DB(base).__table__
+        rule = SP._denials_kept
+
+        def timed(label: str, kept: Any) -> Dict[str, Any]:
+            setattr(SP, "_denials_kept", kept)
+            SP.clear_permission_filter_cache(base)
+            try:
+                found = timing()
+            finally:
+                setattr(SP, "_denials_kept", rule)
+                SP.clear_permission_filter_cache(base)
+            _log("denials", label, "done")
+            return found
+
+        def nothing(*_: Any, **__: Any) -> List[Any]:
+            return []
+
+        out: Dict[str, Any] = {}
+        for turn in (1, 2):
+            out[f"without the rule {turn}"] = timed("without", nothing)
+            out[f"no denials {turn}"] = timed("none", rule)
+        # Not the reader's own conversations: no denial binds their owner.
+        conv, users = t["conversations"], t["users"]
+        with engine.connect() as conn:
+            conversations, others = (
+                [str(r[0]) for r in conn.execute(query.limit(DENIALS))]
+                for query in (
+                    sa.select(conv.c.id).where(conv.c.created_by_user_id != s["b1"].id),
+                    sa.select(users.c.id),
+                )
+            )
+        rows = [
+            self._fill(
+                table,
+                {
+                    "resource_type": t["conversations"].name,
+                    "resource_id": conversations[i % len(conversations)],
+                    "user_id": (s["b1"].id if i % 10 == 0 else others[i % len(others)]),
+                    "team_id": None,
+                    "role_id": None,
+                    "deny_view": True,
+                },
+                i,
+                lambda name: "",
+            )
+            for i in range(DENIALS)
+        ]
+        self._insert(engine, table, rows)
+        if engine.dialect.name == "postgresql":
+            with engine.begin() as conn:
+                conn.exec_driver_sql("ANALYZE")
+        for turn in (1, 2):
+            out[f"{DENIALS} denials {turn}"] = timed(str(DENIALS), rule)
+        return out
+
     def test_bench_latency(self, server: Any, model_registry: Any) -> None:
         session = model_registry.DB.manager.get_session()
         engine = cast(sa.Engine, session.get_bind())
@@ -1236,6 +1309,10 @@ class TestBenchLatency(ExtensionServerMixin):
                 )
             }
             return {"routes": routes, "filter": filt}
+
+        if _want("denials"):
+            report["denials"] = self._denials(model_registry, engine, s, timing)
+            save()
 
         if _want("chronos"):
             # Chronos's read shape: every page of an owner-scoped list, offset
