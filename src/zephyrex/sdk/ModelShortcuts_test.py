@@ -42,9 +42,10 @@ def test_a_model_without_routes_says_so(server: Any) -> None:
     class InternalManager(AbstractBLLManager):
         pass
 
-    Internal.Manager = InternalManager
+    internal: Any = Internal
+    internal.Manager = InternalManager
     model: Any
-    for model in (Unmanaged, Internal):
+    for model in (Unmanaged, internal):
         with pytest.raises(LookupError, match=model.__name__):
             model.EP(server.app.state.model_registry)
         with pytest.raises(LookupError, match=model.__name__):
