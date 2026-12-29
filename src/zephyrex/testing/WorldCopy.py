@@ -8,7 +8,9 @@ value in a copied row that names a copied row's id (a foreign key, or a
 polymorphic ``entity_id`` that declares none) is pointed at that row's copy.
 Values naming anything else (the owner, the team, core records) are kept,
 so the copies belong to the same people and are visible to them: the same
-person with more campaigns, more systems, more characters.
+person with more campaigns, more systems, more characters. Rows naming rows of
+their own table (a role's parent) are linked once all are in, so their order
+does not matter, nor does a cycle.
 
 Unique string columns get a per-copy suffix, whether the models declare them
 unique or only the database does (a unique index a migration made). A table
@@ -23,7 +25,16 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set
 
-from sqlalchemy import String, Table, UniqueConstraint, insert, inspect, select
+from sqlalchemy import (
+    String,
+    Table,
+    UniqueConstraint,
+    bindparam,
+    insert,
+    inspect,
+    select,
+    update,
+)
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -52,6 +63,40 @@ def _string_key(table: Table) -> str | None:
     if len(keys) != 1 or not isinstance(keys[0].type, String):
         return None
     return keys[0].name
+
+
+def _own_links(table: Table) -> Set[str]:
+    """The nullable columns that name a row of ``table`` itself."""
+    return {
+        c.name
+        for c in table.columns
+        if c.nullable and any(fk.column.table is table for fk in c.foreign_keys)
+    }
+
+
+def _insert_linked(
+    engine: Engine, table: Table, key: str, rows: List[Dict[str, Any]]
+) -> None:
+    """Insert ``rows``, then point them at one another."""
+    links = _own_links(table)
+    with engine.begin() as conn:
+        conn.execute(
+            insert(table),
+            [{n: None if n in links else v for n, v in row.items()} for row in rows],
+        )
+        for name in sorted(links):
+            linked = [
+                {"row_key": row[key], "row_link": row[name]}
+                for row in rows
+                if row[name] is not None
+            ]
+            if linked:
+                conn.execute(
+                    update(table)
+                    .where(table.c[key] == bindparam("row_key"))
+                    .values({name: bindparam("row_link")}),
+                    linked,
+                )
 
 
 def _unique_strings(table: Table, engine: Engine) -> Set[str]:
@@ -121,8 +166,7 @@ def copy_world(engine: Engine, tables: Sequence[Table], copies: int) -> WorldCop
                     clone[name] = value
                 copied.append(clone)
             try:
-                with engine.begin() as conn:
-                    conn.execute(insert(table), copied)
+                _insert_linked(engine, table, key, copied)
             except SQLAlchemyError as refused:
                 reason = str(refused).splitlines()[0][:200]
                 result.skipped.setdefault(table.name, reason)

@@ -15,10 +15,12 @@ from sqlalchemy import (
     String,
     Table,
     create_engine,
+    event,
     func,
     insert,
     select,
     text,
+    update,
 )
 
 from zephyrex.testing.WorldCopy import copy_world, extension_tables
@@ -136,3 +138,35 @@ def test_a_unique_index_only_the_database_holds_is_suffixed() -> None:
     assert result.copied == {"sessions": 2}, result.skipped
     assert len({row["session_key"] for row in _rows(engine, sessions)}) == 3
     engine.dispose()
+
+
+def test_rows_naming_one_another_are_copied_whatever_their_order() -> None:
+    """A child read before its parent, and two roles that are each other's
+    parent, with foreign keys enforced row by row."""
+    engine = create_engine("sqlite://")
+    event.listen(engine, "connect", lambda c, _: c.execute("PRAGMA foreign_keys=ON"))
+    roles = Table(
+        "roles",
+        MetaData(),
+        Column("id", String, primary_key=True),
+        Column("parent_id", String, ForeignKey("roles.id")),
+    )
+    roles.create(engine)
+    try:
+        parents = {"a": "b", "b": "a", "c": "d", "d": None}
+        with engine.begin() as conn:
+            conn.execute(insert(roles), [{"id": i, "parent_id": None} for i in parents])
+            for role, parent in parents.items():
+                conn.execute(
+                    update(roles).where(roles.c.id == role).values(parent_id=parent)
+                )
+        copied = copy_world(engine, [roles], 2)
+        assert copied.copied == {"roles": 8} and not copied.skipped
+        found = {r["id"]: r["parent_id"] for r in _rows(engine, roles)}
+        made = {role: parent for role, parent in found.items() if role not in parents}
+        assert {role: found[role] for role in parents} == parents
+        assert set(made.values()) - {None} <= set(made)
+        assert sum(parent is None for parent in made.values()) == 2
+        assert sum(made.get(p) == role for role, p in made.items()) == 4
+    finally:
+        engine.dispose()
