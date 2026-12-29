@@ -126,6 +126,7 @@ EXPECTED: Dict[str, Dict[str, Rule]] = {
         "chain_runs": INHERITED_TEAM_RECORD,
         "chain_step_results": INHERITED_TEAM_RECORD,
         "chain_steps": INHERITED_TEAM_RECORD,
+        "chain_webhooks": OWN_RECORD,
         "chains": TEAM_RECORD,
     },
     "ai_memories": {
@@ -910,7 +911,10 @@ UNCHECKED_AT_CREATE: Dict[str, Tuple[str, ...]] = {
         "agents",
         "projects",
     ),
-    "ai_chains": ("chains",),
+    "ai_chains": (
+        "chain_webhooks",
+        "chains",
+    ),
     "ai_memories": ("memories",),
     "ai_prompts": ("prompts",),
     "ai_tuning": ("tuning_jobs",),

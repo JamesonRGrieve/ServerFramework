@@ -28,6 +28,8 @@ runs, and their size and work are bounded.
 
 Every record a step references (its prompt, its ability) is read as the
 requester when the step is saved, and as the chain's owner when it runs.
+
+Another program starts a chain by a signed call: see BLL_AI_ChainWebhooks.
 """
 
 import asyncio
