@@ -17,8 +17,14 @@ from zephyrex.database.StaticPermissions import (
     PermissionType,
     clear_permission_filter_cache,
     generate_permission_filter,
+    permission_filter_cache_status,
 )
 from zephyrex.lib.Environment import env
+from zephyrex.lib.Metrics import (
+    InMemoryMetricsBackend,
+    get_metrics_backend,
+    set_metrics_backend,
+)
 from zephyrex.logic.BLL_Auth import TeamManager, TeamModel
 from zephyrex.testing.factories import add_user_to_team, create_team, create_user
 
@@ -47,6 +53,35 @@ def _kept(base: Any) -> Any:
 def test_the_same_read_reuses_the_filter(base: Any) -> None:
     user = str(uuid.uuid4())
     assert _filter(user, base) is _filter(user, base)
+
+
+def test_the_status_counts_hits_misses_and_evictions(
+    base: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(StaticPermissions, "_PERMISSION_FILTER_CACHE_SIZE", 1)
+    first, second = str(uuid.uuid4()), str(uuid.uuid4())
+    before = permission_filter_cache_status(base)
+    _filter(first, base)
+    _filter(first, base)
+    _filter(second, base)
+    after = permission_filter_cache_status(base)
+    assert (after["entries"], after["capacity"]) == (1, 1)
+    assert after["hits"] - before["hits"] == 1
+    assert after["misses"] - before["misses"] == 2
+    assert after["evictions"] - before["evictions"] == 1
+
+
+def test_a_refresh_reports_the_cache(model_registry: Any, base: Any) -> None:
+    metrics, installed = InMemoryMetricsBackend(), get_metrics_backend()
+    _filter(str(uuid.uuid4()), base)
+    set_metrics_backend(metrics)
+    try:
+        model_registry.DB.manager.pool_monitor.refresh()
+    finally:
+        set_metrics_backend(installed)
+    none: frozenset = frozenset()
+    assert metrics.gauges[("permission_filter_cache_entries", none)] >= 1
+    assert metrics.gauges[("permission_filter_cache_misses", none)] >= 1
 
 
 def test_each_requester_level_and_flag_has_its_own(base: Any) -> None:

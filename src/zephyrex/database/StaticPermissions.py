@@ -2059,12 +2059,18 @@ class _PermissionFilterCache:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.filters: "OrderedDict[tuple, Any]" = OrderedDict()
+        self.hits = 0
+        self.misses = 0
+        self.evictions = 0
 
     def get(self, key: tuple) -> Any:
         with self.lock:
             built = self.filters.get(key)
             if built is not None:
                 self.filters.move_to_end(key)
+                self.hits += 1
+            else:
+                self.misses += 1
             return built
 
     def put(self, key: tuple, built: Any) -> Any:
@@ -2075,6 +2081,7 @@ class _PermissionFilterCache:
             self.filters.move_to_end(key)
             while len(self.filters) > _PERMISSION_FILTER_CACHE_SIZE:
                 self.filters.popitem(last=False)
+                self.evictions += 1
             return kept
 
 
@@ -2132,6 +2139,23 @@ def clear_permission_filter_cache(declarative_base: Any) -> None:
     if isinstance(cache, _PermissionFilterCache):
         with cache.lock:
             cache.filters.clear()
+
+
+def permission_filter_cache_status(declarative_base: Any) -> Dict[str, int]:
+    """How ``declarative_base``'s filter cache is doing: the filters it holds,
+    the most it may hold, and its hits, misses and evictions since the process
+    started. All 0 (but the capacity) before its first use."""
+    cache = getattr(declarative_base, _PERMISSION_FILTERS_ATTR, None)
+    if not isinstance(cache, _PermissionFilterCache):
+        cache = _PermissionFilterCache()
+    with cache.lock:
+        return {
+            "entries": len(cache.filters),
+            "capacity": _PERMISSION_FILTER_CACHE_SIZE,
+            "hits": cache.hits,
+            "misses": cache.misses,
+            "evictions": cache.evictions,
+        }
 
 
 def generate_permission_filter(

@@ -187,6 +187,8 @@ Each read replica gets pools of the same size as the primary's, against its own 
 | `database_pool_idle` | Open and waiting |
 | `database_pool_longest_held_seconds` | Age of the oldest checkout |
 | `database_pool_leaks_total` | Checkouts reported as possible leaks |
+| `permission_filter_cache_entries`, `_capacity` | Built permission filters the worker keeps, and the most it keeps (no `pool` label) |
+| `permission_filter_cache_hits`, `_misses`, `_evictions` | Running totals since the worker started; many evictions mean more requesters and tables than the cache holds |
 
 A connection out longer than `DATABASE_POOL_LEAK_SECONDS` (default 60; `0` turns it off) is logged once, with the file and line that took it, or `unknown` for most async checkouts. The numbers are refreshed by every `/metrics` scrape, and by a checkout at most every 15 seconds. With several workers, a scrape shows the worker that answered it.
 

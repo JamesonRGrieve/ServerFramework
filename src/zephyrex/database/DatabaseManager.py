@@ -688,7 +688,7 @@ class DatabaseManager:
         # Create engines using pre-configured settings
         self.engine = self._new_engine(self.engine_config)
         self.async_engine = self._new_async_engine(self.async_engine_config)
-        self.pool_monitor = PoolMonitor()
+        self.pool_monitor = PoolMonitor(also_report=self._report_permission_cache)
         self.pool_monitor.watch("primary", self.engine)
         self.pool_monitor.watch("primary_async", self.async_engine)
 
@@ -803,6 +803,16 @@ class DatabaseManager:
         if self._async_session_factory is None:
             raise RuntimeError(_WORKER_NOT_INITIALIZED)
         return self._async_session_factory
+
+    def _report_permission_cache(self) -> None:
+        """``permission_filter_cache_*`` gauges (SFO #135): the filters held,
+        the most that may be, and the hits, misses and evictions so far."""
+        from zephyrex.database.StaticPermissions import permission_filter_cache_status
+        from zephyrex.lib.Metrics import get_metrics_backend
+
+        metrics = get_metrics_backend()
+        for name, value in permission_filter_cache_status(self.Base).items():
+            metrics.gauge(f"permission_filter_cache_{name}", value)
 
     async def close_worker(self) -> None:
         """Clean up database connections for this worker."""

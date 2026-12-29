@@ -27,7 +27,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from sqlalchemy import event
 
@@ -92,10 +92,16 @@ class PoolStatus:
 
 
 class PoolMonitor:
-    """The pools of one ``DatabaseManager`` worker."""
+    """The pools of one ``DatabaseManager`` worker. ``also_report`` is called at
+    each refresh, for the manager's other numbers."""
 
-    def __init__(self, leak_after: Optional[float] = None) -> None:
+    def __init__(
+        self,
+        leak_after: Optional[float] = None,
+        also_report: Optional[Callable[[], None]] = None,
+    ) -> None:
         self.leak_after = leak_seconds() if leak_after is None else leak_after
+        self._also_report = also_report
         self._engines: Dict[str, Any] = {}
         self._held: Dict[str, Dict[int, _Checkout]] = {}
         self._lock = threading.Lock()
@@ -170,8 +176,10 @@ class PoolMonitor:
                     pool.longest_held_seconds,
                     labels,
                 )
+            if self._also_report is not None:
+                self._also_report()
         except Exception as exc:  # noqa: BLE001
-            logger.warning(f"Could not report the database pools: {exc}")
+            logger.warning(f"Could not report the database's metrics: {exc}")
 
     def _report_leaks(self) -> None:
         if self.leak_after == 0:
