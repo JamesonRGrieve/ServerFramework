@@ -51,6 +51,7 @@ from pydantic import Field
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.EventStream import event_stream
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractService import AbstractService
 from zephyrex.lib.Preconditions import entity_etag
 from zephyrex.lib.RecordTarget import TYPE_PATTERN, can_view, record_type_of
@@ -62,6 +63,7 @@ from zephyrex.logic.AbstractLogicManager import (
     UpdateMixinModel,
 )
 from zephyrex.logic.EventBus import Following, follow, get_event_bus
+from zephyrex.logic.UserVisibility import active_user
 from zephyrex.pydantic2.fastapi import RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
 from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
@@ -322,6 +324,12 @@ class RoomManager(AbstractBLLManager, RouterMixin):
     def _may_view(self, room: tuple[str, str]) -> bool:
         return can_view(self.model_registry, str(self.requester.id), room[0], room[1])
 
+    def _may_stay(self, room: tuple[str, str]) -> bool:
+        """Whether the joiner's account is still active and sees the room."""
+        return active_user(
+            self.model_registry, str(self.requester.id)
+        ) and self._may_view(room)
+
     def _require_view(self, room: tuple[str, str]) -> None:
         """404 for a room the requester can't see, whether or not it exists."""
         if not self._may_view(room):
@@ -415,7 +423,7 @@ class RoomManager(AbstractBLLManager, RouterMixin):
                     return
                 if time.monotonic() - checked >= ACCESS_RECHECK_SECONDS:
                     checked = time.monotonic()
-                    if not self._may_view(room):
+                    if not await call_off_loop(self._may_stay, room):
                         yield _control(
                             "revoked", {"room": {"type": room[0], "id": room[1]}}
                         )

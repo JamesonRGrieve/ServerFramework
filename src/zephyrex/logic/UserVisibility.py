@@ -55,6 +55,21 @@ def registered_user_visibility() -> Dict[str, UserVisibilityRule]:
     return dict(_RULES)
 
 
+def active_user(model_registry: Any, user_id: str) -> bool:
+    """Whether the account may still sign in: live and active, read now. A
+    stream that outlives the request that opened it asks this as it goes on:
+    a manager takes its requester by id, disabled or not."""
+    from zephyrex.logic.BLL_Auth import UserModel
+    from zephyrex.logic.RootAccess import live_row
+
+    row = live_row(
+        UserModel,
+        model_registry,
+        where=lambda db: [db.id == str(user_id), db.active.is_(True)],
+    )
+    return row is not None
+
+
 def visible_user(
     model_registry: Any, requester_id: str, user_id: Optional[str]
 ) -> bool:

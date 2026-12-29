@@ -45,6 +45,7 @@ from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env, env_int
 from zephyrex.lib.EventStream import event_stream
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -53,6 +54,7 @@ from zephyrex.logic.AbstractLogicManager import (
     UpdateMixinModel,
 )
 from zephyrex.logic.EventBus import follow, get_event_bus
+from zephyrex.logic.UserVisibility import active_user
 from zephyrex.pydantic2.fastapi import RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
 
@@ -70,6 +72,8 @@ RESERVED_TYPES = frozenset({PRESENCE_TYPE})
 # How often an idle stream sends a comment, so proxies keep it open and a
 # vanished client is noticed.
 KEEPALIVE_SECONDS = 15.0
+# A stream rechecks that its user's account is still active this often.
+ACCOUNT_RECHECK_SECONDS = 60.0
 # How many undelivered messages one device may queue before it is dropped
 # as too slow to keep up (it reconnects and resynchronises).
 DEVICE_QUEUE_SIZE = 256
@@ -430,6 +434,7 @@ class LiveSyncManager(AbstractBLLManager, RouterMixin):
         try:
             yield ": connected\n\n"
             await self._announce(channel)
+            checked = time.monotonic()
             while True:
                 try:
                     frame = await asyncio.wait_for(
@@ -438,10 +443,15 @@ class LiveSyncManager(AbstractBLLManager, RouterMixin):
                 except TimeoutError:
                     if await request.is_disconnected():
                         return
-                    yield ": keepalive\n\n"
-                    continue
+                    frame = ": keepalive\n\n"
                 if frame is None:
                     return
+                if time.monotonic() - checked >= ACCOUNT_RECHECK_SECONDS:
+                    checked = time.monotonic()
+                    if not await call_off_loop(
+                        active_user, self.model_registry, self._user_id
+                    ):
+                        return
                 yield frame
         finally:
             HUB.leave(self._user_id, channel, client_id, queue)

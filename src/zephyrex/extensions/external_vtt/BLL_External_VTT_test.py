@@ -32,8 +32,10 @@ from zephyrex.extensions.external_vtt.BLL_External_VTT import (
 )
 from zephyrex.extensions.external_vtt.EXT_External_VTT import EXT_External_VTT
 from zephyrex.lib.SignedRequests import SIGNATURE_HEADER, TIMESTAMP_HEADER
+from zephyrex.logic.BLL_Auth import UserModel
 from zephyrex.logic.EventBus import get_event_bus
-from zephyrex.testing.factories import provider_instance_as
+from zephyrex.logic.RootAccess import root_update
+from zephyrex.testing.factories import create_user, provider_instance_as
 
 SECRET = "s" * 40
 
@@ -315,6 +317,19 @@ class TestStream(ExtensionServerMixin):
         with pytest.raises(StopAsyncIteration):
             await stream.frame()
         assert HUB.listeners(STREAM_WORLD) == 0
+
+    async def test_a_disabled_account_is_revoked(
+        self, server, model_registry, members, monkeypatch
+    ):
+        monkeypatch.setattr(BLL_External_VTT, "ACCESS_RECHECK_SECONDS", 0.0)
+        member = create_user(server)
+        members.add(str(member.id))
+        stream = await self._join(model_registry, member)
+        root_update(UserModel, model_registry, member.id, active=False)
+        await get_event_bus().publish(VTTEvent(world_id=STREAM_WORLD, type="roll"))
+        event, _ = await stream.event()
+        assert event == "revoked"
+        await stream.close()
 
     async def test_a_closed_stream_leaves_the_world(
         self, model_registry, admin_a, members

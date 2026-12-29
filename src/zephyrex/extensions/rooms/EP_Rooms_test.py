@@ -23,7 +23,9 @@ from zephyrex.extensions.rooms.BLL_Rooms import RoomManager
 from zephyrex.extensions.rooms.EXT_Rooms import EXT_Rooms
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Rooms import room_of
-from zephyrex.logic.BLL_Auth import TeamManager, UserTeamManager
+from zephyrex.logic.BLL_Auth import TeamManager, UserModel, UserTeamManager
+from zephyrex.logic.RootAccess import root_update
+from zephyrex.testing.factories import create_team, create_user
 
 FRAME_TIMEOUT_SECONDS = 5.0
 ROOM_HOOKS = ("rooms_created", "rooms_updated", "note_rooms", "_after_delete")
@@ -269,6 +271,19 @@ class TestRooms(ExtensionServerMixin):
         await stream.close()
         assert event == "revoked"
         assert data == {"room": {"type": "team", "id": team_a.id}}
+
+    async def test_a_disabled_account_is_revoked(
+        self, server, model_registry, monkeypatch
+    ):
+        owner = create_user(server)
+        team = create_team(server, owner.id, name=f"Room {uuid.uuid4().hex[:8]}")
+        monkeypatch.setattr(BLL_Rooms, "ACCESS_RECHECK_SECONDS", 0.0)
+        stream = await self._join(model_registry, owner, team.id)
+        root_update(UserModel, model_registry, owner.id, active=False)
+        self._rename(model_registry, owner, team.id)
+        event, _, _ = await stream.event()
+        await stream.close()
+        assert event == "revoked"
 
     async def test_a_dry_run_publishes_nothing(self, model_registry, admin_a, team_a):
         cursor = self._cursor(model_registry, admin_a, team_a.id)

@@ -13,6 +13,7 @@ import pytest
 from starlette.requests import Request
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
+from zephyrex.extensions.live_sync import BLL_LiveSync
 from zephyrex.extensions.live_sync.BLL_LiveSync import (
     DEVICE_QUEUE_SIZE,
     HUB,
@@ -21,6 +22,9 @@ from zephyrex.extensions.live_sync.BLL_LiveSync import (
     LiveSyncManager,
 )
 from zephyrex.extensions.live_sync.EXT_LiveSync import EXT_LiveSync
+from zephyrex.logic.BLL_Auth import UserModel
+from zephyrex.logic.RootAccess import root_update
+from zephyrex.testing.factories import create_user
 
 # Named here, not imported, so the limit tests run against the code before
 # the settings were declared.
@@ -92,6 +96,21 @@ class TestLiveSync(ExtensionServerMixin):
         device = Device(response.body_iterator)
         assert await device.frame() == ": connected\n\n"
         return device
+
+    async def test_a_disabled_accounts_stream_ends(
+        self, server, model_registry, monkeypatch
+    ):
+        user = create_user(server)
+        device = await self._join(model_registry, user, "prompter-off", "laptop")
+        assert await device.presence()
+        monkeypatch.setattr(BLL_LiveSync, "ACCOUNT_RECHECK_SECONDS", 0.0)
+        root_update(UserModel, model_registry, user.id, active=False)
+        await self._manager(model_registry, user)._publish(
+            "prompter-off", "phone", "scroll", {"y": 1}
+        )
+        with pytest.raises(StopAsyncIteration):
+            await device.message()
+        assert HUB.connected(user.id, "prompter-off") == set()
 
     async def test_first_device_is_main_and_messages_skip_the_sender(
         self, model_registry, admin_a

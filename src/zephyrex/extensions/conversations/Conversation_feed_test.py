@@ -29,7 +29,13 @@ from zephyrex.extensions.conversations.Conversations_access_test import (
     AcquaintedServer,
     auth,
 )
-from zephyrex.testing.factories import current_if_match, if_match_of
+from zephyrex.logic.BLL_Auth import UserModel
+from zephyrex.logic.RootAccess import root_update
+from zephyrex.testing.factories import (
+    create_user,
+    current_if_match,
+    if_match_of,
+)
 
 # How long a test waits for a frame it expects before failing.
 FRAME_TIMEOUT_SECONDS = 5.0
@@ -191,6 +197,22 @@ class TestConversationFeed(AcquaintedServer):
         assert user_b.id not in FEED.listening(table["id"])
         assert [(await owner.event())["id"] for _ in range(2)] == ["line-1", "line-2"]
         await owner.close()
+
+    async def test_a_disabled_account_stops_hearing(self, server, monkeypatch):
+        user = create_user(server)
+        created = server.post(
+            "/v1/conversation",
+            json={"conversation": {"name": f"Own {uuid.uuid4().hex[:8]}"}},
+            headers=auth(user),
+        )
+        assert created.status_code == 201, created.text
+        conversation_id = created.json()["conversation"]["id"]
+        feed = await self._follow(server, user, conversation_id)
+        monkeypatch.setattr(BLL_Conversations, "FEED_ACCESS_RECHECK_SECONDS", 0.0)
+        model_registry = server.app.state.model_registry
+        root_update(UserModel, model_registry, user.id, active=False)
+        announce(conversation_id, "chat_message.created", "line-1")
+        assert await feed.ended()
 
     async def test_a_removed_participant_stops_hearing(
         self, server, admin_a, user_b, table

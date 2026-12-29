@@ -10,8 +10,11 @@ import pytest
 from fastapi import HTTPException
 
 from zephyrex.lib.Environment import env
+from zephyrex.logic.BLL_Auth import UserModel
+from zephyrex.logic.RootAccess import root_update
 from zephyrex.logic.UserVisibility import (
     USER_NOT_FOUND,
+    active_user,
     require_visible_user,
     visible_user,
 )
@@ -32,6 +35,14 @@ def test_a_teammate_and_oneself_are_visible(model_registry: Any, people: Any) ->
     assert visible_user(model_registry, teammate.id, giver.id)
     assert visible_user(model_registry, giver.id, giver.id)
     require_visible_user(model_registry, giver.id, teammate.id)
+
+
+def test_a_disabled_account_is_not_active(server: Any, model_registry: Any) -> None:
+    user = create_user(server)
+    assert active_user(model_registry, user.id)
+    root_update(UserModel, model_registry, user.id, active=False)
+    assert not active_user(model_registry, user.id)
+    assert not active_user(model_registry, str(uuid.uuid4()))
 
 
 def test_a_stranger_is_not(model_registry: Any, people: Any) -> None:

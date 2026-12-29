@@ -101,7 +101,7 @@ from zephyrex.logic.AbstractLogicManager.ownership import (
 from zephyrex.logic.BLL_Auth import TeamModel, UserModel
 from zephyrex.logic.EventBus import follow, get_event_bus
 from zephyrex.logic.RootAccess import root_update
-from zephyrex.logic.UserVisibility import require_visible_user
+from zephyrex.logic.UserVisibility import active_user, require_visible_user
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.fastapi.types import RouteType
 from zephyrex.pydantic2.registry import BaseModel
@@ -358,6 +358,8 @@ def announce(conversation_id: str, type: str, id: str) -> None:
 def _may_read(model_registry: Any, user_id: str, conversation_id: str) -> bool:
     """Whether the user may read the conversation now, asked afresh: not
     through the request's manager, which the stream outlives."""
+    if not active_user(model_registry, user_id):
+        return False
     try:
         with ConversationManager(
             requester_id=user_id, model_registry=model_registry
