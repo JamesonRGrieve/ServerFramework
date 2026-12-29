@@ -156,7 +156,7 @@ Database type determined by `DATABASE_TYPE` environment variable:
 - `DATABASE_SSL`: SSL mode for PostgreSQL
 - `DATABASE_UNIT_OF_WORK_WARN_SECONDS`: a unit of work open longer than this (default 5) logs a warning when it ends
 - `DATABASE_LAZY_BEGIN`: `false` makes every PostgreSQL session read begin a transaction again (default `true`, see *Plain reads without a transaction*)
-- `DATABASE_POOL_SIZE`, `DATABASE_POOL_MAX_OVERFLOW`, `DATABASE_POOL_SHARE`, `DATABASE_MAX_CONNECTIONS`, `DATABASE_POOL_LEAK_SECONDS`: see *Connection pools*
+- `DATABASE_POOL_SIZE`, `DATABASE_POOL_MAX_OVERFLOW`, `DATABASE_POOL_SHARE`, `DATABASE_MAX_CONNECTIONS`, `DATABASE_POOL_LEAK_SECONDS`, `DATABASE_SLOW_QUERY_SECONDS`: see *Connection pools*
 - `DATABASE_POOL_LIFO`: every server database pool (sync and async, primary and replicas) hands out the connection returned most recently, so a few connections stay warm and the rest idle (default `true`; `false` restores FIFO). A cold PostgreSQL connection plans a query far slower than a warm one: an indexed join took 8 ms the first time and 0.37 ms after (Zephyrex RPG, dev). `database/PoolReuse.py`
 - `DATABASE_PREPARE_THRESHOLD`: how many times a statement runs on one psycopg connection before psycopg prepares it (unset: psycopg's 5; `0` prepares at once). A prepared statement on its generic plan skips planning (0.02–0.04 ms). `none` never prepares: set it behind a pooler that can't keep prepared statements across its server connections, which is pgbouncer before 1.21, or 1.21+ in transaction mode without `max_prepared_statements`. The asyncpg engine keeps its own statement cache.
 - `DATABASE_JIT`: PostgreSQL's JIT on the framework's connections, sync and async (default `off`; `on`; `server` keeps the server's setting). JIT compiles a query whose plan cost passes `jit_above_cost` (100000 by default), and compiling took 45–105 ms a statement where the framework's reads ran in 0.1–55 ms. On PostgreSQL 17 with 10000 rows a table, no framework read came near the threshold (the highest cost was 5945), so JIT fires only on much bigger tables or a misestimate, and then the request pays for it (`Latency_bench_test`, `BENCH_SECTIONS=jit`).
@@ -191,6 +191,19 @@ Each read replica gets pools of the same size as the primary's, against its own 
 | `permission_filter_cache_hits`, `_misses`, `_evictions` | Running totals since the worker started; many evictions mean more requesters and tables than the cache holds |
 
 A connection out longer than `DATABASE_POOL_LEAK_SECONDS` (default 60; `0` turns it off) is logged once, with the file and line that took it, or `unknown` for most async checkouts. The numbers are refreshed by every `/metrics` scrape, and by a checkout at most every 15 seconds. With several workers, a scrape shows the worker that answered it.
+
+**Slow queries (`SlowQueries.py`).** Off by default. `DATABASE_SLOW_QUERY_SECONDS` (such as `0.5`) turns it on and says what counts as slow. A slow statement is logged with the file and line that ran it, without its bound values, once a minute at most for the same statement. A value written into hand-made SQL text is part of the statement and is logged. The numbers go to the same metrics backend, labelled `pool`:
+
+| Metric | Meaning |
+|---|---|
+| `database_query_seconds` | How long each statement took, until the database answered (histogram) |
+| `database_slow_queries_total` | Statements at or over the setting |
+| `database_connection_wait_seconds` | How long each checkout waited for a connection, opening one included (histogram; not on SQLite). A wait that ended in a pool timeout isn't in it: it fails with its own error |
+| `database_slow_connection_waits_total` | Waits at or over the setting |
+
+### Orphaned records
+
+`zephyrex orphans` (`OrphanReport.py`) lists, for every foreign key of the loaded models, how many live records point to a record that is gone or soft-deleted, with a few ids of each. It changes nothing. A column that points at another extension's table carries no foreign key, so it isn't checked. It reads every referencing table in full: on a large database, run it at a quiet hour.
 
 ### Database Properties
 Each `DatabaseManager` instance provides access to:

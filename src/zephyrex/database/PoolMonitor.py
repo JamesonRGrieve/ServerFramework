@@ -58,7 +58,7 @@ def leak_seconds() -> float:
     return seconds
 
 
-def _taken_by() -> str:
+def taken_by() -> str:
     """``file:line`` of the nearest caller outside the database plumbing. An
     async engine checks out in a greenlet, whose frames may end before it."""
     frame = sys._getframe(1)
@@ -116,7 +116,7 @@ class PoolMonitor:
             self._held[name] = held
 
         def _taken(dbapi_connection: Any, record: Any, proxy: Any) -> None:
-            checkout = _Checkout(time.monotonic(), _taken_by())
+            checkout = _Checkout(time.monotonic(), taken_by())
             with self._lock:
                 held[id(record)] = checkout
             if checkout.since - self._refreshed >= REFRESH_SECONDS:
@@ -210,4 +210,5 @@ __all__ = [
     "PoolStatus",
     "REFRESH_SECONDS",
     "leak_seconds",
+    "taken_by",
 ]

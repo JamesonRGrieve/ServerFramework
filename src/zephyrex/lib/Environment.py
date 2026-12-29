@@ -209,6 +209,9 @@ class AppSettings(BaseModel):
     # A connection kept out of its pool longer than this is logged as a
     # possible leak (zephyrex.database.PoolMonitor). "0" turns it off.
     DATABASE_POOL_LEAK_SECONDS: str = "60"
+    # Report statements, and waits for a connection, that take this many
+    # seconds or more (zephyrex.database.SlowQueries). "0" is off.
+    DATABASE_SLOW_QUERY_SECONDS: str = "0"
     # psycopg prepares a statement after this many runs on one connection;
     # unset keeps psycopg's 5, "none" never prepares (a pooler that can't
     # hold prepared statements).

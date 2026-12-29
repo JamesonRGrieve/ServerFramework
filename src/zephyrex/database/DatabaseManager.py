@@ -39,6 +39,7 @@ from zephyrex.database.ReadReplica import (
     mark_primary_write_seen,
     should_route_to_replica,
 )
+from zephyrex.database.SlowQueries import SlowQueries, time_checkouts
 from zephyrex.database.UnitOfWork import (
     ROLLBACK_SCOPE_INFO as ROLLBACK_SCOPE_INFO,
     RollbackScope as RollbackScope,
@@ -600,6 +601,7 @@ class DatabaseManager:
                 sync_config=self.engine_config,
                 async_config=self.async_engine_config,
             )
+            time_checkouts(self.engine_config, self.async_engine_config)
 
         # Test the connection if requested
         if test_connection:
@@ -691,6 +693,9 @@ class DatabaseManager:
         self.pool_monitor = PoolMonitor(also_report=self._report_permission_cache)
         self.pool_monitor.watch("primary", self.engine)
         self.pool_monitor.watch("primary_async", self.async_engine)
+        slow_queries = SlowQueries()
+        slow_queries.watch("primary", self.engine)
+        slow_queries.watch("primary_async", self.async_engine)
 
         # Create session factories
         # Plain reads skip BEGIN/ROLLBACK on PostgreSQL (database.LazyBegin);
@@ -728,6 +733,7 @@ class DatabaseManager:
                 engine = self._new_engine(cfg)
                 self._replica_engines[url] = engine
                 self.pool_monitor.watch(f"replica_{number}", engine)
+                slow_queries.watch(f"replica_{number}", engine)
                 self._replica_session_factories[url] = sessionmaker(
                     autocommit=False,
                     autoflush=False,
@@ -740,6 +746,7 @@ class DatabaseManager:
                 async_engine = self._new_async_engine(async_cfg)
                 self._replica_async_engines[url] = async_engine
                 self.pool_monitor.watch(f"replica_{number}_async", async_engine)
+                slow_queries.watch(f"replica_{number}_async", async_engine)
                 self._replica_async_session_factories[url] = async_sessionmaker(
                     async_engine,
                     class_=AsyncSession,

@@ -126,6 +126,13 @@ def register(
     )
     seed.set_defaults(command=Command("seed", seed_run, True, False, None))
 
+    orphans = subparsers.add_parser(
+        "orphans",
+        help="Count live records that point to a missing or deleted one.",
+        parents=[options],
+    )
+    orphans.set_defaults(command=Command("orphans", orphans_list, False, False, None))
+
     # Bare ``zephyrex migrate`` upgrades, as it always has (deploy scripts).
     up = Command("migrate up", migrate_up, True, False, None)
     migrate = subparsers.add_parser(
@@ -393,6 +400,15 @@ def seed_run(ctx: CommandContext, args: argparse.Namespace) -> Any:
     ctx.resource = ("seed", None)
     ctx.registry._seed()
     return {"seeded": True}
+
+
+def orphans_list(ctx: CommandContext, args: argparse.Namespace) -> Any:
+    from zephyrex.database.OrphanReport import orphan_report
+
+    database = ctx.registry.database_manager
+    return orphan_report(
+        database.engine or database.get_setup_engine(), database.Base.metadata
+    )
 
 
 def _migrations(ctx: CommandContext) -> Any:
