@@ -105,6 +105,7 @@ from zephyrex.logic.BLL_Providers import (
     ProviderModel,
     RotationManager,
 )
+from zephyrex.logic.LimitedKeys import limited_key_user, register_key_limit
 from zephyrex.logic.RootAccess import db_for, live_rows
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
@@ -153,6 +154,11 @@ EMAIL_ADDRESS_TOKEN_BYTES = 12
 # Calls a webhook trigger takes from one address in a minute.
 WEBHOOK_RATE_LIMIT = "60/min"
 WEBHOOK_PATH = "/{trigger_id}/webhook"
+# Where a program asks an agent with a key limited to it (``agent:<id>``), and
+# how often from one address in a minute.
+ASK_PATH = "/{agent_id}/ask"
+ASK_RATE_LIMIT = "60/min"
+AGENT_KEY = "agent"
 
 # Trigger bookkeeping only the monitor (ROOT) writes.
 TRIGGER_BOOKKEEPING = ("last_fired_at", "next_fire_at", "fire_count")
@@ -866,6 +872,14 @@ class TurnRequest(RouteModel):
     )
 
 
+class AskedAgent(RouteModel):
+    """How a program's question to an agent ended."""
+
+    invocation_instance_id: str
+    status: str = Field(description="'succeeded' or 'failed'")
+    answer: Optional[str] = Field(None, description="What the agent answered")
+
+
 class GrantedAbility(RouteModel):
     tool: str = Field(description="The name the agent's model calls it by")
     name: str
@@ -910,18 +924,58 @@ class AgentManager(AbstractBLLManager, RouterMixin):
     async def take_turn(self, agent_id: str, payload: Optional[str]) -> Any:
         """Run one turn of the agent now, handed ``payload``; the turn's
         instance, finished (succeeded or failed)."""
+        turn_id, _ = await self._turn_and_outcome(agent_id, payload)
+        return await call_off_loop(_as(InvocationInstanceManager, self).get, id=turn_id)
+
+    async def _turn_and_outcome(
+        self, agent_id: str, payload: Optional[str]
+    ) -> Tuple[str, Dict[str, Any]]:
         from zephyrex.extensions.ai_agents.AgentTurnExecutor import (
             AgentTurnExecutor,
         )
 
-        instances = _as(InvocationInstanceManager, self)
         instance = await call_off_loop(
-            instances.create, agent_id=agent_id, payload=payload
+            _as(InvocationInstanceManager, self).create,
+            agent_id=agent_id,
+            payload=payload,
         )
-        await AgentTurnExecutor(
+        outcome = await AgentTurnExecutor(
             model_registry=self.model_registry, requester_id=self.requester.id
         ).run(instance.id)
-        return await call_off_loop(instances.get, id=instance.id)
+        return str(instance.id), outcome
+
+    @custom_route(
+        method="POST",
+        path=ASK_PATH,
+        input_model=TurnRequest,
+        output_model=AskedAgent,
+        authentication_type="none",
+        openapi_tags=("Agent Management",),
+        summary="Ask the agent, with an API key limited to it",
+        description=(
+            "For programs. The X-API-Key header carries a key issued with "
+            "limited_to agent:<id>; any other credential is 401. The turn "
+            "runs as the key's user, who must still be able to change the "
+            "agent. Why a turn failed is in the turn's record, not here."
+        ),
+        expose_in=(ExposeIn.REST,),
+    )
+    @rate_limit(ASK_RATE_LIMIT, scope="(ip, endpoint)")
+    async def ask_route(
+        self, agent_id: str, body: TurnRequest, request: Request
+    ) -> AskedAgent:
+        user_id = await call_off_loop(
+            limited_key_user, request, AGENT_KEY, agent_id, self.model_registry
+        )
+        agents = await call_off_loop(
+            AgentManager, requester_id=user_id, model_registry=self.model_registry
+        )
+        turn_id, outcome = await agents._turn_and_outcome(agent_id, body.payload)
+        return AskedAgent(
+            invocation_instance_id=turn_id,
+            status=outcome["status"],
+            answer=outcome.get("answer"),
+        )
 
     @custom_route(
         method="POST",
@@ -959,6 +1013,16 @@ class AgentManager(AbstractBLLManager, RouterMixin):
                 for tool, grant in tool_names(grants).items()
             ]
         )
+
+
+def _may_hold_a_key(model_registry: Any, user_id: str, agent_id: str) -> bool:
+    """A key to an agent runs its turns, so it is for who may change it."""
+    return loaded_in(model_registry) and can_edit(
+        model_registry, user_id, "agent", agent_id
+    )
+
+
+register_key_limit(AGENT_KEY, _may_hold_a_key)
 
 
 class ConversationAgentModel(

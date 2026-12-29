@@ -413,6 +413,7 @@ class AgentTurnExecutor(ManagerAccess):
             "root_activity_id": root.id,
             "spoke": spoke,
             "tool_calls": tool_calls_made,
+            "answer": final_content.strip(),
         }
 
     def _record(

@@ -129,18 +129,18 @@ def _roles(registry: Any, user_id: str) -> Iterable[str]:
     return [str(role.name) for role in roles]
 
 
-_facts: Dict[str, Fact] = {"team": _teams, "role": _roles}
+_fact_registry: Dict[str, Fact] = {"team": _teams, "role": _roles}
 _cache: Dict[Tuple[int, str, str], Tuple[float, FrozenSet[str]]] = {}
 _lock = threading.Lock()
 
 
 def register_priority_fact(kind: str, fact: Fact) -> None:
     """Let instances' rules ask about ``kind``, answered by ``fact``."""
-    _facts[kind] = fact
+    _fact_registry[kind] = fact
 
 
 def _fact(registry: Any, kind: str, user_id: str) -> FrozenSet[str]:
-    fact = _facts.get(kind)
+    fact = _fact_registry.get(kind)
     if fact is None:
         return frozenset()
     key, now = (id(registry), kind, user_id), time.monotonic()

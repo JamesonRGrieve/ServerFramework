@@ -175,7 +175,7 @@ def test_the_most_urgent_rule_wins_and_an_unnamed_call_is_the_default():
         assert priority_of(rules, "request", None, None) == DEFAULT_PRIORITY
         assert priority_of({"unknown": {"x": 1}}, AGENT, None, "someone") == 3
     finally:
-        RequestPriority._facts.pop("test_plan")
+        RequestPriority._fact_registry.pop("test_plan")
 
 
 def test_a_fact_that_cannot_be_read_fails_no_call():
@@ -187,7 +187,7 @@ def test_a_fact_that_cannot_be_read_fails_no_call():
         rules = {"test_broken": {"x": 1}}
         assert priority_of(rules, AGENT, None, "someone") == DEFAULT_PRIORITY
     finally:
-        RequestPriority._facts.pop("test_broken")
+        RequestPriority._fact_registry.pop("test_broken")
 
 
 @pytest.mark.parametrize(

@@ -28,6 +28,11 @@ def register(group: CommandGroup) -> None:
     p.add_argument("--team", default=None, help="Team id, for a team-scoped key.")
     p.add_argument("--role", default=None, help="Role id or name the key acts with.")
     p.add_argument("--expires-at", default=None, help="ISO-8601 expiry.")
+    p.add_argument(
+        "--limited-to",
+        default=None,
+        help="The one record the key reaches, such as agent:<id>.",
+    )
     p = group.command("list", list_keys, help="List keys (never their values).")
     p.add_argument("--user", default=None, help="Only this owner's keys.")
     p.add_argument("--include-revoked", action="store_true")
@@ -47,6 +52,7 @@ def create_key(ctx: CommandContext, args: argparse.Namespace) -> Dict[str, Any]:
         team_id=args.team,
         role_id=role_id,
         expires_at=datetime.fromisoformat(args.expires_at) if args.expires_at else None,
+        limited_to=args.limited_to,
     )
     ctx.resource = ("api_key", str(issued.id))
     ctx.notes.append("The key is shown only now; store it securely.")

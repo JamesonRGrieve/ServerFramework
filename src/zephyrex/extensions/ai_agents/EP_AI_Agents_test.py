@@ -98,7 +98,13 @@ class TestAgentEndpoints(AbstractEPTest, ExtensionServerMixin):
     }
     unique_fields = ["name"]
     query_probes = {"AgentManager.abilities_route": _probe_agent_abilities}
-    query_probes_pending = {"AgentManager.turn_route": PROBED_ON_A_TURN}
+    query_probes_pending = {
+        "AgentManager.turn_route": PROBED_ON_A_TURN,
+        "AgentManager.ask_route": (
+            "probed with a key limited to the agent, in "
+            "extensions/ai_agents/AgentKeys_test.py"
+        ),
+    }
 
     def nest_payload_in_entity(self, entity: dict) -> dict:
         """Wrap the payload in an entity wrapper using self.entity_name."""

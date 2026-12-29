@@ -52,6 +52,9 @@ REGISTRIES: Tuple[Registry, ...] = (
     Registry(
         "zephyrex.logic.BLL_Auth._shared", "resolve_api_key_principal_slot", "auth"
     ),
+    Registry("zephyrex.logic.LimitedKeys", "_kind_registry", "auth"),
+    Registry("zephyrex.logic.LimitedKeys", "resolve_limited_key_slot", "auth"),
+    Registry("zephyrex.logic.RequestPriority", "_fact_registry", "core"),
     Registry("zephyrex.logic.BLL_Auth._shared", "_reauthentication_sources", "auth"),
     Registry("zephyrex.logic.BLL_Auth._shared", "_session_hooks", "auth"),
     Registry("zephyrex.logic.BLL_Auth._shared", "_metadata_hooks", "auth"),

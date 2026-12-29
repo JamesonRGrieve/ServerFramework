@@ -124,6 +124,13 @@ extension.
   and the default routes of the link models (`/v1/project_conversation`,
   `/v1/provider_instance_agent`, ...).
 - `POST /v1/agent/{agent_id}/turn` `{payload}`: the finished turn.
+- `POST /v1/agent/{agent_id}/ask` `{payload}`: for programs, with an API key
+  that reaches this agent only: `{invocation_instance_id, status, answer}`.
+  Issue it with `POST /v1/auth/api-keys/issue` `{name, limited_to:
+  "agent:<id>"}` (the `auth_api_keys` extension; for who may change the
+  agent) and send it as `X-API-Key`. It signs in nowhere else, and no other
+  credential works here. The turn runs as the key's user. 60 calls a minute
+  from one address.
 - `POST /v1/invocation-trigger/{id}/webhook-secret`, `POST
   /v1/invocation-trigger/{id}/webhook`: see Webhooks.
 - `GET /v1/invocation-instance/replying/{conversation_id}`: `{replying:

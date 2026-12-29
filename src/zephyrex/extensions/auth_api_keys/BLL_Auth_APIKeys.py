@@ -16,6 +16,10 @@ must run server-side and return the secret exactly once. ``key_hash`` is
 not in any client-facing input model (see ``APIKeyModel.Create``) and is
 write-only on output. Issued keys authenticate requests as their owning
 user through core's ``resolve_api_key_principal_slot``.
+
+A key issued with ``limited_to`` (``agent:<id>``) reaches that one record
+through the routes made for it and authenticates nothing else, so a leaked
+one does less harm: see ``logic/LimitedKeys``.
 """
 
 import hmac
@@ -33,6 +37,7 @@ from zephyrex.lib.CustomRoute import custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import DEFAULT_AUTH_RATE_LIMIT, rate_limit
 from zephyrex.lib.Preconditions import check_route_record
+from zephyrex.lib.ValidationErrors import field_error
 from zephyrex.pydantic2.fastapi import AuthType, RouteType, RouterMixin
 from zephyrex.logic.BLL_Auth.recent_auth import require_recent_authentication
 from zephyrex.logic.AbstractLogicManager import (
@@ -50,6 +55,7 @@ from zephyrex.logic.BLL_Auth import (
     on_account_deleted,
     register_api_key_hooks,
 )
+from zephyrex.logic.LimitedKeys import may_limit_to, resolve_limited_key_slot
 
 
 class APIKeyModel(
@@ -82,6 +88,11 @@ class APIKeyModel(
         None, description="When the key stops being honoured. None = no expiry."
     )
     is_revoked: bool = Field(False, description="Soft-revoke flag")
+    limited_to: Optional[str] = Field(
+        None,
+        description="The one record the key reaches, such as agent:<id>. "
+        "None = everything its user can do",
+    )
 
     table_comment: ClassVar[str] = (
         "API keys for programmatic access; hashed at rest, scoped to user/team/role"
@@ -116,6 +127,7 @@ class APIKeyModel(
         name: Optional[StringSearchModel] = None
         is_revoked: Optional[bool] = None
         expires_at: Optional[DateSearchModel] = None
+        limited_to: Optional[StringSearchModel] = None
 
 
 class APIKeyIssueResponse(BaseModel):
@@ -136,6 +148,10 @@ class APIKeyIssueRequest(BaseModel):
     team_id: Optional[str] = None
     role_id: Optional[str] = None
     expires_at: Optional[datetime] = None
+    limited_to: Optional[str] = Field(
+        None,
+        description="Reach one record only, such as agent:<id>, and nothing else",
+    )
 
 
 class APIKeyValidateRequest(BaseModel):
@@ -249,11 +265,14 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
         team_id: Optional[str] = None,
         role_id: Optional[str] = None,
         expires_at: Optional[datetime] = None,
+        limited_to: Optional[str] = None,
     ) -> APIKeyIssueResponse:
         if user_id is None and team_id is None:
             user_id = self.requester.id
         self._assert_can_act_on(user_id, team_id)
         self._assert_can_assign_role(role_id)
+        if limited_to is not None:
+            self._check_limit(limited_to, user_id, team_id, role_id)
         # A key outlives the session that minted it: only a recent sign-in
         # (not another key, not a weeks-old session) may mint one.
         require_recent_authentication(
@@ -265,7 +284,29 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
             team_id=team_id,
             role_id=role_id,
             expires_at=expires_at,
+            limited_to=limited_to,
         )
+
+    def _check_limit(
+        self,
+        limited_to: str,
+        user_id: Optional[str],
+        team_id: Optional[str],
+        role_id: Optional[str],
+    ) -> None:
+        """A limited key acts as its user on one record that user may change;
+        a team or role would say nothing there. One answer for a record that
+        isn't there and one the user can't change."""
+        if user_id is None or team_id is not None or role_id is not None:
+            raise field_error(
+                ("body", "limited_to"), "A limited key is for a user alone"
+            )
+        if not may_limit_to(limited_to, user_id, self.model_registry):
+            raise field_error(
+                ("body", "limited_to"),
+                "A key can't be limited to that: name a record you may change, "
+                "as agent:<id>",
+            )
 
     def _mint_key(
         self,
@@ -274,6 +315,7 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
         team_id: Optional[str],
         role_id: Optional[str],
         expires_at: Optional[datetime],
+        limited_to: Optional[str],
     ) -> APIKeyIssueResponse:
         """Generate and persist a key. Callers authorize before minting."""
         raw = secrets.token_urlsafe(32)
@@ -289,6 +331,7 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
             team_id=team_id,
             role_id=role_id,
             expires_at=expires_at,
+            limited_to=limited_to,
             is_revoked=False,
         )
         return APIKeyIssueResponse(
@@ -313,6 +356,7 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
             team_id=body.team_id,
             role_id=body.role_id,
             expires_at=body.expires_at,
+            limited_to=body.limited_to,
         )
 
     @custom_route(
@@ -416,6 +460,7 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
                 team_id=existing.team_id,
                 role_id=existing.role_id,
                 expires_at=existing.expires_at,
+                limited_to=existing.limited_to,
             )
             self.revoke_key(key_id)
         return new
@@ -475,12 +520,19 @@ def _stamp_due(last_used_at: Optional[datetime], now: datetime) -> bool:
     )
 
 
-def validate_api_key(raw: str, model_registry: Any) -> Optional[APIKeyModel]:
+def validate_api_key(
+    raw: str, model_registry: Any, limited_to: Optional[str] = None
+) -> Optional[APIKeyModel]:
     """Resolve ``raw`` to a live key record, or None: unrevoked, undeleted,
     unexpired, and speaking for a user and team that still stand (see
     ``_owners_are_live``). ``POST /validate`` answers relying services from
     this, so a deleted or disabled account's key must not pass here even
     though core's request auth re-checks the user itself.
+
+    A key limited to one record is None too, unless ``limited_to`` names
+    that very record (see ``LimitedKeys``); then only such a key passes.
+    Whoever asks without knowing of limits is so never told a limited key
+    is its user's.
 
     Stamps ``last_used_at`` on a match, at most once per
     ``LAST_USED_RESOLUTION``: the stamp says when a key was last used, to
@@ -501,6 +553,11 @@ def validate_api_key(raw: str, model_registry: Any) -> Optional[APIKeyModel]:
                 KeyDB.key_hash == candidate_hash,
                 KeyDB.is_revoked == False,  # noqa: E712
                 KeyDB.deleted_at.is_(None),
+                (
+                    KeyDB.limited_to.is_(None)
+                    if limited_to is None
+                    else KeyDB.limited_to == limited_to
+                ),
             ],
             return_type="dto",
             override_dto=APIKeyModel,
@@ -545,9 +602,22 @@ def resolve_api_key_principal(raw: str, model_registry: Any) -> Optional[str]:
     return record.user_id if record is not None else None
 
 
+def resolve_limited_key(
+    raw: str, limited_to: str, model_registry: Any
+) -> Optional[str]:
+    """``resolve_limited_key_slot`` implementation: the user a live key
+    limited to exactly ``limited_to`` acts as."""
+    if not model_registry.is_model_bound(APIKeyModel):
+        return None
+    record = validate_api_key(raw, model_registry, limited_to)
+    return record.user_id if record is not None else None
+
+
 def register_api_key_auth() -> None:
-    """Wire issued-key authentication into core ``UserManager.auth``."""
+    """Wire issued-key authentication into core ``UserManager.auth``, and
+    limited keys into the routes that take them."""
     register_api_key_hooks(resolve_principal=resolve_api_key_principal)
+    resolve_limited_key_slot.register(resolve_limited_key)
 
 
 # Registered at import time — the only registration path, as for the other
