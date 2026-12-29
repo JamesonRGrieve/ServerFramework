@@ -710,6 +710,13 @@ class AgentTurnExecutor(ManagerAccess):
         payload = instance.payload or ""
         fenced.append(untrusted(PAYLOAD, payload) if payload else NO_PAYLOAD)
         system = self._inject(template, substitutions)
+        if instance.trigger_message_id:
+            # After the template is filled: a style's braces are its own.
+            style = self._as(ConversationAgentManager, acting).style_for(
+                agent.id, instance.trigger_message_id
+            )
+            if style:
+                system += "\n\n# How your answers sound\n" + "\n\n".join(style)
         return f"{system}\n\n{UNTRUSTED_NOTICE}", "\n\n".join(fenced)
 
     def _sentience_substitutions(

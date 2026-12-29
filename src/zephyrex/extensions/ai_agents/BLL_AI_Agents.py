@@ -123,6 +123,19 @@ HIGHEST_PRIORITY = 1
 LOWEST_PRIORITY = 5
 DEFAULT_PRIORITY = 3
 
+# How an agent's answers in one conversation may sound, and what each tells
+# its model.
+ResponseStyle = Literal["short", "detailed", "simple", "formal"]
+RESPONSE_STYLES: Dict[str, str] = {
+    "short": "Answer in a few sentences at most. Leave out introductions, "
+    "repetition and summaries.",
+    "detailed": "Answer thoroughly: explain the reasoning, cover the exceptions "
+    "and give examples where they help.",
+    "simple": "Use everyday words and short sentences, and explain any "
+    "technical term you cannot avoid.",
+    "formal": "Write in a formal, businesslike tone, without slang, jokes or " "emoji.",
+}
+
 # The event sources a trigger can listen to: the ones something fires. A
 # conversation message fires through the message hook, a webhook through
 # the trigger's signed endpoint, an email through the email extension's
@@ -953,6 +966,7 @@ class ConversationAgentModel(
     UpdateMixinModel,
     AgentModel.Reference,
     ConversationModel.Reference,
+    PromptModel.Reference.Optional,
     metaclass=ModelMeta,
 ):
     active: bool = Field(
@@ -962,26 +976,44 @@ class ConversationAgentModel(
         False,
         description="Whether the agent takes a turn on every user message, trigger or not",
     )
+    # Set by whoever may edit the agent, as every seat is: it goes in the
+    # agent's system prompt. ``prompt_id`` names a style of one's own.
+    response_style: Optional[str] = Field(
+        None,
+        description="How the agent's answers in this conversation sound: "
+        + ", ".join(RESPONSE_STYLES),
+    )
 
     table_comment: ClassVar[str] = (
         "ConversationAgent represents an AI agent's participation in a conversation, allowing agents to be conversation participants alongside users."
     )
     permission_references: ClassVar[List[str]] = ["agent"]
 
-    class Create(BaseModel, AgentModel.Reference.ID, ConversationModel.Reference.ID):
+    class Create(
+        BaseModel,
+        AgentModel.Reference.ID,
+        ConversationModel.Reference.ID,
+        PromptModel.Reference.ID.Optional,
+    ):
         active: Optional[bool] = Field(
             True, description="Whether the agent is actively participating"
         )
         auto_respond: Optional[bool] = Field(
             False, description="Whether the agent should automatically respond"
         )
+        response_style: Optional[ResponseStyle] = Field(
+            None, description="How the agent's answers here sound"
+        )
 
-    class Update(BaseModel):
+    class Update(BaseModel, PromptModel.Reference.ID.Optional):
         active: Optional[bool] = Field(
             None, description="Whether the agent is actively participating"
         )
         auto_respond: Optional[bool] = Field(
             None, description="Whether the agent should automatically respond"
+        )
+        response_style: Optional[ResponseStyle] = Field(
+            None, description="How the agent's answers here sound; null for none"
         )
 
     class Search(
@@ -1003,6 +1035,43 @@ class ConversationAgentManager(AbstractBLLManager, RouterMixin):
             entity.conversation_id,
             "Conversation not found",
         )
+        self._check_prompt(entity.prompt_id)
+
+    def update(self, id: str, **kwargs: Any) -> Any:
+        self._check_prompt(kwargs.get("prompt_id"))
+        return super().update(id, **kwargs)
+
+    def _check_prompt(self, prompt_id: Optional[str]) -> None:
+        if prompt_id:
+            _visible(_as(PromptManager, self), prompt_id, "Prompt not found")
+
+    def style_for(self, agent_id: str, message_id: str) -> List[str]:
+        """How the agent's answer to the message should sound, as its seat
+        in the message's conversation says: the named style's instruction,
+        then its own prompt's (left out once the requester cannot see it)."""
+        message = db_for(MessageModel, self.model_registry)
+        seats = self.list(
+            agent_id=agent_id,
+            active=True,
+            filters=[
+                self.DB.conversation_id.in_(
+                    select(message.conversation_id).where(message.id == message_id)
+                )
+            ],
+            sort_by="created_at",
+            sort_order="asc",
+            limit=1,
+        )
+        if not seats:
+            return []
+        [seat] = seats
+        named = RESPONSE_STYLES.get(seat.response_style or "")
+        own = (
+            _as(PromptManager, self).list(id=seat.prompt_id, limit=1)
+            if seat.prompt_id
+            else []
+        )
+        return [text for text in (named, *(p.content for p in own)) if text]
 
 
 class ProviderInstanceAgentModel(

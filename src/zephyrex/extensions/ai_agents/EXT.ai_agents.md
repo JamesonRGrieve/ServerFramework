@@ -69,6 +69,16 @@ agent whose every pin is off thinks on its rotation, without them). It says
 what the agent thinks on, not what the abilities it calls use: those run as
 its owner, over the owner's instances.
 
+### Response styles
+
+A seat (`ConversationAgent`) says how the agent's answers in that
+conversation sound: `response_style` (`short`, `detailed`, `simple` or
+`formal`; null for none), `prompt_id` (a prompt of one's own, added as
+written), or both. The instruction goes at the end of the system prompt of
+every turn on a message there. Only whoever may edit the agent sets it, as
+with any seat: another participant never writes in the agent's system
+prompt. A prompt the agent's owner can no longer see is left out.
+
 ## Access
 
 - An agent and a project belong to their creator (ROOT and SYSTEM may name
