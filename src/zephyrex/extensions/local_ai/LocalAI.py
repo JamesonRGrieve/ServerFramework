@@ -199,10 +199,18 @@ class AbstractLocalAIProvider(AbstractAIProvider):
         return cls.spec(instance).directory(models_root(), cls.name)
 
     @classmethod
-    async def ensure_files(cls, instance: ProviderInstanceModel) -> Path:
-        """The model's directory, its files downloaded and checked."""
+    async def ensure_files(
+        cls,
+        instance: ProviderInstanceModel,
+        on_file: Optional[Callable[[int, str], None]] = None,
+    ) -> Path:
+        """The model's directory, its files downloaded and checked.
+        ``on_file`` is told, off the event loop, how many are ready and
+        which is next; what it raises ends the download."""
         spec, root = cls.spec(instance), models_root()
-        for file in spec.files:
+        for ready, file in enumerate(spec.files):
+            if on_file is not None:
+                await asyncio.to_thread(on_file, ready, file.path)
             target = spec.local_path(root, file, cls.name)
             if await asyncio.to_thread(holds, target, file.sha256):
                 continue

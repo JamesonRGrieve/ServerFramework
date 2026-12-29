@@ -238,6 +238,9 @@ EXPECTED: Dict[str, Dict[str, Rule]] = {
     "live_sync": {
         "live_devices": OWN_RECORD,
     },
+    "local_ai": {
+        "model_downloads": OWN_RECORD,
+    },
     "media": {
         "watch_list_members": OWN_RECORD,
         "watch_list_titles": OWN_RECORD,
@@ -953,6 +956,7 @@ UNCHECKED_AT_CREATE: Dict[str, Tuple[str, ...]] = {
     ),
     "kerberos_consumer": ("kerberos_principals",),
     "ldap_consumer": ("ldap_identities",),
+    "local_ai": ("model_downloads",),
     "meta_logging": (
         "audit_logs",
         "system_logs",

@@ -17,6 +17,8 @@ Configuration (environment):
   downloaded from (default ``https://huggingface.co``).
 - ``LOCAL_AI_MAX_LOADED_MODELS``: how many models may be in memory at
   once (default 2).
+- ``LOCAL_AI_MAX_DOWNLOADS``: how many queued downloads run at once (default
+  1); see ``BLL_Local_AI``.
 """
 
 import asyncio
@@ -44,6 +46,7 @@ class EXT_Local_AI(AbstractStaticExtension):
         "LOCAL_AI_MODELS_DIR": "",
         "LOCAL_AI_MODEL_SOURCES": "https://huggingface.co",
         "LOCAL_AI_MAX_LOADED_MODELS": "2",
+        "LOCAL_AI_MAX_DOWNLOADS": "1",
     }
     dependencies: ClassVar[Dependencies] = Dependencies(
         [
@@ -65,6 +68,19 @@ class EXT_Local_AI(AbstractStaticExtension):
         "loaded_models",
         "unload_all_models",
     }
+
+    @classmethod
+    def register_services(cls, model_registry: Any, requester_id: str) -> List[Any]:
+        """The worker that starts queued model downloads."""
+        from zephyrex.extensions.local_ai.SVC_ModelDownloads import (
+            ModelDownloadService,
+        )
+
+        return [
+            ModelDownloadService(
+                requester_id=requester_id, model_registry=model_registry
+            )
+        ]
 
     @classmethod
     def on_stop(cls) -> None:
