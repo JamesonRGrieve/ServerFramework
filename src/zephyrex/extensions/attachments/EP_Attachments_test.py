@@ -6,10 +6,12 @@ reads wherever its record does, never elsewhere, and only someone who may change
 to it."""
 
 import hashlib
+import io
 import uuid
 from typing import Any, Dict, List
 
 import pytest
+from PIL import Image
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
 
@@ -25,7 +27,15 @@ from zephyrex.testing.QueryProbes import (
 )
 from zephyrex.testing.WorldCopy import extension_tables
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"a small map" * 4
+
+def _png() -> bytes:
+    """A picture that can be read, so it gets a preview."""
+    made = io.BytesIO()
+    Image.new("RGB", (8, 4)).save(made, "PNG")
+    return made.getvalue()
+
+
+PNG = _png()
 PDF = b"%PDF-1.7\n" + b"a short document" * 4
 
 
@@ -52,9 +62,18 @@ def _probe_content(context: ProbeContext) -> Any:
     return read
 
 
+def _probe_preview(context: ProbeContext) -> Any:
+    read = context.server.get(
+        f"/v1/asset/{context.entity['id']}/preview", headers=context.headers
+    )
+    assert read.status_code == 200, read.text
+    return read
+
+
 QUERY_PROBES = {
     "AssetManager.upload_route": _probe_upload,
     "AssetManager.content_route": _probe_content,
+    "AssetManager.preview_route": _probe_preview,
 }
 
 
@@ -183,6 +202,8 @@ class TestAttachments(ExtensionServerMixin):
             "name": "map.png",
             "content_type": "image/png",
             "size": len(PNG),
+            "encrypted": False,
+            "has_preview": True,
         }
         assert (
             server.get(f"/v1/asset/{asset['id']}/content", headers=auth(user_b)).content
@@ -412,7 +433,13 @@ class TestAttachments(ExtensionServerMixin):
         )
         assert listed.status_code == 200, listed.text
         assert [row["asset"] for row in listed.json()["attachments"]] == [
-            {"name": "kept.pdf", "content_type": "application/pdf", "size": len(PDF)}
+            {
+                "name": "kept.pdf",
+                "content_type": "application/pdf",
+                "size": len(PDF),
+                "encrypted": False,
+                "has_preview": False,
+            }
         ]
 
     @pytest.mark.parametrize(

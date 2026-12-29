@@ -5,7 +5,7 @@ framework's cloud storage and attached to any record by its type and id."""
 from typing import Any, ClassVar, Dict
 
 from zephyrex.extensions.AbstractExtensionProvider import AbstractStaticExtension
-from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
+from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency, PIP_Dependency
 
 
 class EXT_Attachments(AbstractStaticExtension):
@@ -25,6 +25,13 @@ class EXT_Attachments(AbstractStaticExtension):
                 name="cloud",
                 friendly_name="Cloud storage",
                 reason="An attachment's bytes live in the install's object storage",
+            ),
+            PIP_Dependency(
+                name="pillow",
+                friendly_name="Pillow",
+                optional=True,
+                semver=">=11.0.0",
+                reason="Small previews of uploaded pictures",
             ),
         ]
     )

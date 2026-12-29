@@ -9,8 +9,13 @@
   An upload's bytes must be what its ``Content-Type`` says (415), and one user's uploads hold at
   most ``ATTACHMENTS_USER_QUOTA_BYTES`` together (413; 512 MiB unless the operator sets it, and
   0 or less for no quota). ROOT, SYSTEM and TEMPLATE, the server's own imports and shared art,
-  hold no quota. Its content comes back sandboxed: a picture shown in place, anything else as a
-  download, under its name.
+  hold no quota. Its content comes back sandboxed: a picture shown in place, anything else (or any
+  file, with ``?download=true``) as a download, under its name. A picture gets a small preview,
+  ``GET /v1/asset/{asset_id}/preview``, read by whoever may read its content; one uploaded before
+  previews, or one Pillow can't read, has none (404), and a client shows the content instead.
+  ``POST /v1/asset/upload?encrypted=true`` stores the bytes encrypted under
+  ``FRAMEWORK_FERNET_KEY`` (503 without one) and makes no preview. That keeps them from whoever
+  gets at the storage alone; the server itself still decrypts for whoever may read the file.
 - ``/v1/attachment``: an asset attached to a record by ``target_entity_type`` (the snake-case
   name of the record's model, e.g. ``location`` for ``LocationModel``), ``target_entity_id`` and a
   ``role`` (``primary_image``, ``header_image``, ``document``, ...). Attaching needs one's own
@@ -32,6 +37,7 @@ from fastapi import HTTPException, Request, Response
 from pydantic import BaseModel as RouteModel
 from pydantic import ConfigDict, Field
 from sqlalchemy import func
+from starlette.concurrency import run_in_threadpool
 
 from zephyrex.database.StaticPermissions import (
     is_root_id,
@@ -39,12 +45,19 @@ from zephyrex.database.StaticPermissions import (
     is_system_id,
     is_template_id,
 )
+from zephyrex.extensions.attachments.Previews import PREVIEW_TYPE, make_preview
 from zephyrex.lib.ContentNegotiation import skip_negotiation
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
+from zephyrex.lib.Logging import logger
 from zephyrex.lib.RecordTarget import can_edit as _can_edit
 from zephyrex.lib.RecordTarget import can_view as _can_view
 from zephyrex.lib.RequestBody import capped_body
+from zephyrex.lib.SecretEncryption import (
+    MissingFernetKeyError,
+    decrypt_bytes,
+    encrypt_bytes,
+)
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -104,6 +117,7 @@ ROLE_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 # would refuse an image body (415) and a browser's `Accept: image/*` (406).
 skip_negotiation(r"/v1/asset/upload")
 skip_negotiation(r"/v1/asset/[^/]+/content")
+skip_negotiation(r"/v1/asset/[^/]+/preview")
 
 
 def is_what_it_claims(content_type: str, content: bytes) -> bool:
@@ -113,11 +127,49 @@ def is_what_it_claims(content_type: str, content: bytes) -> bool:
     return content.startswith(SIGNATURES.get(content_type, (b"\x00\xff",)))
 
 
-def content_disposition(content_type: str, name: str) -> str:
+async def _encrypted(content: bytes) -> bytes:
+    try:
+        return await run_in_threadpool(encrypt_bytes, content)
+    except MissingFernetKeyError as error:
+        raise HTTPException(
+            status_code=503, detail="This server can't encrypt files"
+        ) from error
+
+
+async def _decrypted(content: bytes) -> bytes:
+    try:
+        return await run_in_threadpool(decrypt_bytes, content)
+    except RuntimeError as error:
+        # No key, or not the one it was stored with.
+        logger.error("An encrypted file can't be read: %s", error)
+        raise HTTPException(
+            status_code=503, detail="This file can't be decrypted now"
+        ) from error
+
+
+def _file_response(
+    content: bytes, content_type: str, disposition: str, cache: str
+) -> Response:
+    return Response(
+        content=content,
+        media_type=content_type,
+        headers={
+            "Cache-Control": cache,
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": disposition,
+            # Whatever a file holds, it runs nothing in this origin.
+            "Content-Security-Policy": "sandbox",
+        },
+    )
+
+
+def content_disposition(content_type: str, name: str, download: bool = False) -> str:
     """How a browser is to take a file: a picture shown in place, anything
-    else downloaded; under its name (RFC 6266, with an ASCII stand-in for
-    a client that reads only ``filename``)."""
-    kind = "inline" if content_type in INLINE_CONTENT_TYPES else "attachment"
+    else (or a picture asked for with ``download``) downloaded; under its
+    name (RFC 6266, with an ASCII stand-in for a client that reads only
+    ``filename``)."""
+    shown = content_type in INLINE_CONTENT_TYPES and not download
+    kind = "inline" if shown else "attachment"
     plain = "".join(
         c if c.isascii() and (c.isalnum() or c in " ._-()") else "_" for c in name
     )
@@ -131,6 +183,10 @@ class AssetModel(ApplicationModel, UpdateMixinModel, metaclass=ModelMeta):
     sha256: str = Field(..., description="The SHA-256 of its bytes, in hex")
     provider: str = Field(..., description="The cloud provider holding it")
     path: str = Field(..., description="Its path in that provider's store")
+    encrypted: bool = Field(False, description="Whether its stored bytes are encrypted")
+    preview_path: Optional[str] = Field(
+        None, description="The path of its preview in the same store, if it has one"
+    )
 
     table_comment: ClassVar[str] = "Uploaded files, stored in cloud storage"
     # An uploader's own live assets: the upload quota sums them
@@ -152,6 +208,8 @@ class AssetModel(ApplicationModel, UpdateMixinModel, metaclass=ModelMeta):
         sha256: str
         provider: str
         path: str
+        encrypted: bool = False
+        preview_path: Optional[str] = None
 
     class Update(BaseModel):
         pass
@@ -185,10 +243,13 @@ class AssetManager(AbstractBLLManager, RouterMixin):
         max_body_bytes=MAX_ASSET_BYTES,
         status_code=201,
         openapi_tags=("Attachments",),
-        summary="Upload a file (its raw bytes, its Content-Type, and ?name=)",
+        summary="Upload a file (its raw bytes, its Content-Type, and ?name=; "
+        "?encrypted=true stores it encrypted, without a preview)",
         expose_in=(ExposeIn.REST,),
     )
-    async def upload_route(self, request: Request, name: str = "") -> AssetUploaded:
+    async def upload_route(
+        self, request: Request, name: str = "", encrypted: bool = False
+    ) -> AssetUploaded:
         content_type = (
             request.headers.get("content-type", "").split(";")[0].strip().lower()
         )
@@ -223,8 +284,31 @@ class AssetManager(AbstractBLLManager, RouterMixin):
         from zephyrex.extensions.cloud.EXT_Cloud import EXT_Cloud
 
         path = f"attachments/{self.requester.id}/{uuid.uuid4().hex}"
-        stored = await EXT_Cloud.upload_file(path=path, content=content)
+        kept, preview = content, None
+        if encrypted:
+            # A preview would show what the encryption hides.
+            kept = await _encrypted(content)
+        else:
+            preview = await run_in_threadpool(make_preview, content_type, content)
+        stored = await EXT_Cloud.upload_file(path=path, content=kept)
+        preview_path = None
+        if preview is not None:
+            # In the same store: the asset names one provider for both.
+            beside = f"{path}-preview"
+            try:
+                shown = await EXT_Cloud.upload_file(
+                    path=beside, content=preview, provider=str(stored["provider"])
+                )
+                preview_path = str(shown.get("path", beside))
+            except Exception as error:  # noqa: BLE001 - the file itself is stored
+                logger.warning(
+                    "No preview stored for an upload: %s: %s",
+                    type(error).__name__,
+                    error,
+                )
         asset = self.create(
+            encrypted=encrypted,
+            preview_path=preview_path,
             name=cleaned,
             content_type=content_type,
             size=len(content),
@@ -280,23 +364,43 @@ class AssetManager(AbstractBLLManager, RouterMixin):
         summary="The file's bytes, to its uploader or anyone who can view a record it is attached to",
         expose_in=(ExposeIn.REST,),
     )
-    async def content_route(self, asset_id: str) -> Response:
+    async def content_route(self, asset_id: str, download: bool = False) -> Response:
+        """``?download=true``: a picture too is saved, not shown."""
         asset = self.readable(asset_id)
         from zephyrex.extensions.cloud.EXT_Cloud import EXT_Cloud
 
         content = await EXT_Cloud.download_file(asset.provider, asset.path)
-        return Response(
-            content=content,
-            media_type=asset.content_type,
-            headers={
-                "Cache-Control": "private, max-age=3600",
-                "X-Content-Type-Options": "nosniff",
-                "Content-Disposition": content_disposition(
-                    asset.content_type, asset.name
-                ),
-                # Whatever a file holds, it runs nothing in this origin.
-                "Content-Security-Policy": "sandbox",
-            },
+        if asset.encrypted:
+            content = await _decrypted(content)
+        return _file_response(
+            content,
+            asset.content_type,
+            content_disposition(asset.content_type, asset.name, download),
+            # A browser's cache would keep a plain copy of an encrypted file.
+            "private, no-store" if asset.encrypted else "private, max-age=3600",
+        )
+
+    @custom_route(
+        method="GET",
+        path="/{asset_id}/preview",
+        authentication_type="jwt",
+        response_class=Response,
+        openapi_tags=("Attachments",),
+        summary="A small WebP of a picture, to whoever may read its content; "
+        "404 for a file without one",
+        expose_in=(ExposeIn.REST,),
+    )
+    async def preview_route(self, asset_id: str) -> Response:
+        asset = self.readable(asset_id)
+        if not asset.preview_path:
+            raise HTTPException(status_code=404, detail="This file has no preview")
+        from zephyrex.extensions.cloud.EXT_Cloud import EXT_Cloud
+
+        return _file_response(
+            await EXT_Cloud.download_file(asset.provider, asset.preview_path),
+            PREVIEW_TYPE,
+            "inline",
+            "private, max-age=3600",
         )
 
     def delete(self, id: str) -> None:
@@ -342,6 +446,8 @@ class AssetSummary(RouteModel):
     name: str
     content_type: str
     size: int
+    encrypted: bool
+    has_preview: bool
 
 
 class AttachmentOf(RouteModel):
@@ -460,7 +566,11 @@ class AttachmentManager(AbstractBLLManager, RouterMixin):
             if asset is None:
                 continue
             summary = AssetSummary(
-                name=asset.name, content_type=asset.content_type, size=asset.size
+                name=asset.name,
+                content_type=asset.content_type,
+                size=asset.size,
+                encrypted=asset.encrypted,
+                has_preview=bool(asset.preview_path),
             )
             # The row's own ``asset`` (its reference) gives way to what a viewer may know of it.
             listed.append(

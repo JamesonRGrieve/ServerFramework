@@ -88,3 +88,26 @@ class TestRoundTrip:
         once = SecretEncryption.encrypt_secret("v")
         twice = SecretEncryption.encrypt_secret(once)
         assert once == twice
+
+
+class TestFiles:
+    def test_bytes_roundtrip(self, monkeypatch):
+        from cryptography.fernet import Fernet
+
+        key = Fernet.generate_key().decode()
+        _patch_env(monkeypatch, FRAMEWORK_FERNET_KEY=key, ENVIRONMENT="production")
+        content = bytes(range(256))
+        stored = SecretEncryption.encrypt_bytes(content)
+        assert content not in stored
+        assert SecretEncryption.decrypt_bytes(stored) == content
+        with pytest.raises(RuntimeError, match="InvalidToken"):
+            SecretEncryption.decrypt_bytes(b"not a token")
+
+    def test_there_is_no_plaintext_fallback(self, monkeypatch):
+        """A secret may be kept plain in development; a file someone asked
+        to have encrypted never is."""
+        _patch_env(monkeypatch, ENVIRONMENT="local", ALLOW_PLAINTEXT_SECRETS="true")
+        with pytest.raises(SecretEncryption.MissingFernetKeyError):
+            SecretEncryption.encrypt_bytes(b"hello")
+        with pytest.raises(SecretEncryption.MissingFernetKeyError):
+            SecretEncryption.decrypt_bytes(b"hello")

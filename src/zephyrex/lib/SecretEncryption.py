@@ -118,6 +118,29 @@ def decrypt_secret(stored: Optional[str]) -> Optional[str]:
         raise RuntimeError(f"Decrypt failed: {exc}") from exc
 
 
+def encrypt_bytes(content: bytes) -> bytes:
+    """Encrypt a file's bytes. Unlike a secret's, there is no plaintext
+    fallback: whoever asked for an encrypted file never gets a plain one, so
+    without a key this raises ``MissingFernetKeyError`` everywhere."""
+    f = _fernet()
+    if f is None:
+        raise MissingFernetKeyError("FRAMEWORK_FERNET_KEY is required to encrypt files")
+    return f.encrypt(content)  # type: ignore[no-any-return]
+
+
+def decrypt_bytes(stored: bytes) -> bytes:
+    """Reverse of :func:`encrypt_bytes`."""
+    f = _fernet()
+    if f is None:
+        raise MissingFernetKeyError(
+            "Encrypted file encountered but FRAMEWORK_FERNET_KEY is unset"
+        )
+    try:
+        return f.decrypt(stored)  # type: ignore[no-any-return]
+    except Exception as exc:
+        raise RuntimeError(f"Decrypt failed: {type(exc).__name__}") from exc
+
+
 def assert_encryption_available() -> None:
     """Raise ``MissingFernetKeyError`` if neither a key nor an explicit
     plaintext-fallback opt-in is configured. Call from extension

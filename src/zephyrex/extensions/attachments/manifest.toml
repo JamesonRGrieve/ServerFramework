@@ -11,7 +11,7 @@ author = "ZephyrexTechnologies"
 entry_module = "EXT_Attachments"
 minimum_framework_version = "0.0.0"
 
-pip_dependencies = []
+pip_dependencies = ["pillow>=11.0.0"]
 system_dependencies = []
 
 [[extension_dependencies]]
