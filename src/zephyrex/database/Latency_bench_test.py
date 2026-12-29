@@ -1186,8 +1186,6 @@ class TestBenchLatency(ExtensionServerMixin):
         def switched(denial_class: Any) -> None:
             setattr(SP, "_denial_class", denial_class)
             SP.clear_permission_filter_cache(base)
-            if SP._REACH_WALK_ATTR in base.__dict__:
-                delattr(base, SP._REACH_WALK_ATTR)
 
         def timed(label: str, denial_class: Any) -> Dict[str, Any]:
             switched(denial_class)

@@ -3,6 +3,7 @@
 check alike, and binds neither the record's owner nor its team's admins
 (qq #813). On a real database, over HTTP where a person would."""
 
+import contextvars
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -219,6 +220,27 @@ class TestWhatItCloses:
             assert not _reaches(world, world.member, *rotation)
             assert remove(world, world.owner, denial).status_code == 200
             assert _reaches(world, world.member, *rotation)
+
+    def test_one_made_elsewhere_holds_in_a_request_already_running(
+        self, world, monkeypatch
+    ):
+        """Once what the request resolved has run out, as a team membership
+        does; its own writes are not what corrects it here."""
+        rotation = (PermissionType.VIEW, RotationModel, None)
+        with SP.team_reach_scope():
+            assert _reaches(world, world.member, *rotation)
+            contextvars.Context().run(deny, world, world.owner, user_id=world.member.id)
+            monkeypatch.setattr(SP, "TEAM_REACH_TTL_SECONDS", 0.0)
+            assert not _reaches(world, world.member, *rotation)
+
+    def test_a_walk_kept_from_before_the_table_is_built_again(self, world, monkeypatch):
+        base = world.registry.DB.manager.Base
+        with monkeypatch.context() as before:
+            before.setattr(SP, "_denial_class", lambda _: None)
+            without = SP._reach_walk(base)
+        deny(world, world.owner, user_id=world.member.id)
+        assert SP._reach_walk(base) is not without
+        assert not reaches(world, world.member)
 
     def test_more_than_a_request_carries_still_hold(self, world, monkeypatch):
         monkeypatch.setattr(SP, "MAX_RESOLVED_DENIALS", 0)

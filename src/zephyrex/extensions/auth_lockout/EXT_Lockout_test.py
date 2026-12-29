@@ -11,10 +11,13 @@ Covers:
 """
 
 import os
+import uuid
 
 os.environ.setdefault("JWT_SECRET", "x" * 32)
 os.environ.setdefault("PYTEST_CURRENT_TEST", "auth_lockout_test")
 
+import pytest
+from fastapi import HTTPException, Response
 
 from zephyrex.extensions.auth_lockout import BLL_Lockout
 from zephyrex.extensions.auth_lockout.BLL_Lockout import (
@@ -23,6 +26,7 @@ from zephyrex.extensions.auth_lockout.BLL_Lockout import (
 )
 from zephyrex.extensions.auth_lockout.EXT_Lockout import AuthLockoutExtension
 from zephyrex.logic import BLL_Auth
+from zephyrex.testing.factories import TEST_PASSWORD, create_user
 
 
 class TestCanonicalClassLocation:
@@ -59,6 +63,36 @@ class TestImportRegistersHooks:
             assert (
                 BLL_Auth.lockout_slots.all()[key].provider is implementation
             ), f"hook {key!r} is not the BLL_Lockout implementation"
+
+
+def _signs_in(registry, user, password) -> int:
+    """The status of a sign-in from an address of its own, so that only the
+    account's own count can lock it."""
+    try:
+        BLL_Auth.UserManager.login(
+            {"email": user.email, "password": password},
+            ip_address=f"lockout-{uuid.uuid4().hex}",
+            model_registry=registry,
+            response=Response(),
+        )
+    except HTTPException as refused:
+        return refused.status_code
+    return 200
+
+
+@pytest.mark.parametrize("extension, locks", [("auth_lockout", True), ("", False)])
+def test_an_account_locks_where_the_extension_is_loaded(
+    isolated_extension_server, extension, locks
+):
+    server = isolated_extension_server(extension)
+    registry = server.app.state.model_registry
+    assert registry.is_model_bound(FailedLoginAttemptModel) is locks
+    user, other = create_user(server), create_user(server)
+    assert _signs_in(registry, user, TEST_PASSWORD) == 200
+    for _ in range(FailedLoginAttemptManager.MAX_FAILED_ATTEMPTS_PER_HOUR):
+        assert _signs_in(registry, user, "Wrong-Lantern-42!") == 401
+    assert _signs_in(registry, user, TEST_PASSWORD) == (429 if locks else 200)
+    assert _signs_in(registry, other, TEST_PASSWORD) == 200
 
 
 class TestIpKeyedLockoutAlwaysAvailable:

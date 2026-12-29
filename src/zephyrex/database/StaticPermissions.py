@@ -1661,12 +1661,14 @@ def _reach_walk(declarative_base: Any) -> Any:
     administer (2), for the user bound to ``_REACH_USER``; then (3) the id,
     table and flags of each record an explicit no names them for. Two
     threads building it at once build the same statement; either may be
-    kept."""
+    kept. One built before the app had its denials table is built again:
+    kept, it would answer that nobody is denied anything."""
     from zephyrex.logic.BLL_Auth import UserTeamModel
 
-    walk = declarative_base.__dict__.get(_REACH_WALK_ATTR)
-    if walk is not None:
-        return walk
+    denial_db_cls = _denial_class(declarative_base)
+    kept = declarative_base.__dict__.get(_REACH_WALK_ATTR)
+    if kept is not None and kept[0] is denial_db_cls:
+        return kept[1]
     user: BindParameter[Any] = bindparam(_REACH_USER)
     parents = _get_admin_accessible_team_ids_cte(
         user, None, declarative_base, max_depth=5
@@ -1685,7 +1687,6 @@ def _reach_walk(declarative_base: Any) -> Any:
             *live_membership_filters(membership, declarative_base),
         ),
     ]
-    denial_db_cls = _denial_class(declarative_base)
     if denial_db_cls is not None:
         named = (
             select(
@@ -1707,7 +1708,7 @@ def _reach_walk(declarative_base: Any) -> Any:
         )
         found.append(select(*named.c))
     walk = union_all(*found)
-    setattr(declarative_base, _REACH_WALK_ATTR, walk)
+    setattr(declarative_base, _REACH_WALK_ATTR, (denial_db_cls, walk))
     return walk
 
 
