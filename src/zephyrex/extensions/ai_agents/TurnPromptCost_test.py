@@ -28,7 +28,7 @@ from zephyrex.extensions.ai_agents.BLL_AI_Agents import (
     InvocationInstanceManager,
 )
 from zephyrex.extensions.ai_agents.EXT_AI_Agents import EXT_AI_Agents
-from zephyrex.extensions.ai_agents.UntrustedText import UNTRUSTED_NOTICE, untrusted
+from zephyrex.lib.UntrustedText import UNTRUSTED_NOTICE, untrusted
 from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptManager
 from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Extensions import AbilityManager, ExtensionManager

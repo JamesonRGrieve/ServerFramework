@@ -280,6 +280,16 @@ version before it (`?since=<number>`: since another). Encrypted versions can't
 be compared (422). To go back to a version, save its content on the artifact
 again. A file only named by its `hosted_path` has no versions.
 
+**Editing a file with others and a model.** A section is some lines of one
+version (`number`, `first_line`, `last_line`; lines are counted from 1).
+`/v1/artifact-comment` holds comments on a section: anyone in the conversation
+writes one and marks one resolved, its author alone rewrites or deletes it.
+`POST /v1/artifact-version/{id}/section` with `action` `improve` or `explain`
+(and an `instruction`) has a model work on just those lines, on the asker's own
+provider instances. It saves nothing: a client puts an improved section in
+place and saves the artifact, which makes the next version. An answer that is
+not `complete` was cut off and should not be saved.
+
 **Folder tree.** `GET /v1/conversation/{id}/files` gives the conversation's
 files in the folders their `relative_path` names, as rows from top to bottom
 with their `depth`: at most the newest 1000 (`more` says older ones were left

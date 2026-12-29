@@ -53,7 +53,7 @@ class EXT_Conversations(AbstractStaticExtension):
                 name="ai",
                 friendly_name="AI",
                 optional=True,
-                reason="Transcribes voice messages",
+                reason="Transcribes voice messages, helps with a section of a file",
             ),
         ]
     )

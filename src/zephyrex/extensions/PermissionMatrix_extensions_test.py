@@ -191,6 +191,7 @@ EXPECTED: Dict[str, Dict[str, Rule]] = {
     },
     "conversations": {
         "answer_choices": INHERITED_TEAM_RECORD,
+        "artifact_comments": INHERITED_TEAM_RECORD,
         "artifact_versions": INHERITED_TEAM_RECORD,
         "artifacts": INHERITED_TEAM_RECORD,
         "conversation_branches": INHERITED_TEAM_RECORD,
@@ -479,6 +480,14 @@ MANAGER_STRICTER: Dict[Tuple[str, str, str], Tuple[frozenset, str]] = {
         "the author or the conversation's owner deletes a message, not a team "
         "admin (Zephyrex Server, 2026-12-09)",
     ),
+    **{
+        ("conversations", "artifact_comments", level): (
+            frozenset({"creator", "root"}),
+            "a comment on a file is its author's, like feedback; others only "
+            "mark it resolved (Zephyrex Server, 2026-12-29)",
+        )
+        for level in ("EDIT", "DELETE")
+    },
     ("conversations", "feedbacks", "DELETE"): (
         frozenset({"creator", "root"}),
         "feedback is its author's to delete (Zephyrex Server, 2026-12-09)",

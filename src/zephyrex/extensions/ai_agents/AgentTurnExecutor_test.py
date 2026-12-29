@@ -31,7 +31,7 @@ from zephyrex.extensions.ai_agents.BLL_AI_Agents import (
     InvocationInstanceManager,
 )
 from zephyrex.extensions.ai_agents.EXT_AI_Agents import EXT_AI_Agents
-from zephyrex.extensions.ai_agents.UntrustedText import untrusted
+from zephyrex.lib.UntrustedText import untrusted
 from zephyrex.extensions.ExternalErrors import TransientExternalError
 
 

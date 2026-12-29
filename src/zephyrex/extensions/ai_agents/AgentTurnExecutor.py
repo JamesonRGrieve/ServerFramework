@@ -79,7 +79,7 @@ from zephyrex.extensions.ai_agents.ConversationTags import (
     put_tags,
     tag_question,
 )
-from zephyrex.extensions.ai_agents.UntrustedText import UNTRUSTED_NOTICE, untrusted
+from zephyrex.lib.UntrustedText import UNTRUSTED_NOTICE, untrusted
 from zephyrex.extensions.ai_memories.BLL_AI_Memories import MemoryManager
 from zephyrex.extensions.conversations.BLL_Conversations import MessageModel, announce
 from zephyrex.extensions.ExternalErrors import (

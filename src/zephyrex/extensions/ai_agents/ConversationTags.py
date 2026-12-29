@@ -15,7 +15,7 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from zephyrex.extensions.ai_agents.UntrustedText import UNTRUSTED_NOTICE, untrusted
+from zephyrex.lib.UntrustedText import UNTRUSTED_NOTICE, untrusted
 from zephyrex.extensions.conversations.BLL_Conversations import MessageManager
 
 META_LABELS = "meta_labels"

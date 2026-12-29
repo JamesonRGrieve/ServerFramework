@@ -9,16 +9,33 @@ content on the artifact again, which makes the newest version.
 
 An artifact changed for the first time since versions came keeps what it held
 before as its version 1. A file only named by its ``hosted_path`` has no
-content here, and so no versions."""
+content here, and so no versions.
 
-from typing import Any, ClassVar, List, Optional
+A reader can have a model improve or explain some lines of a version. It is
+asked on the instances that reader may use, never the server's own keys, and
+its answer is only given back: saving it on the artifact is the reader's."""
 
+from typing import Any, ClassVar, Dict, List, Optional, Tuple
+
+from fastapi import HTTPException
+from pydantic import BaseModel as RouteModel
 from pydantic import Field
 from sqlalchemy import func
 
 from zephyrex.extensions.conversations.ArtifactFiles import Difference, difference
-from zephyrex.extensions.conversations.BLL_Conversations import ArtifactModel
+from zephyrex.extensions.conversations.BLL_Conversations import (
+    ArtifactManager,
+    ArtifactModel,
+)
+from zephyrex.extensions.conversations.SectionHelp import (
+    MAX_SECTION,
+    SectionAction,
+    question,
+    section_of,
+    suggested,
+)
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.ValidationErrors import field_error
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -73,6 +90,35 @@ class ArtifactDifference(Difference):
     )
 
 
+class SectionRequest(RouteModel):
+    action: SectionAction
+    first_line: int = Field(..., description="The section's first line, from 1")
+    last_line: int = Field(..., description="The section's last line")
+    instruction: Optional[str] = Field(
+        None, max_length=2000, description="What the asker wants, in their words"
+    )
+
+
+class SectionAnswer(RouteModel):
+    text: str = Field(
+        ..., description="improve: the section's new text; explain: the explanation"
+    )
+    complete: bool = Field(
+        ..., description="False when the model was cut off: don't save such a text"
+    )
+    model: Optional[str] = Field(None, description="The model that answered")
+
+
+def checked_lines(content: str, first_line: int, last_line: int) -> None:
+    """422 unless these are lines of ``content``, the first not after the
+    last."""
+    count = content.count("\n") + 1
+    if not 1 <= first_line <= count:
+        raise field_error(("body", "first_line"), f"This is 1-{count}")
+    if not first_line <= last_line <= count:
+        raise field_error(("body", "last_line"), f"This is {first_line}-{count}")
+
+
 class ArtifactVersionManager(AbstractBLLManager, RouterMixin):
     """Read by whoever reads the artifact; written by the server alone
     (``keep_version``)."""
@@ -117,6 +163,55 @@ class ArtifactVersionManager(AbstractBLLManager, RouterMixin):
             number=version.number,
             since=before.number if before else None,
             **shown.model_dump(),
+        )
+
+    def _section(self, version_id: str, body: SectionRequest) -> Tuple[str, Any]:
+        """The section asked about, and what to ask the model."""
+        version = self.get(id=version_id)
+        if version.encrypted:
+            raise field_error(
+                ("path", "version_id"), "An encrypted version can't be read here"
+            )
+        checked_lines(version.content, body.first_line, body.last_line)
+        parts = section_of(version.content, body.first_line, body.last_line)
+        if len(parts[1]) > MAX_SECTION:
+            raise field_error(
+                ("body", "last_line"), f"A section is at most {MAX_SECTION} characters"
+            )
+        artifact = ArtifactManager(
+            requester_id=self.requester.id, model_registry=self.model_registry
+        ).get(id=version.artifact_id)
+        return parts[1], question(
+            body.action, artifact.relative_path, parts, body.instruction
+        )
+
+    @custom_route(
+        method="POST",
+        path="/{version_id}/section",
+        input_model=SectionRequest,
+        output_model=SectionAnswer,
+        authentication_type="jwt",
+        openapi_tags=("Artifacts",),
+        summary="Have a model improve or explain some lines; nothing is saved",
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
+    )
+    async def section_route(
+        self, version_id: str, body: SectionRequest
+    ) -> SectionAnswer:
+        section, messages = await call_off_loop(self._section, version_id, body)
+        from zephyrex.extensions.ai.EXT_AI import EXT_AI
+
+        asker = str(self.requester.id)
+        answer: Dict[str, Any] = await EXT_AI.chat(
+            messages, requester_id=asker, as_user=asker
+        )
+        text = str((answer.get("message") or {}).get("content") or "")
+        if not text.strip():
+            raise HTTPException(status_code=502, detail="The model gave no answer")
+        return SectionAnswer(
+            text=suggested(section, text) if body.action == "improve" else text,
+            complete=answer.get("finish_reason") != "length",
+            model=answer.get("model"),
         )
 
 
