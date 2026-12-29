@@ -249,6 +249,21 @@ def _old_build_direct_permission_filter(
             permission_db_cls.resource_type == resource_db_cls.__tablename__,
             permission_db_cls.resource_id == resource_db_cls.id,
             permission_db_cls.team_id.in_(select(accessible_team_ids_cte.c.id)),
+            # Not as it was: a grant to a team's role reached the whole team.
+            permission_db_cls.role_id.is_(None),
+            permission_field == True,  # noqa: E712
+            _active(permission_db_cls),
+        )
+    )
+    team_role_perm_exists = exists().where(
+        and_(
+            permission_db_cls.resource_type == resource_db_cls.__tablename__,
+            permission_db_cls.resource_id == resource_db_cls.id,
+            permission_db_cls.user_id.is_(None),
+            permission_db_cls.team_id == user_team_db_cls.team_id,
+            permission_db_cls.role_id == user_team_db_cls.role_id,
+            user_team_db_cls.user_id == user_id,
+            *SP.live_membership_filters(user_team_db_cls, declarative_base),
             permission_field == True,  # noqa: E712
             _active(permission_db_cls),
         )
@@ -275,7 +290,12 @@ def _old_build_direct_permission_filter(
             _active(permission_db_cls),
         )
     )
-    return or_(user_perm_exists, team_perm_exists, role_perm_exists_specific)
+    return or_(
+        user_perm_exists,
+        team_perm_exists,
+        team_role_perm_exists,
+        role_perm_exists_specific,
+    )
 
 
 def _old_shares_live_team(
@@ -486,6 +506,7 @@ def world(server: Any, model_registry: Any) -> Dict[str, Any]:
         "grant_team_dead",
         "grant_role_x",
         "grant_role_x_on_team",
+        "grant_role_x_on_mid",
     ):
         inst[name] = instance()
 
@@ -518,8 +539,9 @@ def world(server: Any, model_registry: Any) -> Dict[str, Any]:
     grant("grant_team_root", team_id=root.id)
     grant("grant_team_dead", team_id=dead.id)
     grant("grant_role_x", role_id=role_x.id)
-    # A role grant that names a team is not a role grant.
+    # A role grant that names a team is for that role in that team alone.
     grant("grant_role_x_on_team", role_id=role_x.id, team_id=other.id)
+    grant("grant_role_x_on_mid", role_id=role_x.id, team_id=mid.id)
 
     settings = {
         name: _insert(
@@ -657,6 +679,10 @@ def test_the_rewrite_admits_exactly_what_the_old_filter_did(world, model_registr
     assert sees("deep", "grant_team_mid")
     assert sees("nested", "grant_role_x")
     assert not sees("nested", "grant_role_x_on_team")
+    # A member of the team who does not hold the role gets nothing by it.
+    assert not sees("one", "grant_role_x_on_team")
+    assert sees("nested", "grant_role_x_on_mid")
+    assert not sees("deep", "grant_role_x_on_mid")
     # The owner wrote every instance, so it sees them all as their creator.
     others = [v for v in u if v != "owner"]
     assert not any(sees(v, "grant_team_dead") for v in others)
@@ -751,7 +777,7 @@ def test_the_grants_are_uncorrelated_in_subqueries(world, model_registry):
         session.close()
     for grants in built:
         branches = list(grants.clauses)
-        assert len(branches) == 3
+        assert len(branches) == 4
         for branch in branches:
             assert not _correlated_to(branch, instances.__table__), str(branch)
 

@@ -1944,13 +1944,34 @@ def _build_direct_permission_filter(
         permission_db_cls.user_id == user_id, *granted
     )
 
-    # 2. Team Permission (on a team accessible to the user)
+    # 2. Team Permission (on a team accessible to the user), naming no role
     by_team = select(permission_db_cls.resource_id).where(
         reach.up(permission_db_cls.team_id),
+        permission_db_cls.role_id.is_(None),
         *granted,
     )
 
-    # 3. Role Permission (a role the user holds on an accessible team; a
+    # 3. Team Role Permission: the live members of that very team who hold
+    # that very role in it. It once reached the whole team, and its
+    # sub-teams, as if it named no role.
+    by_team_role = (
+        select(permission_db_cls.resource_id)
+        .join(
+            user_team_db_cls,
+            and_(
+                user_team_db_cls.team_id == permission_db_cls.team_id,
+                user_team_db_cls.role_id == permission_db_cls.role_id,
+            ),
+        )
+        .where(
+            user_team_db_cls.user_id == user_id,
+            *live_membership_filters(user_team_db_cls, declarative_base),
+            permission_db_cls.user_id.is_(None),
+            *granted,
+        )
+    )
+
+    # 4. Role Permission (a role the user holds on an accessible team; a
     # role grant names neither a user nor a team)
     user_roles_on_accessible_teams = (
         select(user_team_db_cls.role_id)
@@ -1970,6 +1991,7 @@ def _build_direct_permission_filter(
     return or_(
         resource_db_cls.id.in_(by_user),
         resource_db_cls.id.in_(by_team),
+        resource_db_cls.id.in_(by_team_role),
         resource_db_cls.id.in_(by_role),
     )
 
