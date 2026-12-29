@@ -384,6 +384,10 @@ class MFACodeRequest(BaseModel):
     code: Optional[Union[str, int]] = Field(None, description="The code")
 
 
+class NoDetails(BaseModel):
+    """The body of an action that needs nothing more than its path."""
+
+
 class MFACodeSentResponse(BaseModel):
     status: str = Field(..., description="accepted: the code is on its way")
 
@@ -503,13 +507,16 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
     @custom_route(
         method="POST",
         path="/{mfa_method_id}/send",
+        input_model=NoDetails,
         output_model=MFACodeSentResponse,
         authentication_type="jwt",
         expose_in=(ExposeIn.REST,),
         plain_error_detail=True,
         summary="Send a code to an email MFA method",
     )
-    def send_mfa_code_route(self, mfa_method_id: str) -> Dict[str, str]:
+    def send_mfa_code_route(
+        self, mfa_method_id: str, body: MFARouteBody = None
+    ) -> Dict[str, str]:
         """POST /v1/user/mfa/{id}/send — email a code, to enrol the method
         or to disable or delete it."""
         return self.send_mfa_code(mfa_method_id)
