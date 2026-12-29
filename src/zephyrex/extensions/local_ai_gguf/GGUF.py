@@ -6,6 +6,7 @@ llama.cpp's bindings are imported on first use (a model load, a chat), never
 at import: a process without them, or whose CPU they can't run on, still
 imports the extension, its providers and everything that lists them."""
 
+import threading
 import time
 from pathlib import Path
 from typing import (
@@ -25,6 +26,7 @@ import numpy as np
 import numpy.typing as npt
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
+from zephyrex.extensions.local_ai.Hardware import nvidia_gpus
 from zephyrex.extensions.local_ai.LocalAI import (
     LOCAL_MODEL_SETTINGS,
     AbstractLocalAIProvider,
@@ -32,8 +34,17 @@ from zephyrex.extensions.local_ai.LocalAI import (
     checked_temperature,
 )
 from zephyrex.extensions.local_ai.LocalModels import misconfigured
+from zephyrex.extensions.local_ai.Placement import (
+    Placement,
+    UnknownGPUOrder,
+    checked_split,
+    fit,
+    gguf_layers,
+    in_cuda_order,
+)
 from zephyrex.extensions.local_ai.Requirements import GPURuntime
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
+from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 if TYPE_CHECKING:
@@ -61,6 +72,7 @@ DEFAULT_CONTEXT_LENGTH = 2048
 MAX_CONTEXT_LENGTH = 1024 * 1024
 MAX_THREADS = 1024
 MAX_GPU_LAYERS = 100000
+AUTO = "auto"
 GGUF_GPU_INSTALL = (
     "Install llama-cpp-python built for the GPU: "
     "https://github.com/abetlen/llama-cpp-python#supported-backends"
@@ -143,9 +155,20 @@ class AbstractGGUFProvider(AbstractLocalAIProvider):
         InstanceSetting("context_length", "Context window in tokens", default="2048"),
         InstanceSetting("threads", "CPU threads to run on (empty: llama.cpp chooses)"),
         InstanceSetting(
-            "gpu_layers", "Layers to offload to the GPU (0: CPU only)", default="0"
+            "gpu_layers",
+            "Layers to offload to the GPU (0: CPU only; auto: as many as fit in "
+            "the memory the NVIDIA GPUs have free)",
+            default="0",
+        ),
+        InstanceSetting(
+            "gpu_split",
+            "Each GPU's share of the offloaded layers, such as 3,1 (empty: "
+            "llama.cpp chooses; auto layers are split by free memory)",
         ),
     )
+    # Held from measuring free memory until the model is loaded, so two
+    # models loading at once never both count on the same memory.
+    _placing: ClassVar[threading.Lock] = threading.Lock()
 
     @classmethod
     def model_file(cls, instance: ProviderInstanceModel, directory: Path) -> Path:
@@ -168,8 +191,91 @@ class AbstractGGUFProvider(AbstractLocalAIProvider):
         return int(value)
 
     @classmethod
+    def places_itself(cls, instance: ProviderInstanceModel) -> bool:
+        return (cls.setting(instance, "gpu_layers") or "").lower() == AUTO
+
+    @classmethod
     def wants_gpu(cls, instance: ProviderInstanceModel) -> bool:
+        """``auto`` asks for none: it runs on the CPU where there is none."""
+        if cls.places_itself(instance):
+            return False
         return (cls.setting(instance, "gpu_layers") or "0").strip("0") != ""
+
+    @classmethod
+    def placement(cls, instance: ProviderInstanceModel, directory: Path) -> Placement:
+        """The layers to offload and each GPU's share, as the instance sets
+        them or, for ``auto``, as the memory free now allows."""
+        split = cls.setting(instance, "gpu_split")
+        if cls.places_itself(instance):
+            if split:
+                raise misconfigured(
+                    "gpu_split goes with a number of gpu_layers, not auto", cls.name
+                )
+            return cls._fitted(instance, directory)
+        layers = cls.whole_number(instance, "gpu_layers", 0, MAX_GPU_LAYERS)
+        if not split:
+            return Placement(layers)
+        try:
+            return Placement(layers, checked_split(split))
+        except ValueError as exc:
+            raise misconfigured(
+                "gpu_split is a share per GPU, such as 3,1", cls.name
+            ) from exc
+
+    @classmethod
+    def _fitted(cls, instance: ProviderInstanceModel, directory: Path) -> Placement:
+        if not llama_cpp().llama_supports_gpu_offload():
+            return Placement(0)
+        try:
+            gpus = in_cuda_order(nvidia_gpus())
+        except UnknownGPUOrder as exc:
+            raise misconfigured(str(exc), cls.name) from exc
+        if not gpus:
+            return Placement(0)
+        # Only the file's header and vocabulary are read for its metadata.
+        header = llama_cpp().Llama(
+            model_path=str(cls.model_file(instance, directory)),
+            vocab_only=True,
+            verbose=False,
+        )
+        try:
+            metadata = dict(header.metadata)
+        finally:
+            header.close()
+        weights = sum(
+            (directory / f.path).stat().st_size
+            for f in cls.spec(instance).files
+            if f.path.endswith(".gguf")
+        )
+        sized = gguf_layers(metadata, weights, cls.context_length(instance))
+        if sized is None:
+            logger.warning(
+                "%s does not say how many layers it has: it runs on the CPU",
+                instance.name,
+            )
+            return Placement(0)
+        layers, layer_bytes = sized
+        placed = fit(layers, layer_bytes, [gpu["memory_free_bytes"] for gpu in gpus])
+        logger.info(
+            "%s: %d of %d layers on the GPUs, split %s",
+            instance.name,
+            placed.gpu_layers,
+            layers,
+            placed.shares,
+        )
+        return placed
+
+    @classmethod
+    def context_length(cls, instance: ProviderInstanceModel) -> int:
+        return int(
+            bounded_number(
+                cls.setting(instance, "context_length"),
+                DEFAULT_CONTEXT_LENGTH,
+                MAX_CONTEXT_LENGTH,
+                "context_length",
+                cls.name,
+            )
+        )
 
     @classmethod
     def gpu_runtime(cls) -> Optional[GPURuntime]:
@@ -184,20 +290,21 @@ class AbstractGGUFProvider(AbstractLocalAIProvider):
 
     @classmethod
     def load_model(cls, instance: ProviderInstanceModel, directory: Path) -> Any:
+        if cls.places_itself(instance):
+            with AbstractGGUFProvider._placing:
+                return cls._load(instance, directory)
+        return cls._load(instance, directory)
+
+    @classmethod
+    def _load(cls, instance: ProviderInstanceModel, directory: Path) -> Any:
         threads = cls.whole_number(instance, "threads", 0, MAX_THREADS)
+        placed = cls.placement(instance, directory)
         return llama_cpp().Llama(
             model_path=str(cls.model_file(instance, directory)),
-            n_ctx=int(
-                bounded_number(
-                    cls.setting(instance, "context_length"),
-                    DEFAULT_CONTEXT_LENGTH,
-                    MAX_CONTEXT_LENGTH,
-                    "context_length",
-                    cls.name,
-                )
-            ),
+            n_ctx=cls.context_length(instance),
             n_threads=threads or None,
-            n_gpu_layers=cls.whole_number(instance, "gpu_layers", 0, MAX_GPU_LAYERS),
+            n_gpu_layers=placed.gpu_layers,
+            tensor_split=list(placed.shares) if any(placed.shares) else None,
             embedding=cls.embedding,
             verbose=False,
         )

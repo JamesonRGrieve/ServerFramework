@@ -405,6 +405,12 @@ class LoadedModels:
         with self._lock:
             return self._models.get(key)
 
+    def is_loading(self, key: str) -> bool:
+        """Whether ``key``'s model is being loaded into memory now."""
+        with self._lock:
+            gate = self._loading.get(key)
+            return key not in self._models and gate is not None and gate.locked()
+
     def pin(self, key: str) -> Optional[LoadedModel]:
         """``key``'s model pinned (see :meth:`release`), or ``None`` when
         it is not in memory."""

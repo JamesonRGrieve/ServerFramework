@@ -6,9 +6,14 @@ Each provider instance is one model: a ``gguf_chat`` instance chats and
 completes text, a ``gguf_embedding`` instance embeds. Its files are
 declared, pinned and checked as the ``local_ai`` base describes; the
 first ``.gguf`` among them is loaded with the instance's
-``context_length``, ``threads`` and ``gpu_layers``. Chat answers in the
-``ai`` extension's neutral shape; a local model takes neither images nor
-tools.
+``context_length``, ``threads``, ``gpu_layers`` and ``gpu_split``. Chat
+answers in the ``ai`` extension's neutral shape; a local model takes neither
+images nor tools.
+
+``gpu_layers`` set to ``auto`` offloads as many layers as fit in the memory
+the NVIDIA GPUs have free when the model is loaded, a margin left alone, and
+splits them by that memory (see ``local_ai.Placement``). Where there is no
+such GPU, or llama.cpp was built without GPU support, it runs on the CPU.
 
 The extension sets up no llama.cpp prompt cache. If one is added, a
 ``LlamaDiskCache`` keeps its entries in ``diskcache``, which unpickles

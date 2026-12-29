@@ -373,7 +373,7 @@ class AbstractLocalAIProvider(AbstractAIProvider):
     @classmethod
     def describe(cls, instance: ProviderInstanceModel) -> Dict[str, Any]:
         """The instance's model: what it is, and whether its files are here
-        and it is in memory."""
+        and it is in memory, or on its way there."""
         spec = cls.spec(instance)
         return {
             "id": str(instance.id),
@@ -384,6 +384,7 @@ class AbstractLocalAIProvider(AbstractAIProvider):
             "revision": spec.revision,
             "files": [f.path for f in spec.files],
             "downloaded": cls.files_present(instance),
+            "loading": LOADED_MODELS.is_loading(str(instance.id)),
             "loaded": LOADED_MODELS.get(str(instance.id)) is not None,
         }
 
