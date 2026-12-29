@@ -1508,9 +1508,9 @@ _reach_listen_lock = threading.Lock()
 
 
 # Whether each database holds any explicit no, and when it was asked. A write to
-# them this process commits replaces the lot (a primary and its replicas are
-# engines of their own), so an answer read before it is stored where nobody
-# looks.
+# them by this process replaces the lot (a primary and its replicas are engines
+# of their own) just before it commits: a request asking in between can still
+# keep "none" for DENIALS_SEEN_TTL_SECONDS.
 DENIALS_SEEN_TTL_SECONDS = 1.0
 _denials_seen: "weakref.WeakKeyDictionary[Engine, tuple[float, bool]]" = (
     weakref.WeakKeyDictionary()
