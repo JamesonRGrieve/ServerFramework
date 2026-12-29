@@ -272,6 +272,19 @@ Artifacts can be attached to conversations and messages:
 - Encrypted file storage support
 - MIME type validation and processing
 
+**Versions.** An artifact's `content` is versioned: making one with content is
+version 1, and each change of it is the next, written with the change.
+`GET /v1/artifact-version?artifact_id=` lists them and
+`GET /v1/artifact-version/{id}/difference` says what one changed since the
+version before it (`?since=<number>`: since another). Encrypted versions can't
+be compared (422). To go back to a version, save its content on the artifact
+again. A file only named by its `hosted_path` has no versions.
+
+**Folder tree.** `GET /v1/conversation/{id}/files` gives the conversation's
+files in the folders their `relative_path` names, as rows from top to bottom
+with their `depth`: at most the newest 1000 (`more` says older ones were left
+out), without content.
+
 ## Hook Integration
 
 The extension includes hooks for activity tracking:

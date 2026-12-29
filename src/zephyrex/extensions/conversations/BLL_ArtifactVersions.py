@@ -1,0 +1,164 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The versions of a conversation's files.
+
+Every text an artifact has had is a version, numbered from 1: the server
+writes one when an artifact is made with content and each time its content
+changes, with the change and never apart from it. Whoever reads the artifact
+reads its versions, and nobody writes them. Going back to one is saving its
+content on the artifact again, which makes the newest version.
+
+An artifact changed for the first time since versions came keeps what it held
+before as its version 1. A file only named by its ``hosted_path`` has no
+content here, and so no versions."""
+
+from typing import Any, ClassVar, List, Optional
+
+from pydantic import Field
+from sqlalchemy import func
+
+from zephyrex.extensions.conversations.ArtifactFiles import Difference, difference
+from zephyrex.extensions.conversations.BLL_Conversations import ArtifactModel
+from zephyrex.lib.CustomRoute import ExposeIn, custom_route
+from zephyrex.lib.ValidationErrors import field_error
+from zephyrex.logic.AbstractLogicManager import (
+    AbstractBLLManager,
+    ApplicationModel,
+    ModelMeta,
+    UpdateMixinModel,
+)
+from zephyrex.logic.BLL_Auth import UserModel
+from zephyrex.logic.RootAccess import create_as, db_for
+from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
+from zephyrex.pydantic2.fastapi.types import RouteType
+from zephyrex.pydantic2.registry import BaseModel
+
+
+class ArtifactVersionModel(
+    ApplicationModel,
+    UpdateMixinModel,
+    ArtifactModel.Reference,
+    UserModel.Reference.Optional,
+    metaclass=ModelMeta,
+):
+    number: int = Field(..., description="Which version it is, from 1")
+    content: str = Field(..., description="The file's content in this version")
+    encrypted: bool = Field(False, description="Whether the content is encrypted")
+
+    table_comment: ClassVar[str] = "Every content a conversation's file has had"
+    permission_references: ClassVar[List[str]] = ["artifact"]
+
+    class Create(
+        BaseModel, ArtifactModel.Reference.ID, UserModel.Reference.ID.Optional
+    ):
+        number: int
+        content: str
+        encrypted: bool = False
+
+    class Update(BaseModel):
+        pass
+
+    class Search(
+        ApplicationModel.Search,
+        UpdateMixinModel.Search,
+        ArtifactModel.Reference.ID.Search,
+        UserModel.Reference.ID.Search,
+    ):
+        number: Optional[int] = None
+
+
+class ArtifactDifference(Difference):
+    number: int = Field(..., description="The version shown")
+    since: Optional[int] = Field(
+        None, description="The version it is compared with; none: an empty file"
+    )
+
+
+class ArtifactVersionManager(AbstractBLLManager, RouterMixin):
+    """Read by whoever reads the artifact; written by the server alone
+    (``keep_version``)."""
+
+    _model = ArtifactVersionModel
+
+    prefix: ClassVar[Optional[str]] = "/v1/artifact-version"
+    tags: ClassVar[Optional[List[str]]] = ["Artifacts"]
+    auth_type: ClassVar[AuthType] = AuthType.JWT
+    routes_to_register: ClassVar[Optional[List[RouteType]]] = [
+        RouteType.GET,
+        RouteType.LIST,
+    ]
+
+    @custom_route(
+        method="GET",
+        path="/{version_id}/difference",
+        output_model=ArtifactDifference,
+        authentication_type="jwt",
+        openapi_tags=("Artifacts",),
+        summary="What a version changed: since the one before it, or since another",
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
+    )
+    def difference_route(
+        self, version_id: str, since: Optional[int] = None
+    ) -> ArtifactDifference:
+        """``since``: the number of the version to compare with."""
+        version = self.get(id=version_id)
+        before: Optional[ArtifactVersionModel] = None
+        wanted = version.number - 1 if since is None else since
+        if wanted != 0:
+            found = self.list(artifact_id=version.artifact_id, number=wanted)
+            if not found:
+                raise field_error(("query", "since"), "This file has no such version")
+            before = found[0]
+        if version.encrypted or (before is not None and before.encrypted):
+            raise field_error(
+                ("path", "version_id"), "Encrypted versions can't be compared"
+            )
+        shown = difference(before.content if before else "", version.content)
+        return ArtifactDifference(
+            number=version.number,
+            since=before.number if before else None,
+            **shown.model_dump(),
+        )
+
+
+def _add(registry: Any, artifact: ArtifactModel, number: int, user_id: Any) -> None:
+    author = str(user_id)
+    create_as(
+        ArtifactVersionModel,
+        registry,
+        author,
+        artifact_id=artifact.id,
+        user_id=author,
+        number=number,
+        content=artifact.content,
+        encrypted=bool(artifact.encrypted),
+    )
+
+
+def keep_version(
+    registry: Any,
+    artifact: ArtifactModel,
+    requester_id: str,
+    before: Optional[ArtifactModel] = None,
+) -> None:
+    """Keep ``artifact``'s content as its newest version. ``before``: the
+    artifact as it was, whose content becomes version 1 if none was kept.
+    Called in the write's own transaction, after it: the artifact's row is
+    then held, so two changes at once never take one number."""
+    versions = db_for(ArtifactVersionModel, registry)
+    with registry.DB.manager._get_db_session() as session:
+        last = int(
+            session.query(func.max(versions.number))
+            .filter(versions.artifact_id == str(artifact.id))
+            .scalar()
+            or 0
+        )
+    if last == 0 and before is not None and before.content is not None:
+        last = 1
+        _add(
+            registry,
+            before,
+            last,
+            before.updated_by_user_id or before.created_by_user_id or requester_id,
+        )
+    if artifact.content is not None:
+        _add(registry, artifact, last + 1, requester_id)

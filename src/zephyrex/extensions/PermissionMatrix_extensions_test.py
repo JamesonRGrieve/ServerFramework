@@ -191,6 +191,7 @@ EXPECTED: Dict[str, Dict[str, Rule]] = {
     },
     "conversations": {
         "answer_choices": INHERITED_TEAM_RECORD,
+        "artifact_versions": INHERITED_TEAM_RECORD,
         "artifacts": INHERITED_TEAM_RECORD,
         "conversation_branches": INHERITED_TEAM_RECORD,
         "conversation_shares": OWN_RECORD,
@@ -592,6 +593,11 @@ MANAGER_NOT_ASKED: Dict[Tuple[str, str, str], str] = {
     (
         "conversations",
         "answer_choices",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "conversations",
+        "artifact_versions",
         "EDIT",
     ): "its Update takes no field that grants nothing",
     (

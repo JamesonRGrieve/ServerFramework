@@ -201,6 +201,7 @@ class TestConversationEndpoints(AbstractEPTest, ExtensionServerMixin):
     query_probes_pending = {
         "ConversationManager.switch_branch_route": PROBED_WITH_BRANCHES,
         "ConversationManager.messages_route": PROBED_WITH_BRANCHES,
+        "ConversationManager.files_route": "probed in ArtifactVersions_test",
     }
 
     # Parent entities for conversations. `user_id` is genuinely optional on

@@ -60,6 +60,11 @@ from pydantic import BaseModel as RouteModel
 from pydantic import Field, model_validator
 from sqlalchemy import exists, select, true
 
+from zephyrex.extensions.conversations.ArtifactFiles import (
+    StoredFile,
+    TreeEntry,
+    tree,
+)
 from zephyrex.extensions.conversations.Branches import CURRENT, shown_in, up_to
 from zephyrex.extensions.conversations.ConversationFile import (
     ConversationFile,
@@ -106,6 +111,8 @@ MAX_BRANCHES = 200
 BRANCHES_STAY = "A branch stays as long as its conversation"
 # Messages of a branch one request reads.
 MAX_SHOWN = 200
+# Files one tree shows, the newest.
+MAX_FILES = 1000
 # What names a conversation's first line where a branch's id is expected.
 FIRST_LINE = "first"
 
@@ -503,6 +510,13 @@ class ConversationMessages(RouteModel):
     earlier: bool = Field(..., description="Whether there are earlier ones")
 
 
+class ConversationFiles(RouteModel):
+    entries: List[TreeEntry] = Field(
+        ..., description="Top to bottom, each folder before what is in it"
+    )
+    more: bool = Field(..., description="Whether older files were left out")
+
+
 class ParticipantRequest(RouteModel):
     user_id: str = Field(..., min_length=1, description="The user to add")
 
@@ -809,6 +823,18 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
         return ConversationMessages(
             branch_id=shown, messages=found[-limit:], earlier=len(found) > limit
         )
+
+    @custom_route(
+        method="GET",
+        path="/{conversation_id}/files",
+        output_model=ConversationFiles,
+        authentication_type="jwt",
+        openapi_tags=("Conversations",),
+        summary="A conversation's files in their folders, without their content",
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
+    )
+    def files_route(self, conversation_id: str) -> ConversationFiles:
+        return self.artifacts.files(conversation_id)
 
     @custom_route(
         method="GET",
@@ -1521,7 +1547,68 @@ class ArtifactManager(AbstractBLLManager, RouterMixin):
                 fields["conversation_id"] = message.conversation_id
             return fields
 
-        return super().create(**each_created(kwargs, placed))
+        from zephyrex.extensions.conversations.BLL_ArtifactVersions import (
+            keep_version,
+        )
+
+        # A file and its first version are written together.
+        with self.model_registry.DB.manager.unit_of_work():
+            result = super().create(**each_created(kwargs, placed))
+            for artifact in created_records(result):
+                if artifact.content is not None:
+                    keep_version(self.model_registry, artifact, str(self.requester.id))
+        return result
+
+    def update(self, id: str, **kwargs: Any) -> Any:
+        """A change of its content is a new version (see
+        ``BLL_ArtifactVersions``)."""
+        if "content" not in kwargs:
+            return super().update(id, **kwargs)
+        from zephyrex.extensions.conversations.BLL_ArtifactVersions import (
+            keep_version,
+        )
+
+        with self.model_registry.DB.manager.unit_of_work():
+            before = self.get(id=id)
+            result = super().update(id, **kwargs)
+            if result.content != before.content:
+                keep_version(
+                    self.model_registry, result, str(self.requester.id), before
+                )
+        return result
+
+    def files(self, conversation_id: str) -> ConversationFiles:
+        """The conversation's files in their folders, for whoever may read
+        it: names and sizes, no content."""
+        ConversationManager(
+            requester_id=self.requester.id, model_registry=self.model_registry
+        ).get(id=conversation_id)
+        table = self.DB
+        with self.model_registry.DB.manager._get_db_session() as session:
+            rows = (
+                session.query(
+                    table.id, table.relative_path, table.mime_type, table.file_size
+                )
+                .filter(
+                    table.conversation_id == conversation_id,
+                    table.deleted_at.is_(None),
+                )
+                .order_by(table.created_at.desc(), table.id)
+                .limit(MAX_FILES + 1)
+                .all()
+            )
+        return ConversationFiles(
+            entries=tree(
+                StoredFile(
+                    id=str(row.id),
+                    relative_path=row.relative_path,
+                    mime_type=row.mime_type,
+                    file_size=row.file_size,
+                )
+                for row in rows[:MAX_FILES]
+            ),
+            more=len(rows) > MAX_FILES,
+        )
 
 
 def _grant(model_registry: Any, conversation_id: str, user_id: str) -> None:
