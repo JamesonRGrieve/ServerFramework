@@ -19,6 +19,7 @@ from zephyrex.extensions.conversations.Conversations_access_test import (
     AcquaintedServer,
     auth,
 )
+from zephyrex.testing.factories import current_if_match
 from zephyrex.testing.QueryProbes import (
     ProbeContext,
     assert_probes_flat,
@@ -88,10 +89,13 @@ class TestBranches(AcquaintedServer):
     def _switch(
         self, server: Any, user: Any, chat_id: str, branch_id: Optional[str]
     ) -> Any:
+        url = f"/v1/conversation/{chat_id}"
+        headers = auth(user)
+        # Someone who cannot read the chat has no version of it to name.
+        if server.get(url, headers=headers).status_code == 200:
+            headers.update(current_if_match(server, url, headers))
         return server.put(
-            f"/v1/conversation/{chat_id}/branch",
-            json={"branch_id": branch_id},
-            headers=auth(user),
+            f"{url}/branch", json={"branch_id": branch_id}, headers=headers
         )
 
     def test_rewriting_goes_on_from_there_and_keeps_the_old(
@@ -311,10 +315,12 @@ class TestBranches(AcquaintedServer):
 
 
 def _probe_switch(context: ProbeContext) -> Any:
+    url = f"/v1/conversation/{context.extra['conversation_id']}"
+    version = current_if_match(context.server, url, context.headers)
     return context.server.put(
-        f"/v1/conversation/{context.extra['conversation_id']}/branch",
+        f"{url}/branch",
         json={"branch_id": context.extra["branch_id"]},
-        headers=context.headers,
+        headers={**context.headers, **version},
     )
 
 
