@@ -104,7 +104,17 @@ def reaches(
     record_id: Optional[str] = None,
 ) -> bool:
     """Whether ``user`` reaches the record at ``level``: the list filter and
-    the single check must say the same."""
+    the single check must say the same, in a request (who is denied what is
+    resolved once) as out of one (each statement reads it)."""
+    outside = _reaches(world, user, level, model, record_id)
+    with SP.team_reach_scope():
+        assert _reaches(world, user, level, model, record_id) == outside
+    return outside
+
+
+def _reaches(
+    world: Any, user: Any, level: PermissionType, model: Any, record_id: Optional[str]
+) -> bool:
     base = world.registry.DB.manager.Base
     record_id = record_id or world.rotation.id
     db_cls = model.DB(base)
@@ -200,6 +210,40 @@ class TestWhatItCloses:
         assert not listed() and not reaches(world, world.member)
         assert remove(world, world.owner, denial).status_code == 200
         assert listed() and reaches(world, world.member)
+
+    def test_one_made_in_the_request_holds_from_its_next_statement(self, world):
+        rotation = (PermissionType.VIEW, RotationModel, None)
+        with SP.team_reach_scope():
+            assert _reaches(world, world.member, *rotation)
+            denial = deny(world, world.owner, user_id=world.member.id)
+            assert not _reaches(world, world.member, *rotation)
+            assert remove(world, world.owner, denial).status_code == 200
+            assert _reaches(world, world.member, *rotation)
+
+    def test_more_than_a_request_carries_still_hold(self, world, monkeypatch):
+        monkeypatch.setattr(SP, "MAX_RESOLVED_DENIALS", 0)
+        deny(world, world.owner, user_id=world.member.id)
+        assert not reaches(world, world.member)
+        assert reaches(world, world.editor)
+
+    def test_a_statement_of_someone_nobody_denies_reads_no_denials(self, world):
+        deny(world, world.owner, user_id=world.member.id)
+        base = world.registry.DB.manager.Base
+        session = world.registry.DB.session()
+        try:
+            with SP.team_reach_scope():
+                named, unnamed = (
+                    str(
+                        SP.generate_permission_filter(
+                            user.id, RotationModel.DB(base), session, base
+                        )
+                    )
+                    for user in (world.member, world.editor)
+                )
+        finally:
+            session.close()
+        assert "access_denials" not in named + unnamed
+        assert "NOT IN" in named and "NOT IN" not in unnamed
 
     def test_an_expired_one_stops_holding(self, world, model_registry):
         denial = deny(

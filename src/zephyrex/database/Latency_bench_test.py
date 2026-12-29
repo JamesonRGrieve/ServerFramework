@@ -1172,31 +1172,37 @@ class TestBenchLatency(ExtensionServerMixin):
         s: Dict[str, Any],
         timing: Callable[[], Dict[str, Any]],
     ) -> Dict[str, Any]:
-        """What the explicit noes cost: each measured twice, in turn, so
+        """What the explicit noes cost: each measured four times, in turn, so
         that a machine warming up does not favour the last."""
         from zephyrex.extensions.acl_rbac.BLL_ACL import AccessDenialModel
 
         base = registry.DB.manager.Base
         t = self._tables(registry)
         table = AccessDenialModel.DB(base).__table__
-        rule = SP._denials_kept
+        rule = SP._denial_class
 
-        def timed(label: str, kept: Any) -> Dict[str, Any]:
-            setattr(SP, "_denials_kept", kept)
+        # The table's class, not the rule alone: a request reads who is
+        # denied what with its team reach, which "without" must not do.
+        def switched(denial_class: Any) -> None:
+            setattr(SP, "_denial_class", denial_class)
             SP.clear_permission_filter_cache(base)
+            if SP._REACH_WALK_ATTR in base.__dict__:
+                delattr(base, SP._REACH_WALK_ATTR)
+
+        def timed(label: str, denial_class: Any) -> Dict[str, Any]:
+            switched(denial_class)
             try:
                 found = timing()
             finally:
-                setattr(SP, "_denials_kept", rule)
-                SP.clear_permission_filter_cache(base)
+                switched(rule)
             _log("denials", label, "done")
             return found
 
-        def nothing(*_: Any, **__: Any) -> List[Any]:
-            return []
+        def nothing(_: Any) -> None:
+            return None
 
         out: Dict[str, Any] = {}
-        for turn in (1, 2):
+        for turn in range(1, 5):
             out[f"without the rule {turn}"] = timed("without", nothing)
             out[f"no denials {turn}"] = timed("none", rule)
         # Not the reader's own conversations: no denial binds their owner.
@@ -1229,7 +1235,7 @@ class TestBenchLatency(ExtensionServerMixin):
         if engine.dialect.name == "postgresql":
             with engine.begin() as conn:
                 conn.exec_driver_sql("ANALYZE")
-        for turn in (1, 2):
+        for turn in range(1, 5):
             out[f"{DENIALS} denials {turn}"] = timed(str(DENIALS), rule)
         return out
 

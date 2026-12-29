@@ -79,7 +79,9 @@ in `check_permission` alike:
   users, teams, roles, memberships, invitations and permissions.
 - A record with an owner or a team of its own does not follow the denial of
   a record it merely points at.
-- It holds from the next statement on: a cached filter names no denial. What
+- It holds from the next request on, and from the next statement in the
+  request that made it. A request already running (or a long task) reads who
+  is denied what once, with its team reach, and again after 5 seconds. What
   the server sent before stays sent. A conversation's or a room's live stream
   that is already open ends within a minute, as its access is rechecked. A public link to the record works for
   anyone who has it, a denied person too, so remove the link as well.
