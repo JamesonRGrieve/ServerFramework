@@ -12,7 +12,7 @@ from zephyrex.lib.Environment import env
 class TestEXTAuthMFA(AbstractEXTTest):
     """
     Test suite for EXT_Auth_MFA extension.
-    Tests extension initialization, MFA abilities, and authentication functionality.
+    Tests extension initialization and authentication functionality.
     Fully compatible with real dependencies - no mocks.
     """
 
@@ -23,10 +23,8 @@ class TestEXTAuthMFA(AbstractEXTTest):
             ExtensionTestType.STRUCTURE,
             ExtensionTestType.METADATA,
             ExtensionTestType.DEPENDENCIES,
-            ExtensionTestType.ABILITIES,
             ExtensionTestType.ENVIRONMENT,
         },
-        expected_abilities={"mfa_totp", "mfa_email", "mfa_sms", "mfa_recovery_codes"},
         skip_rotation=True,
         skip_performance=True,
     )
@@ -142,13 +140,12 @@ class TestEXTAuthMFA(AbstractEXTTest):
         assert pip_deps["qrcode[pil]"].optional is True
         assert pip_deps["qrcode[pil]"].semver == ">=7.4.0"
 
-    def test_extension_abilities(self):
-        """Test extension abilities"""
-        abilities = EXT_Auth_MFA.abilities
-        assert isinstance(abilities, set)
-
-        expected_abilities = {"mfa_totp", "mfa_email", "mfa_sms", "mfa_recovery_codes"}
-        assert abilities == expected_abilities
+    def test_it_offers_an_ai_agent_nothing(self):
+        """A second factor is for signing in: no ability, so no agent tool
+        (SFO #121)."""
+        assert EXT_Auth_MFA.abilities == set()
+        assert EXT_Auth_MFA.get_abilities() == set()
+        assert not EXT_Auth_MFA().has_ability("mfa_totp")
 
     def test_extension_env_vars(self):
         """Test extension environment variables."""
@@ -203,15 +200,6 @@ class TestEXTAuthMFA(AbstractEXTTest):
                 len(pyotp_issues) > 0
             ), "PyOTP is not installed, so pyotp issue should be reported"
 
-    def test_has_ability(self):
-        """Test has_ability method"""
-        extension = EXT_Auth_MFA()
-        assert extension.has_ability("mfa_totp")
-        assert extension.has_ability("mfa_email")
-        assert extension.has_ability("mfa_sms")
-        assert extension.has_ability("mfa_recovery_codes")
-        assert not extension.has_ability("nonexistent_ability")
-
     def test_on_initialize_succeeds_with_encryption_and_pyotp(self):
         """The suite configures FRAMEWORK_FERNET_KEY and installs pyotp, so
         the extension can function and initializes."""
@@ -236,16 +224,6 @@ class TestEXTAuthMFA(AbstractEXTTest):
             assert callable(getattr(MultifactorMethodManager, fn))
         # They no longer live on the extension class.
         assert not hasattr(EXT_Auth_MFA, "generate_recovery_codes")
-
-    def test_get_abilities_method(self):
-        """Test the get_abilities method"""
-        abilities = EXT_Auth_MFA.get_abilities()
-        assert isinstance(abilities, set)
-        assert abilities == {"mfa_totp", "mfa_email", "mfa_sms", "mfa_recovery_codes"}
-
-        # Test that modifications don't affect the original
-        abilities.add("test_ability")
-        assert "test_ability" not in EXT_Auth_MFA.get_abilities()
 
     def test_no_providers(self):
         """Test that MFA extension has no external providers"""

@@ -596,6 +596,31 @@ def notify_auth_event(
         pass
 
 
+# What a loaded extension adds to the answer of a registration, by the key it
+# answers under (auth_mfa: ``mfa``, what an authenticator app needs).
+# ``extra(user_id, model_registry)`` answers None to add nothing, as it does
+# for an app that did not load its extension.
+RegistrationExtra = Callable[[str, Any], Optional[Dict[str, Any]]]
+_registration_extras: ExtensionSlots[[str, Any], Optional[Dict[str, Any]]] = (
+    ExtensionSlots("registration_extra")
+)
+
+
+def register_registration_extra(key: str, extra: RegistrationExtra) -> None:
+    """Add (or, on a module reload, replace) the source of ``key``."""
+    _registration_extras.register(key, extra)
+
+
+def registration_extras(user_id: str, model_registry: Any) -> Dict[str, Any]:
+    """Every loaded extension's addition to ``user_id``'s registration
+    answer. One that fails is logged and left out: the account exists."""
+    return {
+        key: extra
+        for key, extra in _registration_extras.each(user_id, model_registry)
+        if extra is not None
+    }
+
+
 INTERNAL_ACCOUNT_REFUSED = "Internal accounts do not sign in"
 
 

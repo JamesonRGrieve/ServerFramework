@@ -17,6 +17,7 @@ from typing import (
 
 import bcrypt
 from fastapi import HTTPException, Header, Request, Response, status
+from fastapi.encoders import jsonable_encoder
 
 from pydantic import Field, ValidationError, field_validator, model_validator
 
@@ -68,6 +69,7 @@ from zephyrex.logic.BLL_Auth._shared import (
     notify_auth_event,
     refuse_internal_account,
     register_reauthentication_source,
+    registration_extras,
     run_login_checks,
     verify_mfa_login_code,
 )
@@ -2599,6 +2601,28 @@ class UserManager(AbstractBLLManager, RouterMixin):
     @staticmethod
     @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
     @static_route("", method="POST", auth_type=AuthType.NONE, status_code=201)
+    def register_route(
+        registration_data: dict,
+        model_registry: Any,
+        request: Request | None = None,
+        authorization: Optional[str] | None = None,
+    ) -> Any:
+        """POST /v1/user — ``register``, answering the user, with each loaded
+        extension's addition (``register_registration_extra``) beside its
+        fields. Without any the answer is the user alone."""
+        user = UserManager.register(
+            registration_data,
+            model_registry,
+            request=request,
+            authorization=authorization,
+        )
+        extras = registration_extras(str(user.id), model_registry)
+        if not extras:
+            return user
+        return {**jsonable_encoder(user), **extras}
+
+    @staticmethod
+    @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
     def register(
         registration_data: dict,
         model_registry,

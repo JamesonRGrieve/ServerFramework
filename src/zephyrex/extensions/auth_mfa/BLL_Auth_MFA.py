@@ -54,7 +54,9 @@ from zephyrex.logic.BLL_Auth import (
     OneTimeTokenMixin,
     UserManager,
     UserModel,
+    register_auth_observer,
     register_mfa_source,
+    register_registration_extra,
 )
 from zephyrex.logic.BLL_Auth.user import MFA_CHALLENGE_AUDIENCE
 from zephyrex.lib.ValidationErrors import field_error
@@ -85,6 +87,23 @@ def totp_issuer_name() -> str:
     if env_is_set("MFA_ISSUER_NAME"):
         return str(env("MFA_ISSUER_NAME")).strip()
     return str(env("APP_NAME"))
+
+
+def _provisioning(method: Any, account: str) -> Dict[str, str]:
+    """What an authenticator app needs to enrol ``method``, filed under
+    ``account``: the otpauth:// URI a QR code holds, and the key to type."""
+    import pyotp
+
+    # Unpadded base32: the Key URI format omits padding, and several
+    # authenticator apps reject it; pyotp re-pads when verifying.
+    secret = decrypt_totp_secret(method.totp_secret).rstrip("=")
+    uri = pyotp.TOTP(
+        secret,
+        digest=_totp_digest(method.totp_algorithm),
+        digits=method.totp_digits,
+        interval=method.totp_period,
+    ).provisioning_uri(name=account, issuer_name=totp_issuer_name())
+    return {"provisioning_uri": uri, "secret": secret}
 
 
 # MFA method type constants
@@ -534,21 +553,7 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(status_code=400, detail="Not a TOTP method")
         if method.verification:
             raise HTTPException(status_code=409, detail="Method is already enrolled")
-        import pyotp
-
-        # Unpadded base32: the Key URI format omits padding, and several
-        # authenticator apps reject it; pyotp re-pads when verifying.
-        secret = decrypt_totp_secret(method.totp_secret).rstrip("=")
-        uri = pyotp.TOTP(
-            secret,
-            digest=_totp_digest(method.totp_algorithm),
-            digits=method.totp_digits,
-            interval=method.totp_period,
-        ).provisioning_uri(
-            name=self.requester.email or self.requester.id,
-            issuer_name=totp_issuer_name(),
-        )
-        return {"provisioning_uri": uri, "secret": secret}
+        return _provisioning(method, self.requester.email or self.requester.id)
 
     @custom_route(
         method="POST",
@@ -1358,6 +1363,46 @@ register_mfa_source(
     "auth_mfa",
     MFAMethodSource(login_methods=_login_methods, verify_login_code=_verify_login_code),
 )
+
+
+def _enrol_new_account(
+    event: str, user_id: Optional[str], ip_address: Optional[str], model_registry: Any
+) -> None:
+    """Give a new account its authenticator-app method (SFO #121), not set up
+    yet: it asks for nothing at login until a first correct code proves it."""
+    if event != "register" or user_id is None:
+        return
+    if not model_registry.is_model_bound(MultifactorMethodModel):
+        return
+    MultifactorMethodManager(
+        requester_id=user_id, model_registry=model_registry
+    ).create(method_type=MultifactorMethodType.TOTP)
+
+
+def _registration_answer(user_id: str, model_registry: Any) -> Optional[Dict[str, Any]]:
+    """The new account's authenticator-app setup, so a sign-up form can show
+    the QR code at once."""
+    if not model_registry.is_model_bound(MultifactorMethodModel):
+        return None
+    manager = MultifactorMethodManager(
+        requester_id=user_id, model_registry=model_registry
+    )
+    pending = manager.list(
+        user_id=user_id, method_type=MultifactorMethodType.TOTP, verification=False
+    )
+    if not pending:
+        return None
+    method = pending[0]
+    account = manager.requester.email or user_id
+    return {
+        "method_id": method.id,
+        "method_type": method.method_type,
+        **_provisioning(method, account),
+    }
+
+
+register_auth_observer("auth_mfa", _enrol_new_account)
+register_registration_extra("mfa", _registration_answer)
 
 
 # A deleted account's MFA methods go with it, secrets wiped, and their

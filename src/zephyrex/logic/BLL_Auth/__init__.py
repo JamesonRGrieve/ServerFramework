@@ -31,6 +31,7 @@ from zephyrex.logic.BLL_Auth._shared import (
     sign_in_methods as sign_in_methods,
     register_pii_hooks as register_pii_hooks,
     register_registry_hooks as register_registry_hooks,
+    register_registration_extra as register_registration_extra,
     register_session_hooks as register_session_hooks,
     refuse_internal_account as refuse_internal_account,
     require_team_membership as require_team_membership,

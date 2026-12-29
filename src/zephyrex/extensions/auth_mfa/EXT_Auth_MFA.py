@@ -71,13 +71,8 @@ class EXT_Auth_MFA(AbstractStaticExtension):
         ]
     )
 
-    # Static abilities provided by this extension
-    _abilities: ClassVar[Set[str]] = {
-        "mfa_totp",
-        "mfa_email",
-        "mfa_sms",
-        "mfa_recovery_codes",
-    }
+    # None: this extension serves sign-in, never an AI agent (SFO #121).
+    _abilities: ClassVar[Set[str]] = set()
 
     # No __init__ needed for static extension
 

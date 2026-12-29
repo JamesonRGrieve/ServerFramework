@@ -19,13 +19,8 @@ class EXT_Auth_MFA(AbstractStaticExtension):
     version: ClassVar[str] = "1.0.0"
     description: ClassVar[str] = "Multi-Factor Authentication extension with TOTP, Email, and SMS support"
     
-    # Static abilities provided by this extension
-    _abilities: ClassVar[Set[str]] = {
-        "mfa_totp",
-        "mfa_email",
-        "mfa_sms",
-        "mfa_recovery_codes",
-    }
+    # None: this extension serves sign-in, never an AI agent
+    _abilities: ClassVar[Set[str]] = set()
 ```
 
 ### Key Components
@@ -47,7 +42,21 @@ class EXT_Auth_MFA(AbstractStaticExtension):
 #### Extension Layer (`EXT_Auth_MFA.py`)
 - Extension metadata and configuration
 - Dependency management
-- Static abilities declaration
+
+## New accounts
+
+Every new account, however it is made, gets an authenticator-app (TOTP) method
+that is not set up yet (`verification` false). Login asks for nothing until a
+first correct code proves it. `POST /v1/user` answers its setup beside the
+user's fields, so a sign-up form can show the QR code at once:
+
+```json
+{"id": "...", "email": "...", "mfa": {"method_id": "...", "method_type": "totp", "provisioning_uri": "otpauth://...", "secret": "..."}}
+```
+
+Later, `GET /v1/user/mfa/{id}/totp/provisioning` answers the same until the
+method is verified. If the method cannot be made, the account still is, and
+the answer has no `mfa`.
 
 ## Data Models
 
@@ -231,7 +240,7 @@ The extension includes comprehensive test coverage:
 - **DB Tests**: Database model validation and relationships
 - **BLL Tests**: Business logic testing with various MFA scenarios
 - **EP Tests**: API endpoint testing (when implemented)
-- **Extension Tests**: Extension lifecycle and ability testing
+- **Extension Tests**: Extension lifecycle
 
 ### Running Tests
 ```bash
