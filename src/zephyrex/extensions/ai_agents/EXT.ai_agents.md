@@ -79,6 +79,13 @@ every turn on a message there. Only whoever may edit the agent sets it, as
 with any seat: another participant never writes in the agent's system
 prompt. A prompt the agent's owner can no longer see is left out.
 
+### Tags
+
+An agent with `keeps_tags` (off by default) updates the conversation's tags
+(`meta_labels`) after each turn it takes on a message there, at one more
+model call each time. It picks from the tags its owner sees, makes none, and
+removes only those it put there itself (`agent_id` on the label link).
+
 ## Access
 
 - An agent and a project belong to their creator (ROOT and SYSTEM may name

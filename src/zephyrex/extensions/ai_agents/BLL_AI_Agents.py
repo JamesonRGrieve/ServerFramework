@@ -250,6 +250,11 @@ class AgentModel(
         None, description="The rotation of model instances the agent thinks with"
     )
     image_url: Optional[str] = Field(None, description="URL of the agent image")
+    keeps_tags: bool = Field(
+        False,
+        description="Whether it updates a conversation's tags after each message, "
+        "at one more model call each time",
+    )
 
     table_comment: ClassVar[str] = (
         "An Agent represents a container of configuration and memories with which to communicate."
@@ -266,9 +271,17 @@ class AgentModel(
         )
         rotation_id: Optional[str] = Field(None, description="ID of the rotation")
         image_url: Optional[str] = Field(None, description="URL of the agent image")
+        keeps_tags: bool = Field(
+            False,
+            description="Whether it updates a conversation's tags after each message",
+        )
 
     class Update(BaseModel):
         name: Optional[str] = Field(None, description="Name of the agent")
+        keeps_tags: Optional[bool] = Field(
+            None,
+            description="Whether it updates a conversation's tags after each message",
+        )
         favourite: Optional[bool] = Field(
             None, description="Whether the agent is marked as favourite"
         )

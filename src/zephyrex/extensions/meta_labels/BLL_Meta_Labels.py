@@ -81,6 +81,11 @@ class LabelLinkModel(
         ..., description="Logical type name of the labelled entity"
     )
     target_id: str = Field(..., description="ID of the labelled entity")
+    agent_id: Optional[str] = Field(
+        None,
+        description="Set by the server: the agent that put the label there; "
+        "none: a person",
+    )
 
     table_comment: ClassVar[str] = (
         "Polymorphic label attachment; dedupes the legacy AgentLabel/"

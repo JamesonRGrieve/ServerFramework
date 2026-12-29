@@ -88,6 +88,12 @@ class EXT_AI_Agents(AbstractStaticExtension):
                 reason="An agent can be connected to its user's outside accounts",
             ),
             EXT_Dependency(
+                name="meta_labels",
+                friendly_name="Labels",
+                optional=True,
+                reason="An agent can keep the tags of a conversation up to date",
+            ),
+            EXT_Dependency(
                 name="conversations",
                 friendly_name="Conversations",
                 reason="Agents take part in conversations and speak in them",

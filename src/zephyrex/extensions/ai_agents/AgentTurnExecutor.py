@@ -74,6 +74,11 @@ from zephyrex.extensions.ai_agents.BLL_AI_Agents import (
     ProviderInstanceAgentManager,
     tool_names,
 )
+from zephyrex.extensions.ai_agents.ConversationTags import (
+    chosen_tags,
+    put_tags,
+    tag_question,
+)
 from zephyrex.extensions.ai_agents.UntrustedText import UNTRUSTED_NOTICE, untrusted
 from zephyrex.extensions.ai_memories.BLL_AI_Memories import MemoryManager
 from zephyrex.extensions.conversations.BLL_Conversations import MessageModel, announce
@@ -235,7 +240,52 @@ class AgentTurnExecutor(ManagerAccess):
             await call_off_loop(
                 announce, conversation_id, REPLY_ENDED, instance.trigger_message_id
             )
+            if outcome["status"] == "succeeded":
+                await self._keep_tags(instance)
         return outcome
+
+    async def _keep_tags(self, instance: Any) -> None:
+        """Bring the conversation's tags up to date, for an agent that keeps
+        them. The turn has ended: a failure here is logged, no more."""
+        try:
+            with calling_as(AGENT):
+                agent = await call_off_loop(
+                    self._as(AgentManager, self.requester_id).get, id=instance.agent_id
+                )
+                if not agent.keeps_tags:
+                    return
+                acting = agent.user_id or self.requester_id
+                question = await call_off_loop(
+                    tag_question,
+                    self.model_registry,
+                    acting,
+                    instance.trigger_message_id,
+                )
+                if question is None:
+                    return
+                conversation_id, named, messages = question
+                chat_fn = self._chat_fn_override or self._make_rotation_chat(
+                    agent, acting
+                )
+                answer = (await chat_fn(messages, None))["message"].get("content")
+                wanted = chosen_tags(answer, named)
+                if wanted is None:
+                    logger.warning(
+                        "Agent %s named no tags for conversation %s",
+                        agent.id,
+                        conversation_id,
+                    )
+                    return
+                await call_off_loop(
+                    put_tags,
+                    self.model_registry,
+                    acting,
+                    str(agent.id),
+                    conversation_id,
+                    wanted,
+                )
+        except Exception:  # the task-runner boundary, as for the turn itself
+            logger.exception("Turn %s: the tags were not updated", instance.id)
 
     async def _recorded(self, instance: Any, lifecycle: Any) -> Dict[str, Any]:
         """The turn taken, and how it ended recorded on its instance."""

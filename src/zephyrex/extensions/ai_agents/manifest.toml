@@ -27,6 +27,10 @@ name = "oauth_consumer"
 optional = true
 
 [[extension_dependencies]]
+name = "meta_labels"
+optional = true
+
+[[extension_dependencies]]
 name = "conversations"
 optional = false
 
