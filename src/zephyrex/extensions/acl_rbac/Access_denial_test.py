@@ -242,7 +242,7 @@ class TestWhatItCloses:
         with model_registry.DB.manager.engine.begin() as conn:
             conn.execute(sa.delete(table))
         assert reaches(world, world.member)
-        assert [known for _, known in SP._denials_seen.values()].count(False) >= 1
+        assert frozenset() in [named for _, named in SP._denials_seen.values()]
         denial = deny(world, world.owner, user_id=world.member.id)
         assert not reaches(world, world.member)
         assert remove(world, world.owner, denial).status_code == 200
@@ -253,9 +253,48 @@ class TestWhatItCloses:
         assert reaches(world, world.member)
         deny(world, world.owner, user_id=world.member.id)
         engine = world.registry.DB.manager.engine
-        SP._denials_seen[engine] = (time.monotonic(), False)
+        SP._denials_seen[engine] = (time.monotonic(), frozenset())
         monkeypatch.setattr(SP, "DENIALS_SEEN_TTL_SECONDS", 0.0)
         assert not reaches(world, world.member)
+
+    def test_only_those_a_no_may_name_are_looked_up(self, world, monkeypatch):
+        """By themselves, their team or their role in it; and everyone once
+        there are too many names to remember."""
+        base = world.registry.DB.manager.Base
+        looked_up = []
+        real = SP._denial_names
+
+        def names(denial_db_cls, user_id, *rest):
+            looked_up.append(user_id)
+            return real(denial_db_cls, user_id, *rest)
+
+        def reached(who) -> bool:
+            looked_up.clear()
+            session = world.registry.DB.session()
+            try:
+                with SP.team_reach_scope():
+                    denials = SP._team_reach(who.id, session, base).denials
+            finally:
+                session.close()
+            return bool(denials)
+
+        for whom in (
+            {"user_id": world.member.id},
+            {"team_id": world.team.id},
+            {"team_id": world.team.id, "role_id": env("USER_ROLE_ID")},
+        ):
+            denial = deny(world, world.owner, **whom)
+            with monkeypatch.context() as counted:
+                counted.setattr(SP, "_denial_names", names)
+                assert reached(world.member), whom
+                assert looked_up == [world.member.id]
+                assert not reached(world.stranger)
+                assert looked_up == []
+                counted.setattr(SP, "MAX_DENIED_SUBJECTS", 0)
+                counted.setattr(SP, "DENIALS_SEEN_TTL_SECONDS", 0.0)
+                assert not reached(world.stranger)
+                assert looked_up == [world.stranger.id]
+            assert remove(world, world.owner, denial).status_code == 200
 
     def test_more_than_a_request_carries_still_hold(self, world, monkeypatch):
         monkeypatch.setattr(SP, "MAX_RESOLVED_DENIALS", 0)

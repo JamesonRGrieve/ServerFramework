@@ -81,9 +81,9 @@ in `check_permission` alike:
   a record it merely points at.
 - It holds from the next request on, and from the next statement in the
   request that made it. A request already running (or a long task) reads who
-  is denied what once, with its team reach, and again after 5 seconds. An app
-  with no denials at all looks for the first one once a second per process, so
-  that one can take a second more to hold in another process. What
+  is denied what once, with its team reach, and again after 5 seconds. Whom
+  any denial names is read once a second per process, so the first one naming a
+  person or a team can take a second more to hold. What
   the server sent before stays sent. A conversation's or a room's live stream
   that is already open ends within a minute, as its access is rechecked. A public link to the record works for
   anyone who has it, a denied person too, so remove the link as well.

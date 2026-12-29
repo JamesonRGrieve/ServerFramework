@@ -1507,14 +1507,15 @@ _reach_listening = False
 _reach_listen_lock = threading.Lock()
 
 
-# Whether each database holds any explicit no, and when it was asked. A write to
+# Whom each database's explicit noes name, and when it was asked. A write to
 # them by this process replaces the lot (a primary and its replicas are engines
 # of their own) just before it commits: a request asking in between can still
-# keep "none" for DENIALS_SEEN_TTL_SECONDS.
+# keep the old answer for DENIALS_SEEN_TTL_SECONDS.
 DENIALS_SEEN_TTL_SECONDS = 1.0
-_denials_seen: "weakref.WeakKeyDictionary[Engine, tuple[float, bool]]" = (
-    weakref.WeakKeyDictionary()
-)
+MAX_DENIED_SUBJECTS = 5000
+_denials_seen: (
+    "weakref.WeakKeyDictionary[Engine, tuple[float, Optional[frozenset]]]"
+) = weakref.WeakKeyDictionary()
 _WROTE_DENIALS = "zephyrex_wrote_denials"
 
 
@@ -1690,21 +1691,34 @@ def _reach_walk(declarative_base: Any) -> Any:
     return walk
 
 
-def _any_denials(db: Session, denial_db_cls: Any, memo: _ReachMemo) -> bool:
-    """Whether the database holds any explicit no: asked once in
-    DENIALS_SEEN_TTL_SECONDS per process, so an app that uses none pays for
-    none. A request that has just written one asks for itself."""
+def _denied_subjects(
+    db: Session, denial_db_cls: Any, memo: _ReachMemo
+) -> Optional[frozenset]:
+    """The ids of every person and team a live denial names, expired ones too;
+    None past MAX_DENIED_SUBJECTS. Asked once in DENIALS_SEEN_TTL_SECONDS
+    per process, so whoever none names pays for none. A request that has just
+    written a denial, a team or a membership asks for itself."""
     engine = db.get_bind().engine
     known = _denials_seen
     now = time.monotonic()
     seen = known.get(engine)
     if seen is not None and not memo.wrote and now - seen[0] < DENIALS_SEEN_TTL_SECONDS:
         return seen[1]
-    live = select(denial_db_cls.id).where(denial_db_cls.deleted_at.is_(None))
-    found = db.execute(live.limit(1)).first() is not None
+    named = (
+        select(denial_db_cls.user_id, denial_db_cls.team_id)
+        .where(denial_db_cls.deleted_at.is_(None))
+        .distinct()
+        .limit(MAX_DENIED_SUBJECTS + 1)
+    )
+    rows = db.execute(named).all()
+    subjects = (
+        frozenset(str(subject) for row in rows for subject in row if subject)
+        if len(rows) <= MAX_DENIED_SUBJECTS
+        else None
+    )
     if not memo.wrote:
-        known[engine] = (now, found)
-    return found
+        known[engine] = (now, subjects)
+    return subjects
 
 
 def _denials_naming(
@@ -1714,7 +1728,12 @@ def _denials_naming(
     ``up``: each the table and id of its record and the flags it sets. None
     past MAX_RESOLVED_DENIALS."""
     denial_db_cls = _denial_class(declarative_base)
-    if denial_db_cls is None or not _any_denials(db, denial_db_cls, memo):
+    if denial_db_cls is None:
+        return ()
+    subjects = _denied_subjects(db, denial_db_cls, memo)
+    # A no to a role names its team too, and binds live members of that team
+    # only: ``up`` holds every such team.
+    if subjects is not None and subjects.isdisjoint((str(user_id), *map(str, up))):
         return ()
     flags = [level.denial_field for level in PermissionType]
     naming = select(
@@ -2347,7 +2366,7 @@ def _denials_kept(
     reach, and are part of the key a filter is kept under: someone nobody
     denies anything pays nothing for the rule in a statement. A no made by
     the request itself holds from its next statement. One made elsewhere
-    holds from the next request (the first one of all, in another process,
+    holds from the next request (the first to name that person or team,
     within DENIALS_SEEN_TTL_SECONDS), or TEAM_REACH_TTL_SECONDS on in a
     request that lasts.
     Anywhere else they are one uncorrelated ``NOT IN (SELECT ...)``.
