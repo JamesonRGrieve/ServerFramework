@@ -12,6 +12,7 @@ import json
 
 import pytest
 
+from zephyrex.extensions.ai_agents.BLL_AI_ExtensionRules import UserExtensionManager
 from zephyrex.extensions.ai_chains.BLL_AI_Chains import (
     ChainRunManager,
     ChainStepManager,
@@ -23,7 +24,9 @@ from zephyrex.extensions.ai_chains.chain_fixtures_test import (
 )
 from zephyrex.extensions.ai_chains.ChainEngine import ChainEngine
 from zephyrex.extensions.ExternalErrors import TransientExternalError
+from zephyrex.logic.BLL_Extensions import ExtensionManager
 from zephyrex.pydantic2.registry import ModelRegistry
+from zephyrex.testing.factories import create_user
 
 
 class TestSteps(ChainFixtures):
@@ -326,6 +329,25 @@ class TestAbilitySteps(ChainFixtures):
         )
         run = await self._run(admin_a, model_registry, chain)
         assert run.status == "failed" and "not an ability that can run" in run.error
+
+    async def test_an_ability_of_a_switched_off_extension_fails_its_step(
+        self, server, model_registry
+    ):
+        user = create_user(server)
+        chain = self._chain(user, model_registry)
+        listing = ability_id(model_registry, "ai_prompts", "list_prompts")
+        self._step(
+            user, model_registry, chain, "prompts", "ability", 1, ability_id=listing
+        )
+        run = await self._run(user, model_registry, chain)
+        assert run.status == "succeeded", run.error
+        [extension] = ExtensionManager.as_system(model_registry).list(name="ai_prompts")
+        self._m(UserExtensionManager, user, model_registry).create(
+            user_id=user.id, extension_id=extension.id, enabled=False
+        )
+        run = await self._run(user, model_registry, chain)
+        assert run.status == "failed"
+        assert "ai_prompts is switched off here" in run.error
 
 
 class TestBounds(ChainFixtures):

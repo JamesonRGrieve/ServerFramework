@@ -43,6 +43,7 @@ from sqlalchemy import select
 
 from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
+from zephyrex.extensions.ai_agents.BLL_AI_ExtensionRules import switched_off
 from zephyrex.extensions.ai_memories.BLL_AI_Memories import MAX_MEMORY_CHARACTERS
 from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptManager, PromptModel
 from zephyrex.extensions.conversations.BLL_Conversations import (
@@ -1000,8 +1001,8 @@ class AgentManager(AbstractBLLManager, RouterMixin):
         expose_in=(ExposeIn.REST,),
     )
     def abilities_route(self, agent_id: str) -> GrantedAbilities:
-        _visible(self, agent_id, "Agent not found")
-        grants = _as(AgentAbilityManager, self).grants(agent_id)
+        agent = _visible(self, agent_id, "Agent not found")
+        grants = _as(AgentAbilityManager, self).usable(agent)
         return GrantedAbilities(
             abilities=[
                 GrantedAbility(
@@ -1765,6 +1766,17 @@ class AgentAbilityManager(AbstractBLLManager, RouterMixin):
                     "only an administrator may grant it to an agent"
                 ),
             )
+
+    def usable(self, agent: Any) -> List[AbilityGrant]:
+        """The agent's grants, less those of the extensions its team or its
+        user has switched off."""
+        grants = self.grants(agent.id)
+        if not grants:
+            return []
+        off = switched_off(
+            self.model_registry, agent.team_id, agent.user_id or self.requester.id
+        )
+        return [grant for grant in grants if grant.extension not in off]
 
     def grants(self, agent_id: str) -> List[AbilityGrant]:
         """The abilities the agent may use: its enabled grants, each with

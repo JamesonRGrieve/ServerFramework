@@ -311,7 +311,7 @@ class AgentTurnExecutor(ManagerAccess):
         grants, the turn's root activity, its prompt and its tools."""
         agent = self._as(AgentManager, self.requester_id).get(id=instance.agent_id)
         acting = agent.user_id or self.requester_id
-        allowed = tool_names(self._as(AgentAbilityManager, acting).grants(agent.id))
+        allowed = tool_names(self._as(AgentAbilityManager, acting).usable(agent))
         invoker = AbilityInvoker(
             model_registry=self.model_registry, requester_id=acting, agent_id=agent.id
         )

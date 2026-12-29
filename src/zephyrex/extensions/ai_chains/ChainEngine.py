@@ -42,6 +42,7 @@ from zephyrex.extensions.ai_agents.AbilityInvoker import (
 )
 from zephyrex.extensions.ai_agents.ManagerAccess import ManagerAccess
 from zephyrex.extensions.ai_agents.BLL_AI_Agents import AbilityGrant
+from zephyrex.extensions.ai_agents.BLL_AI_ExtensionRules import switched_off
 from zephyrex.extensions.ai_chains.BLL_AI_Chains import (
     CANCELLED,
     END,
@@ -394,6 +395,12 @@ class ChainEngine(ManagerAccess):
         extension = self._as(ExtensionManager, state.acting).get(
             id=ability.extension_id
         )
+        if extension.name in switched_off(
+            self.model_registry, state.chain.team_id, state.acting
+        ):
+            raise ChainStepError(
+                f"step {step.name!r}: {extension.name} is switched off here"
+            )
         return AbilityGrant(
             ability_id=str(step.ability_id),
             name=ability.name,

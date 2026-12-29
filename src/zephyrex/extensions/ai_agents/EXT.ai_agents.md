@@ -117,10 +117,23 @@ from two extensions are offered as `<extension>__<name>`. `speak`,
 Short-term memory is `AgentMemory`; long-term memory is the `ai_memories`
 extension.
 
+### Extensions a team switches off
+
+A team admin rules an extension `off`, `on` or up to each `user`
+(`TeamExtension.rule`; no row is `user`), and a user chooses for themselves
+(`UserExtension.enabled`; no row is on). An agent or chain follows its own
+team's rule; where that leaves it to the user, or it has no team, the choice
+of the user it acts as. What is off is no tool: a turn isn't offered it, and
+a chain's step fails saying so. A change counts from the next turn or step.
+
+This takes tools away and nothing else. It grants no ability, closes no
+route of the extension, and doesn't reach a member's agents outside the team.
+
 ## Routes
 
 - CRUD: `/v1/agent`, `/v1/invocation-trigger`, `/v1/invocation-instance`,
   `/v1/agent-ability`, `/v1/agent-memory`, `/v1/activity`, `/v1/project`,
+  `/v1/team-extension`, `/v1/user-extension`,
   and the default routes of the link models (`/v1/project_conversation`,
   `/v1/provider_instance_agent`, ...).
 - `POST /v1/agent/{agent_id}/turn` `{payload}`: the finished turn.
