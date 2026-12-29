@@ -361,6 +361,7 @@ FINDING_9: Tuple[Tuple[str, str], ...] = (
     ("ai_agents", "invocation_instances"),
     ("ai_agents", "invocation_triggers"),
     ("ai_agents", "projects"),
+    ("ai_agents", "team_extensions"),
     ("ai_chains", "chains"),
     ("ai_memories", "memories"),
     ("ai_prompts", "prompts"),
@@ -456,6 +457,15 @@ MANAGER_STRICTER: Dict[Tuple[str, str, str], Tuple[frozenset, str]] = {
         )
         for level in ("VIEW", "EDIT", "DELETE", "CREATE")
     },
+    **{
+        ("ai_agents", "team_extensions", level): (
+            frozenset({"admin", "root"}),
+            "which extensions a team uses is the team's decision: only a live "
+            "admin of the team changes or removes a rule, not its creator "
+            "(Zephyrex Server, 2026-12-29)",
+        )
+        for level in ("EDIT", "DELETE")
+    },
     ("conversations", "conversation_users", "EDIT"): (
         frozenset({"creator", "root"}),
         "a membership holds only its participant's own favourite mark "
@@ -523,6 +533,18 @@ MANAGER_NOT_ASKED: Dict[Tuple[str, str, str], str] = {
         "agent_abilities",
         "EDIT",
     ): "its Update takes no field that grants nothing",
+    **{
+        (
+            "ai_agents",
+            table,
+            "EDIT",
+        ): "its Update takes no field that grants nothing"
+        for table in (
+            "agent_accounts",
+            "provider_instance_agents",
+            "user_extensions",
+        )
+    },
     (
         "ai_agents",
         "agent_context_prompts",
@@ -940,6 +962,8 @@ UNCHECKED_AT_CREATE: Dict[str, Tuple[str, ...]] = {
     "ai_agents": (
         "agents",
         "projects",
+        "team_extensions",
+        "user_extensions",
     ),
     "ai_chains": (
         "chain_webhooks",

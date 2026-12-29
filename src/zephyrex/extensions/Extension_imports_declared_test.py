@@ -34,6 +34,7 @@ _DISTRIBUTION_OF = {
     "markdown_it": "markdown-it-py",
     "mysql": "mysql-connector-python",
     "opentelemetry": "opentelemetry-api",
+    "PIL": "pillow",
     "prometheus_client": "prometheus-client",
     "psycopg2": "psycopg2-binary",
     "saml2": "pysaml2",

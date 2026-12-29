@@ -12,7 +12,7 @@ loaded this extension.
 from typing import Any, ClassVar, Dict, List
 
 from zephyrex.extensions.AbstractExtensionProvider import AbstractStaticExtension
-from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
+from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency, PIP_Dependency
 
 
 class EXT_Meta_Logging(AbstractStaticExtension):
@@ -27,6 +27,13 @@ class EXT_Meta_Logging(AbstractStaticExtension):
                 friendly_name="Database Connectivity",
                 optional=True,
                 reason="Keeps the audit log in InfluxDB, where one is set up",
+            ),
+            PIP_Dependency(
+                name="influxdb-client",
+                friendly_name="InfluxDB 2.x Python Library",
+                optional=True,
+                semver=">=1.36.0",
+                reason="Writes the audit log to InfluxDB",
             ),
         ]
     )

@@ -636,6 +636,16 @@ _NOT_EDITED = PLACEMENT_COLUMNS | {
 }
 
 
+def _without_none(annotation: Any) -> Any:
+    """``X`` of an ``Optional[X]``; anything else as it is."""
+    import typing
+
+    if typing.get_origin(annotation) is not typing.Union:
+        return annotation
+    options = [a for a in typing.get_args(annotation) if a is not type(None)]
+    return options[0] if len(options) == 1 else annotation
+
+
 def editable_field(manager: Any, db_cls: Any) -> Optional[Tuple[str, Any]]:
     """A field the manager's Update schema takes and the table stores, and a
     new value for it, so an EDIT changes nothing that grants access: free
@@ -658,9 +668,11 @@ def editable_field(manager: Any, db_cls: Any) -> Optional[Tuple[str, Any]]:
         # takes a Literal (a run's status).
         stored = getattr(manager.Model, "model_fields", {}).get(name)
         annotation = stored.annotation if stored is not None else info.annotation
-        if typing.get_origin(annotation) is typing.Union:
-            options = [a for a in typing.get_args(annotation) if a is not type(None)]
-            annotation = options[0] if len(options) == 1 else annotation
+        annotation = _without_none(annotation)
+        # ... or the other way round (a conversation agent's response style).
+        narrower = _without_none(info.annotation)
+        if typing.get_origin(narrower) is typing.Literal:
+            annotation = narrower
         if typing.get_origin(annotation) is typing.Literal:
             choices = typing.get_args(annotation)
             others.append((2, name, choices[1] if len(choices) > 1 else choices[0]))
