@@ -631,10 +631,12 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
             )
         return self.verify_mfa_code(method_id=mfa_method_id, code=code)
 
-    def login_methods(self) -> List[MultifactorMethodModel]:
+    def login_methods(self, **only: Any) -> List[MultifactorMethodModel]:
         """The caller's methods that can complete a login: enabled and
-        proven by a first correct code."""
-        return self.list(user_id=self.requester.id, is_enabled=True, verification=True)
+        proven by a first correct code; with ``only``, those it matches."""
+        return self.list(
+            user_id=self.requester.id, is_enabled=True, verification=True, **only
+        )
 
     def _set_state(self, mfa_method_id: str, **properties: Any) -> None:
         """Write server-owned method state (verification, is_enabled): never
@@ -1102,11 +1104,8 @@ class MultifactorEmailCodeManager(AbstractBLLManager, RouterMixin):
         methods = MultifactorMethodManager(
             requester_id=str(claims["sub"]), model_registry=self.model_registry
         )
-        for method in methods.login_methods():
-            if (
-                method.id == body.method_id
-                and method.method_type == MultifactorMethodType.EMAIL
-            ):
+        for method in methods.login_methods(id=body.method_id):
+            if method.method_type == MultifactorMethodType.EMAIL:
                 return methods.send_mfa_code(method.id)
         raise HTTPException(
             status_code=401, detail="No such email method for this account"

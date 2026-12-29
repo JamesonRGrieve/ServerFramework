@@ -22,7 +22,9 @@ from zephyrex.extensions.acl_rbac.BLL_ACL import (
     PermissionModel,
 )
 from zephyrex.extensions.acl_rbac.EXT_ACL import AclRbacExtension
+from zephyrex.database import StaticPermissions
 from zephyrex.logic import BLL_Auth
+from zephyrex.testing.factories import create_user
 
 
 class TestCanonicalClassLocation:
@@ -52,6 +54,27 @@ class TestCanonicalClassLocation:
         # generator, invitation special-case).
         assert "_acl_hooks" in src
         assert "permission_db_class" in src
+
+
+def test_an_app_without_the_extension_asks_for_no_permissions_table(
+    isolated_extension_server,
+):
+    """The hook is the process's, set once this module is imported; the
+    table is the app's. An app without the extension, beside one with it,
+    failed every permission-filtered statement on a missing table."""
+    server = isolated_extension_server("")
+    registry = server.app.state.model_registry
+    base = registry.DB.manager.Base
+    assert BLL_Auth._acl_hooks["permission_db_class"] is not None
+    assert "permissions" not in base.metadata.tables
+    assert StaticPermissions._permission_class(base) is None
+
+    user = create_user(server)
+    teams = BLL_Auth.TeamManager(requester_id=user.id, model_registry=registry)
+    team = teams.create(name="No grants here")
+    assert team.id in {listed.id for listed in teams.list()}
+    teams.update(team.id, name="Still none")
+    assert "permissions" not in base.metadata.tables
 
 
 class TestPermissionCreateValidation:

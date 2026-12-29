@@ -498,6 +498,18 @@ def _is_permission_class(cls: Any) -> bool:
     return issubclass(cls, permission_db_cls)
 
 
+def _permission_class(declarative_base: Any) -> Any:
+    """The Permission table's mapped class, or None in an app that did not
+    load ``acl_rbac``. The hook alone does not tell: it is the process's,
+    while the table is the app's. An app beside one with the extension (two
+    in one process) queried a ``permissions`` table it does not have."""
+    hook = _acl_hooks["permission_db_class"]
+    metadata = getattr(declarative_base, "metadata", None)
+    if hook is None or metadata is None or "permissions" not in metadata.tables:
+        return None
+    return hook(declarative_base)
+
+
 def granted_flags(kwargs: Dict[str, Any]) -> List["PermissionType"]:
     """The permission levels a Permission's fields set (``can_view`` ...)."""
     return [level for level in PermissionType if kwargs.get(level.value)]
@@ -1208,9 +1220,8 @@ def check_permission(
         # grant access. Skipping this block is a fail-closed default:
         # absent the extension, a user without team admin rights never
         # sees a record they did not create.
-        permission_db_class_hook = _acl_hooks["permission_db_class"]
-        if permission_db_class_hook is not None:
-            permission_db_cls = permission_db_class_hook(declarative_base)
+        permission_db_cls = _permission_class(declarative_base)
+        if permission_db_cls is not None:
             direct_permission = (
                 db.query(permission_db_cls)
                 .filter(
@@ -1965,12 +1976,11 @@ def _build_direct_permission_filter(
     # below evaluates to ``False`` against an empty exists()-style
     # ``SELECT 1 WHERE FALSE``, so the caller's overall permission
     # filter is fail-closed by construction.
-    permission_db_class_hook = _acl_hooks["permission_db_class"]
-    if permission_db_class_hook is None:
+    permission_db_cls = _permission_class(declarative_base)
+    if permission_db_cls is None:
         from sqlalchemy import literal
 
         return literal(False)
-    permission_db_cls = permission_db_class_hook(declarative_base)
     user_team_db_cls = UserTeamModel.DB(declarative_base)
 
     resource_db_cls = _resolve_db_class(resource_cls, declarative_base)
@@ -2955,8 +2965,7 @@ def _build_permission_filter(
     # so the framework restricts access to the creator-only / team-
     # membership / invitation-driven branches above. This is the
     # documented fail-closed default.
-    permission_db_class_hook = _acl_hooks["permission_db_class"]
-    if permission_db_class_hook is not None:
+    if _permission_class(declarative_base) is not None:
         direct_permissions = _build_direct_permission_filter(
             user_id,
             resource_cls,

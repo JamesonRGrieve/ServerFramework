@@ -13,6 +13,8 @@ app. Tests that toggle whether a client library is installed are tagged
 ``@pytest.mark.unit`` and swap the module's driver flag with ``monkeypatch``.
 """
 
+import os
+
 import pytest
 
 from zephyrex.extensions.database import PRV_InfluxDB as influx_module
@@ -299,9 +301,13 @@ class TestPRVInfluxDBLive:
     @pytest.mark.external_api(provider="influxdb")
     @pytest.mark.asyncio
     async def test_write_data_v2(self, live_instance):
-        """Data write against a live InfluxDB 2.x bucket."""
+        """Data write against a live InfluxDB 2.x bucket: the sandbox's own,
+        when its environment names one."""
         result = await PRV_InfluxDB.write_data(
-            live_instance(bucket="_monitoring", org="_test_org"),
+            live_instance(
+                bucket=os.environ.get("INFLUXDB_BUCKET") or "_monitoring",
+                org=os.environ.get("INFLUXDB_ORG") or "_test_org",
+            ),
             "temperature,sensor=1 value=23.5",
         )
         assert isinstance(result, str)
