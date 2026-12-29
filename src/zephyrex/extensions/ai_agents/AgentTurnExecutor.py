@@ -85,6 +85,7 @@ from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.BLL_Extensions import AbilityManager, ExtensionManager
 from zephyrex.logic.BLL_Providers import RotationManager
+from zephyrex.logic.RequestPriority import AGENT, calling_as
 from zephyrex.logic.RootAccess import live_row
 
 # The model transport: (messages, tools) -> {"message": {role, content,
@@ -238,7 +239,8 @@ class AgentTurnExecutor(ManagerAccess):
     async def _recorded(self, instance: Any, lifecycle: Any) -> Dict[str, Any]:
         """The turn taken, and how it ended recorded on its instance."""
         try:
-            summary = await self._run_turn(instance)
+            with calling_as(AGENT):
+                summary = await self._run_turn(instance)
         except (BaseExternalError, HTTPException, ToolInvocationError) as failed:
             reason = failed.detail if isinstance(failed, HTTPException) else str(failed)
             failure: Dict[str, Any] = await call_off_loop(

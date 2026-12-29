@@ -3,7 +3,8 @@
 
 An instance whose ``max_in_flight`` setting is a positive whole number is
 sent at most that many calls at once by this process; the rest wait, first
-come first served. A call that is cancelled while it waits (its request
+come first served, or by the instance's ``priorities`` setting
+(``RequestPriority``). A call that is cancelled while it waits (its request
 ended, its task was cancelled) leaves the queue and is never sent. With a
 ``queue_timeout_seconds`` setting, a call that has waited that long gives up
 with a ``TransientExternalError``, so the rotation moves on to its next
@@ -22,10 +23,17 @@ import asyncio
 import threading
 import time
 import weakref
-from collections import deque
-from typing import Any, AsyncIterator, Callable, Deque, Dict, Optional, Tuple
+from bisect import insort
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
 
 from zephyrex.lib.Logging import logger
+from zephyrex.logic.RequestPriority import (
+    DEFAULT_PRIORITY,
+    PRIORITIES,
+    STEP_SECONDS,
+    Rules,
+    rules_from,
+)
 
 MAX_IN_FLIGHT = "max_in_flight"
 QUEUE_TIMEOUT_SECONDS = "queue_timeout_seconds"
@@ -33,13 +41,16 @@ QUEUE_TIMEOUT_SECONDS = "queue_timeout_seconds"
 
 class _Waiter:
     """One queued call: ``granted`` once a slot is handed to it (under the
-    gate's lock), then ``wake`` tells it so on its own thread or loop."""
+    gate's lock), then ``wake`` tells it so on its own thread or loop.
+    ``turn`` orders the queue: when it came, later by ``STEP_SECONDS`` for
+    each step its priority is behind the first."""
 
-    __slots__ = ("granted", "wake")
+    __slots__ = ("granted", "wake", "turn")
 
-    def __init__(self, wake: Callable[[], None]) -> None:
+    def __init__(self, wake: Callable[[], None], priority: int) -> None:
         self.granted = False
         self.wake = wake
+        self.turn = time.monotonic() + priority * STEP_SECONDS
 
 
 class Gate:
@@ -48,7 +59,8 @@ class Gate:
     def __init__(self, limit: int) -> None:
         self.limit = limit
         self.in_flight = 0
-        self._waiters: Deque[_Waiter] = deque()
+        # In the order they go: by turn, and by arrival for the same turn.
+        self._waiters: List[_Waiter] = []
         self._lock = threading.Lock()
 
     @property
@@ -66,11 +78,17 @@ class Gate:
             return True
         return False
 
+    def _queue(self, wake: Callable[[], None], priority: int) -> _Waiter:
+        """A new waiter in its place in the queue (under the lock)."""
+        waiter = _Waiter(wake, priority)
+        insort(self._waiters, waiter, key=lambda queued: queued.turn)
+        return waiter
+
     def release(self) -> None:
-        """Hand the slot to the longest waiter still waiting, or free it."""
+        """Hand the slot to the waiter whose turn is next, or free it."""
         with self._lock:
             while self._waiters:
-                waiter = self._waiters.popleft()
+                waiter = self._waiters.pop(0)
                 waiter.granted = True
                 try:
                     waiter.wake()
@@ -91,7 +109,9 @@ class Gate:
                 return
         self.release()
 
-    async def acquire(self, timeout: Optional[float] = None) -> None:
+    async def acquire(
+        self, timeout: Optional[float] = None, priority: int = DEFAULT_PRIORITY
+    ) -> None:
         loop = asyncio.get_running_loop()
         arrived: asyncio.Future[None] = loop.create_future()
 
@@ -101,8 +121,7 @@ class Gate:
         with self._lock:
             if self._try_take():
                 return
-            waiter = _Waiter(wake)
-            self._waiters.append(waiter)
+            waiter = self._queue(wake, priority)
         try:
             async with asyncio.timeout(timeout):
                 await arrived
@@ -110,15 +129,16 @@ class Gate:
             self._leave(waiter)
             raise
 
-    def acquire_blocking(self, timeout: Optional[float] = None) -> bool:
+    def acquire_blocking(
+        self, timeout: Optional[float] = None, priority: int = DEFAULT_PRIORITY
+    ) -> bool:
         """For a synchronous caller: True once a slot is held, False when
         ``timeout`` passed first."""
         event = threading.Event()
         with self._lock:
             if self._try_take():
                 return True
-            waiter = _Waiter(event.set)
-            self._waiters.append(waiter)
+            waiter = self._queue(event.set, priority)
         if event.wait(timeout):
             return True
         with self._lock:
@@ -162,12 +182,12 @@ def saturated(instance_id: str) -> bool:
     return gate is not None and not gate.has_room()
 
 
-# How long this process trusts its copy of the two settings. A write through
+# How long this process trusts its copy of the three settings. A write through
 # ProviderInstanceSettingManager in this process clears it at once
 # (forget_limits); one made by another worker applies within this long.
 CACHE_SECONDS = 30.0
 
-# Per app registry: when the two settings were read, and every instance's
+# Per app registry: when the settings were read, and every instance's
 # values of them ({instance id: {key: value}}). Most apps set neither, so a
 # call costs a dictionary lookup, not a query.
 _limits_cache: Dict[int, Tuple[float, Dict[str, Dict[str, str]]]] = {}
@@ -193,14 +213,14 @@ def _settings_table(registry: Any) -> Dict[str, Dict[str, str]]:
 
 
 def _read_settings(registry: Any) -> Dict[str, Dict[str, str]]:
-    """Every live instance's values of the two settings, in one read per key."""
+    """Every live instance's values of the settings, in one read per key."""
     from zephyrex.lib.Environment import env
     from zephyrex.lib.SecretEncryption import decrypt_secret
     from zephyrex.logic.BLL_Providers import ProviderInstanceSettingModel
 
     table: Dict[str, Dict[str, str]] = {}
     db = ProviderInstanceSettingModel.DB(registry.DB.manager.Base)
-    for key in (MAX_IN_FLIGHT, QUEUE_TIMEOUT_SECONDS):
+    for key in (MAX_IN_FLIGHT, QUEUE_TIMEOUT_SECONDS, PRIORITIES):
         for row in db.list(
             requester_id=env("ROOT_ID"),
             model_registry=registry,
@@ -231,6 +251,20 @@ def limits_of(
         logger.debug(f"in-flight limit unreadable, none applied: {exc}")
         return None, None
     return limits_from(values)
+
+
+def priorities_of(registry: Any, provider_instance: Any) -> Rules:
+    """``provider_instance``'s rules for who goes first, from the cached
+    settings: none when it has none or they cannot be read."""
+    instance_id = getattr(provider_instance, "id", None)
+    if registry is None or instance_id is None:
+        return {}
+    try:
+        raw = _settings_table(registry).get(str(instance_id), {}).get(PRIORITIES)
+    except Exception as exc:  # noqa: BLE001 - unreadable settings: no order
+        logger.debug(f"priorities unreadable, none applied: {exc}")
+        return {}
+    return rules_from(raw)
 
 
 def limits_from(values: Any) -> "tuple[Optional[int], Optional[float]]":

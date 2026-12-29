@@ -62,6 +62,7 @@ from zephyrex.logic.AbstractLogicManager.ownership import (
     without,
 )
 from zephyrex.logic.BLL_Auth import UserManager, UserModel, register_login_check
+from zephyrex.logic.RequestPriority import register_priority_fact
 from zephyrex.pydantic2.fastapi import RouterMixin
 from zephyrex.pydantic2.fastapi.types import RouteType
 from zephyrex.pydantic2.registry import BaseModel
@@ -420,6 +421,20 @@ def require_active_subscription(user_id: str, model_registry: Any) -> None:
 
 
 register_login_check("payment", require_active_subscription)
+
+
+def _paid_plans(model_registry: Any, user_id: str) -> List[str]:
+    """The plans of the user's active subscriptions, and ``active`` for any."""
+    paid = live_rows(
+        PaymentSubscriptionModel,
+        model_registry,
+        where=lambda db: [db.user_id == user_id, db.active.is_(True)],
+    )
+    return [str(s.plan_id) for s in paid if s.plan_id] + (["active"] if paid else [])
+
+
+# A provider instance's ``priorities`` may rank subscribers' calls.
+register_priority_fact("subscription", _paid_plans)
 
 
 # What a subscription's provider reports once it has ended for good.

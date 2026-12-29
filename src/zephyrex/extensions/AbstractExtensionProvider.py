@@ -1464,6 +1464,15 @@ DISPATCH_SETTINGS: Tuple[InstanceSetting, ...] = (
         "gives up as a transient failure, so the rotation tries its next "
         "instance. Unset: it waits until a slot frees or its caller goes.",
     ),
+    InstanceSetting(
+        "priorities",
+        "With max_in_flight, who goes first when calls wait, as JSON from 1 "
+        '(first) to 5 (last): {"origin": {"agent": 4}, "role": {"admin": 2}, '
+        '"team": {"<team id>": 1}, "subscription": {"active": 2}}. A call '
+        "nothing names is 3; each step is worth 10 seconds of waiting, so "
+        "nobody waits for good. Unset: first come first served.",
+        multiline=True,
+    ),
 )
 
 

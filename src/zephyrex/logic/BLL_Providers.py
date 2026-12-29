@@ -104,17 +104,40 @@ class _CallProvider:
     # read with the instance: None sends the call at once.
     max_in_flight: Optional[int] = None
     queue_timeout: Optional[float] = None
+    # The call's place in the instance's queue (RequestPriority), from its
+    # origin; None where the instance ranks nobody. Reads the database.
+    priority_from: Optional[Callable[[str], int]] = None
 
 
 def _call_provider(
-    registry: Any, provider_instance: Any, args: tuple, kwargs: Dict[str, Any]
+    registry: Any,
+    provider_instance: Any,
+    args: tuple,
+    kwargs: Dict[str, Any],
+    requester_id: Any,
 ) -> _CallProvider:
     """The step that calls ``provider_instance``, carrying its in-flight
-    limit (read from ``registry``'s cached settings, not per call)."""
+    limit (read from ``registry``'s cached settings, not per call). The call
+    is for the ``requester_id`` among its arguments, else for the
+    rotation's."""
     from zephyrex.logic import ProviderInFlight
+    from zephyrex.logic.RequestPriority import priority_of
 
     limit, timeout = ProviderInFlight.limits_of(registry, provider_instance)
-    return _CallProvider(provider_instance, args, kwargs, limit, timeout)
+    rules = ProviderInFlight.priorities_of(registry, provider_instance) if limit else {}
+    user_id = kwargs.get("requester_id") or requester_id
+
+    def priority_from(origin: str) -> int:
+        return priority_of(rules, origin, registry, user_id)
+
+    return _CallProvider(
+        provider_instance,
+        args,
+        kwargs,
+        limit,
+        timeout,
+        priority_from if rules else None,
+    )
 
 
 def _queue_timed_out(step: _CallProvider) -> Exception:
@@ -132,13 +155,17 @@ def _queue_timed_out(step: _CallProvider) -> Exception:
 def _call_held(step: _CallProvider, callable_func: Callable[..., Any]) -> Any:
     """Call the step's instance synchronously, within its in-flight limit."""
     from zephyrex.logic import ProviderInFlight
+    from zephyrex.logic.RequestPriority import DEFAULT_PRIORITY, call_origin
 
     gate = ProviderInFlight.gate_for(
         getattr(step.provider_instance, "id", None), step.max_in_flight
     )
     if gate is None:
         return callable_func(step.provider_instance, *step.args, **step.kwargs)
-    if not gate.acquire_blocking(step.queue_timeout):
+    priority = DEFAULT_PRIORITY
+    if step.priority_from is not None and not gate.has_room():
+        priority = step.priority_from(call_origin())
+    if not gate.acquire_blocking(step.queue_timeout, priority):
         raise _queue_timed_out(step)
     slot = ProviderInFlight.slot_of(gate)
     try:
@@ -262,14 +289,18 @@ async def _adrive_rotation(
         """The call, within its instance's in-flight limit: over it, the
         call waits its turn here, and a cancelled wait is never sent."""
         from zephyrex.logic import ProviderInFlight
+        from zephyrex.logic.RequestPriority import DEFAULT_PRIORITY, call_origin
 
         gate = ProviderInFlight.gate_for(
             getattr(step.provider_instance, "id", None), step.max_in_flight
         )
         if gate is None:
             return await call(step)
+        priority = DEFAULT_PRIORITY
+        if step.priority_from is not None and not gate.has_room():
+            priority = await run_in_threadpool(step.priority_from, call_origin())
         try:
-            await gate.acquire(step.queue_timeout)
+            await gate.acquire(step.queue_timeout, priority)
         except TimeoutError:
             raise _queue_timed_out(step) from None
         slot = ProviderInFlight.slot_of(gate)
@@ -2660,7 +2691,7 @@ class RotationManager(AbstractBLLManager, RouterMixin):
         )
         try:
             result = yield _call_provider(
-                self.model_registry, provider_instance, args, kwargs
+                self.model_registry, provider_instance, args, kwargs, self.requester.id
             )
         except Exception as exc:
             self._release_usd_hold(usd_quota)
@@ -3045,7 +3076,11 @@ class RotationManager(AbstractBLLManager, RouterMixin):
                         usd_quota=usd_quota,
                     )
                     result = yield _call_provider(
-                        self.model_registry, provider_instance, args, kwargs
+                        self.model_registry,
+                        provider_instance,
+                        args,
+                        kwargs,
+                        self.requester.id,
                     )
                     # Success metrics — Item 34. Emission is best-effort.
                     elapsed_ms = (time.monotonic() - attempt_started_at) * 1000.0

@@ -85,6 +85,13 @@ cannot reach, so payment registers it as its login check
 (password, MFA, every sign-in extension and grant) in an app that loaded
 payment, before any session is issued.
 
+## Subscribers first
+
+A provider instance's `priorities` setting may rank calls by
+`subscription`: a plan's id, or `active` for any active subscription (see
+"Who goes first" in `PRV.Patterns.md`). It reads the recorded
+subscriptions and calls no provider.
+
 ## Tests
 
 Provider wire tests run against local servers answering as each API does;

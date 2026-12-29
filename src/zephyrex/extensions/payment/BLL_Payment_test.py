@@ -29,6 +29,7 @@ from zephyrex.extensions.payment.EXT_Payment_test import (
 )
 from zephyrex.extensions.payment.PRV_Stripe_Payment import PRV_Stripe_Payment
 from zephyrex.lib.Environment import env
+from zephyrex.logic import RequestPriority
 from zephyrex.logic.BLL_Auth import UserManager, UserModel
 from zephyrex.testing.factories import TEST_PASSWORD, current_if_match
 
@@ -247,6 +248,34 @@ class TestPaymentRecords(ExtensionServerMixin):
             model_registry=registry, requester_id=env("ROOT_ID")
         ).get(id=record.id)
         assert mirrored.status == "canceled" and not mirrored.active
+
+    def test_a_provider_instance_may_rank_subscribers(self, server, registry, payer):
+        """Its ``priorities`` name a plan, or ``active`` for any; a
+        subscription that lapsed ranks nobody."""
+        subscriptions = PaymentSubscriptionManager(
+            model_registry=registry, requester_id=env("ROOT_ID")
+        )
+        record = subscriptions.create(
+            user_id=payer.id,
+            provider="stripe",
+            provider_instance_id="inst",
+            external_id=f"sub_{uuid.uuid4().hex[:8]}",
+            plan_id="gold",
+            status="active",
+            active=True,
+            refreshed_at=datetime.now(UTC),
+        )
+
+        def ranked(rules: Dict[str, int]) -> int:
+            RequestPriority._cache.clear()
+            return RequestPriority.priority_of(
+                {"subscription": rules}, "request", registry, payer.id
+            )
+
+        assert ranked({"gold": 1, "active": 2}) == 1
+        assert ranked({"silver": 1, "active": 2}) == 2
+        subscriptions.update(record.id, status="canceled", active=False)
+        assert ranked({"gold": 1, "active": 2}) == RequestPriority.DEFAULT_PRIORITY
 
     def password_login(self, server, user: Any) -> Any:
         credentials = base64.b64encode(f"{user.email}:{TEST_PASSWORD}".encode())

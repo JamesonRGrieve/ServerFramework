@@ -979,6 +979,29 @@ built with it: `AbstractGraphQLProvider`'s and the email send path. The base
 `RateLimitExternalError`, which pauses on the same provider rather than
 rotating. Quota tracking is a different dimension and applies independently.
 
+### Who goes first
+An instance with `max_in_flight` queues the calls over it, first come first
+served, in each server process (`logic/ProviderInFlight.py`). Its
+`priorities` setting ranks them from 1 (first) to 5 (last); a call no rule
+names is 3, and one that several name takes the most urgent:
+
+```json
+{"origin": {"agent": 4, "background": 5},
+ "role": {"admin": 2},
+ "team": {"<team id>": 1},
+ "subscription": {"<plan id>": 2, "active": 3}}
+```
+
+- `origin` is `request`, `background` or `agent` (an agent's turn); code
+  names another with `with calling_as("…"):` (`logic/RequestPriority.py`).
+- `role` is a role's name, held in any team. `subscription` needs the
+  payment extension; an extension adds a kind of its own with
+  `register_priority_fact(kind, fact)`.
+- Each step is worth 10 seconds of waiting, so nobody waits for good: a 5
+  goes before every 1 that arrives more than 40 seconds after it.
+- Rules are looked up only when a call has to wait. What a user is is kept
+  30 seconds. A rule that cannot be read is left out with a warning.
+
 ### `is_configured` vs `health_check`
 `is_configured() -> bool` is startup readiness (see "Configuration and
 readiness"). `health_check() -> HealthReport` performs a live, lightweight

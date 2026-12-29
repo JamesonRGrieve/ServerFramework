@@ -74,6 +74,7 @@ class TestProviderSettings(ExtensionServerMixin):
             # Every instance's own, whatever its provider (ProviderInFlight).
             "max_in_flight",
             "queue_timeout_seconds",
+            "priorities",
         }
         assert settings["aws_secret_key"]["write_only"] is True
         assert settings["aws_secret_key"]["env"] == "AWS_SECRET_ACCESS_KEY"
