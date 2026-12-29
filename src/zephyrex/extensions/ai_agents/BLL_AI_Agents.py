@@ -49,7 +49,7 @@ from croniter import croniter
 from fastapi import HTTPException, Request
 from pydantic import BaseModel as RouteModel
 from pydantic import ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
@@ -1201,7 +1201,7 @@ class ConversationAgentManager(AbstractBLLManager, RouterMixin):
                     status_code=409, detail="This answers no one's message"
                 )
             message = asked[0]
-        if not _woken_seats(self.model_registry, message):
+        if not _wakes_any(self.model_registry, message):
             raise HTTPException(
                 status_code=409, detail="No agent answers in this conversation"
             )
@@ -2201,6 +2201,32 @@ async def _wake_agents_for(
             continue
         if listening:
             await call_off_loop(count_firing, registry, listening[0])
+
+
+def _wakes_any(registry: Any, message: Any) -> bool:
+    """Whether ``_woken_seats`` would name any seat, read as one row."""
+    root = env("ROOT_ID")
+    seats = ConversationAgentManager(requester_id=root, model_registry=registry)
+    trigger = InvocationTriggerManager(requester_id=root, model_registry=registry).DB
+    listening = select(trigger.agent_id).where(
+        trigger.invocation_type == "event",
+        trigger.event_source == "conversation_message",
+        trigger.enabled.is_(True),
+        trigger.deleted_at.is_(None),
+    )
+    return bool(
+        seats.list(
+            conversation_id=message.conversation_id,
+            active=True,
+            filters=[
+                or_(
+                    seats.DB.auto_respond.is_(True),
+                    seats.DB.agent_id.in_(listening),
+                )
+            ],
+            limit=1,
+        )
+    )
 
 
 def _woken_seats(registry: Any, message: Any) -> List[Tuple[Any, List[Any]]]:

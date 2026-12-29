@@ -26,8 +26,9 @@ package (field ACL, JSON encoding, pydantic, SQLAlchemy, driver, the rest
 of zephyrex) next to the database time, plus the top functions.
 
 BENCH_SECTIONS=denials (either database) times every route and the filter
-three ways on the same rows: without the explicit noes' rule, with it and no
-denial, and with BENCH_DENIALS of them (1000), a tenth naming the reader.
+without the explicit noes' rule and with it, in turn, on the same rows: with no
+denial, with BENCH_DENIALS of them (1000), a tenth naming the reader, and with
+as many of which none names the reader.
 
 BENCH_SCALE (required; 10000 measured sf-lat-*) sets the rows per busy table; BENCH_REPS
 (default 5) the timed repetitions per measurement; BENCH_SECTIONS (default
@@ -1200,10 +1201,19 @@ class TestBenchLatency(ExtensionServerMixin):
             return None
 
         out: Dict[str, Any] = {}
-        for turn in range(1, 5):
-            pair = [("without the rule", nothing), ("no denials", rule)]
-            for label, denial_class in pair if turn % 2 else reversed(pair):
-                out[f"{label} {turn}"] = timed(label, denial_class)
+
+        def compared(without: str, within: str) -> None:
+            pair = [(without, nothing), (within, rule)]
+            for turn in range(1, 5):
+                for label, denial_class in pair if turn % 2 else reversed(pair):
+                    out[f"{label} {turn}"] = timed(label, denial_class)
+
+        def analyze() -> None:
+            if engine.dialect.name == "postgresql":
+                with engine.begin() as conn:
+                    conn.exec_driver_sql("ANALYZE")
+
+        compared("without the rule", "no denials")
         # Not the reader's own conversations: no denial binds their owner.
         conv, users = t["conversations"], t["users"]
         with engine.connect() as conn:
@@ -1231,11 +1241,17 @@ class TestBenchLatency(ExtensionServerMixin):
             for i in range(DENIALS)
         ]
         self._insert(engine, table, rows)
-        if engine.dialect.name == "postgresql":
-            with engine.begin() as conn:
-                conn.exec_driver_sql("ANALYZE")
-        for turn in range(1, 5):
-            out[f"{DENIALS} denials {turn}"] = timed(str(DENIALS), rule)
+        analyze()
+        compared("without, reader named", f"{DENIALS} denials")
+        # Most people in an app that uses denials: some exist, none is theirs.
+        me = s["b1"].id
+        someone = next(user_id for user_id in others if user_id != me)
+        with engine.begin() as conn:
+            conn.execute(
+                sa.update(table).where(table.c.user_id == me).values(user_id=someone)
+            )
+        analyze()
+        compared("without, reader not named", "reader not named")
         return out
 
     def test_bench_latency(self, server: Any, model_registry: Any) -> None:
