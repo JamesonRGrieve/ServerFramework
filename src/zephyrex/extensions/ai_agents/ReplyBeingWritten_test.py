@@ -135,18 +135,23 @@ class TestReplyBeingWritten(ExtensionServerMixin):
             (chat, "reply.ended", message.id),
         ]
 
-    async def test_a_reply_to_a_deleted_message_is_not_shown(
-        self, server, admin_a, teammate, message, told, model_registry
+    def test_a_reply_to_a_deleted_message_is_not_shown(
+        self, server, admin_a, teammate, message, model_registry
     ):
         turn = self._turn(admin_a, model_registry, message)
-
-        def deleted_meanwhile() -> List[Any]:
-            MessageManager(
-                requester_id=teammate.id, model_registry=model_registry
-            ).delete(id=message.id)
-            return self._replying(server, teammate, message.conversation_id)
-
-        assert await self._run(turn, admin_a, model_registry, deleted_meanwhile) == []
+        chat = message.conversation_id
+        root_update(
+            InvocationInstanceModel,
+            model_registry,
+            turn.id,
+            status="running",
+            started_at=utc_now(),
+        )
+        assert len(self._replying(server, teammate, chat)) == 1
+        MessageManager(requester_id=teammate.id, model_registry=model_registry).delete(
+            id=message.id
+        )
+        assert self._replying(server, teammate, chat) == []
 
     async def test_a_turn_on_no_message_is_no_reply(
         self, server, admin_a, message, told, model_registry
