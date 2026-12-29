@@ -63,6 +63,7 @@ def register_invitation_hooks(
 # acl_rbac extension hooks — populated when `acl_rbac.BLL_ACL` is imported (Scope #5).
 _acl_hooks: dict = {
     "permission_db_class": None,  # (declarative_base) -> SA model
+    "denial_db_class": None,  # (declarative_base) -> SA model of access_denials
     "create_permission": None,  # (resource_type, resource_id, user_id, can_*, model_registry, **kw) -> Any
 }
 
@@ -70,10 +71,12 @@ _acl_hooks: dict = {
 def register_acl_hooks(
     *,
     permission_db_class=None,
+    denial_db_class=None,
     create_permission=None,
 ) -> None:
     for name, fn in (
         ("permission_db_class", permission_db_class),
+        ("denial_db_class", denial_db_class),
         ("create_permission", create_permission),
     ):
         if fn is not None:

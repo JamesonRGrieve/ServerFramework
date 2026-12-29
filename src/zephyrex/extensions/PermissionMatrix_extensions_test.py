@@ -991,6 +991,7 @@ UNCHECKED_AT_CREATE: Dict[str, Tuple[str, ...]] = {
         "conversations",
     ),
     "core": (
+        "access_denials",
         "failed_login_attempts",
         "invitations",
         "invitees",

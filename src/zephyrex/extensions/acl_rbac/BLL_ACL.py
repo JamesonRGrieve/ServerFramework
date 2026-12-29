@@ -12,15 +12,22 @@ imports it for every app that loads ``acl_rbac``) so `StaticPermissions` and
 any future caller can resolve the SA model lazily.
 """
 
-from datetime import datetime
-from typing import Any, ClassVar, Optional, Self, Type
+from datetime import datetime, timezone
+from typing import Any, ClassVar, List, Optional, Self, Type
 
 from fastapi import HTTPException
 from pydantic import Field, model_validator
 
+from zephyrex.database.AbstractDatabaseEntity import deleted_on_behalf_of
+from zephyrex.database.StaticPermissions import PermissionType
+from zephyrex.lib.CustomRoute import ExposeIn, custom_route
+from zephyrex.lib.DateTimeUtils import ensure_utc
 from zephyrex.lib.Environment import env
+from zephyrex.lib.ValidationErrors import field_error
 from zephyrex.pydantic2.registry import BaseModel
 from zephyrex.pydantic2.fastapi import RouterMixin
+from zephyrex.pydantic2.fastapi.types import RouteType
+from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -28,6 +35,7 @@ from zephyrex.logic.AbstractLogicManager import (
     StringSearchModel,
     UpdateMixinModel,
 )
+from zephyrex.logic.RootAccess import live_row, live_rows
 from zephyrex.logic.BLL_Auth import (
     RoleModel,
     TeamModel,
@@ -282,12 +290,379 @@ PermissionModel.Manager = PermissionManager
 
 
 # ---------------------------------------------------------------------------
+# Explicit noes (qq #813).
+# ---------------------------------------------------------------------------
+
+DENIAL_NOT_FOUND = "Access denial not found"
+
+
+class DenialRequest(BaseModel):
+    """Who may not do what with which record: one user, one team, or one
+    role of one team; at least one level."""
+
+    resource_type: str = Field(..., description="The record's table")
+    resource_id: str = Field(..., description="The record's id")
+    user_id: Optional[str] = Field(None, description="The user kept out")
+    team_id: Optional[str] = Field(None, description="The team kept out")
+    role_id: Optional[str] = Field(
+        None, description="With team_id: only that team's holders of this role"
+    )
+    deny_view: bool = Field(
+        False, description="May not see the record, nor do anything else with it"
+    )
+    deny_execute: bool = Field(False, description="May not run it")
+    deny_copy: bool = Field(False, description="May not copy it")
+    deny_edit: bool = Field(False, description="May not change it")
+    deny_delete: bool = Field(False, description="May not delete it")
+    deny_share: bool = Field(False, description="May not share it")
+    expires_at: Optional[datetime] = Field(
+        None, description="When it stops holding; never, if left out"
+    )
+
+    @model_validator(mode="after")
+    def names_someone_and_something(self) -> Self:
+        if bool(self.user_id) == bool(self.team_id):
+            raise ValueError("Name a user or a team, one of the two")
+        if self.role_id and not self.team_id:
+            raise ValueError("A role is denied within a team: name the team too")
+        if not any(getattr(self, level.denial_field) for level in PermissionType):
+            raise ValueError("Say what is denied: at least one deny_ field")
+        if self.expires_at is not None:
+            self.expires_at = ensure_utc(self.expires_at).astimezone(timezone.utc)
+        return self
+
+
+class AccessDenialModel(
+    ApplicationModel,
+    UpdateMixinModel,
+    UserModel.Reference.Optional,
+    TeamModel.Reference.Optional,
+    RoleModel.Reference.Optional,
+    metaclass=ModelMeta,
+):
+    """An explicit no on one record. It beats every grant, share and
+    shared-with-everyone rule (``StaticPermissions._denials_kept``), and
+    binds neither the record's owner or creator nor its team's admins."""
+
+    Manager: ClassVar[Type["AccessDenialManager"]] = None  # type: ignore[assignment]
+    team_id_names_audience: ClassVar[bool] = True
+    resource_type: str = Field(..., description="The record's table")
+    resource_id: str = Field(..., description="The record's id")
+    deny_view: bool = Field(False, description="May not see it, nor anything else")
+    deny_execute: bool = Field(False, description="May not run it")
+    deny_copy: bool = Field(False, description="May not copy it")
+    deny_edit: bool = Field(False, description="May not change it")
+    deny_delete: bool = Field(False, description="May not delete it")
+    deny_share: bool = Field(False, description="May not share it")
+    expires_at: Optional[datetime] = Field(None, description="When it stops holding")
+    # The row itself is ROOT's, so that its maker holds nothing by it.
+    denied_by_user_id: Optional[str] = Field(None, description="Who made it")
+
+    table_comment: ClassVar[str] = "Who may not reach a record, whatever grants it"
+    table_indexes: ClassVar[tuple[TableIndex, ...]] = (
+        TableIndex(
+            name="ix_access_denials_resource",
+            columns=("resource_type", "resource_id"),
+        ),
+    )
+
+    class Create(DenialRequest):
+        pass
+
+    class Update(BaseModel):
+        """A denial is not changed: remove it and make another."""
+
+    class Search(
+        ApplicationModel.Search,
+        UserModel.Reference.ID.Search,
+        TeamModel.Reference.ID.Search,
+        RoleModel.Reference.ID.Search,
+    ):
+        resource_type: Optional[StringSearchModel] = None
+        resource_id: Optional[StringSearchModel] = None
+
+
+class DenialEntry(BaseModel):
+    id: str
+    resource_type: str
+    resource_id: str
+    user_id: Optional[str] = None
+    team_id: Optional[str] = None
+    role_id: Optional[str] = None
+    deny_view: bool
+    deny_execute: bool
+    deny_copy: bool
+    deny_edit: bool
+    deny_delete: bool
+    deny_share: bool
+    expires_at: Optional[datetime] = None
+    denied_by_user_id: Optional[str] = None
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+
+class DenialList(BaseModel):
+    denials: List[DenialEntry]
+
+
+class DenialRemoved(BaseModel):
+    id: str
+
+
+def _entry(denial: Any) -> DenialEntry:
+    return DenialEntry(
+        **{name: getattr(denial, name) for name in DenialEntry.model_fields}
+    )
+
+
+class AccessDenialManager(AbstractBLLManager, RouterMixin):
+    """Denials are made, listed and removed by whoever may share the record
+    in their own right. The table itself is closed to everyone but the
+    server, so nothing generic (a list, a search, GraphQL) shows one."""
+
+    _model = AccessDenialModel
+    prefix: ClassVar[Optional[str]] = "/v1/access-denial"
+    tags: ClassVar[Optional[List[str]]] = ["Access Denials"]
+    routes_to_register: ClassVar[Optional[List[RouteType]]] = []
+
+    def _record_class(self, resource_type: str) -> Any:
+        """The mapped class of a record that can be denied, or 422."""
+        from zephyrex.database.StaticPermissions import (
+            _mapped_class_for_table,
+            deniable,
+        )
+
+        base = self.model_registry.DB.manager.Base
+        found = _mapped_class_for_table(base, resource_type)
+        if found is None or not deniable(found):
+            raise field_error(
+                ("resource_type",), "Access to this kind of record cannot be denied"
+            )
+        return found
+
+    def _require_may_deny(self, resource_type: str, resource_id: str) -> Any:
+        """The record's class, if the requester may say who is kept from it:
+        SHARE on it, in their own right. What the server shares with
+        everyone carries SHARE for everyone, so noes on its records are the
+        server's alone. A record they cannot see is 404."""
+        from zephyrex.database.StaticPermissions import (
+            PermissionResult,
+            can_manage_permissions,
+            check_permission,
+            is_server_id,
+        )
+
+        record_cls = self._record_class(resource_type)
+        requester_id = str(self.requester.id)
+        base = self.model_registry.DB.manager.Base
+        with self.read_session() as session:
+            record = (
+                session.query(record_cls).filter(record_cls.id == resource_id).first()
+            )
+            if record is None or getattr(record, "deleted_at", None) is not None:
+                raise HTTPException(status_code=404, detail="Record not found")
+            if is_server_id(requester_id):
+                return record_cls
+            seen, _ = check_permission(
+                requester_id,
+                record_cls,
+                resource_id,
+                session,
+                base,
+                PermissionType.VIEW,
+            )
+            if seen != PermissionResult.GRANTED:
+                raise HTTPException(status_code=404, detail="Record not found")
+            owners = {
+                str(getattr(record, name, None) or "")
+                for name in ("user_id", "created_by_user_id")
+            }
+            allowed, _ = can_manage_permissions(
+                requester_id,
+                resource_type,
+                resource_id,
+                session,
+                "deny",
+                declarative_base=base,
+            )
+        server = {env("ROOT_ID"), env("SYSTEM_ID"), env("TEMPLATE_ID")}
+        if not allowed or owners & server:
+            raise HTTPException(
+                status_code=403,
+                detail="Only someone who may share this record says who is kept out",
+            )
+        return record_cls
+
+    def _require_deniable_person(self, denial: DenialRequest, record_cls: Any) -> None:
+        """A denial names someone the requester can see, not themselves, and
+        not someone it could never bind."""
+        from zephyrex.database.StaticPermissions import unbound_by_denial
+
+        requester_id = str(self.requester.id)
+        base = self.model_registry.DB.manager.Base
+        for model, named, missing in (
+            (UserModel, denial.user_id, "User not found"),
+            (TeamModel, denial.team_id, "Team not found"),
+            (RoleModel, denial.role_id, "Role not found"),
+        ):
+            if named and not model.DB(base).get(
+                requester_id=requester_id,
+                model_registry=self.model_registry,
+                id=named,
+                allow_nonexistent=True,
+            ):
+                raise HTTPException(status_code=404, detail=missing)
+        if not denial.user_id:
+            return
+        if denial.user_id == requester_id:
+            raise field_error(("user_id",), "You cannot shut yourself out")
+        with self.read_session() as session:
+            unbound = unbound_by_denial(
+                denial.user_id, record_cls, denial.resource_id, session, base
+            )
+        if unbound:
+            raise field_error(
+                ("user_id",), "The record's owner and its team's admins keep access"
+            )
+
+    def create(self, **kwargs: Any) -> Any:
+        if "entities" in kwargs:
+            each = kwargs.pop("entities") or []
+            return [self.create(**{**kwargs, **fields}) for fields in each]
+        # Named even when empty, or the row would name its writer.
+        kwargs.setdefault("user_id", None)
+        maker = str(self.requester.id)
+        if maker == str(env("ROOT_ID")):
+            return super().create(**kwargs)
+        denial = DenialRequest(
+            **{k: v for k, v in kwargs.items() if k in DenialRequest.model_fields}
+        )
+        record_cls = self._require_may_deny(denial.resource_type, denial.resource_id)
+        self._require_deniable_person(denial, record_cls)
+        root = AccessDenialManager.as_root(self.model_registry)
+        with root.trusted_fields("denied_by_user_id"):
+            return root.create(**denial.model_dump(), denied_by_user_id=maker)
+
+    def create_validation(self, entity: Any) -> None:
+        self._require_may_deny(entity.resource_type, entity.resource_id)
+
+    def update(self, id: str, **kwargs: Any) -> Any:
+        raise HTTPException(
+            status_code=405, detail="A denial is not changed: remove it, make another"
+        )
+
+    def delete(self, id: str) -> None:
+        """Removed by whoever may make one on that record, but never by
+        someone it names, or it would keep nobody out who may share."""
+        from zephyrex.database.StaticPermissions import (
+            is_root_id,
+            is_server_id,
+            named_by_denial,
+            unbound_by_denial,
+        )
+
+        requester_id = str(self.requester.id)
+        if is_root_id(requester_id):
+            super().delete(id)
+            return
+        denial: Any = live_row(
+            AccessDenialModel, self.model_registry, where=lambda db: [db.id == id]
+        )
+        if denial is None:
+            raise HTTPException(status_code=404, detail=DENIAL_NOT_FOUND)
+        if not is_server_id(requester_id):
+            try:
+                record_cls = self._require_may_deny(
+                    denial.resource_type, denial.resource_id
+                )
+            except HTTPException as refused:
+                if refused.status_code == 403:
+                    raise
+                raise HTTPException(status_code=404, detail=DENIAL_NOT_FOUND) from None
+            base = self.model_registry.DB.manager.Base
+            with self.read_session() as session:
+                bound = named_by_denial(
+                    requester_id, id, session, base
+                ) and not unbound_by_denial(
+                    requester_id, record_cls, denial.resource_id, session, base
+                )
+            if bound:
+                raise HTTPException(
+                    status_code=403, detail="This denial names you: ask someone else"
+                )
+        with deleted_on_behalf_of(requester_id):
+            AccessDenialManager.as_root(self.model_registry).delete(id)
+
+    @custom_route(
+        method="POST",
+        path="",
+        input_model=DenialRequest,
+        output_model=DenialEntry,
+        authentication_type="jwt",
+        openapi_tags=("Access Denials",),
+        summary="Keep a user, a team or a team's role from a record",
+        description=(
+            "Beats every grant and share they have or are given later. The "
+            "record's owner, whoever created it and its team's admins keep "
+            "their access. A no to seeing it is a no to everything. Public "
+            "links to a record are open to anyone who has them, so remove "
+            "those too."
+        ),
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
+    )
+    def deny_route(self, body: DenialRequest) -> DenialEntry:
+        return _entry(self.create(**body.model_dump()))
+
+    @custom_route(
+        method="GET",
+        path="/{resource_type}/{resource_id}",
+        output_model=DenialList,
+        authentication_type="jwt",
+        openapi_tags=("Access Denials",),
+        summary="Who is kept from a record, for those who may share it",
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
+    )
+    def denials_route(self, resource_type: str, resource_id: str) -> DenialList:
+        self._require_may_deny(resource_type, resource_id)
+        rows = live_rows(
+            AccessDenialModel,
+            self.model_registry,
+            where=lambda db: [
+                db.resource_type == resource_type,
+                db.resource_id == resource_id,
+            ],
+        )
+        rows.sort(key=lambda row: (str(row.created_at or ""), str(row.id)))
+        return DenialList(denials=[_entry(row) for row in rows])
+
+    @custom_route(
+        method="DELETE",
+        path="/{access_denial_id}",
+        output_model=DenialRemoved,
+        authentication_type="jwt",
+        openapi_tags=("Access Denials",),
+        summary="Remove a denial: what they were granted holds again",
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
+    )
+    def remove_route(self, access_denial_id: str) -> DenialRemoved:
+        self.delete(id=access_denial_id)
+        return DenialRemoved(id=access_denial_id)
+
+
+AccessDenialModel.Manager = AccessDenialManager
+
+
+# ---------------------------------------------------------------------------
 # Hook registration (Scope #5).
 # ---------------------------------------------------------------------------
 
 
 def _permission_db_class(declarative_base):
     return PermissionModel.DB(declarative_base)
+
+
+def _denial_db_class(declarative_base):
+    return AccessDenialModel.DB(declarative_base)
 
 
 def _create_permission(
@@ -330,10 +705,16 @@ try:
 
     register_acl_hooks(
         permission_db_class=_permission_db_class,
+        denial_db_class=_denial_db_class,
         create_permission=_create_permission,
     )
 except ImportError:
     pass
 
 
-__all__ = ["PermissionModel", "PermissionManager"]
+__all__ = [
+    "AccessDenialManager",
+    "AccessDenialModel",
+    "PermissionManager",
+    "PermissionModel",
+]

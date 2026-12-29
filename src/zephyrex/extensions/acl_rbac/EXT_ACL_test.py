@@ -123,7 +123,7 @@ class TestExtensionLifecycle:
 
 class TestImportRegistersHooks:
     def test_every_hook_is_the_bll_implementation(self):
-        for key in ("permission_db_class", "create_permission"):
+        for key in ("permission_db_class", "denial_db_class", "create_permission"):
             assert BLL_Auth._acl_hooks[key] is getattr(
                 BLL_ACL, f"_{key}"
             ), f"hook {key!r} is not BLL_ACL._{key}"

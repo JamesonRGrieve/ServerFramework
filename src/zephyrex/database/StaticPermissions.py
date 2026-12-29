@@ -31,6 +31,7 @@ from sqlalchemy import (  # Import inspect and Integer
     false,
     func,
     literal,
+    not_,
     or_,
     select,
     true,
@@ -68,6 +69,25 @@ ROLES_TABLE = "roles"
 MEMBERSHIPS_TABLE = "user_teams"
 # The auth_invitations tables, named here for their permission rules.
 INVITEES_TABLE = "invitees"
+
+# The explicit noes (acl_rbac): who may not reach a record, whatever grants
+# it. Closed to everyone but the server; AccessDenialManager serves them to
+# those who may share the record.
+DENIALS_TABLE = "access_denials"
+
+# Tables whose records cannot be denied: each has a closed rule of its own.
+UNDENIABLE_TABLES = frozenset(
+    {
+        USERS_TABLE,
+        ROLES_TABLE,
+        MEMBERSHIPS_TABLE,
+        INVITEES_TABLE,
+        DENIALS_TABLE,
+        "teams",
+        "invitations",
+        "permissions",
+    }
+)
 
 
 def _active(model: Any) -> Any:
@@ -905,6 +925,11 @@ class PermissionType(PyEnum):  # Inherit from Python Enum
     DELETE = "can_delete"
     SHARE = "can_share"
 
+    @property
+    def denial_field(self) -> str:
+        """The flag of an ``access_denials`` row that denies this level."""
+        return f"deny_{self.name.lower()}"
+
 
 # The levels at which a server-written row stays the server's
 # (server_row_modifiable_by), as the write paths hold it.
@@ -1048,8 +1073,9 @@ def check_permission(
                 )
 
         # A role answers only to its own rule (_role_filter): neither who
-        # wrote it nor a Permission row on it grants anything.
-        if record_db_cls.__tablename__ == ROLES_TABLE:
+        # wrote it nor a Permission row on it grants anything. A denial
+        # answers to nobody but the server.
+        if record_db_cls.__tablename__ in (ROLES_TABLE, DENIALS_TABLE):
             return _granted_by_filter(
                 user_id,
                 record_cls,
@@ -1103,6 +1129,28 @@ def check_permission(
                 f"User {user_id} cannot access records created by ROOT_ID",
             )
 
+        # From here on every grant yields to an explicit no. The three
+        # early ones below ask for it; the filter at the end carries it. A
+        # record its reader is denied to VIEW is answered as one that is
+        # not there.
+        def refused_by_denial() -> Optional[tuple[PermissionResult, str]]:
+            def denied(level: PermissionType) -> bool:
+                return record_denied(
+                    user_id, record_db_cls, record_id, db, declarative_base, level
+                )
+
+            if denied(PermissionType.VIEW):
+                return (
+                    PermissionResult.NOT_FOUND,
+                    gen_not_found_msg(record_cls.__name__),
+                )
+            if denied(required_level):
+                return (
+                    PermissionResult.DENIED,
+                    f"User {user_id} is denied {required_level.name.lower()} access to {record_cls.__name__} {record_id}",
+                )
+            return None
+
         # A user record's visibility is the users rule in
         # generate_permission_filter, whoever created it. Each account is
         # stamped as its own creator, so the grants below made the SYSTEM
@@ -1123,7 +1171,7 @@ def check_permission(
         ):
             # For view operations, allow access
             if required_level == PermissionType.VIEW:
-                return (PermissionResult.GRANTED, None)
+                return refused_by_denial() or (PermissionResult.GRANTED, None)
             # For other operations, only ROOT_ID and SYSTEM_ID
             if not is_server_id(user_id):
                 return (
@@ -1145,7 +1193,7 @@ def check_permission(
                 PermissionType.EXECUTE,
                 PermissionType.SHARE,
             ]:
-                return (PermissionResult.GRANTED, None)
+                return refused_by_denial() or (PermissionResult.GRANTED, None)
             # For edit/delete, only ROOT_ID and SYSTEM_ID can modify
             if not is_server_id(user_id):
                 return (
@@ -1177,10 +1225,10 @@ def check_permission(
                 .first()
             )
             if direct_permission is not None:
-                return (PermissionResult.GRANTED, None)
+                return refused_by_denial() or (PermissionResult.GRANTED, None)
 
         # If no direct permission, the permission filter decides.
-        return _granted_by_filter(
+        answer = _granted_by_filter(
             user_id,
             record_cls,
             record_db_cls,
@@ -1190,6 +1238,9 @@ def check_permission(
             required_level,
             minimum_role,
         )
+        if answer[0] == PermissionResult.GRANTED:
+            return answer
+        return refused_by_denial() or answer
 
     except Exception as e:
         logger.error(
@@ -1966,7 +2017,6 @@ def _build_direct_permission_filter(
         .where(
             user_team_db_cls.user_id == user_id,
             *live_membership_filters(user_team_db_cls, declarative_base),
-            permission_db_cls.user_id.is_(None),
             *granted,
         )
     )
@@ -1996,6 +2046,200 @@ def _build_direct_permission_filter(
     )
 
 
+def deniable(db_cls: Any) -> bool:
+    """Whether a record of ``db_cls`` can carry an explicit no: not a system
+    table (everyone reads those), not one with a closed rule of its own
+    (UNDENIABLE_TABLES), and not one that inherits its access: deny its
+    parent instead."""
+    return (
+        getattr(db_cls, "__tablename__", None) not in UNDENIABLE_TABLES
+        and not getattr(db_cls, "system", False)
+        and not inherits_access(db_cls)
+    )
+
+
+def _denial_class(declarative_base: Any) -> Any:
+    """The denials' mapped class, or None in an app without them: one that
+    did not load ``acl_rbac``, where nobody can make one. The hook alone
+    does not tell: it is the process's, while the table is the app's."""
+    hook = _acl_hooks["denial_db_class"]
+    metadata = getattr(declarative_base, "metadata", None)
+    if hook is None or metadata is None or DENIALS_TABLE not in metadata.tables:
+        return None
+    return hook(declarative_base)
+
+
+def _denial_names(
+    denial_db_cls: Any, user_id: str, reach: _TeamReach, declarative_base: Any
+) -> Any:
+    """Whether a live denial names ``user_id``: themselves, a team they reach
+    as a team's grant reaches them, or a role they hold in the team it names
+    with it. Read when the statement runs, as is its expiry."""
+    from zephyrex.logic.BLL_Auth import UserTeamModel
+
+    membership = UserTeamModel.DB(declarative_base)
+    holds_role = exists().where(
+        and_(
+            membership.user_id == user_id,
+            membership.team_id == denial_db_cls.team_id,
+            membership.role_id == denial_db_cls.role_id,
+            *live_membership_filters(membership, declarative_base),
+        )
+    )
+    return and_(
+        _active(denial_db_cls),
+        or_(
+            denial_db_cls.user_id == user_id,
+            and_(denial_db_cls.role_id.is_(None), reach.up(denial_db_cls.team_id)),
+            holds_role,
+        ),
+    )
+
+
+def _unbound_by_denial(
+    resource_db_cls: Any, user_id: str, declarative_base: Any
+) -> List[Any]:
+    """Whom no denial on a record binds: its owner (``user_id``), whoever
+    created it, and the live admins of the very team it is in (not a parent
+    team's: they do not administer its records). Otherwise anyone who may
+    share a record could shut its owner out. Null-safe, as each is negated."""
+    unbound = [
+        getattr(resource_db_cls, name).is_not_distinct_from(user_id)
+        for name in ("user_id", "created_by_user_id")
+        if hasattr(resource_db_cls, name)
+    ]
+    if hasattr(resource_db_cls, "team_id"):
+        unbound.append(
+            _live_membership_in(
+                resource_db_cls.team_id,
+                user_id,
+                declarative_base,
+                role_ids=admin_role_ids(declarative_base),
+            )
+        )
+    return unbound
+
+
+def _denials_kept(
+    user_id: str,
+    resource_db_cls: Any,
+    reach: _TeamReach,
+    declarative_base: Any,
+    level: PermissionType,
+    _seen: frozenset = frozenset(),
+) -> List[Any]:
+    """The restrictions that keep every record of ``resource_db_cls`` whose
+    explicit no binds ``user_id`` at ``level`` out of their reach: ANDed on
+    the grants, never among them. A no to VIEW is a no to everything. None
+    where nothing can be denied.
+
+    The denied ids are one uncorrelated ``NOT IN (SELECT ...)``, built once
+    per statement and live in each: a filter kept in the cache names no
+    denial, so one made later holds from the next statement on.
+
+    A record that inherits its access is denied where a record it inherits
+    from is, judged by who owns that one, not by who wrote the child."""
+    denial_db_cls = _denial_class(declarative_base)
+    if denial_db_cls is None or resource_db_cls in _seen:
+        return []
+    if inherits_access(resource_db_cls):
+        kept: List[Any] = []
+        for ref_name in resource_db_cls.permission_references:
+            ref_cls = referenced_class(resource_db_cls, ref_name)
+            ref_column = getattr(resource_db_cls, f"{ref_name}_id", None)
+            if ref_cls is None or ref_column is None:
+                continue
+            above = _denials_kept(
+                user_id,
+                ref_cls,
+                reach,
+                declarative_base,
+                level,
+                _seen | {resource_db_cls},
+            )
+            if above:
+                denied_parents = (
+                    select(ref_cls.id).where(not_(and_(*above))).correlate(None)
+                )
+                kept.append(
+                    or_(ref_column.is_(None), ref_column.not_in(denied_parents))
+                )
+        return kept
+    if not deniable(resource_db_cls):
+        return []
+    flags = {PermissionType.VIEW.denial_field, level.denial_field}
+    denied = select(denial_db_cls.resource_id).where(
+        denial_db_cls.resource_type == resource_db_cls.__tablename__,
+        or_(*(getattr(denial_db_cls, flag).is_(True) for flag in sorted(flags))),
+        _denial_names(denial_db_cls, user_id, reach, declarative_base),
+    )
+    return [
+        or_(
+            resource_db_cls.id.not_in(denied),
+            *_unbound_by_denial(resource_db_cls, user_id, declarative_base),
+        )
+    ]
+
+
+def record_denied(
+    user_id: str,
+    record_db_cls: Any,
+    record_id: str,
+    db: Session,
+    declarative_base: Any,
+    level: PermissionType,
+) -> bool:
+    """Whether an explicit no keeps ``user_id`` from the record at
+    ``level``. ROOT and SYSTEM are bound by none."""
+    if is_server_id(user_id):
+        return False
+    kept = _denials_kept(
+        user_id,
+        record_db_cls,
+        _team_reach(user_id, db, declarative_base),
+        declarative_base,
+        level,
+    )
+    if not kept:
+        return False
+    return bool(
+        db.query(
+            exists().where(and_(record_db_cls.id == record_id, not_(and_(*kept))))
+        ).scalar()
+    )
+
+
+def unbound_by_denial(
+    user_id: str, record_db_cls: Any, record_id: str, db: Session, declarative_base: Any
+) -> bool:
+    """Whether no denial on the record can bind ``user_id``: its owner, its
+    creator, an admin of its team, ROOT or SYSTEM."""
+    if is_server_id(user_id):
+        return True
+    unbound = _unbound_by_denial(record_db_cls, user_id, declarative_base)
+    if not unbound:
+        return False
+    return bool(
+        db.query(
+            exists().where(and_(record_db_cls.id == record_id, or_(*unbound)))
+        ).scalar()
+    )
+
+
+def named_by_denial(
+    user_id: str, denial_id: str, db: Session, declarative_base: Any
+) -> bool:
+    """Whether the live denial ``denial_id`` names ``user_id``."""
+    denial_db_cls = _denial_class(declarative_base)
+    if denial_db_cls is None:
+        return False
+    reach = _team_reach(user_id, db, declarative_base)
+    names = _denial_names(denial_db_cls, user_id, reach, declarative_base)
+    return bool(
+        db.query(exists().where(and_(denial_db_cls.id == denial_id, names))).scalar()
+    )
+
+
 def _inherited_permission_filter(
     user_id: str,
     resource_cls: Type[Any],
@@ -2015,14 +2259,25 @@ def _inherited_permission_filter(
     and creator columns grant nothing. It is live (not deleted), and a row
     the server wrote is reachable for EDIT or DELETE only by the server
     (``server_row_modifiable_by``), as the write paths hold it."""
+    # A grant on the record itself yields to a no on what it inherits from;
+    # the grants through a parent carry that parent's own.
     grants = [
-        _build_direct_permission_filter(
-            user_id,
-            resource_cls,
-            reach,
-            db,
-            required_permission_level,
-            declarative_base,
+        and_(
+            _build_direct_permission_filter(
+                user_id,
+                resource_cls,
+                reach,
+                db,
+                required_permission_level,
+                declarative_base,
+            ),
+            *_denials_kept(
+                user_id,
+                resource_db_cls,
+                reach,
+                declarative_base,
+                required_permission_level,
+            ),
         )
     ]
     for ref_name in resource_db_cls.permission_references:
@@ -2146,6 +2401,7 @@ def _permission_filter_key(
         minimum_role,
         include_deleted,
         _acl_hooks["permission_db_class"],
+        _acl_hooks["denial_db_class"],
         _invitation_hooks["invitation_db_class"],
         _invitation_hooks["invitee_db_class"],
         len(metadata.tables) if metadata is not None else None,
@@ -2308,6 +2564,9 @@ def _build_permission_filter(
         # For all other operations, only allow system users
         if not is_server_id(user_id):
             return false()  # Non-system users can't modify system-flagged tables
+
+    if resource_db_cls.__tablename__ == DENIALS_TABLE:
+        return false()  # the server's alone (AccessDenialManager serves them)
 
     if resource_db_cls.__tablename__ == ROLES_TABLE:
         return _role_filter(
@@ -2613,6 +2872,17 @@ def _build_permission_filter(
     # Inequality comparisons against NULL evaluate to NULL (treated as FALSE in
     # WHERE), so the ``ROOT_ID`` denials are wrapped to allow NULL values.
     if not is_root_id(user_id):
+        # An explicit no beats every grant above.
+        final_filter = and_(
+            final_filter,
+            *_denials_kept(
+                user_id,
+                resource_db_cls,
+                reach,
+                declarative_base,
+                required_permission_level,
+            ),
+        )
         if hasattr(resource_db_cls, "deleted_at") and not include_deleted:
             final_filter = and_(final_filter, resource_db_cls.deleted_at.is_(None))
         if hasattr(

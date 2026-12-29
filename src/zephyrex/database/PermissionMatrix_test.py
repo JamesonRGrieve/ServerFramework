@@ -121,6 +121,7 @@ MANAGER_NOT_ASKED: Dict[Tuple[str, str], str] = {
     **{
         (table, "EDIT"): "its Update takes no field that grants nothing"
         for table in (
+            "access_denials",
             "failed_login_attempts",
             "invitees",
             "permissions",
@@ -161,6 +162,9 @@ EXPECTED: Dict[str, Rule] = {
     # Records in a team.
     "metadata": TEAM_RECORD,
     "permissions": TEAM_RECORD,
+    # The explicit noes: the server's alone, whoever made or is named by one
+    # (AccessDenialManager serves them to those who may share the record).
+    "access_denials": rule(view=(), edit=()),
     "provider_instances": TEAM_RECORD,
     "rotations": TEAM_RECORD,
     # Records that inherit their parent's access (permission_references),

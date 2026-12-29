@@ -54,6 +54,40 @@ Granular resource permissions stored in database.
 - **Team Permissions**: Inherited through team membership
 - **Role Permissions**: Inherited through role assignments
 
+A row naming a team and a role reaches the live members of that very team
+who hold that role in it, not the rest of the team.
+
+### Access Denials (an explicit no)
+A permission is given or not given; `access_denials` (`acl_rbac`) adds the
+third answer, forbidden. A row names one record, one user, team, or role of
+a team, the levels denied (`deny_view` ... `deny_share`) and an optional
+`expires_at`. `_denials_kept` ANDs it on every grant, in the list filter and
+in `check_permission` alike:
+
+- It beats every grant, share and shared-with-everyone rule, including ones
+  made later. A no to VIEW is a no to every level, and the record is then
+  answered as one that is not there (404).
+- It never binds the record's owner (`user_id`), its creator, a live admin of
+  the very team it is in (a parent team's admin is bound), ROOT or SYSTEM.
+- Making, listing and removing one takes SHARE on the record in one's own
+  right. On a record ROOT, SYSTEM or the template account wrote, it takes the
+  server: everyone holds SHARE on a template. Nobody removes one that binds
+  them. The table itself is closed to everyone but the server.
+- A record that inherits its access is denied through its parent, judged by
+  the parent's owner: the author of a message does not see a conversation
+  they are denied. It cannot be denied by itself, nor can system tables,
+  users, teams, roles, memberships, invitations and permissions.
+- A record with an owner or a team of its own does not follow the denial of
+  a record it merely points at.
+- It holds from the next statement on: a cached filter names no denial. What
+  the server sent before stays sent. A public link to the record works for
+  anyone who has it, a denied person too, so remove the link as well.
+- With no row it changes nothing. If the table cannot be read, the check
+  errs and nothing is shown.
+
+`POST /v1/access-denial`, `GET /v1/access-denial/{resource_type}/{resource_id}`,
+`DELETE /v1/access-denial/{id}` (with If-Match).
+
 ### Role Hierarchy
 Hierarchical role system with inheritance.
 
