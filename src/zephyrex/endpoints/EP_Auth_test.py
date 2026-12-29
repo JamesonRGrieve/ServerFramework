@@ -2405,6 +2405,11 @@ class TestUserAndSessionEndpoints(AbstractEPTest):
 class TestRoleEndpoints(AbstractEPTest):
     """Tests for the Role Management endpoints."""
 
+    query_probes_pending = {
+        "RoleManager.built_in_route": (
+            "probed anonymously (no headers) in endpoints/BuiltInRoles_test.py"
+        ),
+    }
     base_endpoint = "role"
     entity_name = "role"
     required_fields = ["id", "team_id", "name", "created_at"]

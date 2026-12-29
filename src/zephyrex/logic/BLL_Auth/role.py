@@ -4,8 +4,10 @@ from typing import Any, ClassVar, Dict, List, Optional, Type
 
 from fastapi import HTTPException
 
+from pydantic import BaseModel as RouteModel
 from pydantic import Field
 
+from zephyrex.lib.CustomRoute import custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.logic.AbstractLogicManager import (
@@ -106,6 +108,19 @@ class RoleModel(
         mfa_count: Optional[NumericalSearchModel] | None = None
 
 
+class BuiltInRole(RouteModel):
+    id: str
+    name: str
+    friendly_name: str
+    parent_id: Optional[str] = Field(
+        None, description="The role whose permissions this one includes"
+    )
+
+
+class BuiltInRoles(RouteModel):
+    roles: List[BuiltInRole]
+
+
 class RoleManager(AbstractBLLManager, RouterMixin):
     _model = RoleModel
     _entity_label: ClassVar[Optional[str]] = "Role"
@@ -116,6 +131,20 @@ class RoleManager(AbstractBLLManager, RouterMixin):
     auth_type: ClassVar[AuthType] = AuthType.JWT
     # routes_to_register defaults to None, which includes all routes
     auth_dependency: ClassVar[Optional[str]] = "get_role_manager"
+
+    # Two parts: GET /v1/role/{id} takes any single one.
+    @custom_route(
+        method="GET",
+        path="/public/built-in",
+        output_model=BuiltInRoles,
+        authentication_type="none",
+        openapi_tags=("Role Management",),
+        summary="The built-in roles and their ids, for a client's forms",
+    )
+    def built_in_route(self) -> BuiltInRoles:
+        """Public: the ids are settings of this server (``*_ROLE_ID``), the
+        same for everyone. Teams' own roles are not among them."""
+        return BuiltInRoles(roles=[BuiltInRole(**role) for role in RoleModel.seed_data])
 
     def delete(self, id: str) -> None:
         """Delete a role and reparent its UserTeam assignments.
