@@ -831,6 +831,12 @@ class TestInvocationInstanceEndpoints(AbstractEPTest, ExtensionServerMixin):
     string_field_to_update = None
     supports_search = True
     searchable_fields = ["status", "trigger_message_id", "agent_id"]
+    query_probes_pending = {
+        "InvocationInstanceManager.replying_route": (
+            "probed on a conversation, in "
+            "extensions/ai_agents/ReplyBeingWritten_test.py"
+        )
+    }
 
     create_fields = {
         "status": lambda: "pending",

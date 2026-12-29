@@ -31,7 +31,7 @@ import secrets
 from contextvars import ContextVar
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import IntEnum
 from typing import Any, ClassVar, Dict, List, Literal, Optional, Set, Tuple
 
@@ -39,6 +39,7 @@ from croniter import croniter
 from fastapi import HTTPException, Request
 from pydantic import BaseModel as RouteModel
 from pydantic import ConfigDict, Field
+from sqlalchemy import select
 
 from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
@@ -50,9 +51,11 @@ from zephyrex.extensions.conversations.BLL_Conversations import (
     ConversationManager,
     ConversationModel,
     MessageManager,
+    MessageModel,
 )
 from zephyrex.extensions.email.InboundEmail import InboundEmail, on_inbound_email
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
+from zephyrex.lib.DateTimeUtils import utc_now
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import rate_limit
 from zephyrex.lib.Logging import logger
@@ -102,6 +105,7 @@ from zephyrex.logic.BLL_Providers import (
     ProviderModel,
     RotationManager,
 )
+from zephyrex.logic.RootAccess import db_for, live_rows
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
 from zephyrex.lib.ValidationErrors import field_error
@@ -144,7 +148,13 @@ TRIGGER_BOOKKEEPING = ("last_fired_at", "next_fire_at", "fire_count")
 TRIGGER_SERVER_FIELDS = ("webhook_secret", "email_address")
 # A turn's lifecycle, which only the executor writes.
 TURN_LIFECYCLE = ("status", "error", "started_at", "completed_at")
-PENDING = "pending"
+PENDING, RUNNING = "pending", "running"
+# On a conversation's live feed, with the id of the message being answered:
+# an agent began its turn on it, and that turn ended, whether or not it spoke.
+REPLY_STARTED, REPLY_ENDED = "reply.started", "reply.ended"
+# A turn still marked running after this long lost its server: nobody is
+# writing that reply.
+LONGEST_REPLY = timedelta(minutes=30)
 
 
 def _not_found(detail: str) -> HTTPException:
@@ -706,6 +716,15 @@ class InvocationInstanceModel(
         "the context handed to the turn, and its lifecycle status; the turn's "
         "Activity tree links to it via invocation_instance_id."
     )
+    # The replies being written now (``replying``): a handful of rows, however
+    # many turns there have been.
+    table_indexes: ClassVar[tuple[TableIndex, ...]] = (
+        TableIndex(
+            name="ix_invocation_instances_running",
+            columns=("trigger_message_id",),
+            where=f"status = '{RUNNING}' AND deleted_at IS NULL",
+        ),
+    )
     permission_references: ClassVar[List[str]] = ["agent"]
 
     class Create(
@@ -736,6 +755,16 @@ class InvocationInstanceModel(
     ):
         status: Optional[StringSearchModel] = None
         trigger_message_id: Optional[StringSearchModel] = None
+
+
+class ReplyBeingWritten(RouteModel):
+    agent_id: str
+    message_id: str = Field(description="The message the agent is answering")
+    since: datetime
+
+
+class RepliesBeingWritten(RouteModel):
+    replying: List[ReplyBeingWritten]
 
 
 class InvocationInstanceManager(AbstractBLLManager, RouterMixin):
@@ -779,6 +808,43 @@ class InvocationInstanceManager(AbstractBLLManager, RouterMixin):
         return super().update(
             id, **server_only(self.requester.id, kwargs, TURN_LIFECYCLE)
         )
+
+    def replying(self, conversation_id: str) -> List[ReplyBeingWritten]:
+        """The turns agents are taking now on the conversation's messages,
+        for whoever can read it: the turns themselves are their owners'."""
+        _as(ConversationManager, self).get(id=conversation_id)
+        message = db_for(MessageModel, self.model_registry)
+        turns = live_rows(
+            InvocationInstanceModel,
+            self.model_registry,
+            where=lambda db: [
+                db.status == RUNNING,
+                db.started_at > utc_now() - LONGEST_REPLY,
+                db.trigger_message_id.in_(
+                    select(message.id).where(message.conversation_id == conversation_id)
+                ),
+            ],
+            order_by=[self.DB.started_at],
+        )
+        return [
+            ReplyBeingWritten(
+                agent_id=turn.agent_id,
+                message_id=turn.trigger_message_id,
+                since=turn.started_at,
+            )
+            for turn in turns
+        ]
+
+    @custom_route(
+        method="GET",
+        path="/replying/{conversation_id}",
+        output_model=RepliesBeingWritten,
+        authentication_type="jwt",
+        openapi_tags=("Agent Invocation Instance Management",),
+        summary="The replies agents are writing now in a conversation",
+    )
+    def replying_route(self, conversation_id: str) -> RepliesBeingWritten:
+        return RepliesBeingWritten(replying=self.replying(conversation_id))
 
 
 class TurnRequest(RouteModel):

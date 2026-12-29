@@ -44,7 +44,7 @@ async def test_a_turn_starts_off_the_loop(monkeypatch):
         monkeypatch,
         runner,
         "_begin",
-        (SimpleNamespace(id="turn-1"), lifecycle),
+        (SimpleNamespace(id="turn-1"), lifecycle, None),
         lambda: runner.run("turn-1"),
     )
     assert summary == {"status": "succeeded", "tool_calls": 0}

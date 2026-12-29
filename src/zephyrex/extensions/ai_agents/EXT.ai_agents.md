@@ -116,6 +116,14 @@ extension.
 - `POST /v1/agent/{agent_id}/turn` `{payload}`: the finished turn.
 - `POST /v1/invocation-trigger/{id}/webhook-secret`, `POST
   /v1/invocation-trigger/{id}/webhook`: see Webhooks.
+- `GET /v1/invocation-instance/replying/{conversation_id}`: `{replying:
+  [{agent_id, message_id, since}]}`, the replies agents are writing now to
+  the conversation's messages, for anyone who can read it. Read it on
+  opening a conversation and on the live feed's `reply.started` and
+  `reply.ended` (their `id` is the message answered; a turn may end without
+  a reply). A turn whose server died is left out after 30 minutes. A reply
+  streamed word by word is `lib/DetachedStreams`: begin, follow from any
+  frame, stop.
 - `GET /v1/agent/{agent_id}/abilities`: the agent's tools.
 - `GET /v1/activity/hierarchy/{invocation_instance_id}`: a turn's activity
   trees.

@@ -56,6 +56,9 @@ from zephyrex.extensions.ai_agents.AbilityInvoker import (
 from zephyrex.extensions.ai_agents.ManagerAccess import ManagerAccess
 from zephyrex.extensions.ai_agents.BLL_AI_Agents import (
     EXTENSION_NAME,
+    REPLY_ENDED,
+    REPLY_STARTED,
+    RUNNING,
     AbilityGrant,
     ActivityManager,
     ActivityState,
@@ -72,6 +75,7 @@ from zephyrex.extensions.ai_agents.BLL_AI_Agents import (
 )
 from zephyrex.extensions.ai_agents.UntrustedText import UNTRUSTED_NOTICE, untrusted
 from zephyrex.extensions.ai_memories.BLL_AI_Memories import MemoryManager
+from zephyrex.extensions.conversations.BLL_Conversations import MessageModel, announce
 from zephyrex.extensions.ExternalErrors import (
     BaseExternalError,
     PermanentExternalError,
@@ -81,6 +85,7 @@ from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.BLL_Extensions import AbilityManager, ExtensionManager
 from zephyrex.logic.BLL_Providers import RotationManager
+from zephyrex.logic.RootAccess import live_row
 
 # The model transport: (messages, tools) -> {"message": {role, content,
 # tool_calls, reasoning}, ...}. Failures raise (typed external errors).
@@ -220,7 +225,18 @@ class AgentTurnExecutor(ManagerAccess):
         its instance (status 'failed', error) and returned, never raised, so
         one bad turn never stops what scheduled it. Every read and write of
         the turn's records runs off the event loop."""
-        instance, lifecycle = await call_off_loop(self._begin, invocation_instance_id)
+        instance, lifecycle, conversation_id = await call_off_loop(
+            self._begin, invocation_instance_id
+        )
+        outcome = await self._recorded(instance, lifecycle)
+        if conversation_id:
+            await call_off_loop(
+                announce, conversation_id, REPLY_ENDED, instance.trigger_message_id
+            )
+        return outcome
+
+    async def _recorded(self, instance: Any, lifecycle: Any) -> Dict[str, Any]:
+        """The turn taken, and how it ended recorded on its instance."""
         try:
             summary = await self._run_turn(instance)
         except (BaseExternalError, HTTPException, ToolInvocationError) as failed:
@@ -243,17 +259,28 @@ class AgentTurnExecutor(ManagerAccess):
         )
         return {"status": "succeeded", **summary}
 
-    def _begin(self, invocation_instance_id: str) -> Tuple[Any, Any]:
-        """The turn's instance, marked running, and the manager that
-        records its lifecycle."""
+    def _begin(self, invocation_instance_id: str) -> Tuple[Any, Any, Optional[str]]:
+        """The turn's instance, marked running, the manager that records its
+        lifecycle, and the conversation whose message it answers, if it
+        does: whoever follows that one is told."""
         instance = self._as(InvocationInstanceManager, self.requester_id).get(
             id=invocation_instance_id
         )
+        answered = None
+        if instance.trigger_message_id:
+            answered = live_row(
+                MessageModel,
+                self.model_registry,
+                where=lambda db: [db.id == instance.trigger_message_id],
+            )
         lifecycle = self._bookkeeping(InvocationInstanceManager)
         lifecycle.update(
-            id=instance.id, status="running", started_at=datetime.now(timezone.utc)
+            id=instance.id, status=RUNNING, started_at=datetime.now(timezone.utc)
         )
-        return instance, lifecycle
+        if answered is None:
+            return instance, lifecycle, None
+        announce(answered.conversation_id, REPLY_STARTED, answered.id)
+        return instance, lifecycle, str(answered.conversation_id)
 
     @staticmethod
     def _failed(lifecycle: Any, instance_id: str, reason: str) -> Dict[str, Any]:
