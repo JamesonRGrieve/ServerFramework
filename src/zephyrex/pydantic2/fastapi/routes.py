@@ -38,6 +38,7 @@ from pydantic import Field, ValidationError, create_model
 from starlette.concurrency import run_in_threadpool
 
 from zephyrex.lib.Environment import inflection, plural_noun
+from zephyrex.lib.FileFields import FileRoute, takes_files
 from zephyrex.lib.InboundSecurity import carry_rate_limit
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop, runs_on_loop
@@ -1549,6 +1550,13 @@ def _build_list_route(
             handle_resource_operation_error(err)
 
 
+def _file_route(body_model: Any, resource_name: str) -> Optional[FileRoute]:
+    """How a record's create or update reads a multipart body, when the
+    record has a file field (``zephyrex.lib.FileFields``)."""
+    record = body_model.model_fields.get(resource_name)
+    return FileRoute.of(record.annotation, resource_name) if record else None
+
+
 def _build_create_route(
     router: Any,
     examples: Any,
@@ -1582,6 +1590,7 @@ def _build_create_route(
         **_mutation_responses,
     }
     responses.update(degradation_responses)
+    files = _file_route(network_model.POST, resource_name)
 
     @router.post(
         path,
@@ -1592,8 +1601,9 @@ def _build_create_route(
         status_code=status.HTTP_201_CREATED,
         dependencies=dependencies,
         responses=responses,
-        openapi_extra=_multiformat_request_body_extra(),
+        openapi_extra=_multiformat_request_body_extra(files),
     )
+    @takes_files(files)
     def create_resource(
         request: Dict = Depends(get_request_info),
         body: Dict = Body(...),
@@ -1743,6 +1753,7 @@ def _build_update_route(
         **_mutation_responses,
     }
     responses.update(degradation_responses)
+    files = _file_route(network_model.PUT, resource_name)
 
     @router.put(
         path,
@@ -1751,8 +1762,9 @@ def _build_update_route(
         status_code=status.HTTP_200_OK,
         dependencies=dependencies,
         responses=responses,
-        openapi_extra=_multiformat_request_body_extra(),
+        openapi_extra=_multiformat_request_body_extra(files),
     )
+    @takes_files(files)
     def update_resource(
         response: Response,
         request: Dict = Depends(get_request_info),

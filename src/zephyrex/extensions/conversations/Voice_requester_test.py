@@ -89,6 +89,32 @@ class TestVoiceRequester(ExtensionServerMixin):
             extension_tables(registry.database_manager.Base.metadata, "conversations"),
         )
 
+    def test_a_recording_is_posted_as_the_file_it_is(
+        self, server: Any, admin_a: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        heard: List[Any] = []
+
+        async def transcribe(
+            audio_base64: str, filename: str = "", *args: Any, **kwargs: Any
+        ) -> Dict[str, Any]:
+            heard.append((base64.b64decode(audio_base64), filename))
+            return {"text": "sent as a file", "model": "whisper-test"}
+
+        monkeypatch.setattr(EXT_AI, "transcribe", transcribe)
+        response = server.post(
+            "/v1/message/voice",
+            data={"conversation_id": self._conversation(server, admin_a)["id"]},
+            files={"audio_base64": ("note.mp3", b"ID3 fake audio", "audio/mpeg")},
+            headers=auth(admin_a),
+        )
+        assert response.status_code in (200, 201), response.text
+        assert heard == [(b"ID3 fake audio", "note.mp3")]
+        # A route with no file field still refuses the format.
+        refused = server.post(
+            "/v1/conversation", files={"name": ("n", b"x")}, headers=auth(admin_a)
+        )
+        assert refused.status_code == 415, refused.text
+
     def test_the_poster_is_whom_the_transcription_is_for(
         self, server, admin_a, monkeypatch
     ):

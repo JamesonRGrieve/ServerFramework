@@ -76,6 +76,29 @@ name stay snake_case. Keys that are data (a settings object, records by id)
 are never renamed, nor are files, streams and other standards' documents
 (`application/scim+json`).
 
+### Files
+
+A `str` field takes a file when its model says so, on a record's `Create` and
+`Update` or on a custom route's `input_model`:
+
+```python
+picture: Annotated[str, FileField(max_bytes=2 * 1024 * 1024, begins_with=(PNG,))]
+```
+
+```bash
+# As base64, in JSON
+{"item": {"name": "Boat", "picture": "iVBORw0KGgo..."}}
+# As it is: one part per field, with no "item" around them
+curl -F name=Boat -F picture=@boat.png .../items
+```
+
+Both ways reach the manager as base64 (`file_bytes` decodes it) after the same
+checks: size, not empty, and how the file begins. The type a client claims is
+never believed. A list or an object is a part of type `application/json`.
+`multipart/form-data` is a 415 on a route without a file field, and
+`MAX_REQUEST_BODY_BYTES` (10 MiB by default) holds here too: a larger file
+needs a `raw_body` route (`zephyrex.lib.FileFields`).
+
 ## Authentication Cheatsheet
 
 | Scenario               | Config                                                                                 |

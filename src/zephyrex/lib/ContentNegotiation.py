@@ -23,6 +23,8 @@ Clients request a format in three (prioritized) ways:
 2. ``Accept`` header -- standard HTTP content negotiation.
 3. Default -- ``application/json`` when neither is present.
 
+A route with a file field also takes ``multipart/form-data`` (``FileFields``).
+
 ``case=`` on the ``Accept`` entry asks for the response's field names in
 another case, in any format: ``application/json; case=camel`` (``snake``, the
 default, ``camel``, ``pascal``, ``kebab`` or ``scream``; see ``FieldCase``).
@@ -41,16 +43,24 @@ import anyio
 import tomli_w
 import yaml
 from defusedxml.ElementTree import fromstring as xml_fromstring
+from starlette.exceptions import HTTPException
 from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from toon_format import decode as toon_decode
 from toon_format import encode as toon_encode
 from zephyrex.lib.FieldCase import CASES, DEFAULT_CASE, renamed
+from zephyrex.lib.FileFields import (
+    FILE_ROUTE_ATTRIBUTE,
+    MIME_MULTIPART,
+    FileRoute,
+    multipart_as_json,
+)
 from zephyrex.lib.InboundSecurity import (
     configured_max_body_bytes,
     request_body_cap,
     send_body_too_large,
 )
+from zephyrex.lib.RequestBody import route_mark
 from zephyrex.lib.RoutePath import route_path
 
 # ---------------------------------------------------------------------------
@@ -575,6 +585,13 @@ class ContentNegotiationMiddleware:
         ):
             req_fmt = None
 
+        file_route: FileRoute | None = None
+        media_type = content_type_value.split(";")[0].strip().lower()
+        if media_type == MIME_MULTIPART and method in ("POST", "PUT", "PATCH"):
+            # Taken only where a field takes a file.
+            file_route = route_mark(scope, FILE_ROUTE_ATTRIBUTE)
+            req_fmt = None if file_route is None else "multipart"
+
         if req_fmt is None and method in ("POST", "PUT", "PATCH"):
             response = Response(
                 content=json.dumps(
@@ -606,15 +623,23 @@ class ContentNegotiationMiddleware:
             json_body = b""
             if raw_body:
                 try:
-                    # Parsing and re-encoding is CPU work: off the loop.
-                    json_body = await anyio.to_thread.run_sync(
-                        _transcode_to_json, raw_body, req_fmt
+                    if file_route is not None:
+                        json_body = await multipart_as_json(
+                            raw_body, content_type_value, file_route
+                        )
+                    else:
+                        # Parsing and re-encoding is CPU work: off the loop.
+                        json_body = await anyio.to_thread.run_sync(
+                            _transcode_to_json, raw_body, req_fmt
+                        )
+                except Exception as error:
+                    refused = (
+                        error.detail
+                        if isinstance(error, HTTPException)
+                        else f"Malformed {req_fmt.upper()} request body"
                     )
-                except Exception:
                     response = Response(
-                        content=json.dumps(
-                            {"detail": f"Malformed {req_fmt.upper()} request body"}
-                        ),
+                        content=json.dumps({"detail": refused}),
                         status_code=422,
                         media_type=MIME_JSON,
                     )

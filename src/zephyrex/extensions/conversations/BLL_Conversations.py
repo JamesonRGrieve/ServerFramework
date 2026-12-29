@@ -41,7 +41,16 @@ import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, ClassVar, Coroutine, Dict, List, Optional
+from typing import (
+    Annotated,
+    Any,
+    Callable,
+    ClassVar,
+    Coroutine,
+    Dict,
+    List,
+    Optional,
+)
 
 import anyio
 
@@ -61,6 +70,7 @@ from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env_int
 from zephyrex.lib.EventStream import event_stream
+from zephyrex.lib.FileFields import FileField
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Preconditions import expect_route_record
 from zephyrex.lib.RecordTarget import can_edit
@@ -1052,9 +1062,20 @@ class RewriteMessage(RouteModel):
     content: str = Field(..., min_length=1, description="What it says instead")
 
 
+# The longest recording a voice message takes: what the ai extension
+# transcribes (its MAX_AUDIO_BYTES).
+MAX_RECORDING_BYTES = 25 * 1024 * 1024
+
+
 class VoiceMessageRequest(RouteModel):
     conversation_id: str = Field(..., description="The conversation")
-    audio_base64: str = Field(..., description="The recording, base64")
+    audio_base64: Annotated[
+        str, FileField(max_bytes=MAX_RECORDING_BYTES, name_field="filename")
+    ] = Field(
+        ...,
+        description="The recording: base64 in JSON, the file itself in "
+        "multipart/form-data",
+    )
     filename: str = Field("audio.webm", description="The recording's file name")
     parent_id: Optional[str] = Field(None, description="The message replied to")
 

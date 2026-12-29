@@ -42,6 +42,7 @@ from pydantic import BaseModel, TypeAdapter
 from starlette.concurrency import run_in_threadpool
 
 from zephyrex.lib.ValidationErrors import MISSING, field_error
+from zephyrex.lib.FileFields import MIME_MULTIPART, FileRoute, takes_files
 from zephyrex.lib.InboundSecurity import carry_rate_limit
 from zephyrex.lib.OffLoop import runs_on_loop
 from zephyrex.lib.Preconditions import (
@@ -567,6 +568,7 @@ def register_custom_routes(router, manager_cls) -> int:
         endpoint = _make_rest_endpoint(manager_cls, method_name, spec)
         if spec.max_body_bytes is not None:
             setattr(endpoint, ROUTE_BODY_LIMIT_ATTRIBUTE, spec.max_body_bytes)
+        takes_files(FileRoute.of(spec.input_model))(endpoint)
         route_method = getattr(router, spec.method.lower())
         options: Dict[str, Any] = {}
         if spec.response_class is not None:
@@ -777,6 +779,11 @@ def custom_route_openapi(*, routes: Iterable[Any], **options: Any) -> Dict[str, 
             operation["parameters"] = taken + kept
         if "requestBody" in stand_in_operation:
             operation["requestBody"] = stand_in_operation["requestBody"]
+            files = FileRoute.of(spec.input_model)
+            if files is not None:
+                operation["requestBody"].setdefault("content", {})[MIME_MULTIPART] = {
+                    "schema": files.schema()
+                }
         responses = operation.setdefault("responses", {})
         if "422" in stand_in_operation.get("responses", {}):
             responses.setdefault("422", stand_in_operation["responses"]["422"])

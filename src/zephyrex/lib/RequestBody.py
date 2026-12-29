@@ -43,10 +43,16 @@ async def capped_body(request: Request, limit: int, too_large_detail: str) -> by
 
 def route_body_limit(scope: Mapping[str, Any]) -> Optional[int]:
     """The body cap the route this request is for declares (its
-    ``@custom_route`` ``max_body_bytes``), or None: matched by method and
-    path against the app's routes, included routers flattened as FastAPI
-    flattens them for OpenAPI, from the app Starlette puts in the scope
-    before its middleware runs."""
+    ``@custom_route`` ``max_body_bytes``), or None."""
+    cap = route_mark(scope, ROUTE_BODY_LIMIT_ATTRIBUTE)
+    return cap if isinstance(cap, int) else None
+
+
+def route_mark(scope: Mapping[str, Any], attribute: str) -> Any:
+    """What the endpoint of the route this request is for carries as
+    ``attribute``, or None: matched by method and path against the app's
+    routes, included routers flattened as FastAPI flattens them for OpenAPI,
+    from the app Starlette puts in the scope before its middleware runs."""
     routes = getattr(getattr(scope.get("app"), "router", None), "routes", ())
     try:
         from fastapi.routing import iter_route_contexts
@@ -57,15 +63,13 @@ def route_body_limit(scope: Mapping[str, Any]) -> Optional[int]:
     method = str(scope.get("method", ""))
     path = route_path(scope)
     for route in candidates:
-        cap = getattr(
-            getattr(route, "endpoint", None), ROUTE_BODY_LIMIT_ATTRIBUTE, None
-        )
+        mark = getattr(getattr(route, "endpoint", None), attribute, None)
         pattern = getattr(route, "path_regex", None)
         if (
-            isinstance(cap, int)
+            mark is not None
             and pattern is not None
             and method in (getattr(route, "methods", None) or ())
         ):
             if pattern.match(path):
-                return cap
+                return mark
     return None

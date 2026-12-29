@@ -28,6 +28,7 @@ from zephyrex.lib.ContentNegotiation import (
     MIME_YAML,
 )
 from zephyrex.lib.Environment import inflection
+from zephyrex.lib.FileFields import MIME_MULTIPART, FileRoute
 from zephyrex.lib.TypeUnions import is_union, non_none_args
 from zephyrex.pydantic2.util import (
     is_reference_field_name,
@@ -70,16 +71,21 @@ def _multiformat_response_content(example: Optional[Any] = None) -> Dict[str, An
     return content
 
 
-def _multiformat_request_body_extra() -> Dict[str, Any]:
+def _multiformat_request_body_extra(
+    files: Optional[FileRoute] = None,
+) -> Dict[str, Any]:
     """Return ``openapi_extra`` that adds non-JSON content types to the
     route's request body, reflecting the middleware's ability to
-    deserialize TOON, YAML, TOML, and XML in addition to JSON.
+    deserialize TOON, YAML, TOML, and XML in addition to JSON, and
+    ``multipart/form-data`` for a body with a file field (``files``).
     """
     extra_content: Dict[str, Any] = {}
     for mime in _NEGOTIABLE_CONTENT_TYPES:
         if mime == MIME_JSON:
             continue  # FastAPI generates this from Body(...)
         extra_content[mime] = {}
+    if files is not None:
+        extra_content[MIME_MULTIPART] = {"schema": files.schema()}
     return {"requestBody": {"content": extra_content}}
 
 
