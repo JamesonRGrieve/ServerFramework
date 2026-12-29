@@ -247,6 +247,21 @@ class HookRegistry:
         self._get_hooks_cache[method_name] = (version, hooks)
         return hooks
 
+    def layer_hooks(
+        self, layer: str, operation: str
+    ) -> Optional[Dict[str, List[Dict[str, Any]]]]:
+        """The hooks on one operation of another layer (``layer_hooks.py``),
+        those on all of the layer's operations included; None when there are
+        none, as for almost every call."""
+        own = self.get_hooks(f"{layer}:{operation}")
+        every = self.get_hooks(f"{layer}:*")
+        if not (own["before"] or own["after"] or every["before"] or every["after"]):
+            return None
+        return {
+            timing: _sort_hooks_topologically(every[timing] + own[timing])
+            for timing in ("before", "after")
+        }
+
     def register_hook(
         self,
         target_class: Type["AbstractBLLManager"],
@@ -887,14 +902,28 @@ def _call_with_hooks(
     # Update context with result for after hooks
     context.result = result
     context.timing = HookTiming.AFTER
-
-    # Execute after hooks; a dry run (an open rollback scope) records them
-    # instead, since their effects (mail, uploads, webhooks) don't roll back.
-    # Inside a committing unit of work they wait for its commit, and a
-    # rollback drops them.
-    database_manager = getattr(
-        getattr(self, "model_registry", None), "database_manager", None
+    return run_after_hooks(
+        context,
+        hooks["after"],
+        getattr(getattr(self, "model_registry", None), "database_manager", None),
+        type(self).__name__,
     )
+
+
+def run_after_hooks(
+    context: Any,
+    after: List[Dict[str, Any]],
+    database_manager: Any,
+    owner: str,
+) -> Any:
+    """Run the AFTER hooks of a finished operation; returns its result, or
+    the one a hook set in its place.
+
+    A dry run (an open rollback scope) records them instead, since their
+    effects (mail, uploads, webhooks) don't roll back. Inside a committing
+    unit of work they wait for its commit, and a rollback drops them."""
+    method_name = context.method_name
+    result = context.result
     rollback = getattr(database_manager, "rollback", None)
     unit = current_unit(database_manager) if database_manager is not None else None
     if unit is not None and (unit.state != "open" or not unit.commits):
@@ -953,9 +982,9 @@ def _call_with_hooks(
 
         return run
 
-    for hook_info in hooks["after"]:
+    for hook_info in after:
         label = (
-            f"{type(self).__name__}.{method_name}: "
+            f"{owner}.{method_name}: "
             f"{getattr(hook_info['func'], '__qualname__', hook_info['func'])}"
         )
         if isinstance(rollback, RollbackScope):

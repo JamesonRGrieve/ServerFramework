@@ -560,6 +560,8 @@ def register_custom_routes(router, manager_cls) -> int:
     manager for its own declared authentication type (see
     ``_make_rest_endpoint``).
     """
+    from zephyrex.logic.AbstractLogicManager.layer_hooks import mark_route
+
     registered = 0
     for method_name, spec in iter_custom_routes(manager_cls):
         if ExposeIn.REST not in spec.expose_in and ExposeIn.ALL not in spec.expose_in:
@@ -569,6 +571,7 @@ def register_custom_routes(router, manager_cls) -> int:
         if spec.max_body_bytes is not None:
             setattr(endpoint, ROUTE_BODY_LIMIT_ATTRIBUTE, spec.max_body_bytes)
         takes_files(FileRoute.of(spec.input_model))(endpoint)
+        mark_route(endpoint, manager_cls, method_name)
         route_method = getattr(router, spec.method.lower())
         options: Dict[str, Any] = {}
         if spec.response_class is not None:

@@ -705,6 +705,40 @@ def create_audit_hook(manager_classes: List[Type]):
 create_audit_hook([UserManager, TeamManager, ExtensionManager])
 ```
 
+## Hooks on Database Operations and Routes
+
+`hook_bll` covers the logic layer. The two layers beside it take hooks too,
+named by the same manager and with the same `priority`, `condition`, `before`,
+`after` and `blocking`:
+
+```python
+from zephyrex.logic.AbstractLogicManager import (
+    DBHookContext, RouteHookContext, hook_db, hook_route,
+)
+
+@hook_db(TeamManager, "create", "update", timing="after")   # none named: all
+def note_write(context: DBHookContext) -> None:
+    logger.info("%s %s by %s", context.table.__name__, context.method_name,
+                context.requester_id)
+
+@hook_route(TeamManager, timing="after")
+async def note_request(context: RouteHookContext) -> None:
+    status = context.response.status_code if context.response else context.error
+    logger.info("%s %s", context.request.url.path, status)
+```
+
+| | `hook_db` | `hook_route` |
+|---|---|---|
+| Operations | `create`, `get`, `list`, `count`, `exists`, `update`, `delete`, `delete_where` | a route type (`create`, `batch_update`, `changes`...) or a custom route's method name |
+| A BEFORE hook | may change `context.kwargs`; permissions are checked after it | runs ahead of sign-in and validation |
+| An AFTER hook | sees `context.result`; for a write it waits for the commit, and a dry run leaves it out | also runs for a refused request (`context.error`); may set headers on `context.response` |
+| Async | AFTER only | both |
+| Not covered | `touch`, and queries built by hand on a session | GraphQL: hook the logic layer to see both |
+
+What a database hook itself reads or writes runs no database hooks. These
+layers are busier than the logic one (one request can make many reads), so
+keep the hooks short.
+
 ## Best Practices and Guidelines
 
 ### Hook Organization

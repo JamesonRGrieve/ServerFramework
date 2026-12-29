@@ -174,7 +174,14 @@ def create_router_from_manager(
     routes_to_register = registered_route_types(manager_class, model_registry)
 
     # Create main router
-    router = APIRouter(prefix=prefix, tags=tags)  # type: ignore[arg-type]
+    from zephyrex.logic.AbstractLogicManager.layer_hooks import (
+        HookedRoute,
+        mark_route,
+    )
+
+    router = APIRouter(
+        prefix=prefix, tags=tags, route_class=HookedRoute  # type: ignore[arg-type]
+    )
 
     # Register standard routes
     for route_type in routes_to_register:
@@ -292,7 +299,9 @@ def create_router_from_manager(
 
         # Create nested router
         nested_prefix = f"/{{{resource_name}_id}}/{child_resource_name}"
-        nested_router = APIRouter(prefix=nested_prefix, tags=tags)  # type: ignore[arg-type]
+        nested_router = APIRouter(
+            prefix=nested_prefix, tags=tags, route_class=HookedRoute  # type: ignore[arg-type]
+        )
 
         # Register routes for nested resource
         nested_routes = nested_config.routes_to_register
@@ -345,6 +354,8 @@ def create_router_from_manager(
                 resource_name,
                 manager_class,
             )
+
+            mark_route(nested_endpoint, manager_class, custom_route.function)
 
             # Register the nested custom route
             nested_method_value = custom_route.method.value

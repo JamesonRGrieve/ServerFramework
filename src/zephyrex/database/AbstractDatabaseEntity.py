@@ -101,11 +101,16 @@ def with_session(func):
             # Inject db and db_manager into the method implementation
             # This allows the method body to use 'db' and 'db_manager' variables
             # while keeping the public API clean with only model_registry
+            hooks = _db_hooks(
+                cls, func.__name__, requester_id, model_registry, args, kwargs
+            )
+            if hooks is not None:
+                hooks.before()
+                args, kwargs = tuple(hooks.context.args), dict(hooks.context.kwargs)
             kwargs["db"] = session
             kwargs["db_manager"] = db_manager
 
             result = func(cls, requester_id, model_registry, *args, **kwargs)
-            return result
         except (StaleVersionError, PreconditionError, HTTPException):
             # A client's stale or missing If-Match, a refusal or a miss
             # (403, 404, 410): an expected outcome, not an error.
@@ -117,8 +122,24 @@ def with_session(func):
             raise
         finally:
             session.close()
+        if hooks is not None:
+            hooks.after(result)
+        return result
 
     return wrapper
+
+
+def _db_hooks(cls, operation: str, *call: Any) -> Any:
+    """The ``hook_db`` hooks on this call, or None: they are kept by the
+    manager of the table's model (``dto``)."""
+    manager = getattr(getattr(cls, "dto", None), "Manager", None)
+    registry = getattr(manager, "_hook_registry", None)
+    # ``touch`` is bookkeeping, which runs no hooks.
+    if registry is None or operation == "touch":
+        return None
+    from zephyrex.logic.AbstractLogicManager.layer_hooks import DBHooks
+
+    return DBHooks.of(registry, cls, operation, *call)
 
 
 def get_dto_class(cls, override_dto=None):

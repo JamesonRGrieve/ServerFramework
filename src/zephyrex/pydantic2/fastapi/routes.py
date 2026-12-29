@@ -54,7 +54,7 @@ from zephyrex.lib.Preconditions import (
 from zephyrex.pydantic2.util import manager_resource_name
 from zephyrex.lib.ValidationErrors import MISSING, field_error
 
-from .changes import build_changes_route
+from .changes import CHANGES_PATH, build_changes_route
 from .include_deleted import accepts_include_deleted
 from .examples import LazyOperationExamples
 from .limits import MAX_BATCH_SIZE, MAX_PAGE_SIZE
@@ -627,6 +627,7 @@ def register_route(
         },
     }
 
+    already = len(router.routes)
     if route_type == RouteType.GET:
         _build_get_route(
             router=router,
@@ -753,6 +754,17 @@ def register_route(
             dependencies=dependencies,
             get_manager=get_manager,
             _mutation_responses=_mutation_responses,
+        )
+
+    from zephyrex.logic.AbstractLogicManager.layer_hooks import CHANGES, mark_route
+
+    for made in router.routes[already:]:
+        # A list route comes with its changes feed.
+        feed = getattr(made, "path", "").endswith(CHANGES_PATH)
+        mark_route(
+            getattr(made, "endpoint"),
+            child_manager_class or manager_class,
+            CHANGES if feed else route_type.value,
         )
 
 
@@ -2706,6 +2718,9 @@ def register_custom_route(
     # The endpoint serves the manager method; its @rate_limit policy must
     # be visible on the endpoint for route discovery to enforce it.
     carry_rate_limit(method, endpoint)
+    from zephyrex.logic.AbstractLogicManager.layer_hooks import mark_route
+
+    mark_route(endpoint, manager_class, custom_route.function)
 
     # Register the route
     method_value = custom_route.method.value
