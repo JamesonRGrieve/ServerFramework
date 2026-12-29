@@ -20,6 +20,7 @@ not fetched again."""
 
 import asyncio
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any, ClassVar, Dict, List, Optional, Type
 
 from fastapi import HTTPException
@@ -213,7 +214,9 @@ def _store(model_registry: Any, download_id: Any) -> JobStore:
     )
 
 
-def _requeue(store: JobStore) -> str:
+def _requeue(store: JobStore, row: Any) -> str:
+    """``check_stale``'s undo of a dead download: ``row`` waits again."""
+    del row
     store.write({"state": QUEUED, "error": None, "step": None, "done": None})
     return ""
 
@@ -225,7 +228,7 @@ def start_due(model_registry: Any, loop: asyncio.AbstractEventLoop) -> List[str]
     busy = set()
     for row in downloads.list(state=RUNNING):
         store = _store(model_registry, row.id)
-        if not check_stale(row, store, lambda _row, s=store: _requeue(s)):
+        if not check_stale(row, store, partial(_requeue, store)):
             busy.add(row.provider_instance_id)
     waiting = sorted(
         downloads.list(state=QUEUED), key=lambda row: (-row.priority, row.created_at)
