@@ -161,6 +161,17 @@ The schema is `ConversationFile` (`ConversationFile.py`): people by name only, u
 messages. A loaded message has `imported_author` and `written_at`, what the file says; it is
 never credited to an account. Feedback, artifacts and deleted messages are not in the file.
 
+### Sharing by Link
+- `POST /v1/conversation/share/new` - The owner shares a conversation (201); the answer's `token` is shown once
+- `GET /v1/conversation/share` - The requester's own shares, never their tokens
+- `DELETE /v1/conversation/share/{id}` - End a share
+- `POST /v1/conversation/share/open` - No account needed: the shared conversation as a `ConversationFile`
+
+A share holds the messages posted before it was made; later ones are never in it, while an
+edit or deletion of an earlier one shows. `expires_at` is optional. The token goes in the
+body, never in a URL: a client's link carries it after `#`. A share that is unknown, ended or
+expired, or whose conversation or owner is gone, is one same 404. See `BLL_ConversationShares`.
+
 ### Message Threading
 - `GET /v1/conversations/{conversation_id}/messages/{message_id}/thread` - Get message thread
 

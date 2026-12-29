@@ -187,6 +187,7 @@ EXPECTED: Dict[str, Dict[str, Rule]] = {
     },
     "conversations": {
         "artifacts": INHERITED_TEAM_RECORD,
+        "conversation_shares": OWN_RECORD,
         "conversation_users": INHERITED_TEAM_RECORD,
         "conversations": TEAM_RECORD,
         "feedbacks": INHERITED_TEAM_RECORD,
@@ -584,6 +585,11 @@ MANAGER_NOT_ASKED: Dict[Tuple[str, str, str], str] = {
     ): "405: Cost summaries are written by the roll-up service only",
     (
         "conversations",
+        "conversation_shares",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "conversations",
         "conversation_users",
         "DELETE",
     ): "400: The owner cannot leave their conversation",
@@ -922,7 +928,10 @@ UNCHECKED_AT_CREATE: Dict[str, Tuple[str, ...]] = {
     ),
     "auth_privacy": ("data_residency_preferences",),
     "book": ("books",),
-    "conversations": ("conversations",),
+    "conversations": (
+        "conversation_shares",
+        "conversations",
+    ),
     "core": (
         "failed_login_attempts",
         "invitations",

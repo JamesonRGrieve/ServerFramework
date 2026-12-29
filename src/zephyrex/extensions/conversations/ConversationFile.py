@@ -89,12 +89,17 @@ class ConversationFile(RouteModel):
         return self
 
 
-def save(manager: Any, conversation_id: str) -> ConversationFile:
-    """The conversation as a file, for anyone who can read it."""
+def save(
+    manager: Any, conversation_id: str, until: Optional[datetime] = None
+) -> ConversationFile:
+    """The conversation as a file, for anyone who can read it; with
+    ``until``, only the messages posted by then."""
     conversation = manager.get(id=conversation_id)
+    posted = manager.messages.DB.created_at
     found = manager.messages.list(
         conversation_id=conversation_id,
         is_deleted=False,
+        filters=[] if until is None else [posted <= until],
         sort_by="created_at",
         sort_order="asc",
         limit=MAX_FILE_MESSAGES + 1,
