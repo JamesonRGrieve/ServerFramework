@@ -32,11 +32,13 @@ from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Auth import PasswordlessGrantRegistry
 from zephyrex.logic.BLL_Providers import ProviderInstanceManager, ProviderManager
 
-_MIGRATION = Path(__file__).parent / "migrations" / "versions" / "001_initial.py"
+_MIGRATIONS = Path(__file__).parent / "migrations" / "versions"
 
 
-def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("oauth_consumer_initial", _MIGRATION)
+def _load_migration(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        f"oauth_consumer_{name}", _MIGRATIONS / f"{name}.py"
+    )
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -58,11 +60,14 @@ class TestMigration(ExtensionServerMixin):
     def test_upgrade_creates_the_models_tables_and_downgrade_drops_them(self, server):
         base = server.app.state.model_registry.DB.manager.Base
         engine = sa.create_engine("sqlite://")
-        migration = _load_migration()
+        migration = _load_migration("001_initial")
+        paused = _load_migration("002_paused_identities")
+        assert paused.down_revision == migration.revision
         assert migration.branch_labels == ("ext_oauth_consumer",)
         with engine.begin() as connection:
             with Operations.context(MigrationContext.configure(connection)):
                 migration.upgrade()
+                paused.upgrade()
                 inspector = sa.inspect(connection)
                 for model in (OAuthIdentityModel, OAuthLoginStateModel):
                     table = model.DB(base).__table__
@@ -92,6 +97,8 @@ class TestMigration(ExtensionServerMixin):
                     if i.table.name in {t.name for t in models}
                 } == wanted
                 migration.upgrade()
+                paused.upgrade()
+                paused.downgrade()
                 migration.downgrade()
                 assert not sa.inspect(connection).get_table_names()
 

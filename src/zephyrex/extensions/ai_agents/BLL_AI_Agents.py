@@ -33,7 +33,17 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import datetime, timedelta
 from enum import IntEnum
-from typing import Any, ClassVar, Dict, List, Literal, Optional, Set, Tuple
+from typing import (
+    Any,
+    ClassVar,
+    Dict,
+    FrozenSet,
+    List,
+    Literal,
+    Optional,
+    Set,
+    Tuple,
+)
 
 from croniter import croniter
 from fastapi import HTTPException, Request
@@ -1818,6 +1828,103 @@ class AgentAbilityManager(AbstractBLLManager, RouterMixin):
                 )
             )
         return found
+
+
+class AgentAccountModel(
+    ApplicationModel.Optional,
+    UpdateMixinModel,
+    AgentModel.Reference,
+    metaclass=ModelMeta,
+):
+    """An outside account (an ``oauth_consumer`` identity) connected to an
+    agent. At the account's provider the agent then uses only the accounts
+    connected to it; at any other, its user's, as without one."""
+
+    identity_id: str = Field(
+        ..., description="The outside account (an identity of oauth_consumer)"
+    )
+    provider: str = Field(
+        ...,
+        description="Where the account is (google, microsoft...), set by the server",
+    )
+
+    table_comment: ClassVar[str] = (
+        "An AgentAccount connects an outside account of its user to an Agent, "
+        "which then uses no other account at that provider."
+    )
+    permission_references: ClassVar[List[str]] = ["agent"]
+
+    class Create(BaseModel, AgentModel.Reference.ID):
+        identity_id: str = Field(
+            ..., description="The outside account (an identity of oauth_consumer)"
+        )
+
+    class Update(BaseModel):
+        pass
+
+    class Search(
+        ApplicationModel.Search,
+        UpdateMixinModel.Search,
+        AgentModel.Reference.ID.Search,
+    ):
+        identity_id: Optional[StringSearchModel] = None
+        provider: Optional[StringSearchModel] = None
+
+
+class AgentAccountManager(AbstractBLLManager, RouterMixin):
+    _model = AgentAccountModel
+
+    prefix: ClassVar[Optional[str]] = "/v1/agent-account"
+    tags: ClassVar[Optional[List[str]]] = ["Agent Account Management"]
+    auth_type: ClassVar[AuthType] = AuthType.JWT
+
+    def create(self, **kwargs: Any) -> Any:
+        """Connect an account the requester sees, of the user the agent acts
+        as. Its provider is kept, so the agent stays off its user's other
+        accounts there even once this one is unlinked."""
+
+        def at_its_provider(fields: Dict[str, Any]) -> Dict[str, Any]:
+            agent_id, identity_id = fields.get("agent_id"), fields.get("identity_id")
+            # Anything malformed is left for validation (422).
+            if isinstance(agent_id, str) and isinstance(identity_id, str):
+                fields["provider"] = self._account(agent_id, identity_id).provider
+            return fields
+
+        with self.trusted_fields("provider"):
+            return super().create(**each_created(kwargs, at_its_provider))
+
+    def _account(self, agent_id: str, identity_id: str) -> Any:
+        agent = _visible(_as(AgentManager, self), agent_id, "Agent not found")
+        if "oauth_consumer" not in self.model_registry.loaded_extension_names():
+            raise HTTPException(
+                status_code=409, detail="Outside accounts need oauth_consumer"
+            )
+        from zephyrex.extensions.oauth_consumer.BLL_OAuthConsumer import (
+            OAuthIdentityManager,
+        )
+
+        account = _visible(
+            _as(OAuthIdentityManager, self), identity_id, "Account not found"
+        )
+        if agent.user_id is None or str(account.user_id) != str(agent.user_id):
+            raise HTTPException(
+                status_code=422,
+                detail="An agent uses the accounts of the user it acts as",
+            )
+        return account
+
+    def create_validation(self, entity: Any) -> None:
+        if self.list(agent_id=entity.agent_id, identity_id=entity.identity_id):
+            raise HTTPException(
+                status_code=409, detail="The account is connected to the agent already"
+            )
+
+    def by_provider(self, agent_id: str) -> Dict[str, FrozenSet[str]]:
+        """The accounts connected to the agent, by provider."""
+        found: Dict[str, Set[str]] = {}
+        for link in self.list(agent_id=agent_id):
+            found.setdefault(link.provider, set()).add(str(link.identity_id))
+        return {provider: frozenset(ids) for provider, ids in found.items()}
 
 
 class AgentMemoryModel(

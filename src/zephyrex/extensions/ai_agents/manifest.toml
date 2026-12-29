@@ -23,6 +23,10 @@ name = "email"
 optional = true
 
 [[extension_dependencies]]
+name = "oauth_consumer"
+optional = true
+
+[[extension_dependencies]]
 name = "conversations"
 optional = false
 

@@ -18,6 +18,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractStaticExtension,
     ability,
 )
+from zephyrex.extensions.oauth_consumer.ConnectedAccounts import may_use
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import off_loop
@@ -235,7 +236,9 @@ async def delegated_access_token(
     they never signed in with that provider; 403 when no sign-in granted
     the scope (sign in again to grant it). ``service`` names it in the
     message. Someone may have linked several accounts: the most recently
-    used one that grants it is chosen."""
+    used one that grants it is chosen, of those not paused and, in an agent's
+    turn, connected to the agent (``ConnectedAccounts``); 409 when none is
+    left."""
     from fastapi import HTTPException
 
     if "oauth_consumer" not in model_registry.loaded_extension_names():
@@ -252,8 +255,16 @@ async def delegated_access_token(
             status_code=409,
             detail=f"Sign in with {identity_provider} to reach your {service}",
         )
-    identities.sort(key=lambda i: i.get("last_login_at") or "", reverse=True)
-    for identity in identities:
+    usable = [
+        i for i in identities if not i["paused"] and may_use(identity_provider, i["id"])
+    ]
+    if not usable:
+        raise HTTPException(
+            status_code=409,
+            detail=f"The account to use for {service} is paused or no longer linked",
+        )
+    usable.sort(key=lambda i: i.get("last_login_at") or "", reverse=True)
+    for identity in usable:
         token = await EXT_OAuthConsumer.oauth_access_token(user_id, identity["id"])
         if required_scope in (token.get("scopes") or "").split():
             return str(token["access_token"])

@@ -33,7 +33,11 @@ from zephyrex.extensions.oauth_consumer.BLL_OAuthConsumer import (
     OAuthIdentityModel,
     OAuthLoginStateModel,
 )
-from zephyrex.extensions.oauth_consumer.EXT_OAuthConsumer import EXT_OAuthConsumer
+from zephyrex.extensions.oauth_consumer.ConnectedAccounts import using_accounts
+from zephyrex.extensions.oauth_consumer.EXT_OAuthConsumer import (
+    EXT_OAuthConsumer,
+    delegated_access_token,
+)
 from zephyrex.extensions.oauth_consumer.IdentityProvider import (
     AbstractIdentityProvider,
     Endpoints,
@@ -1028,6 +1032,87 @@ class TestAbilities(OAuthCase):
             )
 
 
+class TestWhichAccount(OAuthCase):
+    """One user, two accounts at a provider: which one the app uses."""
+
+    @pytest.fixture
+    def linked(self, flow, idp) -> Tuple[Any, str, List[str]]:
+        """A user, the provider, and their two accounts, the last used last."""
+        user, provider, ids = create_user(flow.server), flow.oidc(idp), []
+        for _ in range(2):
+            idp.account = Account(email=f"{secrets.token_hex(6)}@example.com")
+            linked = flow.link(idp, provider, user.jwt)
+            assert linked.status_code == 200, linked.text
+            ids.append(linked.json()["id"])
+        return user, provider, ids
+
+    def _pause(self, flow: Flow, user: Any, identity_id: str, paused: bool) -> Any:
+        return flow.server.put(
+            f"{OAUTH_PREFIX}/identity/{identity_id}/paused",
+            json={"paused": paused},
+            headers={"Authorization": f"Bearer {user.jwt}"},
+        )
+
+    def _token(self, flow: Flow, user: Any) -> str:
+        return asyncio.run(
+            delegated_access_token(user.id, "oidc", "openid", "Files", flow.registry)
+        )
+
+    def _stored(self, flow: Flow, user: Any, identity_id: str) -> str:
+        [row] = [i for i in flow.identities(user.id) if i.id == identity_id]
+        return str(decrypt_secret(row.access_token))
+
+    def test_a_paused_account_is_used_by_nothing(self, flow, linked):
+        user, _, (first, last) = linked
+        for identity_id in (first, last):
+            paused = self._pause(flow, user, identity_id, True)
+            assert paused.status_code == 200, paused.text
+            assert paused.json()["paused"] is True
+            with pytest.raises(HTTPException) as refused:
+                asyncio.run(EXT_OAuthConsumer.oauth_access_token(user.id, identity_id))
+            assert refused.value.status_code == 409
+            if identity_id == first:
+                assert self._token(flow, user) == self._stored(flow, user, last)
+        with pytest.raises(HTTPException) as refused:
+            self._token(flow, user)
+        assert refused.value.status_code == 409
+        assert self._pause(flow, user, first, False).json()["paused"] is False
+        assert self._token(flow, user) == self._stored(flow, user, first)
+
+    def test_signing_in_with_a_paused_account_works_and_leaves_it_paused(
+        self, flow, idp, linked
+    ):
+        user, provider, (_, last) = linked
+        self._pause(flow, user, last, True)
+        signed_in = flow.sign_in(idp, provider)
+        assert signed_in.status_code == 200, signed_in.text
+        assert signed_in.json()["user_id"] == user.id
+        assert {i.id: i.paused for i in flow.identities(user.id)}[last] is True
+
+    def test_only_its_owner_pauses_it(self, flow, linked):
+        user, _, (first, _) = linked
+        other = create_user(flow.server)
+        assert self._pause(flow, other, first, True).status_code in (403, 404)
+        assert not any(i.paused for i in flow.identities(user.id))
+
+    def test_connected_accounts_are_the_only_ones_used(self, flow, linked):
+        user, _, (first, last) = linked
+        with using_accounts({"oidc": frozenset({first})}):
+            assert self._token(flow, user) == self._stored(flow, user, first)
+            with pytest.raises(HTTPException) as refused:
+                asyncio.run(EXT_OAuthConsumer.oauth_access_token(user.id, last))
+            assert refused.value.status_code == 403
+        # One paused or gone is no reason to use another.
+        self._pause(flow, user, first, True)
+        for connected in (first, "gone"):
+            with using_accounts({"oidc": frozenset({connected})}):
+                with pytest.raises(HTTPException) as refused:
+                    self._token(flow, user)
+                assert refused.value.status_code == 409
+        with using_accounts({"google": frozenset({"elsewhere"})}):
+            assert self._token(flow, user) == self._stored(flow, user, last)
+
+
 class TestOffTheLoop(OAuthCase):
     """Sign-in and linking await the provider, so they are coroutines; the
     provider resolution, state and identity reads must still run off the
@@ -1277,7 +1362,17 @@ def _probe_link_callback(context: ProbeContext) -> Any:
     return flow.link(idp, provider, context.user.jwt)
 
 
+def _probe_paused(context: ProbeContext) -> Any:
+    reset_rate_limit_counts()
+    return context.server.put(
+        f"{OAUTH_PREFIX}/identity/{context.extra['identity']}/paused",
+        json={"paused": True},
+        headers=context.headers,
+    )
+
+
 QUERY_PROBES = {
+    "OAuthIdentityManager.paused_route": _probe_paused,
     "OAuthConsumerManager.providers_route": _probe_providers,
     "OAuthConsumerManager.authorize_route": _probe_authorize,
     "OAuthConsumerManager.callback_route": _probe_callback,
@@ -1293,10 +1388,14 @@ class TestOAuthConsumerQueryProbes(OAuthCase):
         routes = [
             route
             for route in iter_custom_routes(server.app)
-            if route.manager.__name__ == "OAuthConsumerManager"
+            if route.manager.__name__
+            in ("OAuthConsumerManager", "OAuthIdentityManager")
         ]
         assert {route.key for route in routes} >= set(QUERY_PROBES)
         registry = server.app.state.model_registry
+        provider = flow.oidc(idp)
+        linked = flow.link(idp, provider, user_b.jwt)
+        assert linked.status_code == 200, linked.text
         assert_probes_flat(
             routes,
             QUERY_PROBES,
@@ -1306,7 +1405,12 @@ class TestOAuthConsumerQueryProbes(OAuthCase):
                 team=None,
                 entity=None,
                 headers={"Authorization": f"Bearer {user_b.jwt}"},
-                extra={"flow": flow, "idp": idp, "provider": flow.oidc(idp)},
+                extra={
+                    "flow": flow,
+                    "idp": idp,
+                    "provider": provider,
+                    "identity": linked.json()["id"],
+                },
             ),
             registry.database_manager.engine,
             extension_tables(registry.database_manager.Base.metadata, "oauth_consumer"),

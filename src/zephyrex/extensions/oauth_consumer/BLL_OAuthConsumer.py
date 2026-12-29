@@ -31,7 +31,9 @@ second factor completes at ``POST /v1/user/authorize/mfa``.
 
 A signed-in user links another provider through ``/link/authorize`` and
 ``/link/callback``, and lists or unlinks identities at
-``/v1/auth/oauth/identity``. The provider's tokens are kept encrypted and
+``/v1/auth/oauth/identity``; ``PUT .../identity/{id}/paused`` pauses one, so
+nothing uses its tokens until it is resumed (signing in with it still works).
+The provider's tokens are kept encrypted and
 never returned over the API; the ``oauth_access_token`` ability hands its
 owner a current access token.
 """
@@ -66,6 +68,7 @@ from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
     TransientExternalError,
 )
+from zephyrex.extensions.oauth_consumer.ConnectedAccounts import may_use
 from zephyrex.extensions.oauth_consumer.IdentityProvider import (
     AbstractIdentityProvider,
     Endpoints,
@@ -156,6 +159,9 @@ class OAuthIdentityModel(
         False, description="Whether the provider said it verified the email"
     )
     display_name: Optional[str] = Field(None, description="Name the provider reported")
+    paused: bool = Field(
+        False, description="Whether nothing may use the account's tokens for now"
+    )
     # The tokens are the server's bookkeeping (touch): a sign-in refreshes
     # them without making the identity a new version. Encrypted by the
     # caller with encrypt_secret before any write, update or touch alike.
@@ -205,8 +211,10 @@ class OAuthIdentityModel(
         scopes: Optional[str] = None
         last_login_at: Optional[datetime] = None
 
-    # Written by the sign-in flow only: no update route exists.
+    # Written by the sign-in flow, and ``paused`` by its own route: no update
+    # route exists.
     class Update(BaseModel):
+        paused: Optional[bool] = None
         email: Optional[str] = None
         email_verified: Optional[bool] = None
         display_name: Optional[str] = None
@@ -343,6 +351,7 @@ class OAuthIdentityView(RouteModel):
     email: Optional[str] = None
     email_verified: bool = False
     display_name: Optional[str] = None
+    paused: bool = False
     last_login_at: Optional[datetime] = None
 
     @classmethod
@@ -355,8 +364,13 @@ class OAuthIdentityView(RouteModel):
             email=identity.email,
             email_verified=bool(identity.email_verified),
             display_name=identity.display_name,
+            paused=bool(identity.paused),
             last_login_at=identity.last_login_at,
         )
+
+
+class PauseRequest(RouteModel):
+    paused: bool = Field(..., description="True to pause the account, false to resume")
 
 
 class OAuthAccessToken(RouteModel):
@@ -556,6 +570,24 @@ class OAuthIdentityManager(AbstractBLLManager, RouterMixin):
         never an internal account (403)."""
         owned = owned_by(self.requester.id, owner_never_internal=True)
         return super().create(**each_created(kwargs, owned))
+
+    @custom_route(
+        method="PUT",
+        path="/{identity_id}/paused",
+        input_model=PauseRequest,
+        output_model=OAuthIdentityView,
+        authentication_type="jwt",
+        openapi_tags=("OAuth Consumer",),
+        summary="Pause an outside account, or resume it",
+        description=(
+            "While it is paused nothing may use its tokens: no file service, "
+            "no calendar, no agent. It stays linked, and signing in with it "
+            "still works."
+        ),
+        expose_in=(ExposeIn.REST,),
+    )
+    def paused_route(self, identity_id: str, body: PauseRequest) -> OAuthIdentityView:
+        return OAuthIdentityView.of(self.update(id=identity_id, paused=body.paused))
 
     def find(
         self, provider_instance_id: str, subject: str
@@ -1130,11 +1162,19 @@ async def current_access_token(
     manager: OAuthIdentityManager, identity_id: str
 ) -> OAuthAccessToken:
     """A current access token for an identity the manager's requester can
-    see: the stored one, refreshed with the refresh token once it lapsed.
+    see: the stored one, refreshed with the refresh token once it lapsed. 409
+    while it is paused, 403 when the code asking may not use it
+    (``ConnectedAccounts``).
     The provider is awaited on the loop; the reads and the write run off it."""
     identity, configured = await call_off_loop(
         _identity_and_provider, manager, identity_id
     )
+    if identity.paused:
+        raise HTTPException(status_code=409, detail="The account is paused")
+    if not may_use(identity.provider, identity.id):
+        raise HTTPException(
+            status_code=403, detail="Another account is connected to this agent"
+        )
     stored = decrypt_secret(identity.access_token) if identity.access_token else None
     expires_at = (
         ensure_utc(identity.token_expires_at) if identity.token_expires_at else None

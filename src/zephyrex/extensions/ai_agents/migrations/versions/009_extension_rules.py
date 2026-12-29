@@ -51,7 +51,6 @@ def _create(table: str, owner: str, choice: Any, comment: str) -> None:
         comment=comment,
         info=INFO,
     )
-    op.create_index(f"ix_{table}_{owner}_id", table, [f"{owner}_id"])
 
 
 def upgrade() -> None:

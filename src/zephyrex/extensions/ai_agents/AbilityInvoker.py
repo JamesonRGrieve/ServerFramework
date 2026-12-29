@@ -59,6 +59,10 @@ from zephyrex.database.StaticPermissions import (
     team_reach_scope,
 )
 from zephyrex.extensions.ExternalErrors import BaseExternalError
+from zephyrex.extensions.oauth_consumer.ConnectedAccounts import (
+    Accounts,
+    using_accounts,
+)
 from zephyrex.lib.QueryBudget import query_scope
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import call_off_loop
@@ -200,11 +204,15 @@ class AbilityInvoker:
         requester_id: str,
         never_invocable: frozenset[str] = NOT_A_TOOL,
         agent_id: Optional[str] = None,
+        accounts: Optional[Accounts] = None,
     ) -> None:
         self.model_registry = model_registry
         self.requester_id = requester_id
         self.never_invocable = never_invocable
         self.agent_id = agent_id
+        # The outside accounts connected to the agent: its tools use no other
+        # at their providers.
+        self.accounts: Accounts = accounts or {}
 
     def is_allowed(self, tool: str, allowed: Mapping[str, AbilityGrant]) -> bool:
         """Whether ``tool`` is granted, and its ability one an agent may use
@@ -306,7 +314,7 @@ class AbilityInvoker:
             # ability that reads a table per item is the N+1 to catch. The
             # requester's team reach is resolved once per call, as per request.
             with query_scope(f"ability {grant.extension}.{grant.name}"):
-                with team_reach_scope():
+                with team_reach_scope(), using_accounts(self.accounts):
                     result = await call_off_loop(method, **call)
         except HTTPException as refused:
             raise ToolInvocationError(f"{tool!r} refused: {refused.detail}") from None

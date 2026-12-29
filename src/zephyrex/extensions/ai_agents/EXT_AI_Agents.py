@@ -82,6 +82,12 @@ class EXT_AI_Agents(AbstractStaticExtension):
                 reason="Mail the email extension receives fires email triggers",
             ),
             EXT_Dependency(
+                name="oauth_consumer",
+                friendly_name="Outside accounts",
+                optional=True,
+                reason="An agent can be connected to its user's outside accounts",
+            ),
+            EXT_Dependency(
                 name="conversations",
                 friendly_name="Conversations",
                 reason="Agents take part in conversations and speak in them",

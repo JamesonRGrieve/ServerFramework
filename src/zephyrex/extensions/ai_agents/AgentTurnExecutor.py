@@ -65,6 +65,7 @@ from zephyrex.extensions.ai_agents.BLL_AI_Agents import (
     AgentAbilityManager,
     AgentContextPromptManager,
     AgentManager,
+    AgentAccountManager,
     AgentMemoryManager,
     ConversationAgentManager,
     InvocationInstanceManager,
@@ -313,7 +314,10 @@ class AgentTurnExecutor(ManagerAccess):
         acting = agent.user_id or self.requester_id
         allowed = tool_names(self._as(AgentAbilityManager, acting).usable(agent))
         invoker = AbilityInvoker(
-            model_registry=self.model_registry, requester_id=acting, agent_id=agent.id
+            model_registry=self.model_registry,
+            requester_id=acting,
+            agent_id=agent.id,
+            accounts=self._as(AgentAccountManager, acting).by_provider(agent.id),
         )
         activities = self._as(ActivityManager, acting)
         root = activities.create(

@@ -109,6 +109,7 @@ EXPECTED: Dict[str, Dict[str, Rule]] = {
     "ai_agents": {
         "activities": INHERITED_TEAM_RECORD,
         "agent_abilities": INHERITED_TEAM_RECORD,
+        "agent_accounts": INHERITED_TEAM_RECORD,
         "agent_context_prompts": INHERITED_TEAM_RECORD,
         "agent_memories": INHERITED_TEAM_RECORD,
         "agents": TEAM_RECORD,

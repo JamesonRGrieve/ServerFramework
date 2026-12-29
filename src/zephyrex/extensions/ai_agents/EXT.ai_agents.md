@@ -117,6 +117,15 @@ from two extensions are offered as `<extension>__<name>`. `speak`,
 Short-term memory is `AgentMemory`; long-term memory is the `ai_memories`
 extension.
 
+### Outside accounts
+
+An agent uses its owner's outside accounts (`oauth_consumer`: Google,
+Microsoft...), the one last signed in with. Connect one or more to it
+(`POST /v1/agent-account` `{agent_id, identity_id}`; the owner's own
+accounts only) and at their provider it uses no other. If those are paused
+(`PUT /v1/auth/oauth/identity/{id}/paused` `{paused}`) or unlinked its tools
+are refused there, until the connection is removed.
+
 ### Extensions a team switches off
 
 A team admin rules an extension `off`, `on` or up to each `user`
@@ -133,7 +142,7 @@ route of the extension, and doesn't reach a member's agents outside the team.
 
 - CRUD: `/v1/agent`, `/v1/invocation-trigger`, `/v1/invocation-instance`,
   `/v1/agent-ability`, `/v1/agent-memory`, `/v1/activity`, `/v1/project`,
-  `/v1/team-extension`, `/v1/user-extension`,
+  `/v1/agent-account`, `/v1/team-extension`, `/v1/user-extension`,
   and the default routes of the link models (`/v1/project_conversation`,
   `/v1/provider_instance_agent`, ...).
 - `POST /v1/agent/{agent_id}/turn` `{payload}`: the finished turn.
