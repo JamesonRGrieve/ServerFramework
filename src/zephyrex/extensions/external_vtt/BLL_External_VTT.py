@@ -51,14 +51,13 @@ from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.EventStream import event_stream
 from zephyrex.lib.Logging import logger
-from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.RequestBody import capped_body
 from zephyrex.lib.SessionCookies import accept_cross_site_writes
 from zephyrex.lib.SignedRequests import SignedRequests, lower_case_headers, unsigned
 from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 from zephyrex.logic.BLL_Providers import OPERATOR_SCOPES, ProviderInstanceModel
 from zephyrex.logic.EventBus import Following, follow, get_event_bus
-from zephyrex.logic.UserVisibility import active_user
+from zephyrex.logic.StreamAccess import still_signed_in
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
 
 EVENTS_PREFIX = "/v1/external_vtt"
@@ -373,10 +372,11 @@ class VTTStreamManager(AbstractBLLManager, RouterMixin):
                     return
                 if time.monotonic() - checked >= ACCESS_RECHECK_SECONDS:
                     checked = time.monotonic()
-                    active = await call_off_loop(
-                        active_user, self.model_registry, str(self.requester.id)
-                    )
-                    if not active or not await self._is_member(world_id):
+                    if not await still_signed_in(
+                        request, self.model_registry, str(self.requester.id)
+                    ):
+                        return
+                    if not await self._is_member(world_id):
                         yield _control("revoked", {"world_id": world_id})
                         return
                 yield frame

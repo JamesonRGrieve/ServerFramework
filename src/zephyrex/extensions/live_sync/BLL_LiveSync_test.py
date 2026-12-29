@@ -10,7 +10,6 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
-from starlette.requests import Request
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.live_sync import BLL_LiveSync
@@ -25,6 +24,7 @@ from zephyrex.extensions.live_sync.EXT_LiveSync import EXT_LiveSync
 from zephyrex.logic.BLL_Auth import UserModel
 from zephyrex.logic.RootAccess import root_update
 from zephyrex.testing.factories import create_user
+from zephyrex.testing.streams import open_request, revoke_token
 
 # Named here, not imported, so the limit tests run against the code before
 # the settings were declared.
@@ -33,16 +33,6 @@ STREAMS_PER_CHANNEL_SETTING = "LIVE_SYNC_MAX_STREAMS_PER_CHANNEL"
 
 # How long a test waits for a frame it expects before failing.
 FRAME_TIMEOUT_SECONDS = 5.0
-
-
-def _request() -> Request:
-    """A request whose client stays connected (the stream ends when the test closes it)."""
-
-    async def receive() -> dict[str, Any]:
-        await asyncio.Event().wait()
-        return {"type": "http.disconnect"}
-
-    return Request({"type": "http", "method": "GET", "headers": []}, receive=receive)
 
 
 class Device:
@@ -89,25 +79,36 @@ class TestLiveSync(ExtensionServerMixin):
         channel: str,
         client_id: str,
         label: str | None = None,
+        token: str | None = None,
     ) -> Device:
         response = await self._manager(model_registry, user).events_route(
-            request=_request(), channel=channel, client_id=client_id, label=label
+            request=open_request(token),
+            channel=channel,
+            client_id=client_id,
+            label=label,
         )
         device = Device(response.body_iterator)
         assert await device.frame() == ": connected\n\n"
         return device
 
-    async def test_a_disabled_accounts_stream_ends(
-        self, server, model_registry, monkeypatch
+    @pytest.mark.parametrize("ended_by", ["account disabled", "session revoked"])
+    async def test_a_signed_out_users_stream_ends(
+        self, server, model_registry, monkeypatch, ended_by
     ):
         user = create_user(server)
-        device = await self._join(model_registry, user, "prompter-off", "laptop")
-        assert await device.presence()
-        monkeypatch.setattr(BLL_LiveSync, "ACCOUNT_RECHECK_SECONDS", 0.0)
-        root_update(UserModel, model_registry, user.id, active=False)
-        await self._manager(model_registry, user)._publish(
-            "prompter-off", "phone", "scroll", {"y": 1}
+        device = await self._join(
+            model_registry, user, "prompter-off", "laptop", token=user.jwt
         )
+        assert await device.presence()
+        monkeypatch.setattr(BLL_LiveSync, "SIGN_IN_RECHECK_SECONDS", 0.0)
+        sender = self._manager(model_registry, user)
+        await sender._publish("prompter-off", "phone", "scroll", {"y": 1})
+        assert (await device.message())["data"] == {"y": 1}
+        if ended_by == "session revoked":
+            revoke_token(monkeypatch, user.jwt)
+        else:
+            root_update(UserModel, model_registry, user.id, active=False)
+        await sender._publish("prompter-off", "phone", "scroll", {"y": 2})
         with pytest.raises(StopAsyncIteration):
             await device.message()
         assert HUB.connected(user.id, "prompter-off") == set()

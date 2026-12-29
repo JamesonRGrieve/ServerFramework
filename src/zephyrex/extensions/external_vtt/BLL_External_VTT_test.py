@@ -18,7 +18,6 @@ from typing import Any, Dict, Iterator, List, Optional, Set
 
 import pytest
 from fastapi import HTTPException
-from starlette.requests import Request
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.external_vtt import BLL_External_VTT
@@ -36,6 +35,7 @@ from zephyrex.logic.BLL_Auth import UserModel
 from zephyrex.logic.EventBus import get_event_bus
 from zephyrex.logic.RootAccess import root_update
 from zephyrex.testing.factories import create_user, provider_instance_as
+from zephyrex.testing.streams import open_request, revoke_token
 
 SECRET = "s" * 40
 
@@ -185,16 +185,6 @@ STREAM_WORLD = "solenne"
 FRAME_TIMEOUT_SECONDS = 5.0
 
 
-def _request() -> Request:
-    """A request whose client stays connected (the test closes the stream)."""
-
-    async def receive() -> Dict[str, Any]:
-        await asyncio.Event().wait()
-        return {"type": "http.disconnect"}
-
-    return Request({"type": "http", "method": "GET", "headers": []}, receive=receive)
-
-
 class Stream:
     """One open world stream, read frame by frame."""
 
@@ -255,9 +245,13 @@ def members(monkeypatch) -> Set[str]:
 class TestStream(ExtensionServerMixin):
     extension_class = EXT_External_VTT
 
-    async def _join(self, model_registry: Any, user: Any) -> Stream:
+    async def _join(
+        self, model_registry: Any, user: Any, token: Optional[str] = None
+    ) -> Stream:
         manager = VTTStreamManager(requester_id=user.id, model_registry=model_registry)
-        response = await manager.stream_route(request=_request(), world_id=STREAM_WORLD)
+        response = await manager.stream_route(
+            request=open_request(token), world_id=STREAM_WORLD
+        )
         stream = Stream(response.body_iterator)
         assert await stream.frame() == ": connected\n\n"
         return stream
@@ -270,10 +264,10 @@ class TestStream(ExtensionServerMixin):
             requester_id=user_b.id, model_registry=model_registry
         )
         with pytest.raises(HTTPException) as refused:
-            await manager.stream_route(request=_request(), world_id=STREAM_WORLD)
+            await manager.stream_route(request=open_request(), world_id=STREAM_WORLD)
         assert refused.value.status_code == 404
         with pytest.raises(HTTPException) as unknown:
-            await manager.stream_route(request=_request(), world_id="no-such-world")
+            await manager.stream_route(request=open_request(), world_id="no-such-world")
         assert unknown.value.status_code == 404
 
     async def test_an_event_reaches_the_member_without_its_data(
@@ -318,18 +312,23 @@ class TestStream(ExtensionServerMixin):
             await stream.frame()
         assert HUB.listeners(STREAM_WORLD) == 0
 
-    async def test_a_disabled_account_is_revoked(
-        self, server, model_registry, members, monkeypatch
+    @pytest.mark.parametrize("ended_by", ["account disabled", "session revoked"])
+    async def test_a_signed_out_members_stream_ends(
+        self, server, model_registry, members, monkeypatch, ended_by
     ):
         monkeypatch.setattr(BLL_External_VTT, "ACCESS_RECHECK_SECONDS", 0.0)
         member = create_user(server)
         members.add(str(member.id))
-        stream = await self._join(model_registry, member)
-        root_update(UserModel, model_registry, member.id, active=False)
+        stream = await self._join(model_registry, member, member.jwt)
         await get_event_bus().publish(VTTEvent(world_id=STREAM_WORLD, type="roll"))
-        event, _ = await stream.event()
-        assert event == "revoked"
-        await stream.close()
+        assert (await stream.event())[0] != "revoked"
+        if ended_by == "session revoked":
+            revoke_token(monkeypatch, member.jwt)
+        else:
+            root_update(UserModel, model_registry, member.id, active=False)
+        await get_event_bus().publish(VTTEvent(world_id=STREAM_WORLD, type="roll"))
+        with pytest.raises(StopAsyncIteration):
+            await stream.event()
 
     async def test_a_closed_stream_leaves_the_world(
         self, model_registry, admin_a, members

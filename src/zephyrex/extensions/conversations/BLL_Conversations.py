@@ -38,7 +38,7 @@ import asyncio
 import json
 import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
@@ -77,7 +77,6 @@ from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env_int
 from zephyrex.lib.EventStream import event_stream
 from zephyrex.lib.FileFields import FileField
-from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Preconditions import expect_route_record
 from zephyrex.lib.RecordTarget import can_edit
@@ -101,7 +100,8 @@ from zephyrex.logic.AbstractLogicManager.ownership import (
 from zephyrex.logic.BLL_Auth import TeamModel, UserModel
 from zephyrex.logic.EventBus import follow, get_event_bus
 from zephyrex.logic.RootAccess import root_update
-from zephyrex.logic.UserVisibility import active_user, require_visible_user
+from zephyrex.logic.StreamAccess import still_signed_in
+from zephyrex.logic.UserVisibility import require_visible_user
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.fastapi.types import RouteType
 from zephyrex.pydantic2.registry import BaseModel
@@ -130,7 +130,7 @@ CONVERSATION_DELETED = "conversation.deleted"
 # vanished client is noticed.
 FEED_KEEPALIVE_SECONDS = 15.0
 # How often a feed checks that its follower may still read the conversation: a
-# share taken back, or an explicit no, announces nothing to end it.
+# share taken back, an explicit no or a sign-out announces nothing to end it.
 FEED_ACCESS_RECHECK_SECONDS = 60.0
 # How many undelivered events one stream may queue before it is closed as too
 # slow to keep up (the client reconnects and reads what it missed over REST).
@@ -358,8 +358,6 @@ def announce(conversation_id: str, type: str, id: str) -> None:
 def _may_read(model_registry: Any, user_id: str, conversation_id: str) -> bool:
     """Whether the user may read the conversation now, asked afresh: not
     through the request's manager, which the stream outlives."""
-    if not active_user(model_registry, user_id):
-        return False
     try:
         with ConversationManager(
             requester_id=user_id, model_registry=model_registry
@@ -376,7 +374,7 @@ async def _follow(
     request: Request,
     conversation_id: str,
     queue: "asyncio.Queue[Optional[str]]",
-    may_read: Callable[[], bool],
+    may_go_on: Callable[[], Awaitable[bool]],
 ) -> AsyncIterator[str]:
     try:
         yield ": connected\n\n"
@@ -394,7 +392,7 @@ async def _follow(
                 return
             if time.monotonic() - checked >= FEED_ACCESS_RECHECK_SECONDS:
                 checked = time.monotonic()
-                if not await call_off_loop(may_read):
+                if not await may_go_on():
                     return
             yield frame
     finally:
@@ -907,17 +905,19 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
         # Only someone who can read the conversation follows it: anyone else
         # gets the same 404 as for a conversation that doesn't exist.
         self.get(id=conversation_id)
-        queue = FEED.join(conversation_id, str(self.requester.id))
+        user_id = str(self.requester.id)
+        queue = FEED.join(conversation_id, user_id)
         return event_stream(
             _follow(
                 request,
                 conversation_id,
                 queue,
                 partial(
-                    _may_read,
+                    still_signed_in,
+                    request,
                     self.model_registry,
-                    str(self.requester.id),
-                    conversation_id,
+                    user_id,
+                    partial(_may_read, self.model_registry, user_id, conversation_id),
                 ),
             )
         )

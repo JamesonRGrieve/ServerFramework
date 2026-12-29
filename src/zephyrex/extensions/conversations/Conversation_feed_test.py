@@ -13,7 +13,6 @@ from typing import Any, Dict
 
 import pytest
 from fastapi import HTTPException
-from starlette.requests import Request
 
 from zephyrex.extensions.conversations import BLL_Conversations
 from zephyrex.extensions.conversations.BLL_Conversations import (
@@ -36,20 +35,11 @@ from zephyrex.testing.factories import (
     current_if_match,
     if_match_of,
 )
+from zephyrex.testing.streams import open_request, revoke_token
 
 # How long a test waits for a frame it expects before failing.
 FRAME_TIMEOUT_SECONDS = 5.0
 SECRET = "The vault code is 7-1-9."
-
-
-def _request() -> Request:
-    """A request whose client stays connected (the stream ends when the test closes it)."""
-
-    async def receive() -> Dict[str, Any]:
-        await asyncio.Event().wait()
-        return {"type": "http.disconnect"}
-
-    return Request({"type": "http", "method": "GET", "headers": []}, receive=receive)
 
 
 class Feed:
@@ -111,12 +101,12 @@ class TestConversationFeed(AcquaintedServer):
         return conversation
 
     @staticmethod
-    async def _follow(server, user, conversation_id: str) -> Feed:
+    async def _follow(server, user, conversation_id: str, token=None) -> Feed:
         manager = ConversationManager(
             requester_id=user.id, model_registry=server.app.state.model_registry
         )
         response = await manager.events_route(
-            request=_request(), conversation_id=conversation_id
+            request=open_request(token), conversation_id=conversation_id
         )
         feed = Feed(response.body_iterator)
         assert await feed.frame() == ": connected\n\n"
@@ -198,7 +188,10 @@ class TestConversationFeed(AcquaintedServer):
         assert [(await owner.event())["id"] for _ in range(2)] == ["line-1", "line-2"]
         await owner.close()
 
-    async def test_a_disabled_account_stops_hearing(self, server, monkeypatch):
+    @pytest.mark.parametrize("ended_by", ["account disabled", "session revoked"])
+    async def test_someone_signed_out_stops_hearing(
+        self, server, monkeypatch, ended_by
+    ):
         user = create_user(server)
         created = server.post(
             "/v1/conversation",
@@ -207,10 +200,15 @@ class TestConversationFeed(AcquaintedServer):
         )
         assert created.status_code == 201, created.text
         conversation_id = created.json()["conversation"]["id"]
-        feed = await self._follow(server, user, conversation_id)
+        feed = await self._follow(server, user, conversation_id, user.jwt)
         monkeypatch.setattr(BLL_Conversations, "FEED_ACCESS_RECHECK_SECONDS", 0.0)
         model_registry = server.app.state.model_registry
-        root_update(UserModel, model_registry, user.id, active=False)
+        announce(conversation_id, "chat_message.created", "line-0")
+        assert (await feed.event())["id"] == "line-0"
+        if ended_by == "session revoked":
+            revoke_token(monkeypatch, user.jwt)
+        else:
+            root_update(UserModel, model_registry, user.id, active=False)
         announce(conversation_id, "chat_message.created", "line-1")
         assert await feed.ended()
 
