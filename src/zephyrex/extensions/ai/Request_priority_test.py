@@ -115,9 +115,11 @@ async def test_the_most_urgent_origin_goes_first(provider_instance, rotation_ove
 
 async def test_a_users_team_and_role_count(provider_instance, rotation_over, registry):
     plain, _ = member(registry, "USER_ROLE_ID")
-    admin, _ = member(registry, "ADMIN_ROLE_ID")
+    admin, admins = member(registry, "ADMIN_ROLE_ID")
+    # Everyone is the admin of a team they made: that lifts nobody.
+    own_team, _ = member(registry, "ADMIN_ROLE_ID")
     favoured, team = member(registry, "USER_ROLE_ID")
-    rules = {"role": {"admin": 2}, "team": {team: 1}}
+    rules = {"role": {f"admin@{admins}": 2}, "team": {team: 1}}
     instance = instance_with(
         provider_instance, max_in_flight="1", priorities=json.dumps(rules)
     )
@@ -126,11 +128,23 @@ async def test_a_users_team_and_role_count(provider_instance, rotation_over, reg
         instance,
         [
             {"tag": "plain", "requester_id": plain},
+            {"tag": "own team", "requester_id": own_team},
             {"tag": "admin", "requester_id": admin},
             {"tag": "favoured", "requester_id": favoured},
         ],
     )
-    assert sent == ["favoured", "admin", "plain"]
+    assert sent == ["favoured", "admin", "plain", "own team"]
+
+
+def test_a_plain_role_is_the_one_in_the_instances_team(registry):
+    admin, team = member(registry, "ADMIN_ROLE_ID")
+    other, _ = member(registry, "ADMIN_ROLE_ID")
+    raw = json.dumps({"role": {"admin": 2}})
+    rules = rules_from(raw, team)
+    assert priority_of(rules, "request", registry, admin) == 2
+    assert priority_of(rules, "request", registry, other) == DEFAULT_PRIORITY
+    # An instance of no team: a role in just any team says nothing.
+    assert rules_from(raw) == {}
 
 
 def test_a_membership_that_ended_counts_no_more(registry):

@@ -1467,7 +1467,8 @@ DISPATCH_SETTINGS: Tuple[InstanceSetting, ...] = (
     InstanceSetting(
         "priorities",
         "With max_in_flight, who goes first when calls wait, as JSON from 1 "
-        '(first) to 5 (last): {"origin": {"agent": 4}, "role": {"admin": 2}, '
+        '(first) to 5 (last): {"origin": {"agent": 4}, "role": {"admin": 2} (in '
+        'the instance\'s own team; "admin@<team id>" in another), '
         '"team": {"<team id>": 1}, "subscription": {"active": 2}}. A call '
         "nothing names is 3; each step is worth 10 seconds of waiting, so "
         "nobody waits for good. Unset: first come first served.",

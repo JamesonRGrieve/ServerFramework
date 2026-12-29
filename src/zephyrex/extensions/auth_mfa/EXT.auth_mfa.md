@@ -146,6 +146,11 @@ with a second step:
 The challenge expires after five minutes and a correct code spends it. Wrong
 codes count toward the MFA verification lockout.
 
+Setting up a method (creating it, reading its key, its first code) needs a
+sign-in within `STEP_UP_MAX_AGE_SECONDS`, else 401 `step_up_required`, and an API
+key can't: whoever holds a stolen session could otherwise make themselves the
+account's only second factor.
+
 ## Manager Usage Examples
 
 ### Creating an MFA Method
@@ -196,8 +201,9 @@ is_valid = recovery_manager.verify_recovery_code(method_id, "ABCD-1234")
 
 ### Emailed Codes
 - Six random digits, stored only as a keyed hash, spent by first use
+- Five guesses, right or wrong, spend a code, on whichever worker they are made
 - A new code replaces the one before it; five sends per user per ten minutes
-- An address nobody has proven yet is sent at most ten codes a day, whoever asks (`+tags` count as one mailbox); a proven address is not, so nobody can use up its owner's codes
+- An address nobody has proven yet is sent at most ten codes a day, whoever asks (`+tags`, and dots in a Gmail address, count as one mailbox); a proven address is not, so nobody can use up its owner's codes
 - A user may have three email methods waiting for their first code
 - The first correct code proves the address; the address cannot be changed after enrolment
 - An email method adds little to a sign-in that itself only proves the same mailbox (a magic link)

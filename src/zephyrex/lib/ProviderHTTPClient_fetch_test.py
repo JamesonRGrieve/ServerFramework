@@ -5,6 +5,7 @@ bounce the server into a private address), redirect loops, and typed
 errors."""
 
 import asyncio
+import gzip
 from typing import AsyncIterator
 
 import httpx
@@ -138,3 +139,20 @@ async def test_a_long_refusal_is_still_a_refusal(client, base):
     with pytest.raises(InvalidInputExternalError) as raised:
         await client.get(f"{base}/big-error", max_bytes=CAP)
     assert raised.value.upstream_status == 404
+
+
+async def test_a_capped_call_takes_no_compressed_answer(client, monkeypatch):
+    asked = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request.headers["accept-encoding"])
+        packed = gzip.compress(b"x" * BIG_BYTES)
+        return httpx.Response(
+            200, headers={"Content-Encoding": "gzip"}, stream=httpx.ByteStream(packed)
+        )
+
+    made = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr(module, "get_async_client", lambda policy: made)
+    with pytest.raises(PermanentExternalError, match="compressed"):
+        await client.get("https://api.example/x", max_bytes=10 * BIG_BYTES)
+    assert asked == ["identity"]

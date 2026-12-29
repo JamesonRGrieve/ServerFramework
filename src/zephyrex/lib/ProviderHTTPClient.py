@@ -852,13 +852,25 @@ async def _send(
     **sending: Any,
 ) -> httpx.Response:
     """One request's response, read whole; past ``max_bytes`` a refusal's body
-    is cut there and any other answer raises ``PermanentExternalError``."""
+    is cut there and any other answer raises ``PermanentExternalError``. A
+    capped answer is asked for uncompressed, and refused otherwise: a small
+    one could unpack into a great deal."""
     if max_bytes is None:
         return await client.request(method, url, timeout=timeout, **sending)
     body = bytearray()
+    sending["headers"] = {**sending["headers"], "Accept-Encoding": "identity"}
     async with asyncio.timeout(timeout):
         async with client.stream(method, url, timeout=timeout, **sending) as answer:
+            packing = answer.headers.get("content-encoding", "identity")
+            packed = packing.strip().lower() != "identity"
+            if packed and answer.is_success:
+                raise PermanentExternalError(
+                    f"The answer of {_where(url)} came compressed ({packing[:20]})",
+                    provider=provider,
+                )
             async for chunk in answer.aiter_bytes():
+                if packed:  # a refusal: its status says enough
+                    break
                 body.extend(chunk)
                 if len(body) <= max_bytes:
                     continue
@@ -870,7 +882,7 @@ async def _send(
                     )
                 del body[max_bytes:]
                 break
-    # The body is decoded and complete: what described its transfer is gone.
+    # The body is complete: what described its transfer is gone.
     kept = [
         (name, value)
         for name, value in answer.headers.multi_items()

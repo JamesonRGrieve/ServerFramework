@@ -16,6 +16,7 @@ from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.auth_mfa import BLL_Auth_MFA
 from zephyrex.extensions.auth_mfa.BLL_Auth_MFA import (
     EMAIL_CODE_SENDS,
+    EMAIL_CODE_TRIES,
     MAX_UNPROVEN_EMAIL_METHODS,
     UNPROVEN_ADDRESS_SENDS,
     MultifactorEmailCodeModel,
@@ -201,6 +202,61 @@ class TestEmailCodes(ExtensionServerMixin):
         later = utc_now() + timedelta(minutes=minutes, seconds=1)
         monkeypatch.setattr(BLL_Auth_MFA, "utc_now", lambda: later)
         assert not redeem_email_code(registry, method_id, code)
+
+    def test_a_code_takes_a_few_guesses_only(self, server, outbox):
+        registry = server.app.state.model_registry
+        method_id = self._method(server, self._user(server))
+        code, _ = issue_email_code(registry, method_id)
+        for _ in range(EMAIL_CODE_TRIES - 1):
+            assert not redeem_email_code(registry, method_id, _wrong(code))
+        assert redeem_email_code(registry, method_id, code)
+        code, _ = issue_email_code(registry, method_id)
+        for _ in range(EMAIL_CODE_TRIES):
+            assert not redeem_email_code(registry, method_id, _wrong(code))
+        assert not redeem_email_code(registry, method_id, code)
+
+    @pytest.mark.parametrize(
+        "one, other, same",
+        [
+            ("Ada@example.com", "ada+x@example.com", True),
+            ("a.da@example.com", "ada@example.com", False),
+            ("a.d.a+x@gmail.com", "ada@googlemail.com", True),
+        ],
+    )
+    def test_what_counts_as_one_mailbox(self, one, other, same):
+        assert (BLL_Auth_MFA._mailbox(one) == BLL_Auth_MFA._mailbox(other)) is same
+
+    def test_setting_a_method_up_takes_a_recent_sign_in(self, server, outbox, set_env):
+        """The session alone, however it was come by, is not enough."""
+        user = self._user(server)
+        headers = self._headers(user)
+        email_id = self._method(server, user)
+        manager = MultifactorMethodManager(
+            requester_id=user.id, model_registry=server.app.state.model_registry
+        )
+        app = manager.create(method_type="totp")
+        code, _ = issue_email_code(manager.model_registry, email_id)
+        steps = (
+            ("post", MFA, {"multifactor_method": {"method_type": "totp"}}),
+            ("get", f"{MFA}/{app.id}/totp/provisioning", None),
+            ("post", f"{MFA}/{email_id}/verify", {"code": code}),
+        )
+
+        def answers() -> List[int]:
+            return [
+                getattr(server, verb)(
+                    path, headers=headers, **({"json": sent} if sent else {})
+                ).status_code
+                for verb, path, sent in steps
+            ]
+
+        before = len(manager.list(user_id=user.id))
+        set_env("STEP_UP_MAX_AGE_SECONDS", "-1")
+        assert answers() == [401, 401, 401]
+        assert len(manager.list(user_id=user.id)) == before
+        assert manager.get(id=email_id).verification is False
+        set_env("STEP_UP_MAX_AGE_SECONDS", "900")
+        assert answers() == [201, 200, 200]
 
     def test_the_code_is_not_stored(self, server, outbox):
         registry = server.app.state.model_registry

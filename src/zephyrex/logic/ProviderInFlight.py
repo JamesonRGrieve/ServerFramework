@@ -264,7 +264,8 @@ def priorities_of(registry: Any, provider_instance: Any) -> Rules:
     except Exception as exc:  # noqa: BLE001 - unreadable settings: no order
         logger.debug(f"priorities unreadable, none applied: {exc}")
         return {}
-    return rules_from(raw)
+    team_id = getattr(provider_instance, "team_id", None)
+    return rules_from(raw, None if team_id is None else str(team_id))
 
 
 def limits_from(values: Any) -> "tuple[Optional[int], Optional[float]]":

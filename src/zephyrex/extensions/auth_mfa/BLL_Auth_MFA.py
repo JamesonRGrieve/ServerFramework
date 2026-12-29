@@ -11,6 +11,7 @@ import bcrypt
 import jwt
 from fastapi import HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
+from sqlalchemy import update
 
 from zephyrex.logic.AbstractLogicManager import child_manager
 from zephyrex.extensions.IdentityLink import register_authenticator
@@ -118,11 +119,15 @@ EMAIL_CODE_DIGITS = 6
 # Codes one user may have sent, over all their methods.
 EMAIL_CODE_SENDS = 5
 EMAIL_CODE_SEND_WINDOW_SECONDS = 600
+# Guesses at one code, right or wrong: after them it is spent.
+EMAIL_CODE_TRIES = 5
 # Codes an address nobody has proven may be sent, whoever asks: its user only
 # typed it, so it may be a stranger's. A proven address is left out, or anyone
 # could use up its owner's codes and keep them from signing in.
 UNPROVEN_ADDRESS_SENDS = 10
 UNPROVEN_ADDRESS_WINDOW_SECONDS = 86400
+# One mailbox service under two names, which ignores dots before the @.
+GMAIL_DOMAINS = ("gmail.com", "googlemail.com")
 # Email methods one user may have waiting for their first code.
 MAX_UNPROVEN_EMAIL_METHODS = 3
 
@@ -160,9 +165,12 @@ def _email_address(value: str) -> str:
 
 def _mailbox(address: str) -> str:
     """What an address's sends are counted under: its fingerprint, the same
-    for every ``+tag`` of one mailbox."""
+    for every ``+tag`` of one mailbox and every dotting of a Gmail one."""
     local, _, domain = address.strip().lower().rpartition("@")
-    return OneTimeTokenMixin.fingerprint(f"mfa-mail:{local.split('+')[0]}@{domain}")
+    local = local.split("+")[0]
+    if domain in GMAIL_DOMAINS:
+        local, domain = local.replace(".", ""), GMAIL_DOMAINS[0]
+    return OneTimeTokenMixin.fingerprint(f"mfa-mail:{local}@{domain}")
 
 
 # Security and audit hooks for MFA operations
@@ -473,6 +481,8 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
     ]
     # A method always belongs to its caller (root/system may set any owner).
     _CALLER_OWNED_FIELDS: ClassVar[tuple] = ("user_id",)
+    # Set while a new account is given its first method: it has no session yet.
+    signing_up = False
     # The action verbs below are typed @custom_route methods, REST only,
     # with the paths, verbs, statuses and answers they had as custom_routes
     # entries (MFA_route_shapes_test pins each). Their bodies are typed and
@@ -509,7 +519,8 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         expose_in=(ExposeIn.REST,),
         plain_error_detail=True,
-        summary="Verify an MFA code",
+        step_up=True,
+        summary="Verify an MFA code (a method's first needs a recent sign-in)",
     )
     def verify_mfa_code_route(
         self, mfa_method_id: str, body: MFARouteBody = None
@@ -564,6 +575,7 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
         authentication_type="jwt",
         expose_in=(ExposeIn.REST,),
         plain_error_detail=True,
+        step_up=True,
         summary="otpauth:// URI and key for an unverified TOTP method",
     )
     def totp_provisioning_route(self, mfa_method_id: str) -> Dict[str, str]:
@@ -571,6 +583,7 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
         app needs to enrol. Available only until the method is verified;
         after that the seed is never readable again."""
         method = self.get(id=mfa_method_id)
+        self._require_recent_sign_in("set up a second factor")
         if method.method_type != MultifactorMethodType.TOTP:
             raise HTTPException(status_code=400, detail="Not a TOTP method")
         if method.verification:
@@ -618,16 +631,18 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
         self.delete(id=mfa_method_id)
         return Response(status_code=204)
 
+    def _require_recent_sign_in(self, action: str) -> None:
+        """A stolen session must neither switch a factor off nor set one up:
+        the account's only second factor, in a stranger's hands, locks its
+        owner out."""
+        require_recent_authentication(self.requester.id, action, self.model_registry)
+
     def _require_code_if_verified(self, mfa_method_id: str, body: MFARouteBody) -> None:
         method = self.get(id=mfa_method_id)
         if not method.verification:
             return
         # Disarming a working factor: a recent sign-in as well as its code.
-        require_recent_authentication(
-            self.requester.id,
-            "disable or delete a second factor",
-            self.model_registry,
-        )
+        self._require_recent_sign_in("disable or delete a second factor")
         code = _code(body)
         if not code:
             raise HTTPException(
@@ -744,7 +759,11 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
         backdoored secret onto a victim's account. ROOT may pass a
         seed for migration tooling; encryption-at-rest is performed
         downstream in ``create_validation``.
+
+        It needs a recent sign-in, except as a new account is made.
         """
+        if not self.signing_up:
+            self._require_recent_sign_in("set up a second factor")
         from zephyrex.database.StaticPermissions import is_root_id
 
         if (
@@ -964,6 +983,9 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
                 _MFA_VERIFY_LOCKOUT.record_failure(actor_key, "mfa_verify")
             return False
 
+        if not method.verification:
+            self._require_recent_sign_in("set up a second factor")
+
         if method.method_type == MultifactorMethodType.TOTP:
             # H-1 — secret is Fernet-encrypted at rest; decrypt for the
             # verification math, never re-store the cleartext. A TOTP method
@@ -1025,6 +1047,7 @@ class MultifactorEmailCodeModel(
     used_at: Optional[datetime] = Field(
         None, description="When it was spent, or replaced by a newer code"
     )
+    tries: int = Field(0, description="Guesses made at it")
 
     table_comment: ClassVar[str] = "Codes emailed to MFA methods, single use"
 
@@ -1080,6 +1103,32 @@ def _spend_email_code(model_registry: Any, code_id: str) -> bool:
     )
 
 
+def _take_try(model_registry: Any, code_id: str) -> bool:
+    """Count one guess at an unspent code; False once it has had them all.
+    Counted before the guess is compared, on the code's own row, so guesses
+    made at once, or on different workers, share one allowance."""
+    table: Any = MultifactorEmailCodeModel.DB(model_registry.DB.manager.Base)
+    session = model_registry.DB.session()
+    try:
+        taken: int = session.execute(
+            update(table)
+            .where(
+                table.id == code_id,
+                table.used_at.is_(None),
+                table.deleted_at.is_(None),
+                table.tries < EMAIL_CODE_TRIES,
+            )
+            .values(tries=table.tries + 1)
+        ).rowcount
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+    return taken == 1
+
+
 def issue_email_code(model_registry: Any, method_id: str) -> Tuple[str, int]:
     """A new code for ``method_id`` and the minutes it lasts. Codes issued
     to the method before it stop working."""
@@ -1105,6 +1154,7 @@ def redeem_email_code(model_registry: Any, method_id: str, code: str) -> bool:
     now = utc_now()
     return any(
         ensure_utc(issued.expires_at) > now
+        and _take_try(model_registry, issued.id)
         and hmac.compare_digest(issued.code_fingerprint or "", submitted)
         and _spend_email_code(model_registry, issued.id)
         for issued in _unspent_email_codes(model_registry, method_id)
@@ -1423,9 +1473,11 @@ def _enrol_new_account(
         return
     if not model_registry.is_model_bound(MultifactorMethodModel):
         return
-    MultifactorMethodManager(
+    methods = MultifactorMethodManager(
         requester_id=user_id, model_registry=model_registry
-    ).create(method_type=MultifactorMethodType.TOTP)
+    )
+    methods.signing_up = True
+    methods.create(method_type=MultifactorMethodType.TOTP)
 
 
 def _registration_answer(user_id: str, model_registry: Any) -> Optional[Dict[str, Any]]:

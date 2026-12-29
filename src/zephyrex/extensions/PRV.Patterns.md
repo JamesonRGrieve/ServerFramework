@@ -987,14 +987,16 @@ names is 3, and one that several name takes the most urgent:
 
 ```json
 {"origin": {"agent": 4, "background": 5},
- "role": {"admin": 2},
+ "role": {"admin": 2, "admin@<team id>": 1},
  "team": {"<team id>": 1},
  "subscription": {"<plan id>": 2, "active": 3}}
 ```
 
 - `origin` is `request`, `background` or `agent` (an agent's turn); code
   names another with `with calling_as("…"):` (`logic/RequestPriority.py`).
-- `role` is a role's name, held in any team. `subscription` needs the
+- `role` is a role's name, held in the instance's own team, or
+  `name@<team id>`, held in that one. Whoever makes a team is its admin, so a
+  role in just any team counts for nothing. `subscription` needs the
   payment extension; an extension adds a kind of its own with
   `register_priority_fact(kind, fact)`.
 - Each step is worth 10 seconds of waiting, so nobody waits for good: a 5

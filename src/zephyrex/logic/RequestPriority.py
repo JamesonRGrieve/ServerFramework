@@ -6,9 +6,14 @@ An instance with ``max_in_flight`` queues the calls over it
 1 (first) to 5 (last); a call no rule names is ``DEFAULT_PRIORITY``::
 
     {"origin": {"agent": 4, "background": 5},
-     "role": {"admin": 2},
+     "role": {"admin": 2, "admin@<team id>": 1},
      "team": {"<team id>": 1},
      "subscription": {"<plan id>": 2, "active": 3}}
+
+A role counts where it is held: ``"admin"`` is the role in the instance's own
+team, ``"admin@<team id>"`` in the team named. Whoever makes a team is its
+admin, so a role held in just any team would say nothing. An instance of no
+team has no plain roles; a rule naming one is left out, with a warning.
 
 A call that several rules name takes the most urgent of them. It is the
 instance's setting, so whoever may change the instance decides.
@@ -55,7 +60,7 @@ STEP_SECONDS = 10.0
 CACHE_SECONDS = 30.0
 MAX_CACHED = 10_000
 
-ORIGIN = "origin"
+ORIGIN, ROLE = "origin", "role"
 REQUEST, BACKGROUND, AGENT = "request", "background", "agent"
 
 # ``{kind: {value: priority}}``, as the setting says it.
@@ -83,9 +88,9 @@ def call_origin() -> str:
     return BACKGROUND if get_correlation_id() is None else REQUEST
 
 
-def rules_from(raw: Optional[str]) -> Rules:
-    """The setting's rules; one that cannot be read is left out, with a
-    warning, and the rest still apply."""
+def rules_from(raw: Optional[str], team_id: Optional[str] = None) -> Rules:
+    """The setting's rules, for an instance of team ``team_id``; one that
+    cannot be read is left out, with a warning, and the rest still apply."""
     if raw is None or not str(raw).strip():
         return {}
     try:
@@ -98,6 +103,15 @@ def rules_from(raw: Optional[str]) -> Rules:
     rules: Rules = {}
     for kind, values in given.items():
         for value, priority in (values if isinstance(values, dict) else {}).items():
+            if kind == ROLE and "@" not in value:
+                if team_id is None:
+                    logger.warning(
+                        "ignoring a provider instance's priority for role "
+                        f"{value!r}: the instance has no team; name one, as in "
+                        f"'{value}@<team id>'"
+                    )
+                    continue
+                value = _role_in(value, team_id)
             if type(priority) is int and FIRST <= priority <= LAST:
                 rules.setdefault(kind, {})[value] = priority
             else:
@@ -123,23 +137,33 @@ def _memberships(registry: Any, user_id: str) -> Iterable[Any]:
     )
 
 
+def _role_in(role: str, team_id: str) -> str:
+    return f"{role}@{team_id}"
+
+
 def _teams(registry: Any, user_id: str) -> Iterable[str]:
     return [str(seat.team_id) for seat in _memberships(registry, user_id)]
 
 
 def _roles(registry: Any, user_id: str) -> Iterable[str]:
-    """The user's roles, in any team, by name."""
+    """The user's roles, each with the team it is held in."""
     from zephyrex.logic.BLL_Auth import RoleModel
     from zephyrex.logic.RootAccess import live_rows
 
-    held = {seat.role_id for seat in _memberships(registry, user_id)}
-    if not held:
+    seats = list(_memberships(registry, user_id))
+    if not seats:
         return []
+    held = {seat.role_id for seat in seats}
     roles = live_rows(RoleModel, registry, where=lambda db: [db.id.in_(held)])
-    return [str(role.name) for role in roles]
+    names = {str(role.id): str(role.name) for role in roles}
+    return [
+        _role_in(names[str(seat.role_id)], str(seat.team_id))
+        for seat in seats
+        if str(seat.role_id) in names
+    ]
 
 
-_fact_registry: Dict[str, Fact] = {"team": _teams, "role": _roles}
+_fact_registry: Dict[str, Fact] = {"team": _teams, ROLE: _roles}
 _cache: Dict[Tuple[int, str, str], Tuple[float, FrozenSet[str]]] = {}
 _lock = threading.Lock()
 
