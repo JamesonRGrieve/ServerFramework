@@ -1472,14 +1472,14 @@ def _live_sub_team_ids_cte(
 # literal IN list. Outside one (a job, the CLI, a test) the filters keep
 # the walks.
 #
-# A resolved reach is dropped when anything writes ``teams``, ``roles``,
-# ``access_denials`` or ``user_teams`` (and again when that write commits, so a reader on
-# another session sees it), when it is TEAM_REACH_TTL_SECONDS old, and
-# when its request ends: a task the request started (a streamed reply)
+# A resolved reach is dropped when anything writes ``teams``,
+# ``access_denials`` or ``user_teams`` (and again when that write commits, so
+# a reader on another session sees it), when it is TEAM_REACH_TTL_SECONDS
+# old, and when its request ends: a task the request started (a streamed reply)
 # outlives it and walks the hierarchy again rather than keep a reach no
 # write can correct.
 TEAM_REACH_TTL_SECONDS = 5.0
-_REACH_TABLES = ("teams", "roles", DENIALS_TABLE, MEMBERSHIPS_TABLE)
+_REACH_TABLES = ("teams", DENIALS_TABLE, MEMBERSHIPS_TABLE)
 _REACH_WRITE = re.compile(
     r'^\s*(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:[`"]?\w+[`"]?\.)?[`"]?('
     + "|".join(_REACH_TABLES)
@@ -1507,14 +1507,33 @@ _reach_listening = False
 _reach_listen_lock = threading.Lock()
 
 
+# Whether each database holds any explicit no, and when it was asked. A write to
+# them this process commits replaces the lot (a primary and its replicas are
+# engines of their own), so an answer read before it is stored where nobody
+# looks.
+DENIALS_SEEN_TTL_SECONDS = 1.0
+_denials_seen: "weakref.WeakKeyDictionary[Engine, tuple[float, bool]]" = (
+    weakref.WeakKeyDictionary()
+)
+_WROTE_DENIALS = "zephyrex_wrote_denials"
+
+
 def _reach_on_execute(conn, cursor, statement, parameters, context, executemany):
+    written = _REACH_WRITE.match(statement)
+    if written is None:
+        return
+    if written.group(1).lower() == DENIALS_TABLE:
+        conn.info[_WROTE_DENIALS] = True
     memo = _reach_memo.get()
-    if memo is not None and _REACH_WRITE.match(statement):
+    if memo is not None:
         memo.forget()
         memo.wrote = True
 
 
 def _reach_on_commit(conn) -> None:
+    global _denials_seen
+    if conn.info.pop(_WROTE_DENIALS, False):
+        _denials_seen = weakref.WeakKeyDictionary()
     memo = _reach_memo.get()
     if memo is not None and memo.wrote:
         memo.forget()
@@ -1574,23 +1593,20 @@ class _TeamReach:
     team they belong to and its live parents (up to 5 levels), and
     ``down``, each team they belong to and its live sub-teams. Either a
     pair of literal id tuples resolved in this request, or (``ids`` None)
-    the recursive walks themselves. Resolved with the pair:
-    ``administered``, the teams they are an admin of, and ``denials``, the
-    explicit noes naming them, each the table and id of its record and the
-    flags it sets (None past MAX_RESOLVED_DENIALS: read by each statement)."""
+    the recursive walks themselves. ``denials``, resolved with the pair, are
+    the explicit noes naming the requester (``_denials_naming``); None where
+    each statement reads them."""
 
     def __init__(
         self,
         user_id: str,
         declarative_base: Any,
         ids: Optional[tuple] = None,
-        administered: Optional[tuple] = None,
         denials: Optional[tuple] = None,
     ) -> None:
         self.user_id = user_id
         self.declarative_base = declarative_base
         self.ids = ids
-        self.administered = administered
         self.denials = denials
         # Each walk is built once and shared by every use in a filter, so
         # the statement carries it once (one WITH), as before.
@@ -1601,7 +1617,7 @@ class _TeamReach:
     def key(self) -> Optional[tuple]:
         if self.ids is None:
             return None
-        return (*self.ids, self.administered, self.denials)
+        return (*self.ids, self.denials)
 
     def up(self, column: Any) -> Any:
         """``column`` names a team the requester belongs to or a live
@@ -1628,8 +1644,6 @@ class _TeamReach:
     def administers(self, column: Any) -> Any:
         """``column`` names a live team the requester is an admin of (that
         very team, not a parent of it). Never null, so it can be negated."""
-        if self.administered is not None:
-            return and_(column.is_not(None), column.in_(self.administered))
         return _live_membership_in(
             column,
             self.user_id,
@@ -1657,59 +1671,70 @@ _REACH_WALK_ATTR = "_zephyrex_reach_walk"
 
 def _reach_walk(declarative_base: Any) -> Any:
     """The walk resolving a reach under ``declarative_base``: rows of a team
-    id and whether it was found going up (0), going down (1) or as one they
-    administer (2), for the user bound to ``_REACH_USER``; then (3) the id,
-    table and flags of each record an explicit no names them for. Two
-    threads building it at once build the same statement; either may be
-    kept. One built before the app had its denials table is built again:
-    kept, it would answer that nobody is denied anything."""
-    from zephyrex.logic.BLL_Auth import UserTeamModel
-
-    denial_db_cls = _denial_class(declarative_base)
-    kept = declarative_base.__dict__.get(_REACH_WALK_ATTR)
-    if kept is not None and kept[0] is denial_db_cls:
-        return kept[1]
+    id and whether it was found going down (1) or up (0), for the user
+    bound to ``_REACH_USER``. Two threads building it at once build the
+    same statement; either may be kept."""
+    walk = declarative_base.__dict__.get(_REACH_WALK_ATTR)
+    if walk is not None:
+        return walk
     user: BindParameter[Any] = bindparam(_REACH_USER)
     parents = _get_admin_accessible_team_ids_cte(
         user, None, declarative_base, max_depth=5
     )
     sub_teams = _live_sub_team_ids_cte(user, declarative_base)
-    membership = UserTeamModel.DB(declarative_base)
-    no_denial: List[Any] = [literal("").label("resource_type")] + [
-        false().label(level.denial_field) for level in PermissionType
-    ]
-    found = [
-        select(parents.c.id, literal(0).label("found"), *no_denial),
-        select(sub_teams.c.id, literal(1).label("found"), *no_denial),
-        select(membership.team_id, literal(2).label("found"), *no_denial).where(
-            membership.user_id == user,
-            membership.role_id.in_(select(admin_role_ids(declarative_base).c.id)),
-            *live_membership_filters(membership, declarative_base),
-        ),
-    ]
-    if denial_db_cls is not None:
-        named = (
-            select(
-                denial_db_cls.resource_id,
-                literal(3).label("found"),
-                denial_db_cls.resource_type,
-                *(getattr(denial_db_cls, flag.key) for flag in no_denial[1:]),
-            )
-            .where(
-                _denial_names(
-                    denial_db_cls,
-                    user,
-                    lambda team_id: team_id.in_(select(parents.c.id)),
-                    declarative_base,
-                )
-            )
-            .limit(MAX_RESOLVED_DENIALS + 1)
-            .subquery()
-        )
-        found.append(select(*named.c))
-    walk = union_all(*found)
-    setattr(declarative_base, _REACH_WALK_ATTR, (denial_db_cls, walk))
+    walk = union_all(
+        select(parents.c.id, literal(0).label("down")),
+        select(sub_teams.c.id, literal(1).label("down")),
+    )
+    setattr(declarative_base, _REACH_WALK_ATTR, walk)
     return walk
+
+
+def _any_denials(db: Session, denial_db_cls: Any, memo: _ReachMemo) -> bool:
+    """Whether the database holds any explicit no: asked once in
+    DENIALS_SEEN_TTL_SECONDS per process, so an app that uses none pays for
+    none. A request that has just written one asks for itself."""
+    engine = db.get_bind().engine
+    known = _denials_seen
+    now = time.monotonic()
+    seen = known.get(engine)
+    if seen is not None and not memo.wrote and now - seen[0] < DENIALS_SEEN_TTL_SECONDS:
+        return seen[1]
+    live = select(denial_db_cls.id).where(denial_db_cls.deleted_at.is_(None))
+    found = db.execute(live.limit(1)).first() is not None
+    if not memo.wrote:
+        known[engine] = (now, found)
+    return found
+
+
+def _denials_naming(
+    user_id: str, up: tuple, db: Session, declarative_base: Any, memo: _ReachMemo
+) -> Optional[tuple]:
+    """The live noes naming ``user_id``, whose teams and their parents are
+    ``up``: each the table and id of its record and the flags it sets. None
+    past MAX_RESOLVED_DENIALS."""
+    denial_db_cls = _denial_class(declarative_base)
+    if denial_db_cls is None or not _any_denials(db, denial_db_cls, memo):
+        return ()
+    flags = [level.denial_field for level in PermissionType]
+    naming = select(
+        denial_db_cls.resource_type,
+        denial_db_cls.resource_id,
+        *(getattr(denial_db_cls, flag) for flag in flags),
+    ).where(
+        _denial_names(
+            denial_db_cls, user_id, lambda team_id: team_id.in_(up), declarative_base
+        )
+    )
+    found = db.execute(naming.limit(MAX_RESOLVED_DENIALS + 1)).all()
+    if len(found) > MAX_RESOLVED_DENIALS:
+        return None
+    return tuple(
+        sorted(
+            (table, record_id, tuple(f for f, is_set in zip(flags, said) if is_set))
+            for table, record_id, *said in found
+        )
+    )
 
 
 def _team_reach(user_id: str, db: Any, declarative_base: Any) -> _TeamReach:
@@ -1723,20 +1748,16 @@ def _team_reach(user_id: str, db: Any, declarative_base: Any) -> _TeamReach:
     found = memo.reaches.get(key)
     if found is not None and now - found[0] < TEAM_REACH_TTL_SECONDS:
         return _TeamReach(user_id, declarative_base, *found[1:])
-    teams: tuple[set, set, set] = (set(), set(), set())
-    noes: set = set()
-    denied = [level.denial_field for level in PermissionType]
+    up: set = set()
+    down: set = set()
     walk = _reach_walk(declarative_base)
-    for found_id, found_as, table, *flags in db.execute(walk, {_REACH_USER: user_id}):
-        if found_as == 3:
-            said = tuple(name for name, flag in zip(denied, flags) if flag)
-            noes.add((table, found_id, said))
-        elif found_id is not None:
-            teams[found_as].add(found_id)
-    up, down, administered = (tuple(sorted(each)) for each in teams)
-    denials = tuple(sorted(noes)) if len(noes) <= MAX_RESOLVED_DENIALS else None
-    memo.reaches[key] = (now, (up, down), administered, denials)
-    return _TeamReach(user_id, declarative_base, (up, down), administered, denials)
+    for team_id, is_down in db.execute(walk, {_REACH_USER: user_id}):
+        if team_id is not None:
+            (down if is_down else up).add(team_id)
+    ids = (tuple(sorted(up)), tuple(sorted(down)))
+    denials = _denials_naming(user_id, ids[0], db, declarative_base, memo)
+    memo.reaches[key] = (now, ids, denials)
+    return _TeamReach(user_id, declarative_base, ids, denials)
 
 
 def _in_live_team_hierarchy(
@@ -2325,8 +2346,10 @@ def _denials_kept(
     Within a request the denied ids are resolved once, with the requester's
     reach, and are part of the key a filter is kept under: someone nobody
     denies anything pays nothing for the rule in a statement. A no made by
-    the request itself holds from its next statement, one made elsewhere
-    from the next request, or TEAM_REACH_TTL_SECONDS on in one that lasts.
+    the request itself holds from its next statement. One made elsewhere
+    holds from the next request (the first one of all, in another process,
+    within DENIALS_SEEN_TTL_SECONDS), or TEAM_REACH_TTL_SECONDS on in a
+    request that lasts.
     Anywhere else they are one uncorrelated ``NOT IN (SELECT ...)``.
 
     A record that inherits its access is denied where a record it inherits

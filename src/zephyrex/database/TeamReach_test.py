@@ -191,30 +191,6 @@ def test_a_reach_resolved_in_a_scope_names_the_teams_found(model_registry, famil
     assert set(down) == {family["child"].id}
 
 
-def test_a_reach_names_the_teams_the_requester_administers(model_registry, family):
-    """Their own teams only: the parent's admin is no admin of the child's
-    records, nor is a plain member of the child."""
-    owned = {family[name].id for name in ("parent", "child", "other")}
-    assert set(_resolve(model_registry, family["owner"]).administered) >= owned
-    assert _resolve(model_registry, family["member"]).administered == ()
-
-
-def test_a_team_made_in_the_request_is_administered_at_once(
-    server, model_registry, family
-):
-    base = model_registry.DB.manager.Base
-    with SP.team_reach_scope():
-        for made in (False, True):
-            if made:
-                team = _team(server, family["member"])
-            session = model_registry.DB.session()
-            try:
-                reach = SP._team_reach(family["member"].id, session, base)
-            finally:
-                session.close()
-            assert reach.administered == ((team.id,) if made else ())
-
-
 def test_without_a_session_or_a_scope_the_filter_keeps_the_walks(
     model_registry, family
 ):

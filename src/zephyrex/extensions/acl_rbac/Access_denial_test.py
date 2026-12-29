@@ -4,6 +4,7 @@ check alike, and binds neither the record's owner nor its team's admins
 (qq #813). On a real database, over HTTP where a person would."""
 
 import contextvars
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -233,13 +234,27 @@ class TestWhatItCloses:
             monkeypatch.setattr(SP, "TEAM_REACH_TTL_SECONDS", 0.0)
             assert not _reaches(world, world.member, *rotation)
 
-    def test_a_walk_kept_from_before_the_table_is_built_again(self, world, monkeypatch):
-        base = world.registry.DB.manager.Base
-        with monkeypatch.context() as before:
-            before.setattr(SP, "_denial_class", lambda _: None)
-            without = SP._reach_walk(base)
+    def test_the_first_no_of_all_holds_at_once(self, world, model_registry):
+        """The process remembers that there are none: making one, here or in
+        a request of its own, corrects it."""
+        base = model_registry.DB.manager.Base
+        table = AccessDenialModel.DB(base).__table__
+        with model_registry.DB.manager.engine.begin() as conn:
+            conn.execute(sa.delete(table))
+        assert reaches(world, world.member)
+        assert [known for _, known in SP._denials_seen.values()].count(False) >= 1
+        denial = deny(world, world.owner, user_id=world.member.id)
+        assert not reaches(world, world.member)
+        assert remove(world, world.owner, denial).status_code == 200
+        assert reaches(world, world.member)
+
+    def test_a_process_that_knew_of_none_learns_of_one(self, world, monkeypatch):
+        """One made by another process: nothing here hears of the write."""
+        assert reaches(world, world.member)
         deny(world, world.owner, user_id=world.member.id)
-        assert SP._reach_walk(base) is not without
+        engine = world.registry.DB.manager.engine
+        SP._denials_seen[engine] = (time.monotonic(), False)
+        monkeypatch.setattr(SP, "DENIALS_SEEN_TTL_SECONDS", 0.0)
         assert not reaches(world, world.member)
 
     def test_more_than_a_request_carries_still_hold(self, world, monkeypatch):

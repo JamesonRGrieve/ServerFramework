@@ -1201,8 +1201,9 @@ class TestBenchLatency(ExtensionServerMixin):
 
         out: Dict[str, Any] = {}
         for turn in range(1, 5):
-            out[f"without the rule {turn}"] = timed("without", nothing)
-            out[f"no denials {turn}"] = timed("none", rule)
+            pair = [("without the rule", nothing), ("no denials", rule)]
+            for label, denial_class in pair if turn % 2 else reversed(pair):
+                out[f"{label} {turn}"] = timed(label, denial_class)
         # Not the reader's own conversations: no denial binds their owner.
         conv, users = t["conversations"], t["users"]
         with engine.connect() as conn:
