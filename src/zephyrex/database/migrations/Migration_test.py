@@ -185,6 +185,7 @@ def test_run_extension_migration_upgrade_applies_extension_tables(booted_app):
     expected_tables = {
         "multifactor_methods",
         "multifactor_recovery_codes",
+        "multifactor_email_codes",
         "alembic_version_auth_mfa",
     }
     missing = expected_tables - tables

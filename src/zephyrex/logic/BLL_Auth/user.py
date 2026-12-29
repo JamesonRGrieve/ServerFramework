@@ -531,8 +531,8 @@ class UserManager(AbstractBLLManager, RouterMixin):
             "description": """
             For a user with a verified second factor, POST /authorize returns
             {mfa_required: true, challenge_token, methods} and no session.
-            Posting {challenge_token, code} here, with a current TOTP or
-            recovery code, returns the normal login response. The challenge
+            Posting {challenge_token, code} here, with a current TOTP, emailed
+            or recovery code, returns the normal login response. The challenge
             expires after five minutes and is spent by a correct code.
             """,
             "response_model": "Dict[str, Any]",

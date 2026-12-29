@@ -159,6 +159,10 @@ def test_a_failed_sweep_is_not_raised(
             "SamlPendingRequestModel",
         ),
         (
+            "zephyrex.extensions.auth_mfa.BLL_Auth_MFA",
+            "MultifactorEmailCodeModel",
+        ),
+        (
             "zephyrex.extensions.webauthn_consumer.BLL_WebAuthnConsumer",
             "WebAuthnCeremonyModel",
         ),

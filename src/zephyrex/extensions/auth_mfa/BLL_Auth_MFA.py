@@ -1,21 +1,32 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import hashlib
+import hmac
 import re
 import secrets
 import string
-from datetime import datetime, timezone
-from typing import Any, Callable, ClassVar, Dict, List, Optional, Union
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple, Union
 
 import bcrypt
+import jwt
 from fastapi import HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
 
 from zephyrex.logic.AbstractLogicManager import child_manager
 from zephyrex.extensions.IdentityLink import register_authenticator
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
+from zephyrex.lib.DateTimeUtils import ensure_utc, utc_now
 from zephyrex.lib.Environment import env, env_is_set
-from zephyrex.lib.InboundSecurity import LockoutPolicy, LockoutTracker
+from zephyrex.lib.InboundSecurity import (
+    DEFAULT_AUTH_RATE_LIMIT,
+    LockoutPolicy,
+    LockoutTracker,
+    rate_limit,
+    within_limit,
+)
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.PendingRows import claim_once, register_lapsed_rows, sweep_if_due
+from zephyrex.lib.SingleUseToken import read_single_use_token
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin, RouteType
 
 # Encryption-at-rest for ``totp_secret``. Implementation lives in the shared
@@ -40,10 +51,12 @@ from zephyrex.logic.AbstractLogicManager import (
 )
 from zephyrex.logic.BLL_Auth import (
     MFAMethodSource,
+    OneTimeTokenMixin,
     UserManager,
     UserModel,
     register_mfa_source,
 )
+from zephyrex.logic.BLL_Auth.user import MFA_CHALLENGE_AUDIENCE
 from zephyrex.lib.ValidationErrors import field_error
 
 # Recovery codes are two dash-joined groups: ``XXXXX-XXXXX``.
@@ -81,11 +94,42 @@ class MultifactorMethodType:
     SMS = "sms"
 
 
-# Method types the model names but nothing yet delivers a code for: refused
-# at enrolment until a sender exists.
-UNDELIVERED_METHOD_TYPES = frozenset(
-    {MultifactorMethodType.EMAIL, MultifactorMethodType.SMS}
-)
+EMAIL_CODE_DIGITS = 6
+# Codes one user may have sent, over all their methods: a code goes to an
+# address its user typed, so this also bounds what a stranger can be sent.
+EMAIL_CODE_SENDS = 5
+EMAIL_CODE_SEND_WINDOW_SECONDS = 600
+
+
+def email_codes_available(model_registry: Any) -> bool:
+    """Whether this app can email a code: it loaded the email extension,
+    and that extension has a root rotation to send through."""
+    if "email" not in model_registry.loaded_extension_names():
+        return False
+    from zephyrex.extensions.email.EXT_EMail import EXT_EMail
+
+    return EXT_EMail.root is not None
+
+
+def _undelivered(method_type: Optional[str], model_registry: Any) -> bool:
+    """Whether nothing here can deliver ``method_type``'s codes."""
+    if method_type == MultifactorMethodType.EMAIL:
+        return not email_codes_available(model_registry)
+    return method_type == MultifactorMethodType.SMS
+
+
+def _email_address(value: str) -> str:
+    """``value`` normalized as an email address; 422 when it is not one."""
+    from email_validator import EmailNotValidError, validate_email
+
+    address = UserManager._normalize_identifier(value)
+    try:
+        validate_email(address, check_deliverability=False)
+    except EmailNotValidError as exc:
+        raise field_error(
+            ("body", "identifier"), f"Invalid email format: {exc}"
+        ) from exc
+    return address
 
 
 # Security and audit hooks for MFA operations
@@ -321,6 +365,17 @@ class MFACodeRequest(BaseModel):
     code: Optional[Union[str, int]] = Field(None, description="The code")
 
 
+class MFACodeSentResponse(BaseModel):
+    status: str = Field(..., description="accepted: the code is on its way")
+
+
+class MFALoginCodeRequest(BaseModel):
+    """Which of a challenged login's methods to send a code to."""
+
+    challenge_token: str = Field(..., description="From the login's MFA challenge")
+    method_id: str = Field(..., description="An email method the challenge listed")
+
+
 class RecoveryCodesRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
     count: Optional[int] = Field(
@@ -425,6 +480,20 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
         """POST /v1/user/mfa/{id}/verify — verify an MFA code."""
         code = _code(body)
         return {"verified": self.verify_mfa_code(method_id=mfa_method_id, code=code)}
+
+    @custom_route(
+        method="POST",
+        path="/{mfa_method_id}/send",
+        output_model=MFACodeSentResponse,
+        authentication_type="jwt",
+        expose_in=(ExposeIn.REST,),
+        plain_error_detail=True,
+        summary="Send a code to an email MFA method",
+    )
+    def send_mfa_code_route(self, mfa_method_id: str) -> Dict[str, str]:
+        """POST /v1/user/mfa/{id}/send — email a code, to enrol the method
+        or to disable or delete it."""
+        return self.send_mfa_code(mfa_method_id)
 
     @custom_route(
         method="POST",
@@ -656,10 +725,10 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
                 "totp_secret is server-generated; client-supplied "
                 "values are refused",
             )
-        if kwargs.get("method_type") in UNDELIVERED_METHOD_TYPES:
-            # Nothing sends an email or SMS code yet (send_mfa_code answers
-            # 501): an enrolled method of either kind could never be
-            # verified, and would stand as a factor that proves nothing.
+        if _undelivered(kwargs.get("method_type"), self.model_registry):
+            # Nothing here can send this kind of code (SMS never, email
+            # without the email extension): an enrolled method could never
+            # be verified, and would stand as a factor that proves nothing.
             raise HTTPException(
                 status_code=422,
                 detail=(
@@ -668,6 +737,10 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
                     f"(method_type={MultifactorMethodType.TOTP!r})"
                 ),
             )
+        if kwargs.get("method_type") == MultifactorMethodType.EMAIL and kwargs.get(
+            "identifier"
+        ):
+            kwargs["identifier"] = _email_address(kwargs["identifier"])
         if not is_root_id(self.requester.id):
             # Bound to the caller; a different user_id is refused (403) by
             # the _CALLER_OWNED_FIELDS check.
@@ -691,6 +764,19 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
                     "the method and create a new one",
                 )
             kwargs["totp_secret"] = encrypt_totp_secret(kwargs["totp_secret"])
+        if kwargs.get("identifier") is not None:
+            # A code proves the address it was sent to: moving the method to
+            # another would carry that proof (or a code already sent) along.
+            method = self.get(id=id)
+            if (
+                method.method_type == MultifactorMethodType.EMAIL
+                and kwargs["identifier"] != method.identifier
+            ):
+                raise field_error(
+                    ("body", "identifier"),
+                    "an email method's address cannot be changed; enrol a new "
+                    "method and delete this one",
+                )
         return super().update(id, **kwargs)
 
     def generate_totp_secret(self) -> str:
@@ -776,9 +862,34 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
             )
 
     def _send_email_code(self, method: MultifactorMethodModel) -> Dict[str, str]:
-        """Send MFA code via email"""
-        # Implementation would integrate with email extension
-        raise HTTPException(status_code=501, detail="Email MFA not yet implemented")
+        """Email a fresh code to ``method``'s address; it replaces any sent
+        before. The mail goes out in the background, so this answers before
+        it is delivered; a failed send is logged by the email extension."""
+        if not method.is_enabled:
+            raise HTTPException(status_code=409, detail="MFA method is disabled")
+        if not method.identifier or not email_codes_available(self.model_registry):
+            raise HTTPException(status_code=503, detail="Email codes are not available")
+        if not within_limit(
+            f"mfa-email-code:{method.user_id}",
+            EMAIL_CODE_SENDS,
+            EMAIL_CODE_SEND_WINDOW_SECONDS,
+            fail_closed=True,
+        ):
+            raise HTTPException(
+                status_code=429,
+                detail="Too many codes requested. Please wait before trying again.",
+            )
+        from zephyrex.extensions.email.EXT_EMail import EXT_EMail
+
+        code, minutes = issue_email_code(self.model_registry, str(method.id))
+        EXT_EMail.queue_email(
+            method.identifier,
+            f"Your {env('APP_NAME')} code",
+            f"Your code is {code}. It works once and expires in {minutes} "
+            "minutes.\n\nIf you did not ask for it, someone may know your "
+            "password: do not share the code, and change your password.",
+        )
+        return {"status": "accepted"}
 
     def _send_sms_code(self, method: MultifactorMethodModel) -> Dict[str, str]:
         """Send MFA code via SMS"""
@@ -811,30 +922,183 @@ class MultifactorMethodManager(AbstractBLLManager, RouterMixin):
                 if method.totp_secret
                 else False
             )
-            if actor_key:
-                if ok:
-                    _MFA_VERIFY_LOCKOUT.clear(actor_key, "mfa_verify")
-                else:
-                    _MFA_VERIFY_LOCKOUT.record_failure(actor_key, "mfa_verify")
-            if ok:
-                # The first correct code completes enrolment, an edit; every
-                # correct code is a use, bookkeeping that makes no new version.
-                if not method.verification:
-                    self._set_state(method_id, verification=True)
-                self.DB.touch(
-                    requester_id=env("ROOT_ID"),
-                    model_registry=self.model_registry,
-                    id=method_id,
-                    values={"last_used": datetime.now(timezone.utc)},
-                )
-            return ok
+        elif method.method_type == MultifactorMethodType.EMAIL:
+            ok = redeem_email_code(self.model_registry, method_id, code)
         else:
-            # For email/SMS, this would verify against stored temporary codes
-            # Implementation depends on how codes are stored and expire
+            # Nothing sends an SMS code, so there is none to check.
             raise HTTPException(
                 status_code=501,
                 detail="Code verification for this method type not yet implemented",
             )
+
+        if actor_key:
+            if ok:
+                _MFA_VERIFY_LOCKOUT.clear(actor_key, "mfa_verify")
+            else:
+                _MFA_VERIFY_LOCKOUT.record_failure(actor_key, "mfa_verify")
+        if ok:
+            # The first correct code completes enrolment, an edit; every
+            # correct code is a use, bookkeeping that makes no new version.
+            if not method.verification:
+                self._set_state(method_id, verification=True)
+            self.DB.touch(
+                requester_id=env("ROOT_ID"),
+                model_registry=self.model_registry,
+                id=method_id,
+                values={"last_used": datetime.now(timezone.utc)},
+            )
+        return ok
+
+
+class MultifactorEmailCodeModel(
+    ApplicationModel,
+    UpdateMixinModel,
+    MultifactorMethodModel.Reference,
+    metaclass=ModelMeta,
+):
+    """A code emailed to an MFA method. Server-only: read and written as
+    ROOT, never routed."""
+
+    # Keyed with the server's secret: six digits under a plain hash would be
+    # found by trying them all.
+    code_fingerprint: Optional[str] = Field(
+        None, exclude=True, description="HMAC of the method and code (write-only)"
+    )
+    expires_at: datetime = Field(..., description="When it stops being redeemable")
+    used_at: Optional[datetime] = Field(
+        None, description="When it was spent, or replaced by a newer code"
+    )
+
+    table_comment: ClassVar[str] = "Codes emailed to MFA methods, single use"
+
+    class Create(BaseModel, MultifactorMethodModel.Reference.ID):
+        code_fingerprint: str
+        expires_at: datetime
+
+    class Update(BaseModel):
+        pass
+
+    class Search(
+        ApplicationModel.Search,
+        UpdateMixinModel.Search,
+        MultifactorMethodModel.Reference.ID.Search,
+    ):
+        used_at: Optional[DateSearchModel] = None
+
+
+register_lapsed_rows(MultifactorEmailCodeModel)
+
+
+def _email_code_fingerprint(method_id: str, code: str) -> str:
+    return OneTimeTokenMixin.fingerprint(f"mfa-email:{method_id}:{code}")
+
+
+def _unspent_email_codes(
+    model_registry: Any, method_id: str
+) -> List[MultifactorEmailCodeModel]:
+    CodeDB = MultifactorEmailCodeModel.DB(model_registry.DB.manager.Base)
+    found: List[MultifactorEmailCodeModel] = CodeDB.list(
+        requester_id=env("ROOT_ID"),
+        model_registry=model_registry,
+        filters=[
+            CodeDB.multifactor_method_id == method_id,
+            CodeDB.used_at.is_(None),
+            CodeDB.deleted_at.is_(None),
+        ],
+        return_type="dto",
+        override_dto=MultifactorEmailCodeModel,
+    )
+    return found
+
+
+def _spend_email_code(model_registry: Any, code_id: str) -> bool:
+    """Mark a code spent; whether this call is the one that did. Stored
+    naive, as its other times are."""
+    return claim_once(
+        model_registry,
+        MultifactorEmailCodeModel.DB(model_registry.DB.manager.Base),
+        code_id,
+        "used_at",
+        utc_now().replace(tzinfo=None),
+    )
+
+
+def issue_email_code(model_registry: Any, method_id: str) -> Tuple[str, int]:
+    """A new code for ``method_id`` and the minutes it lasts. Codes issued
+    to the method before it stop working."""
+    sweep_if_due(model_registry)
+    for earlier in _unspent_email_codes(model_registry, method_id):
+        _spend_email_code(model_registry, earlier.id)
+    minutes = int(env("MFA_EMAIL_CODE_TTL_MINUTES") or 10)
+    code = f"{secrets.randbelow(10**EMAIL_CODE_DIGITS):0{EMAIL_CODE_DIGITS}d}"
+    MultifactorEmailCodeModel.DB(model_registry.DB.manager.Base).create(
+        requester_id=env("ROOT_ID"),
+        model_registry=model_registry,
+        multifactor_method_id=method_id,
+        code_fingerprint=_email_code_fingerprint(method_id, code),
+        expires_at=utc_now() + timedelta(minutes=minutes),
+    )
+    return code, minutes
+
+
+def redeem_email_code(model_registry: Any, method_id: str, code: str) -> bool:
+    """Whether ``code`` is ``method_id``'s current one, spending it: of
+    concurrent submissions of one code exactly one is told yes."""
+    submitted = _email_code_fingerprint(method_id, code.strip())
+    now = utc_now()
+    return any(
+        ensure_utc(issued.expires_at) > now
+        and hmac.compare_digest(issued.code_fingerprint or "", submitted)
+        and _spend_email_code(model_registry, issued.id)
+        for issued in _unspent_email_codes(model_registry, method_id)
+    )
+
+
+class MultifactorEmailCodeManager(AbstractBLLManager, RouterMixin):
+    """Sends a login's second-factor code, before there is a session."""
+
+    _model = MultifactorEmailCodeModel
+
+    prefix: ClassVar[Optional[str]] = "/v1/user/mfa/email"
+    tags: ClassVar[Optional[List[str]]] = ["Multi-Factor Authentication"]
+    auth_type: ClassVar[AuthType] = AuthType.NONE
+    routes_to_register: ClassVar[Optional[List[RouteType]]] = []
+
+    @custom_route(
+        method="POST",
+        path="/challenge",
+        input_model=MFALoginCodeRequest,
+        output_model=MFACodeSentResponse,
+        authentication_type="none",
+        expose_in=(ExposeIn.REST,),
+        plain_error_detail=True,
+        summary="Email the code that answers an MFA login challenge",
+    )
+    @rate_limit(DEFAULT_AUTH_RATE_LIMIT, scope="ip")
+    def send_login_code_route(self, body: MFALoginCodeRequest) -> Dict[str, str]:
+        """POST /v1/user/mfa/email/challenge — the challenge token stands in
+        for the session: it proves the first factor. The code is redeemed
+        with it at /v1/user/authorize/mfa."""
+        try:
+            claims = read_single_use_token(
+                body.challenge_token, audience=MFA_CHALLENGE_AUDIENCE
+            )
+        except jwt.PyJWTError:
+            raise HTTPException(
+                status_code=401, detail="Invalid or expired MFA challenge"
+            ) from None
+        methods = MultifactorMethodManager(
+            requester_id=str(claims["sub"]), model_registry=self.model_registry
+        )
+        for method in methods.login_methods():
+            if (
+                method.id == body.method_id
+                and method.method_type == MultifactorMethodType.EMAIL
+            ):
+                return methods.send_mfa_code(method.id)
+        raise HTTPException(
+            status_code=401, detail="No such email method for this account"
+        )
 
 
 class MultifactorRecoveryCodeModel(
@@ -1060,6 +1324,7 @@ hook_bll(MultifactorMethodManager.create, timing=HookTiming.BEFORE, priority=15)
 # this, generate_routers_from_model_registry skips the model and NONE of the MFA
 # routes mount (CRUD or the custom_routes action verbs) — the root of #241.
 MultifactorMethodModel.Manager = MultifactorMethodManager
+MultifactorEmailCodeModel.Manager = MultifactorEmailCodeManager
 
 
 # Password login consults these to demand and check a second factor. Both run
@@ -1107,6 +1372,11 @@ register_authenticator(
             "multifactor_method_id",
             # NOT NULL columns: wiped to "", which no bcrypt check matches.
             (("code_hash", ""), ("code_salt", "")),
+        ),
+        (
+            MultifactorEmailCodeModel,
+            "multifactor_method_id",
+            ("code_fingerprint",),
         ),
     ),
 )

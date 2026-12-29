@@ -13,3 +13,7 @@ minimum_framework_version = "0.0.0"
 
 pip_dependencies = ["pyotp>=2.8.0", "qrcode[pil]>=7.4.0"]
 system_dependencies = []
+
+[[extension_dependencies]]
+name = "email"
+optional = true

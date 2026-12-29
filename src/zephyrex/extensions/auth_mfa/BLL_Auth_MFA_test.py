@@ -51,8 +51,9 @@ class TestMultifactorMethodManager(AbstractBLLTest, ExtensionServerMixin):
     def test_an_undelivered_method_is_refused_at_enrolment(
         self, admin_a, model_registry, method_type, identifier
     ):
-        """Nothing sends an email or SMS code yet: a method of either kind
-        could never be verified, so it is not enrolled."""
+        """Nothing here sends an SMS code, nor an email one without the
+        email extension: such a method could never be verified, so it is not
+        enrolled."""
         manager = self.class_under_test(
             requester_id=admin_a.id, model_registry=model_registry
         )
@@ -144,12 +145,13 @@ class TestMultifactorMethodManager(AbstractBLLTest, ExtensionServerMixin):
         except ImportError:
             pytest.skip("pyotp library not available")
 
-    def test_send_mfa_code_not_implemented(self, admin_a, team_a, model_registry):
-        """Test sending MFA code (should raise not implemented error)"""
+    def test_a_code_is_not_sent_without_the_email_extension(
+        self, admin_a, team_a, model_registry
+    ):
+        """A method enrolled while the email extension was loaded."""
         manager = self.class_under_test(
             requester_id=admin_a.id, model_registry=model_registry
         )
-        # An email method stored before enrolment refused them.
         mfa_method = MultifactorMethodModel.DB(model_registry.DB.manager.Base).create(
             requester_id=env("ROOT_ID"),
             model_registry=model_registry,
@@ -160,13 +162,11 @@ class TestMultifactorMethodManager(AbstractBLLTest, ExtensionServerMixin):
             override_dto=MultifactorMethodModel,
         )
 
-        # Test sending code (should raise HTTPException for not implemented)
         with pytest.raises(HTTPException) as exc_info:
             manager.send_mfa_code(mfa_method.id)
 
-        # Verify it's the expected "not implemented" error
-        assert exc_info.value.status_code == 501
-        assert "Email MFA not yet implemented" in str(exc_info.value.detail)
+        assert exc_info.value.status_code == 503
+        assert "Email codes are not available" in str(exc_info.value.detail)
 
     def test_verify_mfa_code_totp(self, admin_a, team_a, model_registry):
         """Test verifying MFA code for TOTP method"""

@@ -45,6 +45,7 @@ WRITE_ONLY_MODELS: List[Tuple[str, str]] = [
         "zephyrex.extensions.auth_device_pairing.BLL_Auth_DevicePairing",
         "DevicePairingRequestModel",
     ),
+    ("zephyrex.extensions.auth_mfa.BLL_Auth_MFA", "MultifactorEmailCodeModel"),
     ("zephyrex.extensions.auth_mfa.BLL_Auth_MFA", "MultifactorMethodModel"),
     ("zephyrex.extensions.auth_mfa.BLL_Auth_MFA", "MultifactorRecoveryCodeModel"),
     (

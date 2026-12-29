@@ -162,6 +162,7 @@ EXPECTED: Dict[str, Dict[str, Rule]] = {
         "user_merges": OWN_RECORD,
     },
     "auth_mfa": {
+        "multifactor_email_codes": OWN_RECORD,
         "multifactor_methods": OWN_RECORD,
         "multifactor_recovery_codes": OWN_RECORD,
     },
@@ -556,6 +557,11 @@ MANAGER_NOT_ASKED: Dict[Tuple[str, str, str], str] = {
     (
         "auth_marketplace",
         "user_payment_portals",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "auth_mfa",
+        "multifactor_email_codes",
         "EDIT",
     ): "its Update takes no field that grants nothing",
     (

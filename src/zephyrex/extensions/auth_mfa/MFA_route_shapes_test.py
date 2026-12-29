@@ -116,6 +116,7 @@ class TestMFARouteShapes(ExtensionServerMixin):
         for method, path in (
             ("get", "/totp/provisioning"),
             ("post", "/verify"),
+            ("post", "/send"),
             ("post", "/recovery/generate"),
             ("post", "/recovery/verify"),
             ("post", "/disable"),

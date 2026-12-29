@@ -89,8 +89,9 @@ class MultifactorRecoveryCodeModel:
 - `qrcode[pil]>=7.4.0`: Optional QR code generation for TOTP setup
 
 ### Extension Dependencies
-- Email extension (optional): For email-based MFA code delivery
-- SMS provider (optional): For SMS-based MFA code delivery
+- Email extension (optional): sends emailed codes; without it an email method cannot be enrolled
+
+Nothing sends SMS codes yet, so an SMS method cannot be enrolled.
 
 ## Environment Variables
 
@@ -100,6 +101,7 @@ class MultifactorRecoveryCodeModel:
 | `MFA_ISSUER_NAME`     | `"AGInfrastructure"` | Issuer name displayed in authenticator apps |
 | `MFA_RECOVERY_CODES_COUNT` | `"10"`          | Default number of recovery codes to generate |
 | `MFA_TOTP_WINDOW`     | `"1"`                | Number of time windows to check for TOTP  |
+| `MFA_EMAIL_CODE_TTL_MINUTES` | `"10"`        | How long an emailed code lasts            |
 
 ## API Endpoints
 
@@ -115,19 +117,22 @@ class MultifactorRecoveryCodeModel:
 ### Code Verification
 - `POST /v1/user/mfa/{id}/verify` - Verify MFA code; the first correct code enrols the method
 - `POST /v1/user/mfa/{id}/recovery/verify` - Verify recovery code
+- `POST /v1/user/mfa/{id}/send` - Email a code to an email method, to enrol, disable or delete it
 
 ### Recovery Code Management
 - `POST /v1/user/mfa/{id}/recovery/generate` - Generate new recovery codes (retires the old set)
 
 ### Login
 With this extension loaded, a user with an enabled, verified method logs in
-in two steps:
+with a second step:
 
 1. `POST /v1/user/authorize` with the password returns
    `{mfa_required: true, challenge_token, methods: [{id, method_type}]}` and
    issues no session.
-2. `POST /v1/user/authorize/mfa` with `{challenge_token, code}` (a current
-   TOTP or a recovery code) returns the normal login response.
+2. For an email method, `POST /v1/user/mfa/email/challenge` with
+   `{challenge_token, method_id}` emails a code.
+3. `POST /v1/user/authorize/mfa` with `{challenge_token, code}` (a current
+   TOTP, an emailed code or a recovery code) returns the normal login response.
 
 The challenge expires after five minutes and a correct code spends it. Wrong
 codes count toward the MFA verification lockout.
@@ -151,13 +156,14 @@ totp_method = manager.create(
     is_primary=True
 )
 
-# Create SMS method
-sms_method = manager.create(
+# Create an email method (needs the email extension), then prove its address
+email_method = manager.create(
     user_id=user_id,
-    method_type=MultifactorMethodType.SMS,
-    identifier="+1234567890",
-    is_primary=False
+    method_type=MultifactorMethodType.EMAIL,
+    identifier="user@example.com",
 )
+manager.send_mfa_code(email_method.id)
+manager.verify_mfa_code(email_method.id, code_from_the_email)
 ```
 
 ### Verifying Codes
@@ -178,6 +184,12 @@ is_valid = recovery_manager.verify_recovery_code(method_id, "ABCD-1234")
 - Configurable code length (6 or 8 digits)
 - Configurable time window (15, 30, or 60 seconds)
 - Clock drift tolerance (±1 time window)
+
+### Emailed Codes
+- Six random digits, stored only as a keyed hash, spent by first use
+- A new code replaces the one before it; five sends per user per ten minutes
+- The first correct code proves the address; the address cannot be changed after enrolment
+- An email method adds little to a sign-in that itself only proves the same mailbox (a magic link)
 
 ### Recovery Codes
 - Bcrypt hashed with unique salts
@@ -235,7 +247,7 @@ pytest -m "extension" -v
 
 Database migrations are provided for:
 - Initial schema creation (`e52c7c5c5717_initial_schema.py`)
-- Foreign key relationships (`add_recovery_code_fk_2025062501.py`)
+- Emailed codes (`7c1d9e4ab230_add_email_codes.py`)
 
 Migrations are automatically applied when the extension is loaded.
 

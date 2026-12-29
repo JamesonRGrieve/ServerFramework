@@ -4,7 +4,7 @@ from typing import Any, ClassVar, Dict, List, Set
 from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractStaticExtension,
 )
-from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
+from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency, PIP_Dependency
 from zephyrex.lib.Logging import logger
 
 
@@ -42,6 +42,7 @@ class EXT_Auth_MFA(AbstractStaticExtension):
         "MFA_ISSUER_NAME": "",
         "MFA_RECOVERY_CODES_COUNT": "10",
         "MFA_TOTP_WINDOW": "1",  # Number of time windows to check for TOTP
+        "MFA_EMAIL_CODE_TTL_MINUTES": "10",
     }
 
     # Unified dependencies using the Dependencies class
@@ -60,6 +61,12 @@ class EXT_Auth_MFA(AbstractStaticExtension):
                 optional=True,
                 semver=">=7.4.0",
                 reason="QR code generation for TOTP setup",
+            ),
+            EXT_Dependency(
+                name="email",
+                friendly_name="Email",
+                optional=True,
+                reason="Sends emailed codes; without it none can be enrolled",
             ),
         ]
     )
