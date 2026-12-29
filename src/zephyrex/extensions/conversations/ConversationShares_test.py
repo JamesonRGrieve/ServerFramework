@@ -217,6 +217,54 @@ class TestConversationShares(AcquaintedServer):
         assert self._contents(server, ended["token"]) is None
         assert self._contents(server, kept["token"]) == ["Hello", "Hi"]
 
+    def _shared_since(self, server: Any, user: Any, conversation_id: str) -> Any:
+        response = server.get(f"{SHARES}/in/{conversation_id}", headers=auth(user))
+        assert response.status_code == 200, response.text
+        assert set(response.json()) == {"shared_since"}
+        return response.json()["shared_since"]
+
+    def test_every_participant_sees_that_it_is_shared(
+        self, server, admin_a, admin_b, user_b, conversation, monkeypatch
+    ):
+        told: list = []
+        monkeypatch.setattr(
+            BLL_ConversationShares,
+            "announce",
+            lambda conversation_id, type, id: told.append((conversation_id, type, id)),
+        )
+        assert self._shared_since(server, user_b, conversation.id) is None
+        first = self._shared(server, admin_a, conversation.id)
+        since = self._shared_since(server, user_b, conversation.id)
+        assert since is not None
+        second = self._shared(server, admin_a, conversation.id)
+        assert self._shared_since(server, user_b, conversation.id) == since
+        assert self._shared_since(server, admin_a, conversation.id) == since
+        for share in (first, second):
+            url = f"{SHARES}/{share['id']}"
+            version = current_if_match(server, url, auth(admin_a))
+            ended = server.delete(url, headers={**auth(admin_a), **version})
+            assert ended.status_code == 204, ended.text
+        assert self._shared_since(server, user_b, conversation.id) is None
+        assert told == [
+            (conversation.id, kind, conversation.id)
+            for kind in ["share.created"] * 2 + ["share.deleted"] * 2
+        ]
+        # Someone who cannot read the conversation learns nothing.
+        stranger = server.get(f"{SHARES}/in/{conversation.id}", headers=auth(admin_b))
+        assert stranger.status_code == 404
+
+    def test_an_expired_share_is_not_reported(
+        self, server, admin_a, user_b, conversation
+    ):
+        share = self._shared(server, admin_a, conversation.id)
+        root_update(
+            ConversationShareModel,
+            server.app.state.model_registry,
+            share["id"],
+            expires_at=utc_now() - timedelta(seconds=1),
+        )
+        assert self._shared_since(server, user_b, conversation.id) is None
+
     def test_a_share_ends_when_its_time_is_up(self, server, admin_a, conversation):
         soon = (utc_now() + timedelta(hours=1)).isoformat()
         response = self._share(server, admin_a, conversation.id, expires_at=soon)
@@ -314,7 +362,14 @@ def _probe_open(context: ProbeContext) -> Any:
     return context.server.post(f"{SHARES}/open", json={"token": context.extra["token"]})
 
 
+def _probe_shared(context: ProbeContext) -> Any:
+    return context.server.get(
+        f"{SHARES}/in/{context.extra['conversation_id']}", headers=context.headers
+    )
+
+
 QUERY_PROBES = {
     "ConversationShareManager.share_route": _probe_share,
+    "ConversationShareManager.shared_route": _probe_shared,
     "ConversationShareManager.open_route": _probe_open,
 }

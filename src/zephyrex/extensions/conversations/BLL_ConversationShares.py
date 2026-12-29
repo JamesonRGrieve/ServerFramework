@@ -2,7 +2,9 @@
 """Read-only links to a conversation, for people without an account
 (AGInfrastructure #89, AGInteractive #39).
 
-Only a conversation's owner shares it. A share's token is all a reader needs,
+Only a conversation's owner shares it, and every participant can see that it
+is shared and since when (operator, 2026-12-29): ``shared_since``, with the
+live feed saying when that changes. A share's token is all a reader needs,
 so it is shown once, when the share is made, and only its digest is kept. It
 is sent in a request's body, never in a URL, which logs and Referer headers
 repeat: a client's link should carry it in the fragment (after ``#``).
@@ -29,6 +31,7 @@ from pydantic import Field
 from zephyrex.extensions.conversations.BLL_Conversations import (
     ConversationManager,
     ConversationModel,
+    announce,
 )
 from zephyrex.extensions.conversations.ConversationFile import ConversationFile, save
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
@@ -46,7 +49,13 @@ from zephyrex.logic.AbstractLogicManager import (
     hook_bll,
 )
 from zephyrex.logic.BLL_Auth import UserModel
-from zephyrex.logic.RootAccess import create_as, live_row, root_delete, root_id
+from zephyrex.logic.RootAccess import (
+    create_as,
+    live_row,
+    live_rows,
+    root_delete,
+    root_id,
+)
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.fastapi.types import RouteType
 from zephyrex.pydantic2.registry import BaseModel
@@ -57,6 +66,10 @@ OPEN_RATE_LIMIT = "30/min"
 SHARE_OPENS_PER_MINUTE = 30
 MAX_SHARES = 20
 DEFAULT_DAYS = 30
+
+# On the conversation's live feed; the id is the conversation's.
+SHARE_CREATED = "share.created"
+SHARE_DELETED = "share.deleted"
 
 
 class ConversationShareModel(
@@ -111,6 +124,12 @@ class ConversationShared(RouteModel):
     conversation_id: str
     expires_at: Optional[datetime] = None
     token: str = Field(..., description="What a reader needs; never shown again")
+
+
+class SharedByLink(RouteModel):
+    shared_since: Optional[datetime] = Field(
+        None, description="Null: no link to this conversation opens now"
+    )
 
 
 class OpenShare(RouteModel):
@@ -176,12 +195,36 @@ class ConversationShareManager(AbstractBLLManager, RouterMixin):
             token_hash=secret_digest(token),
             expires_at=expires_at,
         )
+        announce(conversation_id, SHARE_CREATED, conversation_id)
         return ConversationShared(
             id=row.id,
             conversation_id=conversation_id,
             expires_at=expires_at,
             token=token,
         )
+
+    def delete(self, id: str) -> None:
+        conversation_id = self.get(id=id).conversation_id
+        super().delete(id)
+        announce(conversation_id, SHARE_DELETED, conversation_id)
+
+    def shared_since(self, conversation_id: str) -> Optional[datetime]:
+        """When the oldest share that still opens was made, for whoever can
+        read the conversation; None when it has none."""
+        ConversationManager(
+            requester_id=str(self.requester.id), model_registry=self.model_registry
+        ).get(id=conversation_id)
+        oldest = live_rows(
+            ConversationShareModel,
+            self.model_registry,
+            where=lambda db: [
+                db.conversation_id == conversation_id,
+                db.expires_at.is_(None) | (db.expires_at > utc_now()),
+            ],
+            order_by=[self.DB.created_at],
+            limit=1,
+        )
+        return oldest[0].created_at if oldest else None
 
     def open(self, token: str) -> ConversationFile:
         """What ``token`` shares, read as its owner may read it now."""
@@ -238,6 +281,19 @@ class ConversationShareManager(AbstractBLLManager, RouterMixin):
         if "expires_at" not in body.model_fields_set:
             ends = utc_now() + timedelta(days=DEFAULT_DAYS)
         return self.share(body.conversation_id, ends)
+
+    # Two parts: GET /v1/conversation/share/{id} takes any single one.
+    @custom_route(
+        method="GET",
+        path="/in/{conversation_id}",
+        output_model=SharedByLink,
+        authentication_type="jwt",
+        openapi_tags=("Conversation Shares",),
+        summary="Whether a conversation you can read is shared by link, and since when",
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
+    )
+    def shared_route(self, conversation_id: str) -> SharedByLink:
+        return SharedByLink(shared_since=self.shared_since(conversation_id))
 
     @custom_route(
         method="POST",

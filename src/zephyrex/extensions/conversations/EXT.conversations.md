@@ -165,7 +165,12 @@ never credited to an account. Feedback, artifacts and deleted messages are not i
 - `POST /v1/conversation/share/new` - The owner shares a conversation (201); the answer's `token` is shown once
 - `GET /v1/conversation/share` - The requester's own shares, never their tokens
 - `DELETE /v1/conversation/share/{id}` - End a share
+- `GET /v1/conversation/share/in/{conversation_id}` - For everyone who can read the conversation: `shared_since`, null when no link to it is live
 - `POST /v1/conversation/share/open` - No account needed: the shared conversation as a `ConversationFile`
+
+Every participant is to be told that a conversation is shared: a client shows `shared_since`
+in it, and reads it again on the live feed's `share.created` and `share.deleted` (their `id`
+is the conversation's). A share that runs out sends no event.
 
 A share holds the messages posted before it was made, never later ones; one edited since is
 `withheld` (no text), a deleted one is gone. It ends after 30 days unless `expires_at` says
