@@ -15,14 +15,20 @@ import, which on a busy or cold host takes minutes."""
 import re
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Dict, Tuple
+from typing import TYPE_CHECKING, Any, ClassVar, Dict, Optional, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
+from zephyrex.extensions.ExternalErrors import PermanentExternalError
 from zephyrex.extensions.local_ai.LocalAI import (
     LOCAL_MODEL_SETTINGS,
     AbstractLocalAIProvider,
 )
 from zephyrex.extensions.local_ai.LocalModels import misconfigured
+from zephyrex.extensions.local_ai.Requirements import (
+    GPURuntime,
+    explain,
+    gpu_requirement,
+)
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
@@ -46,6 +52,9 @@ TORCH_DEPENDENCIES = Dependencies(
     ]
 )
 
+TORCH_GPU_INSTALL = (
+    "Install a CUDA build of PyTorch: https://pytorch.org/get-started/locally/"
+)
 _DEVICE = re.compile(r"^(cpu|mps|cuda(:[0-9]{1,2})?)$")
 DTYPES: Tuple[str, ...] = ("float32", "float16", "bfloat16")
 # What every from_pretrained call is given: the verified files only, and
@@ -65,13 +74,48 @@ class AbstractTorchProvider(AbstractLocalAIProvider):
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = TORCH_SETTINGS
 
     @classmethod
-    def device(cls, instance: ProviderInstanceModel) -> "torch.device":
+    def device_name(cls, instance: ProviderInstanceModel) -> str:
         chosen = cls.setting(instance, "device") or "cpu"
         if not _DEVICE.match(chosen):
             raise misconfigured("device is cpu, cuda, cuda:N or mps", cls.name)
+        return chosen
+
+    @classmethod
+    def device(cls, instance: ProviderInstanceModel) -> "torch.device":
+        chosen = cls.device_name(instance)
         import torch
 
         return torch.device(chosen)
+
+    @classmethod
+    def wants_gpu(cls, instance: ProviderInstanceModel) -> bool:
+        return (cls.setting(instance, "device") or "cpu").startswith("cuda")
+
+    @classmethod
+    def gpu_runtime(cls) -> Optional[GPURuntime]:
+        import torch
+
+        built_for: Optional[str] = torch.version.cuda
+        return GPURuntime(
+            "PyTorch", built_for is not None, TORCH_GPU_INSTALL, built_for
+        )
+
+    @classmethod
+    def check_runnable(cls, instance: ProviderInstanceModel) -> None:
+        """A model set to run on ``cuda`` needs a CUDA build of PyTorch and
+        a driver new enough for it: without them loading it fails only after
+        its files are downloaded, and says less."""
+        if not cls.device_name(instance).startswith("cuda"):
+            return
+        runtime = cls.gpu_runtime()
+        if runtime is None:
+            return
+        gpu = gpu_requirement(runtime, [instance.name])
+        if not gpu.ok:
+            raise PermanentExternalError(
+                f"{instance.name} can't run on the GPU: {explain([gpu])}",
+                provider=cls.name,
+            )
 
     @classmethod
     def dtype(cls, instance: ProviderInstanceModel) -> "torch.dtype":

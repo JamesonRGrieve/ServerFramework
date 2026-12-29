@@ -12,6 +12,9 @@ files are downloaded the first time it is used, or ahead of time with
 ``download_model``; it is loaded into memory on first use and stays until
 ``unload_model`` (or until room is needed for another).
 
+An app does not boot without a format's packages; ``check_requirements``
+reports them and the GPU (see ``Requirements``).
+
 Generation is bounded: a call asks for at most the instance's
 ``max_tokens`` (a larger request is cut to it) and stops when its
 ``timeout_seconds`` run out, answering what it has with finish reason
@@ -23,7 +26,18 @@ import gc
 import threading
 from abc import abstractmethod
 from pathlib import Path
-from typing import Any, Callable, ClassVar, Dict, List, Optional, Set, Tuple, TypeVar
+from typing import (
+    Any,
+    Callable,
+    ClassVar,
+    Dict,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    Type,
+    TypeVar,
+)
 
 from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractStaticExtension,
@@ -56,7 +70,14 @@ from zephyrex.extensions.local_ai.LocalModels import (
     model_spec,
     models_root,
 )
+from zephyrex.extensions.local_ai.Requirements import (
+    GPURuntime,
+    explain,
+    gpu_requirement,
+    package_requirements,
+)
 from zephyrex.lib.Dependencies import Dependencies
+from zephyrex.lib.Logging import logger
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 from zephyrex.lib.OffLoop import off_loop
 
@@ -206,6 +227,24 @@ class AbstractLocalAIProvider(AbstractAIProvider):
         event loop)."""
 
     @classmethod
+    def wants_gpu(cls, instance: ProviderInstanceModel) -> bool:
+        """Whether the instance's settings ask to run on an NVIDIA GPU (or,
+        for a format that offloads, on any)."""
+        return False
+
+    @classmethod
+    def gpu_runtime(cls) -> Optional[GPURuntime]:
+        """What the format's installed runtime can use of a GPU; None for a
+        format that never uses one. May import the runtime (runs off the
+        event loop)."""
+        return None
+
+    @classmethod
+    def check_runnable(cls, instance: ProviderInstanceModel) -> None:
+        """Raise when this server can't run the instance as it is set up:
+        asked before its files are downloaded."""
+
+    @classmethod
     def close_model(cls, value: Any) -> None:
         """Release a loaded model's memory."""
         del value
@@ -219,6 +258,7 @@ class AbstractLocalAIProvider(AbstractAIProvider):
         found = LOADED_MODELS.pin(str(instance.id))
         if found is not None:
             return found
+        await asyncio.to_thread(cls.check_runnable, instance)
         directory = await cls.ensure_files(instance)
         try:
             return await asyncio.to_thread(
@@ -355,6 +395,7 @@ class AbstractLocalAIExtension(AbstractStaticExtension):
     _env: ClassVar[Dict[str, Any]] = {}
     dependencies: ClassVar[Dependencies] = Dependencies([])
     _abilities: ClassVar[Set[str]] = {
+        "check_requirements",
         "list_local_models",
         "download_model",
         "load_model",
@@ -364,6 +405,70 @@ class AbstractLocalAIExtension(AbstractStaticExtension):
         "complete_text",
         "embed",
     }
+
+    @classmethod
+    def on_initialize(cls) -> bool:
+        """Refuse to boot without the packages this format runs on: they are
+        imported on first use, so nothing else would say so until then."""
+        missing = [
+            r
+            for r in package_requirements(cls.dependencies.pip)
+            if r.required and not r.ok
+        ]
+        if missing:
+            logger.error("%s can't run here: %s", cls.name, explain(missing))
+            return False
+        return super().on_initialize()
+
+    @classmethod
+    @ability("check_requirements")
+    @off_loop
+    def check_requirements(cls, requester_id: str) -> Dict[str, Any]:
+        """What this format needs and whether this server has it: its
+        packages, and a GPU its runtime can use (required once a model the
+        user can see is set to run on it). What is missing says how to
+        install it. ``ok`` is False when anything required is missing."""
+        found = package_requirements(cls.dependencies.pip)
+        if all(r.ok or not r.required for r in found):
+            users: Dict[GPURuntime, List[str]] = {}
+            for provider in cls._local_providers():
+                runtime = provider.gpu_runtime()
+                if runtime is not None:
+                    users.setdefault(runtime, [])
+            for provider, instance, _ in cls._visible_models(requester_id):
+                runtime = provider.gpu_runtime()
+                if runtime is not None and provider.wants_gpu(instance):
+                    users[runtime].append(instance.name)
+            found += [gpu_requirement(r, names) for r, names in users.items()]
+        return {
+            "ok": all(r.ok or not r.required for r in found),
+            "requirements": [r.summary() for r in found],
+        }
+
+    @classmethod
+    def _local_providers(cls) -> List[Type[AbstractLocalAIProvider]]:
+        return [p for p in cls.providers if issubclass(p, AbstractLocalAIProvider)]
+
+    @classmethod
+    def _visible_models(
+        cls, requester_id: str
+    ) -> List[
+        Tuple[Type[AbstractLocalAIProvider], ProviderInstanceModel, Dict[str, Any]]
+    ]:
+        """The model instances the user can use (the shared rule: visible,
+        live, enabled, of one of these providers), each with its entry in
+        ``instances_of``."""
+        root = cls.root
+        if root is None:
+            return []
+        entries = {entry["id"]: entry for entry in cls.instances_of(requester_id)}
+        usable = usable_instances(
+            root.model_registry,
+            requester_id,
+            list(entries),
+            providers=cls._local_providers(),
+        )
+        return [(p, instance, entries[instance.id]) for p, instance in usable]
 
     @classmethod
     async def _call(
@@ -390,17 +495,8 @@ class AbstractLocalAIExtension(AbstractStaticExtension):
     def list_local_models(cls, requester_id: str) -> List[Dict[str, Any]]:
         """The models of this format the user can see, with whether each is
         downloaded and loaded; one not (or wrongly) configured names why."""
-        root = cls.root
-        if root is None:
-            return []
-        local = [p for p in cls.providers if issubclass(p, AbstractLocalAIProvider)]
-        entries = {entry["id"]: entry for entry in cls.instances_of(requester_id)}
         found = []
-        # The shared rule (visible, live, enabled, of one of these providers).
-        for provider, instance in usable_instances(
-            root.model_registry, requester_id, list(entries), providers=local
-        ):
-            entry = entries[instance.id]
+        for provider, instance, entry in cls._visible_models(requester_id):
             try:
                 found.append(provider.describe(instance))
             except BaseExternalError as exc:

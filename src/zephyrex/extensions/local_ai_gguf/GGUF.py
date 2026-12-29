@@ -32,6 +32,7 @@ from zephyrex.extensions.local_ai.LocalAI import (
     checked_temperature,
 )
 from zephyrex.extensions.local_ai.LocalModels import misconfigured
+from zephyrex.extensions.local_ai.Requirements import GPURuntime
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
@@ -60,6 +61,10 @@ DEFAULT_CONTEXT_LENGTH = 2048
 MAX_CONTEXT_LENGTH = 1024 * 1024
 MAX_THREADS = 1024
 MAX_GPU_LAYERS = 100000
+GGUF_GPU_INSTALL = (
+    "Install llama-cpp-python built for the GPU: "
+    "https://github.com/abetlen/llama-cpp-python#supported-backends"
+)
 
 GGUF_DEPENDENCIES = Dependencies(
     [
@@ -161,6 +166,21 @@ class AbstractGGUFProvider(AbstractLocalAIProvider):
         if not value.isdigit() or int(value) > ceiling:
             raise misconfigured(f"{key} is a whole number up to {ceiling}", cls.name)
         return int(value)
+
+    @classmethod
+    def wants_gpu(cls, instance: ProviderInstanceModel) -> bool:
+        return (cls.setting(instance, "gpu_layers") or "0").strip("0") != ""
+
+    @classmethod
+    def gpu_runtime(cls) -> Optional[GPURuntime]:
+        """Whether llama.cpp was built to offload to a GPU (CUDA, Vulkan or
+        Metal; it does not say which). Without it ``gpu_layers`` is ignored
+        and the model runs on the CPU, so this is reported, never refused."""
+        return GPURuntime(
+            "llama.cpp",
+            bool(llama_cpp().llama_supports_gpu_offload()),
+            GGUF_GPU_INSTALL,
+        )
 
     @classmethod
     def load_model(cls, instance: ProviderInstanceModel, directory: Path) -> Any:
