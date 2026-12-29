@@ -567,6 +567,35 @@ def run_login_checks(user_id: str, model_registry: Any) -> None:
             check(user_id, model_registry)
 
 
+# Observers of what happens to accounts outside any manager method, by the
+# extension that owns each, registered when its BLL module is imported
+# (meta_logging: the audit log). ``observer(event, user_id, ip_address,
+# model_registry)``; the events are ``login``, ``login_failed`` and
+# ``register``. The table is process-global: an observer checks that the
+# app loaded its extension.
+AuthObserver = Callable[[str, Optional[str], Optional[str], Any], None]
+_auth_observers: ExtensionSlots[[str, Optional[str], Optional[str], Any], None] = (
+    ExtensionSlots("auth_observer")
+)
+
+
+def register_auth_observer(extension_name: str, observer: AuthObserver) -> None:
+    """Add (or, on a module reload, replace) ``extension_name``'s observer."""
+    _auth_observers.register(extension_name, observer)
+
+
+def notify_auth_event(
+    event: str,
+    user_id: Optional[str],
+    model_registry: Any,
+    ip_address: Optional[str] = None,
+) -> None:
+    """Tell every observer of ``event``. One that fails is logged and changes
+    nothing: neither a sign-in nor its refusal waits on being observed."""
+    for _ in _auth_observers.each(event, user_id, ip_address, model_registry):
+        pass
+
+
 INTERNAL_ACCOUNT_REFUSED = "Internal accounts do not sign in"
 
 

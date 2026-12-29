@@ -491,6 +491,10 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
     _requester: Optional[Requester] = None
     # Set by trusted(): reads stay live even inside an ``audit_reads()`` block.
     _live_only: bool = False
+    # The root of every manager's hook registry: a hook on one of this
+    # class's own methods (``hook_bll(AbstractBLLManager.create)``) runs for
+    # every manager in the process, so it checks the app it acts in.
+    _hook_registry: ClassVar[HookRegistry] = HookRegistry()
 
     # Human-readable label for 404 messages (defaults to class name if None)
     _entity_label: ClassVar[Optional[str]] = None

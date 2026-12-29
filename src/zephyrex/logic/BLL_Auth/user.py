@@ -65,6 +65,7 @@ from zephyrex.logic.BLL_Auth._shared import (
     _metadata_hooks,
     _session_hooks,
     mfa_login_methods,
+    notify_auth_event,
     refuse_internal_account,
     register_reauthentication_source,
     run_login_checks,
@@ -950,6 +951,7 @@ class UserManager(AbstractBLLManager, RouterMixin):
                 target_id=user.id,
                 model_registry=model_registry,
             ).create(user_id=user.id, password=password)
+        notify_auth_event("register", str(user.id), model_registry)
         return user  # type: ignore[no-any-return]
 
     def update(self, id: str, **kwargs):
@@ -1703,6 +1705,7 @@ class UserManager(AbstractBLLManager, RouterMixin):
             timezone_str=user_timezone,
             session_key=session_key,
         )
+        notify_auth_event("login", str(user["id"]), model_registry)
         return UserManager._login_response(
             user, model_registry, response, token, session_key
         )
@@ -1913,6 +1916,7 @@ class UserManager(AbstractBLLManager, RouterMixin):
             # Burn the same bcrypt time as a real password check to
             # prevent timing-based username enumeration.
             password_matches(login_model.password or "x", _DUMMY_BCRYPT_HASH)
+            notify_auth_event("login_failed", None, model_registry, ip_address)
             raise HTTPException(status_code=401, detail="Invalid credentials")
 
         user = user[0]
@@ -1925,6 +1929,9 @@ class UserManager(AbstractBLLManager, RouterMixin):
         if not user["active"]:
             lockout_slots.record_failure.call_or(
                 None, user["id"], ip_address, model_registry
+            )
+            notify_auth_event(
+                "login_failed", str(user["id"]), model_registry, ip_address
             )
             raise HTTPException(status_code=401, detail="Invalid credentials")
 
@@ -1978,6 +1985,9 @@ class UserManager(AbstractBLLManager, RouterMixin):
                         "(changed %s)",
                         old_credentials.password_changed_at.strftime("%Y-%m"),
                     )
+                    notify_auth_event(
+                        "login_failed", str(user["id"]), model_registry, ip_address
+                    )
                     raise HTTPException(
                         status_code=401,
                         detail="Invalid credentials",
@@ -1989,6 +1999,9 @@ class UserManager(AbstractBLLManager, RouterMixin):
                     # H-8 — record IP-keyed failure too.
                     UserManager._lockout_tracker.record_failure(
                         lockout_key, "password_login"
+                    )
+                    notify_auth_event(
+                        "login_failed", str(user["id"]), model_registry, ip_address
                     )
                     raise HTTPException(status_code=401, detail="Invalid credentials")
 
@@ -2062,6 +2075,7 @@ class UserManager(AbstractBLLManager, RouterMixin):
         user_id = str(claims["sub"])
         code = str(body.get("code") or "")
         if not code or not verify_mfa_login_code(user_id, code, model_registry):
+            notify_auth_event("login_failed", user_id, model_registry)
             raise HTTPException(status_code=401, detail="Invalid MFA code")
         if not redeem_single_use_token(claims):
             raise HTTPException(status_code=401, detail="MFA challenge already used")
@@ -2196,6 +2210,7 @@ class UserManager(AbstractBLLManager, RouterMixin):
             lockout_slots.record_failure.call_or(
                 None, user_id, ip_address, model_registry
             )
+            notify_auth_event("login_failed", user_id, model_registry, ip_address)
             UserManager._within_reauthentication_threshold(
                 user_id, session_key, model_registry
             )

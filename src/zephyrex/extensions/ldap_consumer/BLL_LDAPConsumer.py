@@ -87,6 +87,7 @@ from zephyrex.logic.BLL_Auth import (
     UserManager,
     UserModel,
     lockout_slots,
+    notify_auth_event,
     refuse_internal_account,
 )
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
@@ -717,6 +718,10 @@ class LdapLoginManager(AbstractBLLManager, RouterMixin):
             if record is not None:
                 for user_id in user_ids:
                     record(user_id, ip_address, self.model_registry)
+            for failed_id in user_ids or [None]:
+                notify_auth_event(
+                    "login_failed", failed_id, self.model_registry, ip_address
+                )
             raise _refused()
         except BaseExternalError as exc:
             logger.warning("ldap_consumer: directory %s failed: %s", directory_id, exc)

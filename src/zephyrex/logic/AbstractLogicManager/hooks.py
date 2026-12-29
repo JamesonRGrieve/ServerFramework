@@ -110,6 +110,9 @@ class HookContext(_typing.Generic[_P, _R]):
         self.skip_execution = False
         self.modified_result = None
         self.condition_data = {}  # type: ignore[var-annotated]
+        # The call an override made to its parent's method with ``super()``:
+        # the same operation, whose hooks run for the override's call too.
+        self.via_super = False
 
     def set_result(self, result: _R) -> None:
         """
@@ -804,6 +807,7 @@ def call_with_hooks(
     args: tuple,
     kwargs: dict,
     call: Callable[..., Any],
+    via_super: bool = False,
 ) -> Any:
     """:func:`_call_with_hooks`; for a trusted manager
     (``AbstractBLLManager.trusted``) inside ``live_reads``, so its reads, and
@@ -813,8 +817,8 @@ def call_with_hooks(
         from zephyrex.database.AbstractDatabaseEntity import live_reads
 
         with live_reads():
-            return _call_with_hooks(self, method_name, args, kwargs, call)
-    return _call_with_hooks(self, method_name, args, kwargs, call)
+            return _call_with_hooks(self, method_name, args, kwargs, call, via_super)
+    return _call_with_hooks(self, method_name, args, kwargs, call, via_super)
 
 
 def _call_with_hooks(
@@ -823,6 +827,7 @@ def _call_with_hooks(
     args: tuple,
     kwargs: dict,
     call: Callable[..., Any],
+    via_super: bool = False,
 ) -> Any:
     """``call(*args, **kwargs)`` with ``method_name``'s BEFORE hooks run
     first (they may change the arguments or skip the call) and its AFTER
@@ -845,6 +850,7 @@ def _call_with_hooks(
         return call(*args, **kwargs)
 
     context = HookContext(self, method_name, args, kwargs, timing=HookTiming.BEFORE)  # type: ignore[var-annotated]
+    context.via_super = via_super
 
     # Execute before hooks
 
@@ -992,6 +998,7 @@ def wrap_method_with_hooks(
             lambda *call_args, **call_kwargs: original_method(
                 self, *call_args, **call_kwargs
             ),
+            via_super=getattr(type(self), method_name, None) is not wrapped_method,
         )
 
     # Look like the raw method: name, docs, framework-decorator markers

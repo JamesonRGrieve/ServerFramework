@@ -74,7 +74,12 @@ from zephyrex.logic.AbstractLogicManager import (
     StringSearchModel,
     UpdateMixinModel,
 )
-from zephyrex.logic.BLL_Auth import UserManager, UserModel, refuse_internal_account
+from zephyrex.logic.BLL_Auth import (
+    UserManager,
+    UserModel,
+    notify_auth_event,
+    refuse_internal_account,
+)
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.registry import BaseModel
 
@@ -611,6 +616,7 @@ class RadiusLoginManager(AbstractBLLManager, RouterMixin):
         tracker = UserManager._lockout_tracker
         if reply.outcome == "reject":
             tracker.record_failure(ip, LOCKOUT_SCOPE)
+            notify_auth_event("login_failed", None, self.model_registry, ip)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED, detail=INVALID_CREDENTIALS
             )

@@ -3,8 +3,8 @@
 > **Extension Architecture**: For general extension patterns, see [EXT.Patterns.md](../EXT.Patterns.md).
 
 `meta_logging` owns the framework's durable audit and system log records: two
-database tables and the managers over them. It has no providers, endpoints,
-environment variables, dependencies or lifecycle work.
+database tables and the managers over them, and the hooks that fill the audit log. It
+has no providers, endpoints, dependencies or lifecycle work.
 
 ## Components
 
@@ -12,6 +12,7 @@ environment variables, dependencies or lifecycle work.
 |------|----------|
 | `EXT_Meta_Logging.py` | `EXT_Meta_Logging` — name, version, description only. |
 | `BLL_Meta_Logging.py` | `AuditLogModel`, `SystemLogModel`, `AuditLogManager`, `SystemLogManager`, and the hooks bound to both managers. |
+| `BLL_Audit_Flows.py` | The hook and the observer that record changes and sign-ins. |
 | `migrations/versions/` | `audit_logs` and `system_logs` tables (branch `ext_meta_logging`). |
 
 ## Models
@@ -53,9 +54,21 @@ loaded `meta_logging`) and are registered once per process.
 | `access_log_hook` | before 5 / after 95 | Debug-logs the method, requester, success, duration and result count. |
 | `query_rate_limit_hook` | before, priority 10 | `list`/`search` limited to `META_LOG_QUERY_LIMIT` (20) per requester per 60 s through the shared rate-limit counter; 429 beyond it. |
 
+## What is recorded
+
+| Source | `action` | Recorded |
+|--------|----------|----------|
+| Any manager, through one AFTER hook on `AbstractBLLManager` | `create`, `update`, `delete` | requester, record type and id, the names of the fields given |
+| Sign-ins and new accounts (`register_auth_observer`) | `login`, `login_failed`, `register` | user (none when the identifier names nobody), IP address where the flow knows it |
+
+A field's value is never recorded. An entry is written after the change is
+committed; failing to write one is logged and undoes nothing. Not recorded:
+reads, dry runs, and a change refused by an error. `AUDIT_LOG_CHANGES=false`
+turns the first source off.
+
 ## Out of scope
 
-Failed-login tracking and lockout belong to `auth_lockout`
+Counting failed logins and locking accounts belong to `auth_lockout`
 (`FailedLoginAttemptModel`) and `logic.BLL_Auth`; retention of audit data
 belongs to `audit_retention`.
 
