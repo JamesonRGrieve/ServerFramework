@@ -13,6 +13,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import (
+    TYPE_CHECKING,
     Any,
     Callable,
     cast,
@@ -64,6 +65,7 @@ from zephyrex.lib.WriteOnly import refuse_write_only
 from zephyrex.pydantic2.registry import obj_to_dict
 from zephyrex.pydantic2.fastapi import AuthType, CustomRouteSpec, RouteType
 
+from zephyrex.logic.AbstractLogicManager import related as _related
 from zephyrex.logic.AbstractLogicManager.hooks import (
     HookRegistry,
     auto_register_hooks,
@@ -491,9 +493,10 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
     _requester: Optional[Requester] = None
     # Set by trusted(): reads stay live even inside an ``audit_reads()`` block.
     _live_only: bool = False
-    # The root of every manager's hook registry: a hook on one of this
-    # class's own methods (``hook_bll(AbstractBLLManager.create)``) runs for
-    # every manager in the process, so it checks the app it acts in.
+    # Each subclass's own hook registry, set by __init_subclass__. This one is
+    # the root of them all: a hook on one of this class's own methods
+    # (``hook_bll(AbstractBLLManager.create)``) runs for every manager in the
+    # process, so it checks the app it acts in.
     _hook_registry: ClassVar[HookRegistry] = HookRegistry()
 
     # Human-readable label for 404 messages (defaults to class name if None)
@@ -504,9 +507,6 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
     _cache_ttl: ClassVar[Optional[int]] = None
     _response_cache_ttl: ClassVar[Optional[int]] = None
     _response_cache_vary_on_user: ClassVar[bool] = True
-    # Each subclass's own hook registry, set by __init_subclass__.
-    _hook_registry: ClassVar[HookRegistry]
-
     # Router configuration - can be overridden by subclasses
     endpoint_config: ClassVar[Dict[str, Any]] = {}
     custom_routes: ClassVar[Sequence[CustomRouteSpec]] = []
@@ -783,6 +783,26 @@ class AbstractBLLManager(ABC, Generic[ModelT]):
         self._target_loaded = True
         if value and hasattr(value, "id"):
             self.target_id = value.id
+
+    def related_manager(self, name: str, target_id: Optional[str] = None) -> Any:
+        """The manager of what this model's ``<name>_id`` references, targeting
+        ``target_id``, or else the record the current target names (none when
+        there is no target). Built once per name and target; ``AttributeError``
+        when the model has no such reference."""
+        return _related.related_manager(self, name, target_id)
+
+    if not TYPE_CHECKING:
+        # ``manager.team`` for ``manager.related_manager("team")``. Hidden from
+        # mypy: a base class answering any name would hide every misspelt one.
+        def __getattr__(self, name: str) -> Any:
+            if hasattr(type(self), name):
+                # A property of the class raised AttributeError: let it speak.
+                return object.__getattribute__(self, name)
+            if _related.answers(self, name):
+                return _related.related_manager(self, name)
+            raise AttributeError(
+                f"{type(self).__name__!r} object has no attribute {name!r}"
+            )
 
     @property
     def target_user_id(self) -> Optional[str]:

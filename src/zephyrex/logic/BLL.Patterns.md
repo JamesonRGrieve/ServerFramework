@@ -347,6 +347,17 @@ def child_manager(self):
     return self._child_manager
 ```
 
+`child_manager(lambda: ChildManager)` on the class declares the same property in one line (`AbstractLogicManager/children.py`).
+
+### Related managers
+
+A manager already answers the name of each reference its model has: with `team_id` a foreign key to teams, `manager.team` is the teams' `TeamManager` for the same requester, targeting the team that `manager.target` names. They chain (`membership.team.created_by_user`), and each is built once per target. Nothing is declared (`AbstractLogicManager/related.py`).
+
+- `manager.related_manager("team")` is the same thing, and the form mypy accepts; `target_id=` names another record.
+- `manager.target_id` must be the id of one of the manager's own records. A child manager whose target is its parent (`user.user_teams`) has no record to follow a reference from: reading one is a 404.
+- An attribute the class defines wins over a reference of the same name.
+- Children (one record to many) are not found this way: declare them, since only the declaration says what their target is.
+
 ## Permission Validation Patterns
 
 ### Access Control
