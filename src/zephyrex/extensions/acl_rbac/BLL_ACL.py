@@ -532,7 +532,7 @@ class AccessDenialManager(AbstractBLLManager, RouterMixin):
             raise field_error(("user_id",), "You cannot shut yourself out")
         with self.read_session() as session:
             unbound = unbound_by_denial(
-                denial.user_id, record_cls, denial.resource_id, session, base
+                str(denial.user_id), record_cls, denial.resource_id, session, base
             )
         if unbound:
             raise field_error(
