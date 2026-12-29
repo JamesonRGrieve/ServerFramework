@@ -241,6 +241,47 @@ def _resolve_placeholder_fields(item, session, class_name, db_manager, cache=Non
         return None
 
 
+def _takes_registry(source: Any) -> bool:
+    """Whether the seed function ``source`` can be given ``model_registry``."""
+    try:
+        parameters = inspect.signature(source).parameters
+    except (TypeError, ValueError):
+        return False
+    return "model_registry" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
+
+
+async def _gathered(source: Any) -> Any:
+    """What an async seed function gives: its result, or every item it
+    yields."""
+    if inspect.isawaitable(source):
+        source = await source
+    if hasattr(source, "__aiter__"):
+        return [item async for item in source]
+    return source
+
+
+def seed_items_of(source: Any, model_registry: Any = None) -> List[Any]:
+    """The items of a seed source: a list, or a function (plain, async, or a
+    generator of either kind) that gives them, called with ``model_registry``
+    when it takes one. An error the function raises is the caller's to handle."""
+    if callable(source) and not inspect.isclass(source):
+        source = (
+            source(model_registry=model_registry)
+            if _takes_registry(source)
+            else source()
+        )
+    if inspect.isawaitable(source) or hasattr(source, "__aiter__"):
+        from zephyrex.logic.AbstractLogicManager.manager import _cache_sync_run
+
+        # No timeout: a boot waits for its seed data, and the work then joins
+        # the seeding's transaction.
+        source = _cache_sync_run(_gathered(source), timeout=None)
+    return list(source or [])
+
+
 def seed_model(
     model_class, session, db_manager, model_registry=None
 ) -> Optional[SeedBatch]:
@@ -268,19 +309,11 @@ def seed_model(
                 break
 
         if pydantic_model and hasattr(pydantic_model, "seed_data"):
-            # Check if seed_data is a method or property
-            seed_data_attr = getattr(pydantic_model, "seed_data")
-            if callable(seed_data_attr):
-                # It's a method, call it to get the data with model_registry if available
-                try:
-                    # Try calling with model_registry parameter (for Provider/Extension models)
-                    seed_list = seed_data_attr(model_registry=model_registry)
-                except TypeError:
-                    # Fallback to calling without parameters for older models
-                    seed_list = seed_data_attr()
-            else:
-                # It's a static list
-                seed_list = seed_data_attr
+            try:
+                seed_list = seed_items_of(pydantic_model.seed_data, model_registry)
+            except Exception as e:
+                logger.error(f"Error calling seed_data for {class_name}: {e}")
+                return None
             logger.log(
                 "SQL",
                 f"Found seed_data with {len(seed_list)} items for {class_name} from Pydantic model {pydantic_model.__name__}",
@@ -298,7 +331,7 @@ def seed_model(
             model_class.get_seed_list
         ):
             try:
-                seed_list = model_class.get_seed_list()
+                seed_list = seed_items_of(model_class.get_seed_list, model_registry)
                 logger.log(
                     "SQL",
                     f"Retrieved dynamic seed list with {len(seed_list)} items for {class_name}",
@@ -314,7 +347,7 @@ def seed_model(
             seed_list = model_class.seed_list
             if callable(seed_list) and not inspect.isclass(seed_list):
                 try:
-                    seed_list = seed_list()
+                    seed_list = seed_items_of(seed_list, model_registry)
                     logger.log(
                         "SQL",
                         f"Called seed_list function for {class_name}, got {len(seed_list)} items",

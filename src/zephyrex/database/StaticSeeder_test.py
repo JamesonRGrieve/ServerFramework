@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import asyncio
+
 import pytest
 from sqlalchemy import select
 from types import SimpleNamespace
@@ -874,6 +876,73 @@ class TestSeedModelBehavior:
         static_seeder.seed_model(CallableSeedModel, None, None, None)
 
         assert created_items == [{"id": "callable", "name": "callable-item"}]
+
+    def test_every_kind_of_seed_source_gives_its_items(self):
+        items = [{"name": "a"}, {"name": "b"}]
+
+        def plain():
+            return items
+
+        def generator():
+            yield from items
+
+        async def coroutine():
+            return items
+
+        async def async_generator():
+            for item in items:
+                yield item
+
+        def with_registry(model_registry=None):
+            return [{"name": model_registry}]
+
+        for source in (items, plain, generator, coroutine, async_generator):
+            assert static_seeder.seed_items_of(source) == items
+        assert static_seeder.seed_items_of(with_registry, "reg") == [{"name": "reg"}]
+        assert static_seeder.seed_items_of(lambda: None) == []
+
+    def test_an_async_source_runs_inside_a_running_loop(self):
+        """A server that builds its app from async code seeds there."""
+
+        async def source():
+            return [{"name": "a"}]
+
+        async def boot():
+            return static_seeder.seed_items_of(source)
+
+        assert asyncio.run(boot()) == [{"name": "a"}]
+
+    def test_a_type_error_inside_a_source_is_not_retried_without_arguments(self):
+        calls = []
+
+        def source(model_registry=None):
+            calls.append(model_registry)
+            raise TypeError("a mistake in the seed function")
+
+        with pytest.raises(TypeError, match="a mistake"):
+            static_seeder.seed_items_of(source, "reg")
+        assert calls == ["reg"]
+
+    def test_a_failing_seed_data_is_logged_as_an_error(self, monkeypatch):
+        errors = []
+        monkeypatch.setattr(static_seeder.logger, "error", errors.append)
+
+        class Row:
+            __name__ = "Row"
+
+        class FailingModel:
+            @staticmethod
+            def DB(base):
+                return Row
+
+            @staticmethod
+            async def seed_data():
+                raise RuntimeError("boom")
+
+        registry = SimpleNamespace(bound_models=[FailingModel])
+        manager = SimpleNamespace(Base=object())
+        assert static_seeder.seed_model(Row, None, manager, registry) is None
+        assert len(errors) == 1 and "boom" in errors[0]
 
     def test_seed_model_uses_pydantic_seed_data_and_creator(self):
         created = []

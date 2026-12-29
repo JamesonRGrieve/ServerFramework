@@ -23,6 +23,10 @@ class ExampleModel(ApplicationModel, metaclass=ModelMeta):
     ]
 ```
 
+The method may also be `async`, or yield its items (a generator, plain or
+async); the boot waits for it. One that raises is logged as an error and its
+model is not seeded on that boot; the other models are.
+
 Items may be dicts or instances of the model (validated at import, so a
 mistyped field fails early). Rows are created as `SYSTEM_ID` unless the model
 sets `seed_creator_id`.
@@ -52,6 +56,16 @@ an item whose named parent does not exist yet is deferred, and deferred items
 are retried after every model has been seeded, until a pass resolves nothing
 more. A brand-new database is therefore fully seeded by its first boot. An
 item whose parent never appears is skipped with a warning naming it.
+
+## When seeding fails
+
+- **One item can't be created** (a missing required field, a duplicate): it is
+  logged as an error and skipped, the rest are seeded, and the next boot tries
+  it again.
+- **The seeding itself stops** (the database goes away, an error outside any
+  item): all of it runs in one transaction, so every row this boot created is
+  undone and the boot fails with the error. The next boot starts from what was
+  there before.
 
 ## Troubleshooting
 

@@ -1279,6 +1279,13 @@ class ModelRegistry:
         self.utility.enhance_model_discovery(model_fields_mapping)
 
     def _seed(self) -> None:
+        """Seed the database in one transaction: an error that stops the
+        seeding undoes every row it created, so the next boot starts from what
+        was there before."""
+        with self.database_manager.unit_of_work():
+            self._seed_models()
+
+    def _seed_models(self) -> None:
         """
         Seed the database with initial data from all models, parents before
         children (foreign-key order), so a seed row that names its parent
