@@ -136,12 +136,18 @@ FailedLoginAttemptModel.Manager = FailedLoginAttemptManager
 # ---------------------------------------------------------------------------
 
 
+# Login calls these from the process's one slot, which stays filled for an app
+# beside this one that did not load the extension and has no such table.
 def _assert_within_threshold(user_id, model_registry):
+    if not model_registry.is_model_bound(FailedLoginAttemptModel):
+        return
     mgr = FailedLoginAttemptManager.as_root(model_registry)
     mgr.assert_user_within_threshold(user_id, model_registry)
 
 
 def _record_failure(user_id, ip_address, model_registry):
+    if not model_registry.is_model_bound(FailedLoginAttemptModel):
+        return
     mgr = FailedLoginAttemptManager.as_root(model_registry)
     mgr.record_failure(user_id, ip_address, model_registry)
 

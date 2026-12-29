@@ -957,6 +957,15 @@ class PermissionResult(PyEnum):  # Inherit from Python Enum
     ERROR = "error"
 
 
+def _is_there(db: Session, record_db_cls: Any, record_id: str, *where: Any) -> bool:
+    """Whether the record is there and meets ``where``. Selected from its own
+    table: a condition that is plainly false (a type nobody is granted)
+    swallows the id beside it, and an EXISTS naming no table is an error to
+    SQLite."""
+    found = select(record_db_cls.id).where(record_db_cls.id == record_id, *where)
+    return bool(db.query(found.exists()).scalar())
+
+
 def _granted_by_filter(
     user_id: str,
     record_cls: Any,
@@ -972,8 +981,7 @@ def _granted_by_filter(
     permission_filter = generate_permission_filter(
         user_id, record_cls, db, declarative_base, required_level
     )
-    final_filter = and_(record_db_cls.id == record_id, permission_filter)
-    if db.query(exists().where(final_filter)).scalar():
+    if _is_there(db, record_db_cls, record_id, permission_filter):
         return (PermissionResult.GRANTED, None)
     return (
         PermissionResult.DENIED,
@@ -1463,14 +1471,14 @@ def _live_sub_team_ids_cte(
 # literal IN list. Outside one (a job, the CLI, a test) the filters keep
 # the walks.
 #
-# A resolved reach is dropped when anything writes ``teams`` or
+# A resolved reach is dropped when anything writes ``teams``, ``roles`` or
 # ``user_teams`` (and again when that write commits, so a reader on
 # another session sees it), when it is TEAM_REACH_TTL_SECONDS old, and
 # when its request ends: a task the request started (a streamed reply)
 # outlives it and walks the hierarchy again rather than keep a reach no
 # write can correct.
 TEAM_REACH_TTL_SECONDS = 5.0
-_REACH_TABLES = ("teams", MEMBERSHIPS_TABLE)
+_REACH_TABLES = ("teams", "roles", MEMBERSHIPS_TABLE)
 _REACH_WRITE = re.compile(
     r'^\s*(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:[`"]?\w+[`"]?\.)?[`"]?('
     + "|".join(_REACH_TABLES)
@@ -1565,14 +1573,20 @@ class _TeamReach:
     team they belong to and its live parents (up to 5 levels), and
     ``down``, each team they belong to and its live sub-teams. Either a
     pair of literal id tuples resolved in this request, or (``ids`` None)
-    the recursive walks themselves."""
+    the recursive walks themselves. ``administered`` are the teams they are
+    an admin of, resolved with the pair."""
 
     def __init__(
-        self, user_id: str, declarative_base: Any, ids: Optional[tuple] = None
+        self,
+        user_id: str,
+        declarative_base: Any,
+        ids: Optional[tuple] = None,
+        administered: Optional[tuple] = None,
     ) -> None:
         self.user_id = user_id
         self.declarative_base = declarative_base
         self.ids = ids
+        self.administered = administered
         # Each walk is built once and shared by every use in a filter, so
         # the statement carries it once (one WITH), as before.
         self._parents: Optional[CTE] = None
@@ -1580,7 +1594,7 @@ class _TeamReach:
 
     @property
     def key(self) -> Optional[tuple]:
-        return self.ids
+        return None if self.ids is None else (*self.ids, self.administered)
 
     def up(self, column: Any) -> Any:
         """``column`` names a team the requester belongs to or a live
@@ -1604,6 +1618,18 @@ class _TeamReach:
             )
         return column.in_(select(self._sub_teams.c.id))
 
+    def administers(self, column: Any) -> Any:
+        """``column`` names a live team the requester is an admin of (that
+        very team, not a parent of it). Never null, so it can be negated."""
+        if self.administered is not None:
+            return and_(column.is_not(None), column.in_(self.administered))
+        return _live_membership_in(
+            column,
+            self.user_id,
+            self.declarative_base,
+            role_ids=admin_role_ids(self.declarative_base),
+        )
+
 
 # The statement that resolves a reach, built once per declarative base with
 # the requester as a bound parameter. Building it (two recursive CTEs and
@@ -1621,9 +1647,11 @@ _REACH_WALK_ATTR = "_zephyrex_reach_walk"
 
 def _reach_walk(declarative_base: Any) -> Any:
     """The walk resolving a reach under ``declarative_base``: rows of a team
-    id and whether it was found going down (1) or up (0), for the user
-    bound to ``_REACH_USER``. Two threads building it at once build the
-    same statement; either may be kept."""
+    id and whether it was found going up (0), going down (1) or as one they
+    administer (2), for the user bound to ``_REACH_USER``. Two threads
+    building it at once build the same statement; either may be kept."""
+    from zephyrex.logic.BLL_Auth import UserTeamModel
+
     walk = declarative_base.__dict__.get(_REACH_WALK_ATTR)
     if walk is not None:
         return walk
@@ -1632,9 +1660,15 @@ def _reach_walk(declarative_base: Any) -> Any:
         user, None, declarative_base, max_depth=5
     )
     sub_teams = _live_sub_team_ids_cte(user, declarative_base)
+    membership = UserTeamModel.DB(declarative_base)
     walk = union_all(
-        select(parents.c.id, literal(0).label("down")),
-        select(sub_teams.c.id, literal(1).label("down")),
+        select(parents.c.id, literal(0).label("found")),
+        select(sub_teams.c.id, literal(1).label("found")),
+        select(membership.team_id, literal(2).label("found")).where(
+            membership.user_id == user,
+            membership.role_id.in_(select(admin_role_ids(declarative_base).c.id)),
+            *live_membership_filters(membership, declarative_base),
+        ),
     )
     setattr(declarative_base, _REACH_WALK_ATTR, walk)
     return walk
@@ -1650,16 +1684,15 @@ def _team_reach(user_id: str, db: Any, declarative_base: Any) -> _TeamReach:
     now = time.monotonic()
     found = memo.reaches.get(key)
     if found is not None and now - found[0] < TEAM_REACH_TTL_SECONDS:
-        return _TeamReach(user_id, declarative_base, found[1])
-    up: set = set()
-    down: set = set()
+        return _TeamReach(user_id, declarative_base, *found[1:])
+    teams: tuple[set, set, set] = (set(), set(), set())
     walk = _reach_walk(declarative_base)
-    for team_id, is_down in db.execute(walk, {_REACH_USER: user_id}):
+    for team_id, found_as in db.execute(walk, {_REACH_USER: user_id}):
         if team_id is not None:
-            (down if is_down else up).add(team_id)
-    ids = (tuple(sorted(up)), tuple(sorted(down)))
-    memo.reaches[key] = (now, ids)
-    return _TeamReach(user_id, declarative_base, ids)
+            teams[found_as].add(team_id)
+    up, down, administered = (tuple(sorted(each)) for each in teams)
+    memo.reaches[key] = (now, (up, down), administered)
+    return _TeamReach(user_id, declarative_base, (up, down), administered)
 
 
 def _in_live_team_hierarchy(
@@ -2107,7 +2140,7 @@ def _denial_names(
 
 
 def _unbound_by_denial(
-    resource_db_cls: Any, user_id: str, declarative_base: Any
+    resource_db_cls: Any, user_id: str, reach: _TeamReach
 ) -> List[Any]:
     """Whom no denial on a record binds: its owner (``user_id``), whoever
     created it, and the live admins of the very team it is in (not a parent
@@ -2119,14 +2152,7 @@ def _unbound_by_denial(
         if hasattr(resource_db_cls, name)
     ]
     if hasattr(resource_db_cls, "team_id"):
-        unbound.append(
-            _live_membership_in(
-                resource_db_cls.team_id,
-                user_id,
-                declarative_base,
-                role_ids=admin_role_ids(declarative_base),
-            )
-        )
+        unbound.append(reach.administers(resource_db_cls.team_id))
     return unbound
 
 
@@ -2190,9 +2216,7 @@ def _bound_records(
             resource_db_cls.id.in_(named),
             *(
                 not_(unbound)
-                for unbound in _unbound_by_denial(
-                    resource_db_cls, user_id, declarative_base
-                )
+                for unbound in _unbound_by_denial(resource_db_cls, user_id, reach)
             ),
         )
         .correlate(None)
@@ -2271,7 +2295,7 @@ def _denials_kept(
     return [
         or_(
             resource_db_cls.id.not_in(named),
-            *_unbound_by_denial(resource_db_cls, user_id, declarative_base),
+            *_unbound_by_denial(resource_db_cls, user_id, reach),
         )
     ]
 
@@ -2297,11 +2321,7 @@ def record_denied(
     )
     if not kept:
         return False
-    return bool(
-        db.query(
-            exists().where(and_(record_db_cls.id == record_id, not_(and_(*kept))))
-        ).scalar()
-    )
+    return _is_there(db, record_db_cls, record_id, not_(and_(*kept)))
 
 
 def unbound_by_denial(
@@ -2311,14 +2331,12 @@ def unbound_by_denial(
     creator, an admin of its team, ROOT or SYSTEM."""
     if is_server_id(user_id):
         return True
-    unbound = _unbound_by_denial(record_db_cls, user_id, declarative_base)
+    unbound = _unbound_by_denial(
+        record_db_cls, user_id, _team_reach(user_id, db, declarative_base)
+    )
     if not unbound:
         return False
-    return bool(
-        db.query(
-            exists().where(and_(record_db_cls.id == record_id, or_(*unbound)))
-        ).scalar()
-    )
+    return _is_there(db, record_db_cls, record_id, or_(*unbound))
 
 
 def named_with_team(

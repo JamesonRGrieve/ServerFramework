@@ -35,7 +35,6 @@ from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tup
 
 import sqlalchemy as sa
 from fastapi import HTTPException
-from sqlalchemy import and_, exists
 
 from zephyrex.database.StaticPermissions import (
     PermissionResult,
@@ -558,7 +557,7 @@ def ask_filter(world: World, table: str, record: str, actor: str, level: str) ->
             world.ids[actor], db_cls, session, world.base, PermissionType[level]
         )
         found = session.query(
-            exists().where(and_(db_cls.id == record, condition))
+            sa.select(db_cls.id).where(db_cls.id == record, condition).exists()
         ).scalar()
     finally:
         session.close()
@@ -583,7 +582,9 @@ def managers_by_table(world: World) -> Dict[str, Any]:
     """Each table's manager: the ``AbstractBLLManager`` subclass whose
     ``Model`` maps to it (the router scan misses package BLLs such as
     BLL_Auth). Where several do, the one that declares a router wins, then
-    the first by name. A manager a test module defines is never one: shard
+    one that specializes no other (PinnedInstanceRotation is a
+    RotationManager over an agent's instances), then the first by name. A
+    manager a test module defines is never one: shard
     b's collection imports EmbeddingAttribution_test's ``Memories`` and
     ChainOffLoop_test's ``Runs``, whose requester is always a fake user, and
     they sorted ahead of the real managers (``src.`` before ``zephyrex.``),
@@ -618,7 +619,12 @@ def managers_by_table(world: World) -> Dict[str, Any]:
     return {
         table: sorted(
             found,
-            key=lambda m: (not hasattr(m, "Router"), m.__module__, m.__qualname__),
+            key=lambda m: (
+                not hasattr(m, "Router"),
+                any(other is not m and issubclass(m, other) for other in found),
+                m.__module__,
+                m.__qualname__,
+            ),
         )[0]
         for table, found in candidates.items()
     }
