@@ -21,6 +21,20 @@ SDK (main entry point)
 └── ... (other modules)
 ```
 
+## From a model
+
+Everything about a resource is reachable from its model:
+
+| | |
+|---|---|
+| `NoteModel.DB(base)` | Its table |
+| `NoteModel.Manager` | Its manager |
+| `NoteModel.Network` | Its request and response bodies |
+| `NoteModel.EP(model_registry)` | Its REST routes (a FastAPI router) |
+| `NoteModel.SDK()` | Its client class: `NoteModel.SDK()(base_url, token=...).list()` |
+
+`EP` and `SDK` raise `LookupError` when the model's manager serves no routes. `SDK()` is what `SDKGenerator` writes, with a method for each operation the routes serve; custom routes aren't in it.
+
 ## Naming Conventions
 
 - Main SDK class: `SDK`

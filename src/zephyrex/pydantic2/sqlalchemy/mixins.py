@@ -10,6 +10,7 @@ from typing import (
     get_type_hints,
 )
 
+from fastapi import APIRouter
 from pydantic import BaseModel, Field
 from sqlalchemy import Column, ForeignKey, String
 from sqlalchemy.ext.declarative import declared_attr
@@ -288,6 +289,35 @@ class DatabaseMixin:
     # The BLL manager serving this model, bound after the manager is defined
     # (``UserModel.Manager = UserManager``); router generation reads it.
     Manager: ClassVar[Optional[Type[ManagerContract]]] = None
+
+    @classmethod
+    def _routed_manager(cls) -> Any:
+        """The model's manager; LookupError when it serves no routes."""
+        manager: Any = cls.Manager
+        if manager is None or not hasattr(manager, "Router"):
+            raise LookupError(f"{cls.__name__} has no manager that serves routes")
+        return manager
+
+    @classmethod
+    def EP(cls, model_registry: Any) -> APIRouter:
+        """The model's REST routes, as the app of ``model_registry`` serves
+        them. Built once per registry."""
+        manager = cls._routed_manager()
+        routers: Dict[Any, APIRouter] = model_registry.__dict__.setdefault(
+            "_model_routers", {}
+        )
+        if manager not in routers:
+            routers[manager] = manager.Router(model_registry)
+        return routers[manager]
+
+    @classmethod
+    def SDK(cls) -> Any:
+        """The Python client class for the model's REST routes: the one
+        ``sdk.SDKGenerator`` writes, so ``UserModel.SDK()(base_url, token)``
+        has a method for each operation the routes serve."""
+        from zephyrex.sdk.SDKGenerator import sdk_class_for
+
+        return sdk_class_for(cls._routed_manager())
 
     @classmethod
     def DB(cls, declarative_base):

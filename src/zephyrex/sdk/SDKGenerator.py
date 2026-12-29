@@ -41,7 +41,9 @@ Resource names, plurals and endpoints come from ``sdk.SDKModel``
 
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
+from types import ModuleType
 from typing import Any, List, Tuple, Type
 
 from zephyrex.lib import Naming
@@ -205,6 +207,18 @@ def generate_sdk_handler_for(manager_cls: Type) -> str:
     lines.extend(_method_lines(resource, manager_attr, method_suffix))
 
     return "\n".join(lines)
+
+
+@lru_cache(maxsize=None)
+def sdk_class_for(manager_cls: Type) -> Any:
+    """The client class :func:`generate_sdk_handler_for` writes for the
+    manager, loaded without a file (``Model.SDK()``)."""
+    source = generate_sdk_handler_for(manager_cls)
+    resource = describe_manager(manager_cls)
+    name = _sdk_class_name_for(resource.name, resource.version)
+    module = ModuleType(f"zephyrex.sdk.generated.{name}")
+    exec(compile(source, f"<generated {name}>", "exec"), module.__dict__)
+    return getattr(module, name)
 
 
 def _method_lines(resource: Any, manager_attr: str, method_suffix: str) -> List[str]:
