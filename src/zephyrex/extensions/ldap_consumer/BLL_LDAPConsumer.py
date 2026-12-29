@@ -718,7 +718,8 @@ class LdapLoginManager(AbstractBLLManager, RouterMixin):
             if record is not None:
                 for user_id in user_ids:
                     record(user_id, ip_address, self.model_registry)
-            for failed_id in user_ids or [None]:
+            failed_ids: List[Optional[str]] = [*user_ids] or [None]
+            for failed_id in failed_ids:
                 notify_auth_event(
                     "login_failed", failed_id, self.model_registry, ip_address
                 )

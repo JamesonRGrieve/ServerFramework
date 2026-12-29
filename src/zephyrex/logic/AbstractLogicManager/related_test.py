@@ -29,7 +29,8 @@ def member(server: Any, model_registry: Any) -> Any:
     return user, team, memberships[0]
 
 
-def _memberships(registry: Any, requester_id: str, target_id: Any) -> UserTeamManager:
+def _memberships(registry: Any, requester_id: str, target_id: Any) -> Any:
+    """Typed ``Any``: a type checker is not told of ``manager.team``."""
     return UserTeamManager(
         model_registry=registry, requester_id=requester_id, target_id=target_id
     )

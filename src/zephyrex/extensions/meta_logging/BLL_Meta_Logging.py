@@ -288,7 +288,9 @@ class AuditLogManager(AbstractBLLManager[AuditLogModel]):
         )
         return None if entries is None else entries[offset:]
 
-    def get(self, **kwargs: Any) -> AuditLogModel:
+    # The reads take their options by name only: which of them InfluxDB can
+    # answer is told by their names (``_paged``).
+    def get(self, **kwargs: Any) -> AuditLogModel:  # type: ignore[override]
         if kwargs.get("id") is not None:
             stored = self._paged(kwargs)
             if stored is not None:
@@ -300,11 +302,11 @@ class AuditLogManager(AbstractBLLManager[AuditLogModel]):
         entry: AuditLogModel = super().get(**kwargs)
         return entry
 
-    def list(self, **kwargs: Any) -> List[AuditLogModel]:
+    def list(self, **kwargs: Any) -> List[AuditLogModel]:  # type: ignore[override]
         stored = self._paged(kwargs)
         return super().list(**kwargs) if stored is None else stored
 
-    def search(self, **kwargs: Any) -> List[AuditLogModel]:
+    def search(self, **kwargs: Any) -> List[AuditLogModel]:  # type: ignore[override]
         stored = self._paged(kwargs)
         return super().search(**kwargs) if stored is None else stored
 
