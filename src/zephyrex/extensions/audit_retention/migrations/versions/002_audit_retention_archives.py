@@ -50,6 +50,9 @@ def upgrade() -> None:
         info={"extension": "audit_retention"},
     )
     op.create_index(f"ix_{ARCHIVES}_class_name", ARCHIVES, ["class_name"])
+    op.create_index(
+        f"ix_{ARCHIVES}_provider_instance_id", ARCHIVES, ["provider_instance_id"]
+    )
     op.create_index(f"ix_{ARCHIVES}_deleted_at", ARCHIVES, ["deleted_at"])
 
 

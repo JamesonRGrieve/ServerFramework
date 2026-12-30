@@ -442,6 +442,18 @@ class TestNoCloudAbilityReachesTheArchive(ArchiveServer):
         assert refused.value.status_code == 404
 
 
+def test_an_app_without_the_extension_has_no_archive_stores() -> None:
+    """The slot is the process's, the table the app's: another app's cloud
+    calls must not fail on a table it never had."""
+
+    class WithoutIt:
+        @staticmethod
+        def loaded_extension_names() -> List[str]:
+            return ["cloud"]
+
+    assert archive_module._archive_stores(WithoutIt()) == frozenset()
+
+
 class TestWhoReadsThem:
     def test_only_the_operator_lists_and_verifies(self) -> None:
         live = Live()

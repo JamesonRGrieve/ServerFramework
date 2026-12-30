@@ -99,6 +99,11 @@ class AuditRetentionArchiveModel(
         TableIndex(
             name="ix_audit_retention_archives_class_name", columns=("class_name",)
         ),
+        # Every cloud call asks which stores hold archives.
+        TableIndex(
+            name="ix_audit_retention_archives_provider_instance_id",
+            columns=("provider_instance_id",),
+        ),
     )
 
     class Create(BaseModel):
@@ -367,7 +372,11 @@ class CloudArchives:
 
 
 def _archive_stores(model_registry: Any) -> FrozenSet[str]:
-    """The instances that hold an archive, marked or not."""
+    """The instances that hold an archive, marked or not. None in an app
+    without this extension: it has no table of them, and the slot is the
+    whole process's."""
+    if RESERVED_FOR_US not in model_registry.loaded_extension_names():
+        return frozenset()
     db = db_for(AuditRetentionArchiveModel, model_registry)
     session = model_registry.DB.session()
     try:
