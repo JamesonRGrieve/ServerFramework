@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The collector runs between modules once memory grew, and not otherwise."""
+"""The collector runs once memory grew by the step, and not otherwise."""
 
 from typing import Any, List, Optional
 
@@ -33,6 +33,12 @@ def test_it_collects_once_memory_grew_by_the_step(ran, monkeypatch) -> None:
 def test_growth_is_counted_from_the_least_seen(ran, monkeypatch) -> None:
     _at(monkeypatch, 500, 500, 420, 484, 420)
     done = [collection.collect_if_grown() for _ in range(3)]
+    assert done == [True, False, True]
+
+
+def test_a_wider_step_waits_for_more(ran, monkeypatch) -> None:
+    _at(monkeypatch, 500, 400, 911, 912, 450)
+    done = [collection.collect_if_grown(512) for _ in range(3)]
     assert done == [True, False, True]
 
 

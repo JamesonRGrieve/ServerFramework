@@ -937,6 +937,9 @@ class _Worlds:
         if self.app is not None:
             fixtures.dispose_test_app(self.app)
         self.app = self.world = self.extension = None
+        # They hold the app: kept, it would live on beside the next one.
+        self.managers = {}
+        self.records = {}
 
 
 @pytest.fixture(scope="module")

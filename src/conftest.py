@@ -666,8 +666,21 @@ def _module_collects_its_cycles():
     collect_if_grown()
 
 
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown():
+    """The same after a test, at a wider step: a module that boots one app
+    after another leaves them all in cycles until it ends."""
+    try:
+        return (yield)
+    finally:
+        collect_if_grown(TEST_STEP_MB)
+
+
 from conftest_http import local_http_server  # noqa: F401
-from zephyrex.testing.collection import collect_if_grown  # noqa: E402
+from zephyrex.testing.collection import (  # noqa: E402
+    TEST_STEP_MB,
+    collect_if_grown,
+)
 from zephyrex.testing.network import offline  # noqa: F401,E402
 
 # Test modules import these from ``conftest``; they live in the packaged
