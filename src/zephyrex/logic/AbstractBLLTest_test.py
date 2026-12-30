@@ -77,6 +77,18 @@ def test_candidate_relationship_names_handles_no_relations():
     assert AbstractBLLTest._candidate_relationship_names(mgr) == []
 
 
+def test_candidate_relationship_names_falls_back_to_foreign_keys():
+    class OnlyKeys(Base):
+        __tablename__ = "_acl_test_only_keys"
+        id = Column(Integer, primary_key=True)
+        outside_id = Column(String)
+        writer_id = Column(Integer, ForeignKey("_acl_test_author.id"))
+        author_id = Column(Integer, ForeignKey("_acl_test_author.id"))
+
+    mgr = _Manager(OnlyKeys)
+    assert AbstractBLLTest._candidate_relationship_names(mgr) == ["author", "writer"]
+
+
 def test_candidate_relationship_names_safe_on_missing_mapper():
     class Bare:
         pass

@@ -1386,19 +1386,24 @@ class AbstractBLLTest(AbstractTest):
 
     @staticmethod
     def _candidate_relationship_names(manager) -> List[str]:
-        """Return relationship names the test can safely use as ``include=``
-        targets. The list is best-effort — concrete managers without
-        relationships return ``[]`` and the matrix tests skip rather than
-        fail."""
-        rels: List[str] = []
-        try:
-            mapper = getattr(manager.DB, "__mapper__", None)
-            if mapper is not None and hasattr(mapper, "relationships"):
-                for rel_name in mapper.relationships.keys():
-                    rels.append(rel_name)
-        except Exception:
+        """Return relationship names the test can use as ``include=`` targets:
+        the mapper's relationships, or else the names its foreign keys answer
+        to (``user`` for ``user_id``). ``resolve_include_paths`` adds a
+        relationship for such a name to the table class on first use, and the
+        test server outlives a test file: counting the mapper's alone, a
+        manager was tested or skipped by which files its worker ran before.
+        A manager with neither returns ``[]`` and the matrix tests skip."""
+        mapper = getattr(manager.DB, "__mapper__", None)
+        if mapper is None:
             return []
-        return sorted(rels)
+        declared = sorted(mapper.relationships.keys())
+        if declared:
+            return declared
+        return sorted(
+            column.name[: -len("_id")]
+            for column in manager.DB.__table__.columns
+            if column.foreign_keys and column.name.endswith("_id")
+        )
 
     @staticmethod
     def _captured_includes_evidence(holder, relationship: str) -> bool:
