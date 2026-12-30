@@ -64,7 +64,7 @@ QUERY_PROBES = {
 class TestMergeRoutes(ExtensionServerMixin):
     extension_class = EXT_Auth_Merge
 
-    def test_a_consented_merge_leaves_the_target_signed_out(self, server: Any) -> None:
+    def test_a_consented_merge_disables_the_target(self, server: Any) -> None:
         survivor, target = create_user(server), create_user(server)
         consented = _consent(server, target, survivor)
         assert consented.status_code == 200, consented.text
@@ -73,7 +73,8 @@ class TestMergeRoutes(ExtensionServerMixin):
         assert merged.status_code == 200, merged.text
         assert merged.json()["merge_id"]
         refused = server.get("/v1/user", headers=_headers(target))
-        assert refused.status_code == 401, refused.text
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["detail"] == "User account is disabled"
 
     def test_query_probes_flat_with_unrelated_data(self, server: Any) -> None:
         """Consenting and merging take the same work however many merges
