@@ -51,6 +51,22 @@ def _create(name: str, comment: str, indexed: tuple, *columns: sa.Column) -> Non
         op.create_index(f"ix_{name}_{column}", name, [column])
 
 
+def _once_a_person(name: str) -> None:
+    """One live row a person in each gathering."""
+    index = f"uq_{name}_live"
+    if index in {i["name"] for i in sa.inspect(op.get_bind()).get_indexes(name)}:
+        return
+    op.create_index(
+        index,
+        name,
+        ["gathering_id", "user_id"],
+        unique=True,
+        sqlite_where=sa.text("deleted_at IS NULL"),
+        postgresql_where=sa.text("deleted_at IS NULL"),
+        mssql_where=sa.text("deleted_at IS NULL"),
+    )
+
+
 def upgrade() -> None:
     _create(
         "gatherings",
@@ -107,6 +123,8 @@ def upgrade() -> None:
         _text("account_id", "Which of their calendar accounts"),
         _text("event_id", "The event there; none while being made", nullable=True),
     )
+    _once_a_person("gathering_invitations")
+    _once_a_person("gathering_bookings")
 
 
 def downgrade() -> None:

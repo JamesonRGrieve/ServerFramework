@@ -44,7 +44,7 @@ from fastapi import HTTPException
 from pydantic import AwareDatetime
 from pydantic import BaseModel as ResponseModel
 from pydantic import Field, field_validator, model_validator
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from starlette.concurrency import run_in_threadpool
 
 from zephyrex.database.AbstractDatabaseEntity import utc_now
@@ -53,6 +53,7 @@ from zephyrex.extensions.ExternalErrors import BaseExternalError
 from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.extensions.privacy.Export import register_exporter
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
+from zephyrex.lib.InboundSecurity import within_limit
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.Preconditions import check_route_row
 from zephyrex.logic.AbstractLogicManager import (
@@ -86,7 +87,16 @@ MAX_CAPACITY = 10_000
 MAX_LISTED = 200
 MAX_LENGTH = timedelta(days=31)
 MAX_PENDING_PROPOSALS = 5
+# How often one person's changes may notify another, and how many of their
+# changes may notify anyone: a notice carries the host's own words, to someone
+# who can't stop them.
+HOUR = 3600
+MAX_NOTICES_EACH = 10
+MAX_NOTIFYING_CHANGES = 60
+# How often someone taken off a guest list may be put on it.
+MAX_INVITATIONS_EACH = 3
 CALENDARS_AT_ONCE = 8
+LIVE_ROWS = "deleted_at IS NULL"
 # A booking whose event was never recorded (the server stopped midway) may
 # be made again after this.
 BOOKING_ABANDONED = timedelta(minutes=5)
@@ -151,6 +161,12 @@ class GatheringInvitationModel(ApplicationModel, UpdateMixinModel, metaclass=Mod
     table_indexes: ClassVar[tuple[TableIndex, ...]] = (
         TableIndex("ix_gathering_invitations_gathering_id", ("gathering_id",)),
         TableIndex("ix_gathering_invitations_user_id", ("user_id",)),
+        TableIndex(
+            "uq_gathering_invitations_live",
+            ("gathering_id", "user_id"),
+            unique=True,
+            where=LIVE_ROWS,
+        ),
     )
 
     class Create(BaseModel):
@@ -207,6 +223,12 @@ class GatheringBookingModel(ApplicationModel, UpdateMixinModel, metaclass=ModelM
     table_indexes: ClassVar[tuple[TableIndex, ...]] = (
         TableIndex("ix_gathering_bookings_gathering_id", ("gathering_id",)),
         TableIndex("ix_gathering_bookings_user_id", ("user_id",)),
+        TableIndex(
+            "uq_gathering_bookings_live",
+            ("gathering_id", "user_id"),
+            unique=True,
+            where=LIVE_ROWS,
+        ),
     )
 
     class Create(BaseModel):
@@ -223,6 +245,13 @@ class GatheringBookingModel(ApplicationModel, UpdateMixinModel, metaclass=ModelM
 
 
 # -- what clients send and see ------------------------------------------------
+
+
+SEEING = (
+    "Whether guests see who else is invited and their answers, those given "
+    "before it was turned on too. Without it they still see how many are "
+    "coming, which in a small gathering can tell who"
+)
 
 
 def _checked_times(start: datetime, end: datetime) -> None:
@@ -245,7 +274,7 @@ class NewGathering(ResponseModel):
     starts_at: AwareDatetime
     ends_at: AwareDatetime
     capacity: Optional[int] = Field(None, ge=1, le=MAX_CAPACITY)
-    guests_see_each_other: bool = False
+    guests_see_each_other: bool = Field(False, description=SEEING)
     user_ids: List[str] = Field(
         default_factory=list, max_length=MAX_GUESTS, description="Whom to invite"
     )
@@ -268,7 +297,7 @@ class GatheringChange(ResponseModel):
     starts_at: Optional[AwareDatetime] = None
     ends_at: Optional[AwareDatetime] = None
     capacity: Optional[int] = Field(None, ge=1, le=MAX_CAPACITY)
-    guests_see_each_other: Optional[bool] = None
+    guests_see_each_other: Optional[bool] = Field(None, description=SEEING)
 
     _title = field_validator("title")(_named)
 
@@ -515,6 +544,8 @@ class Change:
     session: Any
     held: Held
     notices: List[Notice] = field(default_factory=list)
+    # Whether it is made, and its guests told, however often they were before.
+    unlimited: bool = False
 
     def tell(self, user_ids: List[str], title: str, content: str) -> None:
         if user_ids:
@@ -632,6 +663,9 @@ class GatheringManager(AbstractBLLManager, RouterMixin):
         The request's If-Match is checked under that lock; ``read_version``
         requires one. Whoever gains or loses a place by it is told, once it
         is committed."""
+        with self._reading() as looking:
+            # Whoever may not see it doesn't get to hold its lock either.
+            self._find(looking, gathering_id)
         db = GatheringModel.DB(self._base)
         session = self.model_registry.DB.session()
         try:
@@ -660,6 +694,8 @@ class GatheringManager(AbstractBLLManager, RouterMixin):
             before = held.with_places()
             yield change
             self._places_changed(change, before)
+            if not change.unlimited:
+                self._not_too_often(change)
             session.commit()
         except BaseException:
             session.rollback()
@@ -668,6 +704,24 @@ class GatheringManager(AbstractBLLManager, RouterMixin):
             session.close()
         for notice in change.notices:
             self._send(gathering_id, notice)
+
+    def _not_too_often(self, change: Change) -> None:
+        """429, before anything is saved, for a change that would notify
+        someone the requester has notified too often lately."""
+        told = {user for notice in change.notices for user in notice.user_ids}
+        if not told:
+            return
+        limits = [(f"gatherings:{self._me}", MAX_NOTIFYING_CHANGES)]
+        limits += [
+            (f"gatherings:{self._me}:{user}", MAX_NOTICES_EACH) for user in sorted(told)
+        ]
+        for key, limit in limits:
+            if not within_limit(key, limit, HOUR, fail_closed=False):
+                raise HTTPException(
+                    status_code=429,
+                    detail="Your changes have notified people too often: try later",
+                    headers={"Retry-After": str(HOUR)},
+                )
 
     def _places_changed(self, change: Change, before: set[str]) -> None:
         held = change.held
@@ -721,6 +775,18 @@ class GatheringManager(AbstractBLLManager, RouterMixin):
                 status_code=422, detail=f"At most {MAX_GUESTS} guests are invited"
             )
         db = GatheringInvitationModel.DB(self._base)
+        often = change.session.execute(
+            select(db.user_id)
+            .where(db.gathering_id == held.gathering.id, db.user_id.in_(new))
+            .group_by(db.user_id)
+            .having(func.count() >= MAX_INVITATIONS_EACH)
+            .execution_options(include_deleted=True)
+        ).first()
+        if often:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Someone is invited at most {MAX_INVITATIONS_EACH} times",
+            )
         for user_id in new:
             # ROOT's row: neither the host nor the guest holds anything by it.
             row = db(
@@ -809,6 +875,8 @@ class GatheringManager(AbstractBLLManager, RouterMixin):
                 for old in there:
                     if not old.event_id and old.created_at < now - BOOKING_ABANDONED:
                         old.deleted_at, old.deleted_by_user_id = now, root_id()
+                        # Gone before its successor is written.
+                        session.flush()
                 if any(b.deleted_at is None for b in there):
                     result.booked.append(user_id)
                 elif user_id not in accounts:
@@ -844,6 +912,18 @@ class GatheringManager(AbstractBLLManager, RouterMixin):
         return await BLL_Calendar.on_account(
             account, self.model_registry, method, *args
         )
+
+    async def _take_out(self, account_id: str, event_id: str) -> None:
+        """Delete an event no booking names (any more)."""
+        try:
+            await self._on_calendar(account_id, "delete_event", event_id)
+        except (BaseExternalError, HTTPException) as err:
+            logger.warning("gatherings: a calendar event stays: %s", err)
+
+    async def take_out(self, events: List[tuple[str, str]]) -> None:
+        """Delete these events, each an account's id and the event's."""
+        for account_id, event_id in events:
+            await self._take_out(account_id, event_id)
 
     async def _follow(self, gathering_id: str) -> int:
         """Bring every calendar event of the gathering in line with it: gone
@@ -1010,8 +1090,16 @@ class GatheringManager(AbstractBLLManager, RouterMixin):
             guests_see_each_other=body.guests_see_each_other,
         )
         if guests:
-            with self._changing(str(made.id)) as change:
-                self._invite(change, guests)
+            try:
+                with self._changing(str(made.id)) as change:
+                    self._invite(change, guests)
+            except HTTPException:
+                root_delete(
+                    GatheringModel,
+                    self.model_registry,
+                    where=lambda db: [db.id == str(made.id)],
+                )
+                raise
         return self._entry(str(made.id))
 
     @staticmethod
@@ -1079,12 +1167,16 @@ class GatheringManager(AbstractBLLManager, RouterMixin):
         expose_in=(ExposeIn.REST,),
     )
     async def cancel_route(self, gathering_id: str, body: NoDetails) -> GatheringEntry:
+        """Asked again, it only takes out calendar events that stayed."""
         await run_in_threadpool(self._cancel, gathering_id)
         failed = await self._follow(gathering_id)
         return await run_in_threadpool(self._entry, gathering_id, failed)
 
     def _cancel(self, gathering_id: str) -> None:
-        with self._changing(gathering_id, host_only=True) as change:
+        with self._changing(gathering_id, host_only=True, open_only=False) as change:
+            if change.held.gathering.cancelled_at is not None:
+                return
+            change.unlimited = True
             change.held.gathering.cancelled_at = utc_now()
             change.tell(
                 [str(g.user_id) for g in change.held.guests if g.answer != NO],
@@ -1287,6 +1379,12 @@ class GatheringManager(AbstractBLLManager, RouterMixin):
             if booking is None:
                 return
             user = str(booking.user_id)
+            if user != self._me and not await run_in_threadpool(
+                self._hosts_guests, self._me, [user]
+            ):
+                await run_in_threadpool(self._forget, booking_id)
+                result.not_booked.append(user)
+                return
             async with at_once:
                 try:
                     event = await self._on_calendar(
@@ -1297,20 +1395,32 @@ class GatheringManager(AbstractBLLManager, RouterMixin):
                     await run_in_threadpool(self._forget, booking_id)
                     result.failed.append(user)
                     return
-            await run_in_threadpool(
-                root_update,
-                GatheringBookingModel,
-                self.model_registry,
-                booking_id,
-                event_id=str(event["id"]),
-            )
+            try:
+                await run_in_threadpool(
+                    root_update,
+                    GatheringBookingModel,
+                    self.model_registry,
+                    booking_id,
+                    event_id=str(event["id"]),
+                )
+            except HTTPException:
+                # So slow that the booking was given up: nothing would follow
+                # this event, so it goes again.
+                await self._take_out(booking.account_id, str(event["id"]))
+                result.failed.append(user)
+                return
             result.booked.append(user)
 
         await asyncio.gather(*(book(booking_id) for booking_id in reserved))
-        # Changed while the calendars were asked: the new events follow too.
-        _, now = await run_in_threadpool(self._events, gathering_id)
-        if reserved and now and now != fields:
-            await self._follow(gathering_id)
+        # Changed, called off or declined while the calendars were asked: the
+        # new events follow too.
+        if reserved:
+            events, now = await run_in_threadpool(self._events, gathering_id)
+            gone = {str(booking.user_id) for booking, keep in events if not keep}
+            if gone or (now and now != fields):
+                await self._follow(gathering_id)
+            result.not_booked += [user for user in result.booked if user in gone]
+            result.booked = [user for user in result.booked if user not in gone]
         return result
 
 
@@ -1329,10 +1439,37 @@ _THEIRS = (
 )
 
 
+def _events_of_the_erased(
+    user_id: str, hosted: List[str], model_registry: Any
+) -> List[tuple[str, str]]:
+    """The events of ``hosted`` in guests' calendars: their own, and those the
+    host put there while they still let them. The erased account's calendar is
+    its own, and stays as it is."""
+    manager = GatheringManager.as_root(model_registry)
+    if not hosted or not manager._loaded("calendar"):
+        return []
+    bookings = live_rows(
+        GatheringBookingModel,
+        model_registry,
+        where=lambda db: [
+            db.gathering_id.in_(hosted),
+            db.user_id != user_id,
+            db.event_id.is_not(None),
+        ],
+    )
+    by_host = [str(b.user_id) for b in bookings if b.booked_by != b.user_id]
+    allowed = manager._hosts_guests(user_id, by_host) if by_host else set()
+    return [
+        (str(b.account_id), str(b.event_id))
+        for b in bookings
+        if b.booked_by == b.user_id or str(b.user_id) in allowed
+    ]
+
+
 def erase_gatherings(user_id: str, model_registry: Any) -> None:
-    """A deleted account's gatherings go, with everything in them, and so do
-    its invitations, proposals and bookings in other people's. Safe to run
-    twice."""
+    """A deleted account's gatherings go, with everything in them and their
+    events in guests' calendars, and so do its invitations, proposals and
+    bookings in other people's. Safe to run twice."""
     hosted = [
         str(g.id)
         for g in live_rows(
@@ -1341,6 +1478,7 @@ def erase_gatherings(user_id: str, model_registry: Any) -> None:
             where=lambda db: [db.created_by_user_id == user_id],
         )
     ]
+    events = _events_of_the_erased(user_id, hosted, model_registry)
     for _, model in _THEIRS:
         root_delete(
             model,
@@ -1352,6 +1490,14 @@ def erase_gatherings(user_id: str, model_registry: Any) -> None:
         model_registry,
         where=lambda db: [db.created_by_user_id == user_id],
     )
+    if events:
+        from zephyrex.logic.BackgroundWork import fire_and_forget
+
+        # A deletion doesn't wait for other people's calendars.
+        fire_and_forget(
+            GatheringManager.as_root(model_registry).take_out(events),
+            owner=model_registry.database_manager,
+        )
 
 
 def export_gatherings(user_id: str, model_registry: Any) -> Dict[str, Any]:

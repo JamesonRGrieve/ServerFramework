@@ -11,12 +11,18 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
+from starlette.concurrency import run_in_threadpool
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.ExternalErrors import TransientExternalError
 from zephyrex.extensions.gatherings.BLL_Gatherings import (
+    MAX_INVITATIONS_EACH,
+    MAX_NOTICES_EACH,
     MAX_PENDING_PROPOSALS,
     AnswerRequest,
+    GatheringBookingModel,
+    GatheringInvitationModel,
     GatheringManager,
     erase_gatherings,
     export_gatherings,
@@ -24,6 +30,9 @@ from zephyrex.extensions.gatherings.BLL_Gatherings import (
 )
 from zephyrex.extensions.gatherings.EXT_Gatherings import EXT_Gatherings
 from zephyrex.lib.Environment import env
+from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
+from zephyrex.logic.BackgroundWork import drain
+from zephyrex.logic.RootAccess import create_as, root_delete, root_id
 from zephyrex.testing.factories import (
     add_user_to_team,
     create_team,
@@ -63,6 +72,7 @@ def _circle(server: Any, count: int) -> List[Any]:
 
 
 def _host(server: Any, host: Any, *guests: Any, **fields: Any) -> Dict[str, Any]:
+    reset_rate_limit_counts()  # a probe hosts for the same guest many times over
     made = server.post(
         URL,
         json={
@@ -376,7 +386,10 @@ class TestGatherings(ExtensionServerMixin):
         assert "Called off: Dinner" in self._told(server, guest)
         assert _read(server, guest, made).json()["cancelled_at"] is not None
         assert _act(server, guest, off, "answer", {"answer": "yes"}).status_code == 409
-        assert _act(server, host, off, "cancel").status_code == 409
+        # Again, it tells nobody: it is for calendars that refused.
+        told = self._told(server, guest)
+        assert _act(server, host, off, "cancel").status_code == 200
+        assert self._told(server, guest) == told
 
     def test_a_guest_taken_off_the_list_is_gone(self, server: Any) -> None:
         host, one, two = _circle(server, 3)
@@ -415,6 +428,61 @@ class TestGatherings(ExtensionServerMixin):
         )
         assert made.status_code == 422, made.text
 
+    # -- being told -------------------------------------------------------
+
+    def test_a_host_tells_someone_only_so_often(self, server: Any) -> None:
+        host, guest = _circle(server, 2)
+        made = _host(server, host, guest)  # tells them once
+        it = made
+        for more in range(1, MAX_NOTICES_EACH):
+            moved = _act(server, host, it, "details", _times(hours=3 + more))
+            assert moved.status_code == 200, moved.text
+            it = moved.json()
+        refused = _act(server, host, it, "details", _times(hours=1))
+        assert refused.status_code == 429, refused.text
+        assert int(refused.headers["Retry-After"]) > 0
+        kept = _read(server, host, made).json()
+        assert kept["ends_at"] == it["ends_at"]
+        assert len(self._told(server, guest)) == MAX_NOTICES_EACH
+        # Another gathering is no way round it, and leaves nothing behind.
+        again = server.post(
+            URL,
+            json={"title": "Lunch", "user_ids": [guest.id], **_times()},
+            headers=_headers(host),
+        )
+        assert again.status_code == 429, again.text
+        mine = server.get(f"{URL}/mine", headers=_headers(host)).json()
+        assert [g["title"] for g in mine["gatherings"]] == ["Dinner"]
+        # What tells nobody goes on, and calling it off always does.
+        renamed = _act(server, host, it, "details", {"title": "Supper"})
+        assert renamed.status_code == 200, renamed.text
+        off = _act(server, host, renamed.json(), "cancel")
+        assert off.status_code == 200, off.text
+        assert "Called off: Supper" in self._told(server, guest)
+
+    def test_someone_is_invited_only_so_often(self, server: Any) -> None:
+        host, guest = _circle(server, 2)
+        made = _host(server, host, guest)
+        codes = []
+        for _ in range(MAX_INVITATIONS_EACH):
+            _act(server, host, made, "uninvite", {"user_id": guest.id})
+            invited = _act(server, host, made, "invite", {"user_ids": [guest.id]})
+            codes.append(invited.status_code)
+        assert codes == [200] * (MAX_INVITATIONS_EACH - 1) + [409]
+
+    def test_the_database_holds_one_live_row_a_person(self, server: Any) -> None:
+        host, guest = _circle(server, 2)
+        made = _host(server, host, guest)
+        registry = server.app.state.model_registry
+        with pytest.raises((HTTPException, IntegrityError)):
+            create_as(
+                GatheringInvitationModel,
+                registry,
+                root_id(),
+                gathering_id=made["id"],
+                user_id=guest.id,
+            )
+
     # -- calendars --------------------------------------------------------
 
     @pytest.fixture
@@ -423,7 +491,7 @@ class TestGatherings(ExtensionServerMixin):
         whose service is down."""
         from zephyrex.extensions.calendar import BLL_Calendar
 
-        state = SimpleNamespace(events={}, down=set())
+        state = SimpleNamespace(events={}, down=set(), meanwhile=None)
 
         async def answer(
             account: Any, model_registry: Any, method: str, *args: Any
@@ -432,6 +500,8 @@ class TestGatherings(ExtensionServerMixin):
                 raise TransientExternalError("down", provider=account.provider)
             theirs = state.events.setdefault(account.label, {})
             if method == "create_event":
+                if state.meanwhile is not None:
+                    await run_in_threadpool(state.meanwhile)
                 event_id = uuid.uuid4().hex
                 theirs[event_id] = args[0]
                 return {"id": event_id}
@@ -512,6 +582,52 @@ class TestGatherings(ExtensionServerMixin):
         off = _act(server, host, moved, "cancel")
         assert off.status_code == 200 and off.json()["calendars_failed"] == 1
         assert off.json()["cancelled_at"] is not None
+        # Asked again once the calendar is back, nothing stays there.
+        calendars.down.clear()
+        again = _act(server, host, off.json(), "cancel")
+        assert again.status_code == 200 and again.json()["calendars_failed"] == 0
+        assert calendars.events[host.id] == {}
+
+    def test_called_off_while_a_calendar_is_asked_no_event_stays(
+        self, server: Any, calendars: Any
+    ) -> None:
+        (host,) = _circle(server, 1)
+        self._connect(server, host)
+        made = _host(server, host)
+        manager = GatheringManager(
+            requester_id=host.id, model_registry=server.app.state.model_registry
+        )
+        calendars.meanwhile = lambda: manager._cancel(made["id"])
+        done = _act(server, host, made, "book")
+        assert done.status_code == 200, done.text
+        assert (done.json()["booked"], done.json()["not_booked"]) == ([], [host.id])
+        assert calendars.events[host.id] == {}
+
+    def test_an_event_whose_booking_was_given_up_goes_again(
+        self, server: Any, calendars: Any
+    ) -> None:
+        (host,) = _circle(server, 1)
+        self._connect(server, host)
+        made = _host(server, host)
+        calendars.meanwhile = lambda: root_delete(
+            GatheringBookingModel,
+            server.app.state.model_registry,
+            where=lambda db: [db.gathering_id == made["id"]],
+        )
+        assert _act(server, host, made, "book").json()["failed"] == [host.id]
+        assert calendars.events[host.id] == {}
+
+    def test_an_erased_hosts_events_leave_their_guests_calendars(
+        self, server: Any, calendars: Any
+    ) -> None:
+        host, guest = _circle(server, 2)
+        self._connect(server, guest)
+        made = _host(server, host, guest)
+        assert _act(server, guest, made, "book").json()["booked"] == [guest.id]
+        registry = server.app.state.model_registry
+        erase_gatherings(host.id, registry)
+        drain(registry.database_manager, timeout=20, close=False)
+        assert calendars.events[guest.id] == {}
 
     def test_a_guest_who_stops_letting_them_is_not_touched(
         self, server: Any, calendars: Any
@@ -615,6 +731,7 @@ def _probe_mine(context: ProbeContext) -> Any:
 
 
 def _probe_host(context: ProbeContext) -> Any:
+    reset_rate_limit_counts()
     return context.server.post(
         URL,
         json={"title": "Probe", "user_ids": [context.extra["mate"].id], **_times()},
