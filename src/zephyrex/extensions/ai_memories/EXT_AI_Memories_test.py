@@ -20,6 +20,7 @@ from zephyrex.extensions.ai_memories.BLL_AI_Memories import cosine, rank, words
 from zephyrex.extensions.ai_memories.EXT_AI_Memories import EXT_AI_Memories
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.pydantic2.registry import ModelRegistry
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
 from zephyrex.testing.factories import current_if_match
 from zephyrex.testing.QueryProbes import (
     ProbeContext,
@@ -185,6 +186,38 @@ class TestMemories(ExtensionServerMixin):
             await EXT_AI_Memories.forget_memory(admin_b.id, kept["id"])
         await EXT_AI_Memories.forget_memory(admin_a.id, kept["id"])
         assert await EXT_AI_Memories.recent_memories(admin_a.id, agent) == []
+
+    async def test_ability_probes_flat_with_unrelated_data(self, server, admin_a):
+        """Each on a new agent: copies of one agent's memories are its own."""
+
+        async def kept():
+            agent = f"agent-{uuid.uuid4().hex}"
+            text = "the badge colour is green"
+            return agent, await EXT_AI_Memories.keep_memory(admin_a.id, agent, text)
+
+        async def recalled():
+            agent, _ = await kept()
+            assert await EXT_AI_Memories.recall_memories(admin_a.id, agent, "badge")
+
+        async def recent():
+            agent, _ = await kept()
+            assert await EXT_AI_Memories.recent_memories(admin_a.id, agent)
+
+        async def forgotten():
+            _, memory = await kept()
+            await EXT_AI_Memories.forget_memory(admin_a.id, memory["id"])
+
+        manager = server.app.state.model_registry.database_manager
+        await assert_abilities_flat(
+            {
+                "ai_memories.keep_memory": lambda: kept(),
+                "ai_memories.recall_memories": lambda: recalled(),
+                "ai_memories.recent_memories": lambda: recent(),
+                "ai_memories.forget_memory": lambda: forgotten(),
+            },
+            manager.engine,
+            extension_tables(manager.Base.metadata, "ai_memories"),
+        )
 
     async def test_checks(self, admin_a):
         with pytest.raises(InvalidInputExternalError):

@@ -31,6 +31,7 @@ from zephyrex.lib.Preconditions import IF_MATCH_REQUIRED_SETTING
 from zephyrex.lib.Scalability import QueryCounter
 from zephyrex.logic.RootAccess import db_for
 from zephyrex.pydantic2.registry import ModelRegistry
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
 from zephyrex.testing.factories import (
     add_user_to_team,
     create_team,
@@ -38,6 +39,7 @@ from zephyrex.testing.factories import (
     current_if_match,
     if_match_of,
 )
+from zephyrex.testing.WorldCopy import extension_tables
 
 
 def auth(user) -> Dict[str, str]:
@@ -535,6 +537,43 @@ class TestAbilities(AcquaintedServer):
             c["id"] for c in await EXT_Conversations.list_conversations(user_b.id)
         }
         assert conversation_id in listed
+
+    async def test_ability_probes_flat_with_unrelated_data(
+        self, server, admin_a, admin_b, user_b
+    ):
+        me, nobody = admin_a.id, create_user(server).id
+        opened = await EXT_Conversations.start_direct_message(me, user_b.id, "Hi")
+        read = opened["conversation"]["id"]
+        registry = server.app.state.model_registry
+        group = ConversationManager(requester_id=me, model_registry=registry).create(
+            name="Posted to by the probes", is_group_chat=True
+        )
+
+        async def seat_and_remove():
+            await EXT_Conversations.add_participant(me, group.id, admin_b.id)
+            await EXT_Conversations.remove_participant(me, group.id, admin_b.id)
+
+        manager = registry.database_manager
+        await assert_abilities_flat(
+            {
+                "conversations.list_conversations": lambda: (
+                    EXT_Conversations.list_conversations(nobody)
+                ),
+                "conversations.read_messages": lambda: EXT_Conversations.read_messages(
+                    me, read
+                ),
+                "conversations.post_message": lambda: EXT_Conversations.post_message(
+                    me, group.id, "again"
+                ),
+                "conversations.start_direct_message": lambda: (
+                    EXT_Conversations.start_direct_message(me, user_b.id)
+                ),
+                "conversations.add_participant": lambda: seat_and_remove(),
+                "conversations.remove_participant": lambda: seat_and_remove(),
+            },
+            manager.engine,
+            extension_tables(manager.Base.metadata, "conversations"),
+        )
 
     async def test_an_outsider_is_refused(self, admin_a, admin_b, user_b):
         opened = await EXT_Conversations.start_direct_message(admin_a.id, user_b.id)
