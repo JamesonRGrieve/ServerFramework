@@ -1064,7 +1064,7 @@ class AgentManager(AbstractBLLManager, RouterMixin):
     @custom_route(
         method="POST",
         path="/{agent_id}/clone",
-        input_model=None,
+        input_model=NoParameters,
         output_model=NewAgent,
         status_code=201,
         authentication_type="jwt",
