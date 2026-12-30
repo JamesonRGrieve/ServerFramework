@@ -795,7 +795,7 @@ class TestExtensionRegistry:
         result = registry.install_extension_dependencies(["auth_mfa"])
 
         assert installed == [found.dependencies]
-        assert result == {"pyotp": True, "qrcode[pil]": True}
+        assert result == {"pyotp": True, "qrcode[pil]": True, "email": True}
 
     def test_install_extension_dependencies_real_fixture_returns_empty_when_no_deps(
         self,
