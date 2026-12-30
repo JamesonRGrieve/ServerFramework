@@ -616,7 +616,11 @@ class ChainStepManager(AbstractBLLManager, RouterMixin):
             )
 
     def _unique_name(self, chain_id: str, name: str, step_id: Optional[str]) -> None:
-        clash = [s for s in self.list(chain_id=chain_id, name=name) if s.id != step_id]
+        clash = [
+            s
+            for s in self.list(chain_id=chain_id, name=name)
+            if s.id != step_id  # query-lint: a chain has one of a name at most
+        ]
         if clash:
             raise HTTPException(
                 status_code=409, detail=f"The chain already has a step {name!r}"

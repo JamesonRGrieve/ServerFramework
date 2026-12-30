@@ -140,6 +140,53 @@ class TestAsUser(ExtensionServerMixin):
             ids["system"],
         ]
 
+    @pytest.mark.parametrize("for_a_user", [True, False])
+    def test_only_the_named_providers_enabled_instances_are_read(
+        self, chain, admin_a, server, monkeypatch, for_a_user
+    ):
+        """Every call an extension makes picks its instances here: it reads
+        none of another provider, and none that is disabled."""
+        _, ids = chain
+        registry = server.app.state.model_registry
+        root = env("ROOT_ID")
+        providers = ProviderManager(model_registry=registry, requester_id=root)
+        wanted = str(providers.get(name=PRV_Anthropic_AI.name).id)
+        another = next(
+            p
+            for p in providers.list(filters=[providers.DB.deleted_at.is_(None)])
+            if str(p.id) != wanted
+        )
+        unrelated = ProviderInstanceManager(
+            model_registry=registry, requester_id=admin_a.id
+        ).create(
+            name=f"as_user_unrelated_{uuid.uuid4().hex[:8]}",
+            provider_id=another.id,
+            api_key="k",
+            scope="user",
+        )
+        read: Dict[str, str] = {}
+        listed = ProviderInstanceManager.list
+
+        def noted(manager: Any, *args: Any, **kwargs: Any) -> Any:
+            found = listed(manager, *args, **kwargs)
+            read.update({str(row.id): str(row.provider_id) for row in found})
+            return found
+
+        monkeypatch.setattr(ProviderInstanceManager, "list", noted)
+        chosen = EXT_AI._chain_for(
+            EXT_AI.root,
+            [PRV_Anthropic_AI.name],
+            admin_a.id if for_a_user else None,
+            None,
+        )
+
+        mine = {ids["own"], ids["team"], ids["system"]}
+        everyones = mine | {ids["root"], ids["other"]}
+        expected = mine if for_a_user else everyones
+        assert set(chosen) & set(ids.values()) == expected
+        assert set(read.values()) == {wanted}
+        assert str(unrelated.id) not in read and ids["off"] not in read
+
     async def test_a_call_for_a_user_runs_on_their_instance(
         self, chain, admin_a, server
     ):

@@ -4,9 +4,6 @@
     "zephyrex/endpoints/Operations.py": {
       "whole-table": 1
     },
-    "zephyrex/extensions/AbstractExtensionProvider.py": {
-      "python-filter": 2
-    },
     "zephyrex/extensions/IdentityLink.py": {
       "per-item": 1
     },
@@ -16,9 +13,6 @@
     "zephyrex/extensions/ai_agents/EXT_AI_Agents.py": {
       "python-filter": 1,
       "whole-table": 1
-    },
-    "zephyrex/extensions/ai_chains/BLL_AI_Chains.py": {
-      "python-filter": 1
     },
     "zephyrex/extensions/ai_chains/EXT_AI_Chains.py": {
       "whole-table": 1
@@ -53,20 +47,11 @@
     "zephyrex/extensions/oauth_provider/EXT_OAuthProvider.py": {
       "whole-table": 1
     },
-    "zephyrex/extensions/payment/BLL_Payment.py": {
-      "python-filter": 1
-    },
     "zephyrex/extensions/payment/EXT_Payment.py": {
       "whole-table": 3
     },
-    "zephyrex/extensions/radius_provider/BLL_RADIUSProvider.py": {
-      "python-filter": 1
-    },
     "zephyrex/extensions/saml_consumer/EXT_SAMLConsumer.py": {
       "whole-table": 1
-    },
-    "zephyrex/extensions/saml_provider/BLL_SAMLProvider.py": {
-      "python-filter": 1
     },
     "zephyrex/extensions/scim_consumer/EXT_SCIMConsumer.py": {
       "whole-table": 1

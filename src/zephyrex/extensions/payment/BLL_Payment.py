@@ -463,7 +463,7 @@ def end_billing(user_id: str, model_registry: Any) -> None:
         for provider in EXT_Payment.providers
         if issubclass(provider, AbstractPaymentProvider)
     }
-    for record in subscriptions.list(user_id=user_id):
+    for record in subscriptions.list(user_id=user_id):  # query-lint: one person's few
         if record.cancel_at_period_end or record.status in ENDED_STATUSES:
             continue
         _cache_sync_run(

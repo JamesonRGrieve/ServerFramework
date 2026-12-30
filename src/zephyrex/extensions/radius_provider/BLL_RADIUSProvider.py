@@ -180,7 +180,9 @@ class RadiusClientManager(RootManagedManager, RouterMixin):
     def _require_unique_address(
         self, address: str, other_than: Optional[str] = None
     ) -> None:
-        for client in self.list(address=address, filters=[self._live()]):
+        for client in self.list(  # query-lint: an address has one at most
+            address=address, filters=[self._live()]
+        ):
             if client.id != other_than:
                 raise HTTPException(
                     status_code=409, detail="A client already has that address"

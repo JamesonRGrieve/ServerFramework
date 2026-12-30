@@ -2796,20 +2796,26 @@ class AbstractStaticExtension(
             except HTTPException:
                 continue
         as_root = ProviderInstanceManager(model_registry=registry, requester_id=root_id)
-        live = [as_root.DB.deleted_at.is_(None)]
+
+        def of_these_providers(db: Any) -> List[Any]:
+            return [
+                db.deleted_at.is_(None),
+                db.provider_id.in_(sorted(provider_ids)),
+                # One that says neither counts as enabled.
+                db.enabled.is_not(False),
+            ]
+
+        live = of_these_providers(as_root.DB)
         if as_user is None:
-            usable = {
-                str(i.id): i
-                for i in as_root.list(filters=live)
-                if str(i.provider_id) in provider_ids and i.enabled is not False
-            }
+            usable = {str(i.id): i for i in as_root.list(filters=live)}
         else:
             own = cls._instances_for(root, as_user)
-            seen = [
-                i
-                for i in own.list(filters=[own.DB.deleted_at.is_(None)])
-                if i.scope in ("user", "team")
-            ]
+            seen = own.list(
+                filters=[
+                    *of_these_providers(own.DB),
+                    own.DB.scope.in_(("user", "team")),
+                ]
+            )
             system = as_root.list(filters=live, scope="system")
             # Item 19: where the quota extension is loaded, the operator's
             # system instances serve only a user with an allowance on this
@@ -2825,11 +2831,7 @@ class AbstractStaticExtension(
 
                 if not has_allowance(registry, str(as_user), cls.name):
                     system = []
-            usable = {
-                str(i.id): i
-                for i in [*seen, *system]
-                if str(i.provider_id) in provider_ids and i.enabled is not False
-            }
+            usable = {str(i.id): i for i in [*seen, *system]}
         if instance_ids is not None:
             missing = [str(i) for i in instance_ids if str(i) not in usable]
             if missing:

@@ -429,7 +429,9 @@ class SamlServiceProviderManager(AbstractBLLManager, RouterMixin):
     def _refuse_taken_entity_id(
         self, entity_id: str, own_id: Optional[str] = None
     ) -> None:
-        for existing in self.list(entity_id=entity_id, deleted_at=None):
+        for existing in self.list(  # query-lint: an entity ID has one at most
+            entity_id=entity_id, deleted_at=None
+        ):
             if existing.id != own_id:
                 raise HTTPException(
                     status_code=409, detail=f"{entity_id!r} is already registered"
