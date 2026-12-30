@@ -16,7 +16,9 @@ from zephyrex.extensions.health.BLL_Health import moment, sleep_minutes
 from zephyrex.extensions.health.EXT_Health import EXT_Health
 from zephyrex.extensions.health.Summary import summarize
 from zephyrex.pydantic2.registry import ModelRegistry
-from zephyrex.testing.factories import if_match_of
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
+from zephyrex.testing.factories import create_user, if_match_of
+from zephyrex.testing.WorldCopy import extension_tables
 
 MONDAY = datetime(2026, 9, 28, tzinfo=UTC)
 
@@ -254,6 +256,48 @@ class TestHealthLog(ExtensionServerMixin):
         erase_health(leaving.id, server.app.state.model_registry)
         left = server.get("/v1/health_check_in", headers=auth(leaving)).json()
         assert left["health_check_ins"] == []
+
+    async def test_query_probes_flat_with_unrelated_data(
+        self, server, attached, admin_a
+    ):
+        """Listed and summed as someone with no records of their own."""
+        me, nobody = admin_a.id, create_user(server).id
+        end = MONDAY + timedelta(days=7)
+        await EXT_Health.log_activity(me, MONDAY, "running", 30)
+        await EXT_Health.log_meal(me, MONDAY, "lunch", "soup", 300)
+        await EXT_Health.log_sleep(me, MONDAY, MONDAY + timedelta(hours=8))
+        await EXT_Health.check_in(me, MONDAY, 4)
+
+        async def log_and_delete():
+            logged = await EXT_Health.log_weight(me, MONDAY, 80)
+            await EXT_Health.delete_health_record(me, "weight", logged["id"])
+
+        await EXT_Health.log_weight(me, MONDAY, 80)
+        manager = server.app.state.model_registry.database_manager
+        await assert_abilities_flat(
+            {
+                "health.log_activity": lambda: EXT_Health.log_activity(
+                    me, MONDAY, "running", 30
+                ),
+                "health.log_meal": lambda: EXT_Health.log_meal(
+                    me, MONDAY, "lunch", "soup", 300
+                ),
+                "health.log_weight": lambda: EXT_Health.log_weight(me, MONDAY, 80),
+                "health.log_sleep": lambda: EXT_Health.log_sleep(
+                    me, MONDAY, MONDAY + timedelta(hours=8)
+                ),
+                "health.check_in": lambda: EXT_Health.check_in(me, MONDAY, 4),
+                "health.delete_health_record": lambda: log_and_delete(),
+                "health.list_health_records": lambda: EXT_Health.list_health_records(
+                    nobody, "meal", MONDAY, end
+                ),
+                "health.health_summary": lambda: EXT_Health.health_summary(
+                    nobody, MONDAY, end
+                ),
+            },
+            manager.engine,
+            extension_tables(manager.Base.metadata, "health"),
+        )
 
     async def test_ability_arguments(self, attached, admin_a):
         with pytest.raises(InvalidInputExternalError):

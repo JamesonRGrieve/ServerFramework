@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.book.EXT_Book import EXT_Book
 from zephyrex.pydantic2.registry import ModelRegistry
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
 from zephyrex.testing.factories import if_match_of
 from zephyrex.testing.QueryProbes import (
     ProbeContext,
@@ -72,6 +73,43 @@ class TestBooks(ExtensionServerMixin):
         )
         assert response.status_code == 201, response.text
         return response.json()["book_chapter"]
+
+    async def test_ability_probes_flat_with_unrelated_data(
+        self, server, admin_a, book, attached
+    ):
+        me, read = admin_a.id, book["id"]
+        chapter = await EXT_Book.add_chapter(me, read, "One", "some words")
+        # Written to by the probes, so what they read does not change.
+        written = (await EXT_Book.create_book(me, "Drafts"))["id"]
+
+        async def create_and_delete_book():
+            made = await EXT_Book.create_book(me, "Gone")
+            await EXT_Book.add_chapter(me, made["id"], "One", position=1)
+            await EXT_Book.delete_book(me, made["id"])
+
+        async def add_and_delete_chapter():
+            made = await EXT_Book.add_chapter(me, written, "Gone")
+            await EXT_Book.delete_chapter(me, made["id"])
+
+        manager = server.app.state.model_registry.database_manager
+        await assert_abilities_flat(
+            {
+                "book.create_book": lambda: EXT_Book.create_book(me, "Another"),
+                "book.update_book": lambda: EXT_Book.update_book(
+                    me, read, description="Changed"
+                ),
+                "book.delete_book": lambda: create_and_delete_book(),
+                "book.get_book": lambda: EXT_Book.get_book(me, read),
+                "book.add_chapter": lambda: add_and_delete_chapter(),
+                "book.delete_chapter": lambda: add_and_delete_chapter(),
+                "book.update_chapter": lambda: EXT_Book.update_chapter(
+                    me, chapter["id"], content="other words"
+                ),
+                "book.export_book": lambda: EXT_Book.export_book(me, read),
+            },
+            manager.engine,
+            extension_tables(manager.Base.metadata, "book"),
+        )
 
     def test_a_word_count_sent_by_a_client_is_replaced(self, server, admin_a, book):
         response = server.post(
