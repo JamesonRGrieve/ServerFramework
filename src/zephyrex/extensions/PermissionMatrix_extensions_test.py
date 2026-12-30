@@ -1005,10 +1005,6 @@ UNCHECKED_AT_CREATE: Dict[str, Tuple[str, ...]] = {
     "ai_memories": ("memories",),
     "ai_prompts": ("prompts",),
     "ai_tuning": ("tuning_jobs",),
-    "audit_retention": (
-        "audit_retention_archives",
-        "audit_retention_holds",
-    ),
     "auth_api_keys": ("a_p_i_keys",),
     "auth_email_verification": ("email_verification_tokens",),
     "auth_magic_link": ("auth_magic_link_tokens",),
