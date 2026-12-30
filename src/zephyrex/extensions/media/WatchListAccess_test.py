@@ -23,6 +23,7 @@ from alembic.operations import Operations
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Connection
 
+from zephyrex.database import StaticPermissions
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.media.BLL_Media import (
     WATCH_LISTS_RESOURCE,
@@ -36,6 +37,7 @@ from zephyrex.logic.RootAccess import create_as, root_delete
 from zephyrex.testing.factories import create_user
 from zephyrex.testing.QueryProbes import (
     ProbeContext,
+    ProbeWork,
     assert_probes_flat,
     iter_custom_routes,
 )
@@ -475,9 +477,14 @@ class TestWatchListQueryProbes(ExtensionServerMixin):
         monkeypatch.setattr(EXT_Media, "get_media_info", info)
         monkeypatch.setattr(EXT_Media, "search_media", search)
 
-    def test_mine_asks_as_much_however_many_lists(self, server: Any) -> None:
+    def test_mine_asks_as_much_however_many_lists(
+        self, server: Any, monkeypatch: Any
+    ) -> None:
         """One read each of the members, titles and wants, not one a list;
         each list still shows its own."""
+        # Kept for a second otherwise: on a busy machine that ran out between
+        # the warming call and the measured one, a statement more.
+        monkeypatch.setattr(StaticPermissions, "DENIALS_SEEN_TTL_SECONDS", 0.0)
         keeper, mate = create_user(server), create_user(server)
         acquainted(server, keeper, mate)
         context = ProbeContext(
@@ -500,18 +507,19 @@ class TestWatchListQueryProbes(ExtensionServerMixin):
             with collect_reports() as reports:
                 found = server.get("/v1/watch-lists/mine", headers=context.headers)
             assert found.status_code == 200, found.text
-            return found.json()["lists"], sum(r.statements for r in reports)
+            return found.json()["lists"], ProbeWork.of(reports)
 
         kept = {add()}
         lists, few = mine()
-        assert {entry["id"] for entry in lists} == kept and few > 0
+        assert {entry["id"] for entry in lists} == kept
+        assert few.statements > 0
         kept |= {add() for _ in range(5)}
         lists, many = mine()
         assert {entry["id"] for entry in lists} == kept
         for entry in lists:
             assert entry["member_ids"] == [mate.id]
             assert [title["id"] for title in entry["titles"]] == [_PROBE_TITLE]
-        assert many == few
+        assert many.statements == few.statements, (few.shapes, many.shapes)
 
     def test_query_probes_flat_with_unrelated_data(self, server: Any) -> None:
         """Starting, sharing, filling and picking from one list do the same
