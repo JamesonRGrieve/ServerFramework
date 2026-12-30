@@ -219,6 +219,12 @@ EXPECTED: Dict[str, Dict[str, Rule]] = {
     "forward_auth_provider": {
         "forward_auth_rules": SYSTEM_CONFIG,
     },
+    "gatherings": {
+        "gathering_bookings": OWN_RECORD,
+        "gathering_invitations": OWN_RECORD,
+        "gathering_proposals": OWN_RECORD,
+        "gatherings": OWN_RECORD,
+    },
     "genealogy": {
         "person_attributes": OWN_RECORD,
         "persons": OWN_RECORD,
@@ -687,6 +693,26 @@ MANAGER_NOT_ASKED: Dict[Tuple[str, str, str], str] = {
         "EDIT",
     ): "its Update takes no field that grants nothing",
     (
+        "gatherings",
+        "gathering_bookings",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "gatherings",
+        "gathering_invitations",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "gatherings",
+        "gathering_proposals",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
+        "gatherings",
+        "gatherings",
+        "EDIT",
+    ): "its Update takes no field that grants nothing",
+    (
         "ldap_consumer",
         "ldap_identities",
         "EDIT",
@@ -1015,6 +1041,11 @@ UNCHECKED_AT_CREATE: Dict[str, Tuple[str, ...]] = {
         "entitlement_seats",
     ),
     "forward_auth_consumer": ("forward_auth_identities",),
+    "gatherings": (
+        "gathering_bookings",
+        "gathering_invitations",
+        "gathering_proposals",
+    ),
     "health": (
         "health_activities",
         "health_check_ins",

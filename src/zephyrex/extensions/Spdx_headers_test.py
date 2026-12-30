@@ -23,6 +23,7 @@ CHECKED = (
     "erp",
     "external_vtt",
     "fdm_sla_printing",
+    "gatherings",
     "genealogy",
     "gifts",
     "health",

@@ -2426,6 +2426,27 @@ def _denials_kept(
     ]
 
 
+def undenied(
+    user_id: str,
+    record_db_cls: Any,
+    db: Session,
+    declarative_base: Any,
+    level: PermissionType,
+) -> List[Any]:
+    """The filters that leave out of a list every record an explicit no
+    keeps ``user_id`` from at ``level``: for a list that decides for itself
+    who is let in, and so skips the filter that carries them."""
+    if is_server_id(user_id):
+        return []
+    return _denials_kept(
+        user_id,
+        record_db_cls,
+        _team_reach(user_id, db, declarative_base),
+        declarative_base,
+        level,
+    )
+
+
 def record_denied(
     user_id: str,
     record_db_cls: Any,

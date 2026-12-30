@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Extension manifest (Item 20): what an installer reads before the extension
+# class can be imported. It mirrors the class (name, version, description,
+# dependencies); the class stays the source of truth and
+# Manifest_parity_test keeps the two in step.
+
+name = "gatherings"
+version = "1.0.0"
+description = "Events a host invites people to, with their answers, a waitlist and proposed times"
+author = "ZephyrexTechnologies"
+entry_module = "EXT_Gatherings"
+minimum_framework_version = "0.0.0"
+
+pip_dependencies = []
+system_dependencies = []
+
+[[extension_dependencies]]
+name = "calendar"
+optional = true
+
+[[extension_dependencies]]
+name = "auth_notifications"
+optional = true
