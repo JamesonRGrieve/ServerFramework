@@ -8,7 +8,9 @@ the run hung, not a failed test. So before a format's test modules are
 imported, a conftest probes the library in a child process (where a SIGILL
 kills only the child), once per worker, the answer kept in pytest's cache
 for this host and library version, and a module whose library cannot run is
-collected as one skip that says why.
+collected as one skip that says why. A probe that ran out of time says
+nothing about the library (a slow disk does it): its modules are collected
+as an error, so their tests are never left out of a green run.
 
 The helpers live in this module (a test module, so they ship with the tests
 only); ``local_ai_gguf/conftest.py`` and ``local_ai_torch/conftest.py`` use
@@ -26,8 +28,8 @@ from typing import Any, Dict, List, Optional, Sequence
 import pytest
 
 # A probe imports a large library (torch takes seconds) and may run a tiny
-# model; on a loaded runner give it ample time. Past it the library is
-# treated as unusable: a hang is as fatal to the run as a crash.
+# model; on a loaded runner give it ample time. Past it the modules are not
+# imported (a hang is as fatal to the run as a crash) and the run fails.
 PROBE_TIMEOUT_SECONDS = 300
 CACHE_PREFIX = "zephyrex/native-probe"
 TIMED_OUT = "timed out"
@@ -119,6 +121,16 @@ class SkippedModule(pytest.Module):
         pytest.skip(self.reason, allow_module_level=True)
 
 
+class UnansweredModule(pytest.Module):
+    """A test module whose library's probe timed out: an error, never
+    imported."""
+
+    reason: str = ""
+
+    def collect(self) -> List[Any]:
+        raise self.CollectError(self.reason)
+
+
 def skipping_module(parent: Any, module_path: Path, reason: str) -> SkippedModule:
     module = SkippedModule.from_parent(parent, path=module_path)
     module.reason = reason
@@ -127,11 +139,19 @@ def skipping_module(parent: Any, module_path: Path, reason: str) -> SkippedModul
 
 def gate_modules(
     module_path: Path, parent: Any, library: str, unavailable: Optional[str]
-) -> Optional[SkippedModule]:
+) -> Optional[pytest.Module]:
     """For ``pytest_pycollect_makemodule``: a test module collected as a
-    skip when ``library`` can't run here, else None (collected as usual)."""
+    skip when ``library`` can't run here, as an error when its probe timed
+    out, else None (collected as usual)."""
     if unavailable is None or not module_path.name.endswith("_test.py"):
         return None
+    if unavailable.startswith(TIMED_OUT):
+        unanswered = UnansweredModule.from_parent(parent, path=module_path)
+        unanswered.reason = (
+            f"whether {library} can run here is unknown: its probe "
+            f"{unavailable}. Run these tests again."
+        )
+        return unanswered
     return skipping_module(
         parent, module_path, f"{library} cannot run on this machine ({unavailable})"
     )
@@ -234,6 +254,18 @@ class TestGate:
         assert done.returncode == 5, done.stdout + done.stderr
         assert "1 skipped" in done.stdout
         assert "llama.cpp cannot run on this machine (died of SIGILL)" in done.stdout
+
+    def test_a_probe_that_timed_out_is_an_error(self, tmp_path):
+        (tmp_path / "crash_test.py").write_text(
+            "import os, signal\n"
+            "os.kill(os.getpid(), signal.SIGILL)\n\n"
+            "def test_never():\n    pass\n"
+        )
+        done = _run_pytest(tmp_path, f"{TIMED_OUT} after 300 s")
+        # 2: interrupted by a collection error, not a green run.
+        assert done.returncode == 2, done.stdout + done.stderr
+        assert "1 error" in done.stdout
+        assert "whether llama.cpp can run here is unknown" in done.stdout
 
     def test_a_usable_library_collects_as_usual(self, tmp_path):
         (tmp_path / "fine_test.py").write_text("def test_runs():\n    pass\n")
