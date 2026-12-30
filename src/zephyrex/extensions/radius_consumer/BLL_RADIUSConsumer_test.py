@@ -13,6 +13,7 @@ from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.radius_consumer.BLL_RADIUSConsumer import (
     ALLOW_UDP_ENV,
     LOCKOUT_SCOPE,
+    MAX_TIMEOUT_SECONDS,
     RadiusChallengeModel,
     RadiusIdentityModel,
     RadiusServerModel,
@@ -94,6 +95,11 @@ def freeradius(tmp_path_factory, certificates) -> Iterator[FreeRADIUS]:
         yield server
 
 
+# A server expected to answer gets the longest wait there is (a busy runner
+# answers late, and an answer ends the wait); one that never does, a short one.
+FAILOVER_SECONDS = 5
+
+
 @pytest.fixture(autouse=True)
 def _fresh_counters(set_env) -> Iterator[None]:
     """UDP allowed, registration open, and no throttling carried over from
@@ -129,7 +135,7 @@ class TestRadiusSignIn(ExtensionServerMixin):
             "hosts": [f"{LOOPBACK}:{port}" for port in ports],
             "transport": "udp",
             "shared_secret": SECRET,
-            "timeout_seconds": 1,
+            "timeout_seconds": MAX_TIMEOUT_SECONDS,
             "retries": 0,
         }
         return self._create_server(server, **{**defaults, **fields})
@@ -142,7 +148,7 @@ class TestRadiusSignIn(ExtensionServerMixin):
             "tls_ca_pem": certificates.ca_pem,
             "tls_client_cert_pem": certificates.client_cert_pem,
             "tls_client_key_pem": certificates.client_key_pem,
-            "timeout_seconds": 2,
+            "timeout_seconds": MAX_TIMEOUT_SECONDS,
         }
         return self._create_server(server, **{**defaults, **fields})
 
@@ -407,7 +413,10 @@ class TestRadiusSignIn(ExtensionServerMixin):
         self, server, model_registry, freeradius
     ):
         radius_server = self._udp(
-            server, freeradius.udp_port, shared_secret="not-the-shared-secret-at-all"
+            server,
+            freeradius.udp_port,
+            shared_secret="not-the-shared-secret-at-all",
+            timeout_seconds=1,
         )
         response = self._login(server, radius_server, "alice", "wonderland")
         assert response.status_code == 502
@@ -420,7 +429,7 @@ class TestRadiusSignIn(ExtensionServerMixin):
         with HandCraftedResponder(
             SECRET.encode(), accept_without_message_authenticator
         ) as responder:
-            radius_server = self._udp(server, responder.port)
+            radius_server = self._udp(server, responder.port, timeout_seconds=1)
             response = self._login(server, radius_server, "alice", "anything")
         assert response.status_code == 502
         assert "token" not in response.json()
@@ -428,13 +437,15 @@ class TestRadiusSignIn(ExtensionServerMixin):
 
     def test_a_timed_out_server_fails_over_to_the_next(self, server, freeradius):
         with silent_udp_port() as silent:
-            radius_server = self._udp(server, silent, freeradius.udp_port)
+            radius_server = self._udp(
+                server, silent, freeradius.udp_port, timeout_seconds=FAILOVER_SECONDS
+            )
             response = self._login(server, radius_server, "alice", "wonderland")
         assert response.status_code == 200, response.text
 
     def test_no_server_answering_is_502(self, server):
         with silent_udp_port() as silent:
-            radius_server = self._udp(server, silent)
+            radius_server = self._udp(server, silent, timeout_seconds=1)
             response = self._login(server, radius_server, "alice", "wonderland")
         assert response.status_code == 502
 
@@ -478,7 +489,8 @@ class TestRadiusSignIn(ExtensionServerMixin):
     def test_radsec_signs_in(self, server, freeradius, certificates):
         radius_server = self._radsec(server, freeradius.radsec_port, certificates)
         response = self._login(server, radius_server, "alice", "wonderland")
-        assert response.status_code == 200, response.text
+        served = "".join(freeradius.log[-60:])
+        assert response.status_code == 200, f"{response.text}\n{served}"
         assert response.json()["token"]
 
     # -- challenges ------------------------------------------------------
@@ -617,7 +629,9 @@ class TestRadiusSignIn(ExtensionServerMixin):
 
     def test_the_answer_goes_to_the_host_that_asked(self, server, freeradius):
         with silent_udp_port() as silent:
-            radius_server = self._udp(server, silent, freeradius.udp_port)
+            radius_server = self._udp(
+                server, silent, freeradius.udp_port, timeout_seconds=FAILOVER_SECONDS
+            )
             token = self._challenged(server, radius_server).json()[
                 "radius_challenge_token"
             ]
