@@ -210,13 +210,12 @@ class EXT_AI_Agents(AbstractStaticExtension):
     @off_loop
     def list_tasks(cls, requester_id: str, agent_id: str) -> List[Dict[str, Any]]:
         """An agent's tasks still to fire, most urgent and soonest first."""
-        tasks = [
-            trigger
-            for trigger in cls.triggers(requester_id).list(
-                agent_id=agent_id, enabled=True
-            )
-            if trigger.invocation_type in TASK_TYPES
-        ]
+        triggers = cls.triggers(requester_id)
+        tasks = triggers.list(
+            agent_id=agent_id,
+            enabled=True,
+            filters=[triggers.DB.invocation_type.in_(TASK_TYPES)],
+        )
         tasks.sort(
             key=lambda t: (t.priority, t.next_fire_at is None, t.next_fire_at or 0)
         )

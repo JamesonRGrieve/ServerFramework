@@ -1,9 +1,6 @@
 {
   "about": "Query lint findings in the framework's own modules (zephyrex.testing.QueryLint), per file and rule, as of its introduction (2026-12-14). Counts only go down: fix a finding (or give it a '# query-lint: <reason>' on its line) and lower its count in the same change.",
   "counts": {
-    "zephyrex/endpoints/Operations.py": {
-      "whole-table": 1
-    },
     "zephyrex/extensions/IdentityLink.py": {
       "per-item": 1
     },
@@ -11,7 +8,6 @@
       "per-item": 3
     },
     "zephyrex/extensions/ai_agents/EXT_AI_Agents.py": {
-      "python-filter": 1,
       "whole-table": 1
     },
     "zephyrex/extensions/ai_chains/EXT_AI_Chains.py": {
@@ -28,9 +24,6 @@
     },
     "zephyrex/extensions/ecommerce/BLL_ECommerce.py": {
       "per-item": 1
-    },
-    "zephyrex/extensions/email/PRV_POP3_EMail.py": {
-      "whole-table": 1
     },
     "zephyrex/extensions/email/SVC_InboundIMAP.py": {
       "per-item": 2

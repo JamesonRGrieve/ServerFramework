@@ -120,7 +120,7 @@ class POP3Provider(IMAPProvider):
             logger.error(f"Error connecting to POP3: {e}")
             return []
         try:
-            count = len(conn.list()[1])
+            count = len(conn.list()[1])  # query-lint: a mailbox, not a table
             start = max(1, count - max_emails + 1)
             out: List[Dict[str, Any]] = []
             for i in range(count, start - 1, -1):

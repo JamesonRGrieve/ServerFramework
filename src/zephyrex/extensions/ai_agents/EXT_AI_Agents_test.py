@@ -17,6 +17,7 @@ from zephyrex.extensions.ai_agents.AgentTurnExecutor import ensure_ability
 from zephyrex.extensions.ai_agents.BLL_AI_Agents import (
     AgentAbilityManager,
     AgentManager,
+    InvocationTriggerManager,
 )
 from zephyrex.extensions.ai_agents.EXT_AI_Agents import EXT_AI_Agents
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
@@ -121,6 +122,21 @@ class TestAbilities(ExtensionServerMixin):
         await EXT_AI_Agents.cancel_task(admin_a.id, urgent["id"])
         listed = await EXT_AI_Agents.list_tasks(admin_a.id, agent.id)
         assert [t["id"] for t in listed] == [later["id"]]
+
+    async def test_an_event_trigger_is_no_task(self, admin_a, model_registry):
+        agent = self._agent(admin_a, model_registry)
+        InvocationTriggerManager(
+            requester_id=admin_a.id, model_registry=model_registry
+        ).create(
+            agent_id=agent.id,
+            invocation_type="event",
+            event_source="conversation_message",
+        )
+        task = await EXT_AI_Agents.schedule_task(
+            admin_a.id, agent.id, "x", due_at="2030-01-01T00:00:00"
+        )
+        listed = await EXT_AI_Agents.list_tasks(admin_a.id, agent.id)
+        assert [t["id"] for t in listed] == [task["id"]]
 
     async def test_no_tasks_on_someone_elses_agent(
         self, admin_a, admin_b, model_registry

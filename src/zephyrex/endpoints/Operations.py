@@ -342,7 +342,7 @@ def _default_failed_services() -> List[Any]:
     except ImportError:
         return []
     failed: List[Any] = []
-    for sid in ServiceRegistry.list():
+    for sid in ServiceRegistry.list():  # query-lint: in memory, not a table
         svc = ServiceRegistry.get(sid)
         if svc is None:
             continue

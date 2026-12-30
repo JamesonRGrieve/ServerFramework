@@ -71,9 +71,12 @@ class EXT_SCIMConsumer(AbstractStaticExtension):
         manager: ScimProvisioningLogManager = cls.as_requester(
             ScimProvisioningLogManager, requester_id
         )
-        entries = sorted(
-            manager.list(scim_connection_id=connection_id),
-            key=lambda entry: entry.received_at,
-            reverse=True,
+        # Written as each request is answered: created_at is its order, and
+        # the column the log's index has.
+        entries = manager.list(
+            scim_connection_id=connection_id,
+            sort_by="created_at",
+            sort_order="desc",
+            limit=limit,
         )
-        return [_row(entry) for entry in entries[:limit]]
+        return [_row(entry) for entry in entries]

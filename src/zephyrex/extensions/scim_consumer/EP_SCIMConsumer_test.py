@@ -13,6 +13,9 @@ import pytest
 
 from zephyrex.lib.SecretDigest import secret_digest
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
+from zephyrex.extensions.scim_consumer.BLL_SCIMConsumer import (
+    ScimProvisioningLogManager,
+)
 from zephyrex.extensions.scim_consumer.EXT_SCIMConsumer import EXT_SCIMConsumer
 from zephyrex.extensions.scim_consumer.SCIMPatch import PATCH_OP_URN
 from zephyrex.lib.Environment import env, refresh_settings
@@ -801,6 +804,31 @@ class TestAbilities(ScimServer):
             env("ROOT_ID"), okta["id"], 5
         )
         assert log and log[0]["operation"] == "create"
+
+    async def test_the_log_reads_only_the_newest_it_shows(
+        self, server, okta, monkeypatch
+    ):
+        created = self.provision(server, okta)
+        again = server.post(
+            f"{SCIM}/Users",
+            json=user_body(created["userName"]),
+            headers=bearer(okta["token"]),
+        )
+        assert again.status_code == 409, again.text
+        read = []
+        listed = ScimProvisioningLogManager.list
+
+        def noted(manager, *args, **kwargs):
+            found = listed(manager, *args, **kwargs)
+            read.extend(found)
+            return found
+
+        monkeypatch.setattr(ScimProvisioningLogManager, "list", noted)
+        log = await EXT_SCIMConsumer.scim_provisioning_log(
+            env("ROOT_ID"), okta["id"], 1
+        )
+        assert [entry["http_status"] for entry in log] == [409]
+        assert len(read) == 1
 
     async def test_others_see_no_connections(self, admin_a, okta):
         connections = await EXT_SCIMConsumer.list_scim_connections(admin_a.id)
