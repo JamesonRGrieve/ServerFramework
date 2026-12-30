@@ -1244,8 +1244,28 @@ class MessageManager(AbstractBLLManager, RouterMixin):
     def delete(self, id: str) -> None:
         """The author or the conversation's owner deletes a message."""
         message = self.get(id=id)
-        if server_side(self.requester.id) or message.user_id == self.requester.id:
+        if server_side(self.requester.id):
             super().delete(id)
+            announce(message.conversation_id, MESSAGE_DELETED, id)
+            return
+        if message.user_id == self.requester.id:
+            if not can_edit(
+                self.model_registry,
+                str(self.requester.id),
+                "conversation",
+                message.conversation_id,
+            ):
+                raise HTTPException(
+                    status_code=403, detail="Only who can post here deletes a message"
+                )
+            # Taking part grants no DELETE on the conversation, which the
+            # database would ask for: the author's right is checked here.
+            self.DB.delete(
+                requester_id=self.requester.id,
+                model_registry=self.model_registry,
+                check_permissions=False,
+                id=id,
+            )
             announce(message.conversation_id, MESSAGE_DELETED, id)
             return
         conversation = ConversationManager(

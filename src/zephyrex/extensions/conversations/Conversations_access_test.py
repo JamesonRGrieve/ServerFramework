@@ -21,6 +21,7 @@ from zephyrex.extensions.conversations.BLL_Conversations import (
     ConversationManager,
     ConversationUserManager,
     MessageManager,
+    MessageModel,
 )
 from zephyrex.extensions.conversations.EXT_Conversations import EXT_Conversations
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
@@ -28,6 +29,7 @@ from zephyrex.lib import Environment
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Preconditions import IF_MATCH_REQUIRED_SETTING
 from zephyrex.lib.Scalability import QueryCounter
+from zephyrex.logic.RootAccess import db_for
 from zephyrex.pydantic2.registry import ModelRegistry
 from zephyrex.testing.factories import (
     add_user_to_team,
@@ -247,6 +249,24 @@ class TestConversationAccess(AcquaintedServer):
             theirs_url, headers=self._saving(server, admin_a, theirs_url)
         )
         assert removed.status_code == 204, removed.text
+
+    def test_a_participant_deletes_their_own_message(
+        self, server, admin_a, user_b, shared
+    ):
+        """Regression: answered 404, as taking part grants no DELETE."""
+        mine = self._post(server, user_b, shared["id"]).json()["message"]
+        url = f"/v1/message/{mine['id']}"
+        removed = server.delete(url, headers=self._saving(server, user_b, url))
+        assert removed.status_code == 204, removed.text
+        for reader in (user_b, admin_a):
+            assert server.get(url, headers=auth(reader)).status_code == 404
+        registry = server.app.state.model_registry
+        table = db_for(MessageModel, registry)
+        with registry.DB.manager._get_db_session() as session:
+            deleted = (table.id == mine["id"], table.deleted_at.is_not(None))
+            row = session.query(table).filter(*deleted).one()
+            deleted_by = row.deleted_by_user_id
+        assert deleted_by == user_b.id
 
     def test_an_outsider_cannot_add_people(self, server, admin_b, user_b, shared):
         refused = self._add(server, admin_b, shared["id"], admin_b.id)
