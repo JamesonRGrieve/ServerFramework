@@ -161,6 +161,12 @@ The schema is `ConversationFile` (`ConversationFile.py`): people by name only, u
 messages. A loaded message has `imported_author` and `written_at`, what the file says; it is
 never credited to an account. Feedback, artifacts and deleted messages are not in the file.
 
+### A Person's Export
+With the privacy extension, a user's data export has a `conversations` section
+(`BLL_PersonalData.py`): what they wrote, uploaded or decided, the conversations they own, and
+what no account wrote there (an agent's answers). Never what other people wrote. Deleting an
+account does not erase any of it.
+
 ### Branches
 - `POST /v1/message/{id}/rewrite` `{content}` - The author says a message another way (201): a new branch leaves before it
 - `POST /v1/conversation/branch` `{conversation_id, after_message_id}` - A new branch after a message; `null`: from the start
