@@ -37,6 +37,7 @@ from zephyrex.extensions.x509_consumer.BLL_X509Consumer import (
 from zephyrex.extensions.x509_consumer.EXT_X509Consumer import EXT_X509Consumer
 from zephyrex.extensions.x509_consumer.X509Verification import UPN_OID
 from zephyrex.lib.Environment import env
+from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
 from zephyrex.logic.BLL_Auth import UserModel
 from zephyrex.logic.BLL_Auth.user_team import UserTeamModel
 from zephyrex.testing.factories import (
@@ -45,6 +46,11 @@ from zephyrex.testing.factories import (
     generate_test_email,
     if_match_of,
     internal_account_email,
+)
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
 )
 
 LOGIN = "/v1/auth/x509/login"
@@ -1331,3 +1337,29 @@ class TestCertificateSignIn(ExtensionServerMixin):
         waited, status_code = asyncio.run(concurrently())
         assert waited < slow_seconds / 2, waited
         assert status_code == 503
+
+    # Query probes (zephyrex.testing.QueryProbes): each call signs a new
+    # certificate in, so the copies are other people's links. The anchors are
+    # not copied: a sign-in tries every enabled one, the administrator's few.
+    def test_query_probes_flat_with_unrelated_data(self, proxied, pki, anchor):
+        """Signing in reads the one identity's link, however many others there
+        are."""
+        anchor(pki.root)
+
+        def probe(context: ProbeContext) -> Any:
+            reset_rate_limit_counts()
+            context.server.cookies.clear()
+            holder = pki.client(self.unique("probe"))
+            return self.login(context.server, holder, pki.issuing)
+
+        probes = {"UserX509LinkManager.login_route": probe}
+        app = proxied.app
+        database = app.state.model_registry.database_manager
+        links = UserX509LinkModel.DB(database.Base).__table__
+        assert_probes_flat(
+            iter_custom_routes(app),
+            probes,
+            ProbeContext(server=proxied, user=None, team=None, entity=None, headers={}),
+            database.engine,
+            [links],
+        )

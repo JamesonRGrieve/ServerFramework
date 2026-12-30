@@ -30,6 +30,7 @@ from zephyrex.extensions.forward_auth_consumer.PRV_ForwardAuthVerifier import (
     PRV_ForwardAuthVerifier,
 )
 from zephyrex.lib.Environment import env
+from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
 from zephyrex.logic.BLL_Auth import UserModel
 from zephyrex.logic.BLL_Providers import (
     ProviderInstanceManager,
@@ -42,6 +43,12 @@ from zephyrex.testing.factories import (
     if_match_of,
     internal_account_email,
 )
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 LOGIN_PATH = "/v1/auth/forward-auth/login"
 LINKS_PATH = "/v1/auth/forward-auth"
@@ -878,3 +885,28 @@ class TestForwardAuthSignIn(ExtensionServerMixin):
         waited, status_code = asyncio.run(concurrently())
         assert waited < slow_seconds / 2, waited
         assert status_code == 503
+
+    # Query probes (zephyrex.testing.QueryProbes): each call signs a new
+    # identity in, so the copies are other people's links.
+    def test_query_probes_flat_with_unrelated_data(
+        self, server, authelia, service, set_env
+    ):
+        """Signing in reads the one identity's link, however many others there
+        are."""
+        set_env("REGISTRATION_MODE", "open")
+
+        def probe(context: ProbeContext) -> Any:
+            reset_rate_limit_counts()
+            context.server.cookies.clear()
+            cookie = authelia.login(f"probe-{uuid.uuid4().hex[:8]}")
+            return context.server.get(LOGIN_PATH, headers=browser(cookie))
+
+        probes = {"ForwardAuthIdentityManager.login_route": probe}
+        database = server.app.state.model_registry.database_manager
+        assert_probes_flat(
+            iter_custom_routes(server.app),
+            probes,
+            ProbeContext(server=server, user=None, team=None, entity=None, headers={}),
+            database.engine,
+            extension_tables(database.Base.metadata, "forward_auth_consumer"),
+        )

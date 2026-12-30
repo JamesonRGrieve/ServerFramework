@@ -49,6 +49,12 @@ from zephyrex.testing.factories import (
     generate_test_email,
     if_match_of,
 )
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 VERIFY = "/v1/auth/forward/verify"
 RULES = "/v1/auth/forward/rule"
@@ -633,3 +639,30 @@ class TestAbilities:
             outsider.id, APP_HOST, "/%61bility"
         )
         assert refused["allowed"] is False
+
+
+class TestQueryProbes:
+    def test_query_probes_flat_with_unrelated_data(
+        self,
+        app: FastAPI,
+        proxy: TestClient,
+        registry: Any,
+        rule: Callable[..., Dict[str, Any]],
+        member: UserWithJWT,
+        team: Any,
+    ) -> None:
+        """The proxy asks on every request it guards: the rules come from the
+        cache the first call fills, and the rest is the one user's."""
+        rule(path_prefix="/probed", required_team_id=team.id)
+
+        def probe(context: ProbeContext) -> Any:
+            return ask(context.server, token=member.jwt, uri="/probed/page")
+
+        database = registry.database_manager
+        assert_probes_flat(
+            iter_custom_routes(app),
+            {"ForwardAuthManager.verify_route": probe},
+            ProbeContext(server=proxy, user=member, team=team, entity=None, headers={}),
+            database.engine,
+            extension_tables(database.Base.metadata, "forward_auth_provider"),
+        )
