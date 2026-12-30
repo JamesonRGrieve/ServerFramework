@@ -21,6 +21,8 @@ free of regulatory assumptions.
 | `GET /admin/retention/policy` | Each class: its window, whether it archives, whether it is held |
 | `GET /admin/retention/archive` | The newest 200 archived files (`?class_name=`) |
 | `POST /admin/retention/archive/{archive_id}/verify` | Whether a file is still what was stored |
+| `POST /admin/retention/archive/{archive_id}/restore` | Puts its rows back, for a `reason`. ROOT itself only |
+| `POST /admin/retention/archive/{archive_id}/delete` | Deletes the file for good, for a `reason`. ROOT itself only |
 | `GET /admin/retention/legal-hold` | Each class that is or was held, with who, when and why |
 | `POST /admin/retention/legal-hold` | Holds a registered class (404 for another, 409 when held) |
 | `POST /admin/retention/legal-hold/release` | Releases its holds. ROOT itself only |
@@ -28,7 +30,7 @@ free of regulatory assumptions.
 | `DELETE /admin/retention/legal-hold/release/{registration_name}` | Puts the last released hold back |
 
 The abilities `retention_policy`, `legal_hold` (`status`, `place`, `release`)
-and `retention_archive` (`status`, `verify`) do the same for server code. No
+and `retention_archive` (`status`, `verify`, `restore`, `delete`) do the same for server code. No
 agent can call any of them, whoever granted it.
 
 Its value is the id of the `ScheduledService` the deployment registers with
@@ -105,11 +107,33 @@ What a deployment sets up:
   the stored bytes, key id, number of rows. No route or GraphQL type reaches
   the table. Someone who can change both the store and the database can still
   forge one: turn on object lock in the bucket.
-- **Nothing deletes archives yet.** They are kept for ever unless the bucket has
-  a lifecycle rule, so set one for as long as the class must be kept. Until a
-  file is gone, someone whose account was erased is still named in it.
-- **Restoring** is not built. When it is, rows of anyone erased since are to be
-  dropped.
+- **Lifecycle rule:** no pass deletes archives, so set a rule in the bucket for
+  as long as the class must be kept. Until a file is gone, someone whose
+  account was erased is still named in it: the rule bounds how long.
+- **Restoring** (ROOT itself) hands a file's rows to the `restore` callback of
+  its class's registration, once the file matched its record. The callback
+  writes rows as they were, timestamps included, with no hook, notification
+  or webhook, and leaves out a row whose id is there. 409 when the class has
+  no such callback, is not registered, or is not under a legal hold: without
+  one the next pass would archive and delete the rows again.
+  - **Who was erased stays erased:** a row that names an account that is gone
+    is dropped, unless that user is under a legal hold. So is a row with no
+    user column, unless the registration says `names_users=False`: no row of
+    that class is about a user. The answer counts them (`dropped`).
+  - People named only in free text or nested data are not looked for.
+- **Deleting** (ROOT itself) removes one file; its record stays, with who, when
+  and why. 409 while its class is held, or while it has rows of a held user or
+  rows that don't say whose they are and any user is held. 503 when it cannot
+  be read, since nothing then says whose rows it has.
+  - `deletion_started_at` on a listed archive: the store never confirmed. Try
+    again. If the file is in fact gone it cannot be read, and the record stays
+    as it is: a missing file looks the same as a store set up wrong.
+  - In a bucket with versions the old version stays until a rule expires old
+    versions. Object lock keeps the file until it lapses.
+  - Run production on PostgreSQL: on SQLite a hold placed between the check
+    and the deletion comes too late.
+- **Audit** of both: the event goes out first (503 and nothing done when it
+  fails), then one with the outcome and the same `event_id`.
 - A hold placed while a file is being stored keeps its rows. After its release
   they are archived again: a second copy, both recorded.
 

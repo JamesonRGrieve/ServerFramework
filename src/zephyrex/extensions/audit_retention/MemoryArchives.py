@@ -6,9 +6,12 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from zephyrex.extensions.audit_retention.BLL_RetentionArchive import Archive
+from zephyrex.extensions.audit_retention.BLL_RetentionArchive import (
+    Archive,
+    ArchiveDeleted,
+)
 
 
 class MemoryArchives:
@@ -17,6 +20,7 @@ class MemoryArchives:
     def __init__(self, before: Optional[Callable[[], None]] = None) -> None:
         self.files: List[List[Dict[str, Any]]] = []
         self.records: List[Archive] = []
+        self.deleted: Set[str] = set()
         self._before = before
 
     @property
@@ -46,4 +50,19 @@ class MemoryArchives:
         return found[::-1][:limit]
 
     def verify(self, archive_id: str) -> Optional[bool]:
-        return True if any(a.id == archive_id for a in self.records) else None
+        return True if self.read(archive_id) else None
+
+    def read(self, archive_id: str) -> Optional[Tuple[Archive, List[Dict[str, Any]]]]:
+        if archive_id in self.deleted:
+            raise ArchiveDeleted("it was deleted")
+        for archive in self.records:
+            if archive.id == archive_id:
+                file = self.files[int(archive.path.rpartition("/")[2]) - 1]
+                return archive, list(file)
+        return None
+
+    def delete(self, archive: Archive, reason: str, by: str) -> None:
+        if self._before is not None:
+            self._before()
+        self.records.remove(archive)
+        self.deleted.add(archive.id)

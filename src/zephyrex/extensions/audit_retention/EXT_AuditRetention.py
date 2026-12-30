@@ -145,9 +145,13 @@ class EXT_AuditRetention(AbstractStaticExtension):
         action: str = "status",
         class_name: Optional[str] = None,
         archive_id: Optional[str] = None,
+        reason: Optional[str] = None,
     ) -> Dict[str, Any]:
         """``status``: the newest archived files, of ``class_name`` if named.
-        ``verify``: whether ``archive_id``'s file is still what was stored."""
+        ``verify``: whether ``archive_id``'s file is still what was stored.
+        ``restore`` or ``delete`` it, for ``reason``: ROOT's alone."""
+        from zephyrex.extensions.audit_retention.EP_Retention_Admin import MAX_REASON
+
         service = cls._service()
         if action == "status":
             return {
@@ -155,11 +159,28 @@ class EXT_AuditRetention(AbstractStaticExtension):
                     requester_id=requester_id, class_name=class_name
                 )
             }
-        if action != "verify" or not archive_id:
+        if action not in ("verify", "restore", "delete") or not archive_id:
             raise HTTPException(
                 status_code=422,
-                detail="action is status, or verify with an archive_id",
+                detail="action is status, or verify, restore or delete with an "
+                "archive_id",
             )
+        if action != "verify":
+            if not reason or len(reason) > MAX_REASON:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"{action} needs a reason of at most {MAX_REASON} "
+                    "characters",
+                )
+            change = (
+                service.restore_archive
+                if action == "restore"
+                else service.delete_archive
+            )
+            changed: Dict[str, Any] = change(
+                archive_id, reason=reason, requester_id=requester_id
+            )
+            return changed
         return {
             "id": archive_id,
             "intact": service.verify_archive(archive_id, requester_id=requester_id),

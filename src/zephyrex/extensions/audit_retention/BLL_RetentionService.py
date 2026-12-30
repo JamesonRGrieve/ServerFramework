@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import (
@@ -44,6 +45,7 @@ from typing import (
     Dict,
     FrozenSet,
     Iterable,
+    Iterator,
     List,
     Optional,
     Sequence,
@@ -54,15 +56,19 @@ from fastapi import HTTPException
 
 from zephyrex.extensions.audit_retention.BLL_RetentionArchive import (
     MAX_LISTED,
+    Archive,
+    ArchiveDeleted,
     ArchiveRefused,
     Archives,
     CloudArchives,
     batches,
+    live_accounts,
 )
 from zephyrex.extensions.audit_retention.BLL_RetentionHolds import (
     DatabaseHolds,
     Hold,
     Holds,
+    InPlace,
     latest_by_class,
     not_held,
 )
@@ -87,13 +93,13 @@ def _operator_only(requester_id: str) -> None:
         )
 
 
-def _root_itself_only(requester_id: str) -> None:
+def _root_itself_only(requester_id: str, does: str = "releases a legal hold") -> None:
     from zephyrex.logic.RequestAuth import acts_as_root_itself
 
     if not acts_as_root_itself(requester_id):
         raise HTTPException(
             status_code=403,
-            detail="Only ROOT itself, with its configured key, releases a legal hold",
+            detail=f"Only ROOT itself, with its configured key, {does}",
         )
 
 
@@ -103,6 +109,17 @@ def _told(failure: Exception) -> str:
     if isinstance(failure, ArchiveRefused):
         return str(failure)
     return type(failure).__name__
+
+
+def _deleted() -> HTTPException:
+    return HTTPException(status_code=409, detail="That archive was deleted")
+
+
+def _cannot_tell(what: str, failure: Exception) -> HTTPException:
+    logger.error("%s cannot be read: %s", what, type(failure).__name__)
+    return HTTPException(
+        status_code=503, detail=f"Nothing was done: {what} cannot be read"
+    )
 
 
 class LegalHoldReleaseUnaudited(RuntimeError):
@@ -130,6 +147,14 @@ class RetentionRegistration:
             ``USER_COLUMNS``. A row naming a user under a ``privacy`` hold is
             kept. While any user is held, a row with none of these columns
             is kept too: nothing says it is not theirs.
+        restore: a callable that puts archived rows back in the live store
+            and returns how many it added. It must leave out a row whose id
+            is there already, and write the others as they were, their own
+            timestamps included, with no hook, notification or webhook. The
+            rows come from JSON: a datetime is a string. None: this class's
+            archives are not restored.
+        names_users: False says that no row of this class is about a user, so
+            one with no user column is nobody's rather than unknown.
     """
 
     name: str
@@ -137,11 +162,11 @@ class RetentionRegistration:
     expired_query: Callable[[datetime], Sequence[Dict[str, Any]]]
     delete: Callable[[Sequence[Dict[str, Any]]], int]
     user_columns: Tuple[str, ...] = ()
+    restore: Optional[Callable[[Sequence[Dict[str, Any]]], int]] = None
+    names_users: bool = True
 
-    def may_name(self, row: Dict[str, Any], held: FrozenSet[str]) -> bool:
-        """Whether ``row`` names a user in ``held``, or cannot say."""
-        if not held:
-            return False
+    def users_in(self, row: Dict[str, Any]) -> Optional[FrozenSet[str]]:
+        """The users ``row`` names; None when it cannot say."""
         named = [
             row[column]
             for column in (*USER_COLUMNS, *self.user_columns)
@@ -149,7 +174,16 @@ class RetentionRegistration:
         ]
         if row.get("resource_type") == "user":
             named.append(row.get("resource_id"))
-        return not named or any(str(user) in held for user in named if user)
+        if not named and self.names_users:
+            return None
+        return frozenset(str(user) for user in named if user)
+
+    def may_name(self, row: Dict[str, Any], held: FrozenSet[str]) -> bool:
+        """Whether ``row`` names a user in ``held``, or cannot say."""
+        if not held:
+            return False
+        users = self.users_in(row)
+        return users is None or bool(users & held)
 
 
 @dataclass
@@ -199,6 +233,7 @@ class RetentionService:
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         holds: Optional[Holds] = None,
         archives: Optional[Archives] = None,
+        accounts: Callable[[FrozenSet[str]], FrozenSet[str]] = live_accounts,
     ) -> None:
         self._registrations: List[RetentionRegistration] = list(registrations)
         self._audit_emit = audit_emit
@@ -206,6 +241,7 @@ class RetentionService:
         self._self_audit_policy = forever_default()
         self._holds: Holds = holds if holds is not None else DatabaseHolds()
         self._archives: Archives = archives if archives is not None else CloudArchives()
+        self._accounts = accounts
 
     @property
     def registrations(self) -> List[RetentionRegistration]:
@@ -341,33 +377,38 @@ class RetentionService:
         try:
             self._holds.release(registration_name, reason, str(requester_id))
         except Exception as exc:
-            self._emit_release_failed(event_id, registration_name, requester_id, exc)
+            self._emit_failed(
+                "retention_legal_hold_release_failed",
+                event_id,
+                exc,
+                registration_name=registration_name,
+                requester_id=requester_id,
+            )
             raise
         return event_id
 
-    def _emit_release_failed(
-        self, event_id: str, name: str, by: str, failure: Exception
+    def _emit_failed(
+        self, event_class: str, event_id: str, failure: Exception, **fields: Any
     ) -> None:
-        """Correct the release event already sent: this release did not
-        happen. The failure is named by its kind only."""
+        """Correct the event already sent: what it announced failed. The
+        failure is named by its kind only."""
         kind = type(failure).__name__
-        logger.error("The release of the legal hold on %s failed: %s", name, kind)
+        logger.error("%s (%s): %s", event_class, event_id, kind)
         if self._audit_emit is None:
             return
         try:
             self._audit_emit(
                 self._event(
-                    "retention_legal_hold_release_failed",
+                    event_class,
                     event_id=event_id,
-                    registration_name=name,
-                    requester_id=by,
+                    **fields,
                     failure=kind,
                     failed_at=self._clock().isoformat(),
                 )
             )
         except Exception:  # noqa: BLE001
             logger.error(
-                "Release event %s stands uncorrected: its hold was not released",
+                "Event %s stands uncorrected: what it announced failed",
                 event_id,
                 exc_info=True,
             )
@@ -445,6 +486,8 @@ class RetentionService:
         _operator_only(requester_id)
         try:
             intact = self._archives.verify(archive_id)
+        except ArchiveDeleted as exc:
+            raise _deleted() from exc
         except Exception as exc:
             logger.error("Archive %s can't be checked: %s", archive_id, _told(exc))
             raise HTTPException(
@@ -455,6 +498,170 @@ class RetentionService:
         if not intact:
             logger.error("Archive %s is not what was stored", archive_id)
         return intact
+
+    def restore_archive(
+        self, archive_id: str, *, reason: str, requester_id: str
+    ) -> Dict[str, Any]:
+        """Put an archived file's rows back in their class's live store. ROOT
+        itself only. The class must be held (409), or the next pass would
+        archive and delete them again.
+
+        A row is dropped when it names an account that is gone, unless a
+        legal hold keeps that user's data, or when it cannot say whom it
+        names: an erased person does not come back."""
+        _root_itself_only(requester_id, "restores an archive")
+        archive, rows = self._opened(archive_id)
+        reg = self._registered(archive.class_name)
+        if reg.restore is None:
+            raise HTTPException(
+                status_code=409, detail=f"{reg.name} has no way to restore rows"
+            )
+        with self._in_place() as (classes, held):
+            if reg.name not in classes:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Place a legal hold on {reg.name} first: the next pass "
+                    "would delete the rows again",
+                )
+            named = [reg.users_in(row) for row in rows]
+            asked = frozenset(user for users in named if users for user in users)
+            try:
+                kept = self._accounts(asked) | held
+            except Exception as exc:
+                raise _cannot_tell("the accounts", exc) from exc
+            back = [
+                row
+                for row, users in zip(rows, named)
+                if users is not None and users <= kept
+            ]
+            about = self._about(archive, reason, requester_id)
+            event_id = self._announce("retention_archive_restore", **about)
+            try:
+                restored = int(reg.restore(back)) if back else 0
+            except Exception as exc:
+                self._emit_failed(
+                    "retention_archive_restore_failed", event_id, exc, **about
+                )
+                raise
+        counts = {
+            "rows": len(rows),
+            "restored": restored,
+            "dropped": len(rows) - len(back),
+        }
+        self._emit_done("retention_archive_restored", event_id, **about, **counts)
+        return {"id": archive.id, "event_id": event_id, **counts}
+
+    def delete_archive(
+        self, archive_id: str, *, reason: str, requester_id: str
+    ) -> Dict[str, Any]:
+        """Delete an archived file for good; its record stays, closed. ROOT
+        itself only. Refused (409) while its class is held, or while a row in
+        it names a held user or cannot say whom it names. A file that cannot
+        be read is not deleted (503): nothing says whose rows it has."""
+        _root_itself_only(requester_id, "deletes an archive")
+        archive, rows = self._opened(archive_id)
+        reg = self._registered(archive.class_name)
+        with self._in_place() as (classes, held):
+            if reg.name in classes:
+                raise HTTPException(
+                    status_code=409, detail=f"{reg.name} is under a legal hold"
+                )
+            if any(reg.may_name(row, held) for row in rows):
+                raise HTTPException(
+                    status_code=409,
+                    detail="It has rows of a user under a legal hold, or rows that "
+                    "do not say whose they are while a user is held",
+                )
+            about = self._about(archive, reason, requester_id)
+            event_id = self._announce("retention_archive_delete", **about)
+            try:
+                self._archives.delete(archive, reason, str(requester_id))
+            except Exception as exc:
+                self._emit_failed(
+                    "retention_archive_delete_failed", event_id, exc, **about
+                )
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"The deletion was not confirmed: {_told(exc)}",
+                ) from exc
+        self._emit_done("retention_archive_deleted", event_id, **about)
+        return {"id": archive.id, "event_id": event_id, "deleted": True}
+
+    def _opened(self, archive_id: str) -> Tuple[Archive, List[Dict[str, Any]]]:
+        """An archive's record and rows: 404 for one never recorded, 409 for
+        one deleted, 503 when the file can't be read or is not what was stored."""
+        try:
+            found = self._archives.read(archive_id)
+        except ArchiveDeleted as exc:
+            raise _deleted() from exc
+        except Exception as exc:
+            logger.error("Archive %s can't be read: %s", archive_id, _told(exc))
+            raise HTTPException(
+                status_code=503, detail=f"It can't be read now: {_told(exc)}"
+            ) from exc
+        if found is None:
+            raise HTTPException(status_code=404, detail="No such archive")
+        return found
+
+    def _registered(self, class_name: str) -> RetentionRegistration:
+        """409 for a class this app no longer registers: nothing says which
+        of its columns name a user."""
+        for reg in self._registrations:
+            if reg.name == class_name:
+                return reg
+        raise HTTPException(
+            status_code=409, detail=f"{class_name} is not registered in this app"
+        )
+
+    @contextmanager
+    def _in_place(self) -> Iterator[InPlace]:
+        """The holds in place, read under their lock; 503 when they can't be."""
+        with ExitStack() as opened:
+            try:
+                self.record_declared_holds()
+                in_place = opened.enter_context(self._holds.deleting())
+            except Exception as exc:
+                raise _cannot_tell("the legal holds", exc) from exc
+            yield in_place
+
+    def _about(self, archive: Archive, reason: str, by: str) -> Dict[str, Any]:
+        return {
+            "registration_name": archive.class_name,
+            "archive_id": archive.id,
+            "sha256": archive.sha256,
+            "reason": reason,
+            "requester_id": str(by),
+        }
+
+    def _announce(self, event_class: str, **fields: Any) -> str:
+        """Audit what is about to be done, and give its event id. 503, and
+        nothing is done, when that fails."""
+        event_id = uuid.uuid4().hex
+        payload = self._event(
+            event_class,
+            event_id=event_id,
+            **fields,
+            at=self._clock().isoformat(),
+        )
+        logger.warning("%s", json.dumps(payload, default=str))
+        if self._audit_emit is not None:
+            try:
+                self._audit_emit(payload)
+            except Exception as exc:
+                logger.error("%s refused: its audit event failed", event_class)
+                raise HTTPException(
+                    status_code=503, detail="It could not be audited; nothing was done"
+                ) from exc
+        return event_id
+
+    def _emit_done(self, event_class: str, event_id: str, **fields: Any) -> None:
+        """Say how an announced act ended. It stands even if this fails."""
+        if self._audit_emit is None:
+            return
+        try:
+            self._audit_emit(self._event(event_class, event_id=event_id, **fields))
+        except Exception:  # noqa: BLE001
+            logger.error("%s (%s) was not audited", event_class, event_id)
 
     # -- The pass --------------------------------------------------------------
 

@@ -31,6 +31,26 @@ class LegalHoldReleaseRequest(BaseModel):
     reason: str = Field(..., min_length=1, max_length=MAX_REASON)
 
 
+class ArchiveChangeRequest(BaseModel):
+    """Why an archive is restored or deleted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(..., min_length=1, max_length=MAX_REASON)
+
+
+def _known_sign_in() -> None:
+    """Mounted on an app without the framework's middleware, nothing says how
+    a request signed in: it is not server code (403)."""
+    from zephyrex.logic.RequestAuth import in_request
+
+    if not in_request():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This app cannot tell who is asking",
+        )
+
+
 def _default_admin_check(
     request: Request, user: Any = get_auth_dependency(AuthType.JWT)
 ) -> Any:
@@ -136,6 +156,30 @@ def create_retention_admin_router(
         )
         return {"id": archive_id, "intact": intact}
 
+    @router.post("/admin/retention/archive/{archive_id}/restore")
+    def restore_archive(
+        archive_id: str,
+        body: ArchiveChangeRequest,
+        principal: Any = Depends(auth_dep),
+    ) -> dict:
+        service, requester_id = _resolve_service(), _resolve_requester(principal)
+        _known_sign_in()
+        return service.restore_archive(
+            archive_id, reason=body.reason, requester_id=requester_id
+        )
+
+    @router.post("/admin/retention/archive/{archive_id}/delete")
+    def delete_archive(
+        archive_id: str,
+        body: ArchiveChangeRequest,
+        principal: Any = Depends(auth_dep),
+    ) -> dict:
+        service, requester_id = _resolve_service(), _resolve_requester(principal)
+        _known_sign_in()
+        return service.delete_archive(
+            archive_id, reason=body.reason, requester_id=requester_id
+        )
+
     @router.get("/admin/retention/legal-hold")
     def list_holds(principal: Any = Depends(auth_dep)) -> dict:
         holds = _resolve_service().legal_holds(
@@ -159,17 +203,9 @@ def create_retention_admin_router(
         body: LegalHoldReleaseRequest,
         principal: Any = Depends(auth_dep),
     ) -> dict:
-        from zephyrex.logic.RequestAuth import in_request
-
         svc = _resolve_service()
         requester_id = _resolve_requester(principal)
-        if not in_request():
-            # Mounted on an app without the framework's middleware, nothing
-            # says how this request signed in: it is not server code.
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="This app cannot tell who is asking",
-            )
+        _known_sign_in()
         try:
             event_id = svc.release_legal_hold(
                 body.registration_name,

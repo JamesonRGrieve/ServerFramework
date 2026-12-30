@@ -47,7 +47,7 @@ from typing import (
 )
 
 from pydantic import Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from zephyrex.extensions.audit_retention.EXT_AuditRetention import (
     ARCHIVE_INSTANCE_SETTING,
@@ -70,6 +70,7 @@ RESERVED_FOR_US = "audit_retention"
 # Rows of one file, before compression: well under what a store takes at once.
 MAX_BATCH_BYTES = 32 * 1024 * 1024
 MAX_LISTED = 200
+ACCOUNTS_AT_ONCE = 500
 KEY_BYTES = 32
 NONCE_BYTES = 12
 _KEY_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -78,6 +79,10 @@ _KEY_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 class ArchiveRefused(RuntimeError):
     """Nothing was archived. The message is this module's own: safe to keep
     in a report."""
+
+
+class ArchiveDeleted(ArchiveRefused):
+    """The file was deleted; only its record is left."""
 
 
 class AuditRetentionArchiveModel(
@@ -92,6 +97,17 @@ class AuditRetentionArchiveModel(
     size: int = Field(..., description="Its stored length in bytes")
     row_count: int = Field(..., description="How many rows it holds")
     key_id: str = Field(..., description="The id of the key it is encrypted with")
+    deletion_started_at: Optional[datetime] = Field(
+        None, description="When ROOT had its file deleted"
+    )
+    # Not deleted_at: privacy purges such rows, and this record stays.
+    file_deleted_at: Optional[datetime] = Field(
+        None, description="When the store confirmed that its file is deleted"
+    )
+    file_deleted_by_user_id: Optional[str] = Field(
+        None, description="Who had its file deleted"
+    )
+    deletion_reason: Optional[str] = Field(None, description="Why it was deleted")
     table_comment: ClassVar[str] = (
         "Archived audit rows: each file's place, digest and key id"
     )
@@ -132,9 +148,15 @@ class Archive:
     row_count: int
     key_id: str
     created_at: datetime
+    # Set and still listed: whether the file is gone was never confirmed.
+    deletion_started_at: Optional[datetime] = None
+    file_deleted_at: Optional[datetime] = None
 
     def as_dict(self) -> Dict[str, Any]:
-        return {**asdict(self), "created_at": self.created_at.isoformat()}
+        return {
+            name: value.isoformat() if isinstance(value, datetime) else value
+            for name, value in asdict(self).items()
+        }
 
 
 class Archives(Protocol):
@@ -149,6 +171,14 @@ class Archives(Protocol):
 
     def verify(self, archive_id: str) -> Optional[bool]:
         """Whether the file is still what was stored; None: no such one."""
+
+    def read(self, archive_id: str) -> Optional[Tuple[Archive, List[Dict[str, Any]]]]:
+        """Its record and rows; None: no such one. It raises unless the file
+        is still what was stored."""
+
+    def delete(self, archive: Archive, reason: str, by: str) -> None:
+        """Delete the file and close its record. It raises when the store
+        did not confirm: the record then stays, marked as started."""
 
 
 def _line(row: Dict[str, Any]) -> bytes:
@@ -334,6 +364,8 @@ class CloudArchives:
         query = select(db).order_by(db.created_at.desc(), db.id).limit(limit)
         if archive_id is not None:
             query = query.where(db.id == archive_id)
+        else:
+            query = query.where(db.file_deleted_at.is_(None))
         if class_name is not None:
             query = query.where(db.class_name == class_name)
         session = registry.DB.session()
@@ -356,19 +388,91 @@ class CloudArchives:
     def verify(self, archive_id: str) -> Optional[bool]:
         """Its bytes hash to what was recorded, and open with their key to as
         many rows. A store that can't be asked raises: that is no answer."""
-        found = self._records(archive_id=archive_id, class_name=None, limit=1)
-        if not found:
+        archive = self._found(archive_id)
+        return None if archive is None else self._lines(archive) is not None
+
+    def read(self, archive_id: str) -> Optional[Tuple[Archive, List[Dict[str, Any]]]]:
+        archive = self._found(archive_id)
+        if archive is None:
             return None
-        archive = found[0]
+        lines = self._lines(archive)
+        if lines is None:
+            raise ArchiveRefused("the file is not what was stored")
+        return archive, [json.loads(line) for line in lines]
+
+    def delete(self, archive: Archive, reason: str, by: str) -> None:
+        """The record is marked before the file goes: a deletion cut short
+        shows. A file already missing is not told from a store set up wrong
+        (S3 answers 404 to both), so nothing here concludes that it is gone."""
+        provider, instance = self._store(archive.provider_instance_id)
+        self._mark(
+            archive.id,
+            deletion_started_at=datetime.now(timezone.utc),
+            deletion_reason=reason,
+            file_deleted_by_user_id=by,
+        )
+        _cache_sync_run(provider.delete(instance, archive.path), timeout=None)
+        self._mark(archive.id, file_deleted_at=datetime.now(timezone.utc))
+
+    def _mark(self, archive_id: str, **values: Any) -> None:
+        registry = self._registry
+        db = db_for(AuditRetentionArchiveModel, registry)
+        session = registry.DB.session()
+        try:
+            session.execute(
+                update(db)
+                .where(db.id == archive_id)
+                .values(**values)
+                .execution_options(synchronize_session=False)
+            )
+            session.commit()
+        except BaseException:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def _found(self, archive_id: str) -> Optional[Archive]:
+        found = self._records(archive_id=archive_id, class_name=None, limit=1)
+        if found and found[0].file_deleted_at is not None:
+            raise ArchiveDeleted("it was deleted")
+        return found[0] if found else None
+
+    def _lines(self, archive: Archive) -> Optional[List[bytes]]:
+        """The file's rows, still JSON; None when it is not what was stored."""
         key = dict(archive_keys()).get(archive.key_id)
         if key is None:
             raise ArchiveRefused(f"key {archive.key_id} is not configured")
         provider, instance = self._store(archive.provider_instance_id)
         stored = self._read(provider, instance, archive.path)
         if hashlib.sha256(stored).hexdigest() != archive.sha256:
-            return False
+            return None
         lines = gzip.decompress(unseal(stored, key, archive.path)).split(b"\n")
-        return len(lines) == archive.row_count
+        return lines if len(lines) == archive.row_count else None
+
+
+def live_accounts(
+    ids: FrozenSet[str], registry: Optional[Any] = None
+) -> FrozenSet[str]:
+    """Those of ``ids`` that are an account not deleted. ``registry``: the
+    app's, or the attached one."""
+    from zephyrex.logic.BLL_Auth.user import UserModel
+
+    registry = registry if registry is not None else ModelRegistry.attached()
+    if registry is None:
+        raise RuntimeError("no app is bound to read the accounts from")
+    db = db_for(UserModel, registry)
+    asked = sorted(ids)
+    live: List[str] = []
+    session = registry.DB.session()
+    try:
+        for start in range(0, len(asked), ACCOUNTS_AT_ONCE):
+            some = asked[start : start + ACCOUNTS_AT_ONCE]
+            query = select(db.id).where(db.id.in_(some), db.deleted_at.is_(None))
+            live.extend(str(found) for (found,) in session.execute(query))
+    finally:
+        session.close()
+    return frozenset(live)
 
 
 def _archive_stores(model_registry: Any) -> FrozenSet[str]:
@@ -380,7 +484,11 @@ def _archive_stores(model_registry: Any) -> FrozenSet[str]:
     db = db_for(AuditRetentionArchiveModel, model_registry)
     session = model_registry.DB.session()
     try:
-        rows = session.execute(select(db.provider_instance_id).distinct())
+        rows = session.execute(
+            select(db.provider_instance_id)
+            .where(db.file_deleted_at.is_(None))
+            .distinct()
+        )
         return frozenset(str(instance_id) for (instance_id,) in rows)
     finally:
         session.close()
@@ -397,8 +505,10 @@ _keep_archive_stores_apart()
 
 __all__ = [
     "Archive",
+    "ArchiveDeleted",
     "ArchiveRefused",
     "Archives",
     "AuditRetentionArchiveModel",
     "CloudArchives",
+    "live_accounts",
 ]
