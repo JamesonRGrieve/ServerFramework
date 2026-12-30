@@ -64,6 +64,9 @@ def base_url(registry: Any, instance_id: str, url: str) -> None:
     )
 
 
+# ScimLinkManager.reconcile_route stays in query_probes_pending.json: it
+# compares every user and team the target's owner sees with the target's, so
+# what it reads grows with them by design.
 class TestRoutes(ExtensionServerMixin):
     extension_class = EXT_SCIMProvider
 

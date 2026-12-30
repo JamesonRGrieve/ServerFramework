@@ -44,7 +44,14 @@ from zephyrex.extensions.kerberos_consumer.PRV_KerberosKeytab import (
     tls_server_end_point,
 )
 from zephyrex.lib.Environment import env
+from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
 from zephyrex.testing.factories import INTERNAL_ACCOUNTS, if_match_of
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 from zephyrex.logic.BLL_Auth import UserModel
 from zephyrex.logic.BLL_Providers import (
     ProviderInstanceManager,
@@ -728,3 +735,33 @@ class TestKerberosNegotiate(ExtensionServerMixin):
         waited, status_code = asyncio.run(concurrently())
         assert waited < slow_seconds / 2, waited
         assert status_code == 503
+
+    # Query probes (zephyrex.testing.QueryProbes): each call signs a new
+    # principal in, so the copies are other people's links.
+    def test_query_probes_flat_with_unrelated_data(
+        self, server, realm, service, set_env
+    ):
+        """Signing in reads the one principal's link, however many others
+        there are."""
+        set_env("REGISTRATION_MODE", "open")
+
+        def probe(context: ProbeContext) -> Any:
+            reset_rate_limit_counts()
+            context.server.cookies.clear()
+            user = f"probe-{uuid.uuid4().hex[:8]}"
+            realm.kadmin(f"addprinc -randkey {principal_name(user)}")
+            realm.keytab(f"{user}.keytab", principal_name(user))
+            token = client_token(realm.kinit(user))
+            return context.server.get(NEGOTIATE_PATH, headers=token.header)
+
+        probes = {"KerberosPrincipalManager.negotiate_route": probe}
+        routes = [r for r in iter_custom_routes(server.app) if r.key in probes]
+        assert {route.key for route in routes} == set(probes)
+        database = server.app.state.model_registry.database_manager
+        assert_probes_flat(
+            routes,
+            probes,
+            ProbeContext(server=server, user=None, team=None, entity=None, headers={}),
+            database.engine,
+            extension_tables(database.Base.metadata, "kerberos_consumer"),
+        )

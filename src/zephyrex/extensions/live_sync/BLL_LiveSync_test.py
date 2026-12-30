@@ -6,6 +6,7 @@ being private to their user, and the HTTP refusals."""
 
 import asyncio
 import json
+import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -24,7 +25,13 @@ from zephyrex.extensions.live_sync.EXT_LiveSync import EXT_LiveSync
 from zephyrex.logic.BLL_Auth import UserModel
 from zephyrex.logic.RootAccess import root_update
 from zephyrex.testing.factories import create_user
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
 from zephyrex.testing.streams import open_request, revoke_token
+from zephyrex.testing.WorldCopy import extension_tables
 
 # Named here, not imported, so the limit tests run against the code before
 # the settings were declared.
@@ -153,10 +160,8 @@ class TestLiveSync(ExtensionServerMixin):
         await phone.close()
         await laptop.close()
 
-    # LiveSyncManager's routes stay in query_probes_pending.json: a copy of the
-    # world copies the prober's own devices on the channel with the same
-    # client ids, so they are its devices, and events_route is a stream that
-    # never ends. This test holds the reads to the devices they name instead.
+    # The query probe below takes a fresh channel each call, so it says nothing
+    # of the prober's own old devices on one; this test does.
     async def test_a_read_names_the_devices_it_needs(self, model_registry, admin_a):
         """Every window that ever joined keeps a row: listing, joining and
         sending read the connected devices (and the main one), not them all."""
@@ -370,3 +375,56 @@ class TestLiveSync(ExtensionServerMixin):
         assert server.get("/v1/live/prompter/devices", headers=headers).json() == {
             "devices": []
         }
+
+    # Query probes (zephyrex.testing.QueryProbes). A copy of the world copies
+    # the prober's devices on a channel, client ids and all, so each call
+    # joins two devices to a channel of its own. events_route stays in
+    # query_probes_pending.json: it streams until the client leaves.
+    def test_query_probes_flat_with_unrelated_data(
+        self, server, admin_a, model_registry, monkeypatch
+    ):
+        """Listing a channel's devices and taking control of it read that
+        channel's, however many other devices and channels there are."""
+        monkeypatch.setattr(HUB, "connected", lambda *_: {"laptop", "phone"})
+        manager = self._manager(model_registry, admin_a)
+
+        def joined() -> str:
+            channel = f"probe-{uuid.uuid4().hex}"
+            manager.create(channel=channel, client_id="laptop", is_main=True)
+            manager.create(channel=channel, client_id="phone")
+            return channel
+
+        def probe_devices(context: ProbeContext) -> Any:
+            listed = context.server.get(
+                f"/v1/live/{joined()}/devices", headers=context.headers
+            )
+            assert len(listed.json()["devices"]) == 2, listed.text
+            return listed
+
+        def probe_claim(context: ProbeContext) -> Any:
+            return context.server.post(
+                f"/v1/live/{joined()}",
+                json={"client_id": "phone", "type": "claim"},
+                headers=context.headers,
+            )
+
+        probes = {
+            "LiveSyncManager.devices_route": probe_devices,
+            "LiveSyncManager.post_route": probe_claim,
+        }
+        routes = [r for r in iter_custom_routes(server.app) if r.key in probes]
+        assert {route.key for route in routes} == set(probes)
+        database = model_registry.database_manager
+        assert_probes_flat(
+            routes,
+            probes,
+            ProbeContext(
+                server=server,
+                user=admin_a,
+                team=None,
+                entity=None,
+                headers={"Authorization": f"Bearer {admin_a.jwt}"},
+            ),
+            database.engine,
+            extension_tables(database.Base.metadata, "live_sync"),
+        )
