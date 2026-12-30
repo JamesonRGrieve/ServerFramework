@@ -182,6 +182,28 @@ class TestKeysForOneAgent(ExtensionServerMixin):
             refused = self._issue(server, admin_b, limited_to=limit)
             assert refused.status_code == 422, (limit, refused.text)
 
+    def test_a_key_is_replaced_only_while_its_agent_is_theirs(
+        self, server, admin_a, model_registry
+    ):
+        agent = self._agent(admin_a, model_registry)
+        key = self._key(server, admin_a, agent)
+        rotate = f"{API_KEYS}/rotate"
+
+        def replace(held: Dict[str, Any]) -> Any:
+            return server.post(
+                rotate,
+                json={"key_id": held["id"]},
+                headers={**auth(admin_a), "If-Match": "*"},
+            )
+
+        replaced = replace(key)
+        assert replaced.status_code == 200, replaced.text
+        AgentManager(requester_id=admin_a.id, model_registry=model_registry).delete(
+            agent.id
+        )
+        refused = replace(replaced.json())
+        assert refused.status_code == 422, refused.text
+
     def test_a_limited_key_has_no_team(self, server, admin_a, team_a, model_registry):
         agent = self._agent(admin_a, model_registry)
         refused = self._issue(

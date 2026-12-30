@@ -7,6 +7,7 @@ import uuid
 from typing import Any, Dict, List
 
 import pytest
+from fastapi import HTTPException
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.ai_agents import BLL_AI_Agents
@@ -123,6 +124,23 @@ class TestAnswerAgain(ExtensionServerMixin):
             model_registry=model_registry, requester_id=owner.id, chat_fn=chat
         ).run(made.id)
         assert (summary["status"], summary["spoke"]) == ("succeeded", True), summary
+
+    def test_an_agents_ability_asks_for_no_answer(
+        self, admin_a, asked, woken, model_registry
+    ):
+        """Else agents could have each other answer without end."""
+        before = len(woken)
+        manager = ConversationAgentManager(
+            requester_id=admin_a.id, model_registry=model_registry
+        )
+        marked = BLL_AI_Agents.IN_AGENT_ABILITY.set(True)
+        try:
+            with pytest.raises(HTTPException) as refused:
+                manager.answer_again(asked.id)
+        finally:
+            BLL_AI_Agents.IN_AGENT_ABILITY.reset(marked)
+        assert refused.value.status_code == 409
+        assert len(woken) == before
 
     async def test_the_new_answer_is_beside_the_old(
         self, server, admin_a, agent, asked, woken, model_registry

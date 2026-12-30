@@ -52,6 +52,37 @@ def test_a_file_that_is_no_model_is_refused(tmp_path: Path) -> None:
         Torch.weights_bytes(tmp_path, 4)
 
 
+@pytest.mark.parametrize(
+    "header",
+    [
+        b"not json",
+        b"\xff\xfe",
+        b"[1]",
+        b'{"layer": 3}',
+        b'{"layer": {"dtype": "F16"}}',
+        b'{"layer": {"dtype": "I64", "shape": [1], "data_offsets": [0]}}',
+        b'{"layer": {"dtype": "F16", "shape": 3, "data_offsets": [0, 2]}}',
+    ],
+)
+def test_a_header_that_says_nothing_usable_is_refused(
+    tmp_path: Path, header: bytes
+) -> None:
+    (tmp_path / "model.safetensors").write_bytes(
+        len(header).to_bytes(8, "little") + header
+    )
+    with pytest.raises(ValueError, match="model.safetensors is not a safetensors"):
+        Torch.weights_bytes(tmp_path, 4)
+
+
+def test_a_header_too_long_for_the_format_is_not_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    weights(tmp_path, {})
+    monkeypatch.setattr(Torch, "MAX_HEADER_BYTES", 1)
+    with pytest.raises(ValueError, match="not a safetensors file"):
+        Torch.weights_bytes(tmp_path, 4)
+
+
 def test_auto_takes_the_roomiest_card_or_the_cpu(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

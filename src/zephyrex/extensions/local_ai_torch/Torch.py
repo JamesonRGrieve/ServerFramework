@@ -82,6 +82,10 @@ TORCH_SETTINGS: Tuple[InstanceSetting, ...] = (
 )
 
 
+# The most a safetensors header may take, by the format's own reader.
+MAX_HEADER_BYTES = 100_000_000
+
+
 def weights_bytes(directory: Path, value_bytes: int) -> int:
     """What the model in ``directory`` takes in memory with ``value_bytes``
     to a number, from the headers of its safetensors files: they may keep
@@ -90,15 +94,20 @@ def weights_bytes(directory: Path, value_bytes: int) -> int:
     for path in directory.rglob("*.safetensors"):
         with path.open("rb") as file:
             length = int.from_bytes(file.read(8), "little")
-            if length > path.stat().st_size:
+            if length > min(path.stat().st_size, MAX_HEADER_BYTES):
                 raise ValueError(f"{path.name} is not a safetensors file")
-            header = json.loads(file.read(length))
-        for name, tensor in header.items():
-            if name == "__metadata__":
-                continue
-            start, end = tensor["data_offsets"]
-            whole = not str(tensor["dtype"]).startswith(("F", "BF"))
-            total += end - start if whole else math.prod(tensor["shape"]) * value_bytes
+            raw = file.read(length)
+        try:
+            for name, tensor in json.loads(raw).items():
+                if name == "__metadata__":
+                    continue
+                start, end = tensor["data_offsets"]
+                whole = not str(tensor["dtype"]).startswith(("F", "BF"))
+                total += (
+                    end - start if whole else math.prod(tensor["shape"]) * value_bytes
+                )
+        except (AttributeError, KeyError, RecursionError, TypeError, ValueError) as exc:
+            raise ValueError(f"{path.name} is not a safetensors file") from exc
     return total
 
 

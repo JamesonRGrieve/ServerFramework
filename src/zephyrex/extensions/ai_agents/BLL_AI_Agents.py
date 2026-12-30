@@ -1188,7 +1188,13 @@ class ConversationAgentManager(AbstractBLLManager, RouterMixin):
         """Have a message answered again (or, given an agent's answer, the
         message it answers), by the agents that answer in its conversation,
         in a new branch after it: the answers there are stay. Whoever may
-        post in the conversation may."""
+        post in the conversation may. An agent's own ability may not: like a
+        message it posts, that wakes no agent, or agents could go on without
+        end."""
+        if IN_AGENT_ABILITY.get():
+            raise HTTPException(
+                status_code=409, detail="An agent can't have a message answered again"
+            )
         messages = _as(MessageManager, self)
         message = messages.get(id=message_id)
         if message.user_id is None:

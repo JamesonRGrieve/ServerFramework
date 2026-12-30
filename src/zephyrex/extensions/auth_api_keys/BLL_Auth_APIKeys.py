@@ -448,6 +448,14 @@ class APIKeyManager(AbstractBLLManager, RouterMixin):
         if existing is None:
             raise HTTPException(status_code=404, detail="API key not found")
         self._assert_can_act_on(existing.user_id, existing.team_id)
+        if existing.limited_to is not None:
+            # As at issuance: the record may be gone since, or no longer theirs.
+            self._check_limit(
+                existing.limited_to,
+                existing.user_id,
+                existing.team_id,
+                existing.role_id,
+            )
         # The replacement carries the existing key's scope unchanged, so a
         # role that root bound at issuance survives an owner's rotation
         # without the owner being able to choose a role themselves. Minting
