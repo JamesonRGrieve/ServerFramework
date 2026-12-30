@@ -120,6 +120,8 @@ What a deployment sets up:
     is dropped, unless that user is under a legal hold. So is a row with no
     user column, unless the registration says `names_users=False`: no row of
     that class is about a user. The answer counts them (`dropped`).
+  - The server cannot check what a callback does: have each app's first one
+    reviewed for security.
   - People named only in free text or nested data are not looked for.
 - **Deleting** (ROOT itself) removes one file; its record stays, with who, when
   and why. 409 while its class is held, or while it has rows of a held user or
