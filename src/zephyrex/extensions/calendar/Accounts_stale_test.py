@@ -14,7 +14,8 @@ import pytest
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.calendar import BLL_Calendar
 from zephyrex.extensions.calendar.EXT_Calendar import EXT_Calendar
-from zephyrex.testing.factories import create_user
+from zephyrex.lib.Environment import env
+from zephyrex.testing.factories import add_user_to_team, create_team, create_user
 from zephyrex.testing.QueryProbes import (
     ProbeContext,
     assert_probes_flat,
@@ -103,12 +104,104 @@ class TestAStaleAccountIsNotDisconnected(ExtensionServerMixin):
         assert self._accounts(server, sam) == []
 
 
+def _connect(server: Any, user: Any) -> Dict[str, Any]:
+    made = server.post(
+        "/v1/calendars/accounts",
+        json={
+            "provider": "caldav",
+            "label": "Probe",
+            "calendar_url": "https://dav.example.org/cal/",
+            "username": "someone",
+            "password": "app-password",
+        },
+        headers=_headers(user),
+    )
+    assert made.status_code == 200, made.text
+    account: Dict[str, Any] = made.json()
+    return account
+
+
+def _share(server: Any, owner: Any, viewer: Any) -> Any:
+    shared = server.post(
+        "/v1/calendars/shares",
+        json={"viewer_user_id": viewer.id},
+        headers=_headers(owner),
+    )
+    assert shared.status_code == 200, shared.text
+    return shared
+
+
+def _unshare(server: Any, owner: Any, viewer: Any) -> Any:
+    stopped = server.post(
+        f"/v1/calendars/shares/{viewer.id}/remove", json={}, headers=_headers(owner)
+    )
+    assert stopped.status_code == 200, stopped.text
+    return stopped
+
+
 # Query probes (zephyrex.testing.QueryProbes), with the calendar service
-# stubbed. Pending, as answers or reads of every account or share the
-# requester has (the world's copies are the prober's own): accounts,
-# disconnect, shares, share, unshare, shared_with_me, and free (busy time
-# across all of each person's calendars). connect too: the copies are the
-# prober's accounts, past the ten-account cap, so it answers 422.
+# stubbed. The world's copies are more accounts and shares of the people who
+# have some. A booking reads one account of the requester's, so it is asked by
+# someone who has them. The other routes read every account or share of the
+# people they are about: they are asked by two people who have none, and
+# connect or share within the call.
+def _probe_accounts(context: ProbeContext) -> Any:
+    return context.server.get(
+        "/v1/calendars/accounts", headers=_headers(context.extra["other"])
+    )
+
+
+def _probe_connect_and_disconnect(context: ProbeContext) -> Any:
+    other = context.extra["other"]
+    account = _connect(context.server, other)
+    return context.server.post(
+        f"/v1/calendars/accounts/{account['id']}/remove",
+        json={},
+        headers=_headers(other),
+    )
+
+
+def _probe_shares(context: ProbeContext) -> Any:
+    return context.server.get(
+        "/v1/calendars/shares", headers=_headers(context.extra["other"])
+    )
+
+
+def _probe_share_and_unshare(context: ProbeContext) -> Any:
+    other, mate = context.extra["other"], context.extra["mate"]
+    _share(context.server, other, mate)
+    return _unshare(context.server, other, mate)
+
+
+def _probe_shared_with_me(context: ProbeContext) -> Any:
+    other, mate = context.extra["other"], context.extra["mate"]
+    _share(context.server, mate, other)
+    mine = context.server.get("/v1/calendars/shared-with-me", headers=_headers(other))
+    assert [s["user_id"] for s in mine.json()["shares"]] == [mate.id], mine.text
+    _unshare(context.server, mate, other)
+    return mine
+
+
+def _probe_free(context: ProbeContext) -> Any:
+    other, mate = context.extra["other"], context.extra["mate"]
+    _share(context.server, mate, other)
+    free = context.server.post(
+        "/v1/calendars/free",
+        json={
+            "user_ids": [mate.id],
+            "first_day": "2027-01-04",
+            "days": 1,
+            "day_start": "18:00",
+            "day_end": "22:00",
+            "timezone": "UTC",
+            "duration_minutes": 60,
+        },
+        headers=_headers(other),
+    )
+    _unshare(context.server, mate, other)
+    return free
+
+
 def _probe_book(context: ProbeContext) -> Any:
     return context.server.post(
         "/v1/calendars/book",
@@ -121,7 +214,17 @@ def _probe_book(context: ProbeContext) -> Any:
     )
 
 
-QUERY_PROBES = {"CalendarManager.book_route": _probe_book}
+QUERY_PROBES = {
+    "CalendarManager.accounts_route": _probe_accounts,
+    "CalendarManager.connect_route": _probe_connect_and_disconnect,
+    "CalendarManager.disconnect_route": _probe_connect_and_disconnect,
+    "CalendarManager.shares_route": _probe_shares,
+    "CalendarManager.share_route": _probe_share_and_unshare,
+    "CalendarManager.unshare_route": _probe_share_and_unshare,
+    "CalendarManager.shared_with_me_route": _probe_shared_with_me,
+    "CalendarManager.free_route": _probe_free,
+    "CalendarManager.book_route": _probe_book,
+}
 
 
 class TestCalendarQueryProbes(ExtensionServerMixin):
@@ -136,26 +239,20 @@ class TestCalendarQueryProbes(ExtensionServerMixin):
 
     def test_query_probes_flat_with_unrelated_data(self, server: Any) -> None:
         """Booking into one's own calendar reads one account, however many
-        the requester has."""
-        prober = create_user(server)
-        made = server.post(
-            "/v1/calendars/accounts",
-            json={
-                "provider": "caldav",
-                "label": "Probe",
-                "calendar_url": "https://dav.example.org/cal/",
-                "username": "someone",
-                "password": "app-password",
-            },
-            headers=_headers(prober),
-        )
-        assert made.status_code == 200, made.text
+        the requester has; every other route reads only the accounts and
+        shares of the people it is about."""
+        prober, viewer, other, mate = (create_user(server) for _ in range(4))
+        for one, another in ((prober, viewer), (other, mate)):
+            team = create_team(server, one.id, name=f"Friends of {one.id[:8]}")
+            add_user_to_team(server, another.id, team.id, env("USER_ROLE_ID"))
+        _connect(server, prober)
+        _share(server, prober, viewer)
         routes = [
             route
             for route in iter_custom_routes(server.app)
             if route.manager.__name__ == "CalendarManager"
         ]
-        assert {route.key for route in routes} >= set(QUERY_PROBES)
+        assert {route.key for route in routes} == set(QUERY_PROBES)
         registry = server.app.state.model_registry
         assert_probes_flat(
             routes,
@@ -166,6 +263,7 @@ class TestCalendarQueryProbes(ExtensionServerMixin):
                 team=None,
                 entity=None,
                 headers=_headers(prober),
+                extra={"other": other, "mate": mate},
             ),
             registry.database_manager.engine,
             extension_tables(registry.database_manager.Base.metadata, "calendar"),

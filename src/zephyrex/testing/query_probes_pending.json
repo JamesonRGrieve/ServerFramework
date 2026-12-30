@@ -1,14 +1,6 @@
 {
   "about": "Framework custom routes with no query probe yet (zephyrex.testing.QueryProbes), as Manager.method. This list only shrinks: a route that gains a probe in its EP test is removed here (the test fails while both name it), and a new framework custom route needs a probe, not an entry here.",
   "pending": [
-    "CalendarManager.accounts_route",
-    "CalendarManager.connect_route",
-    "CalendarManager.disconnect_route",
-    "CalendarManager.free_route",
-    "CalendarManager.share_route",
-    "CalendarManager.shared_with_me_route",
-    "CalendarManager.shares_route",
-    "CalendarManager.unshare_route",
     "ConversationManager.events_route",
     "ERPWebhookManager.deliver_route",
     "EntitlementSeatManager.products_route",
@@ -38,8 +30,6 @@
     "ScimResourceManager.list_users_route",
     "StoreOrderManager.report_route",
     "StoreOrderManager.sync_route",
-    "UserMergeManager.consent_route",
-    "UserMergeManager.merge_route",
     "UserX509LinkManager.login_route",
     "VTTEventsManager.events_route",
     "VTTStreamManager.stream_route",
