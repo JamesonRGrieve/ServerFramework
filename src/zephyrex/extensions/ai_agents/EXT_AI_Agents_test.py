@@ -62,17 +62,38 @@ class TestAbilities(ExtensionServerMixin):
         self, server, admin_a, model_registry
     ):
         agent = self._agent(admin_a, model_registry)
-        due = datetime.now(timezone.utc) + timedelta(days=1)
-        await EXT_AI_Agents.schedule_task(
-            admin_a.id, agent.id, "probe", due_at=due.isoformat()
-        )
+        due = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+        await EXT_AI_Agents.schedule_task(admin_a.id, agent.id, "probe", due_at=due)
         nobody = create_user(server)
+        # Another agent for what adds tasks and turns to its agent. It has no
+        # rotation: its turn is recorded and fails before any model is asked.
+        busy = self._agent(admin_a, model_registry)
+        ability_id = ensure_ability(model_registry, "list_agents")
+        turn = await EXT_AI_Agents.take_turn(admin_a.id, busy.id, "hello")
+
+        async def scheduled_and_cancelled():
+            task = await EXT_AI_Agents.schedule_task(
+                admin_a.id, busy.id, "probe", due_at=due
+            )
+            await EXT_AI_Agents.cancel_task(admin_a.id, task["id"])
+
         manager = model_registry.database_manager
         await assert_abilities_flat(
             {
                 "ai_agents.list_agents": lambda: EXT_AI_Agents.list_agents(nobody.id),
                 "ai_agents.list_tasks": lambda: EXT_AI_Agents.list_tasks(
                     admin_a.id, agent.id
+                ),
+                "ai_agents.schedule_task": lambda: scheduled_and_cancelled(),
+                "ai_agents.cancel_task": lambda: scheduled_and_cancelled(),
+                "ai_agents.grant_ability": lambda: EXT_AI_Agents.grant_ability(
+                    admin_a.id, agent.id, ability_id
+                ),
+                "ai_agents.take_turn": lambda: EXT_AI_Agents.take_turn(
+                    admin_a.id, busy.id, "hello"
+                ),
+                "ai_agents.turn_activity": lambda: EXT_AI_Agents.turn_activity(
+                    admin_a.id, turn["id"]
                 ),
             },
             manager.engine,

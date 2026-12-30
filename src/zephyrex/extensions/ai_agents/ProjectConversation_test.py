@@ -15,6 +15,8 @@ from zephyrex.extensions.ai_agents.BLL_AI_Agents import (
 )
 from zephyrex.extensions.ai_agents.EXT_AI_Agents import EXT_AI_Agents
 from zephyrex.extensions.conversations.BLL_Conversations import ConversationManager
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
+from zephyrex.testing.WorldCopy import extension_tables
 
 
 def auth(user: Any) -> Dict[str, str]:
@@ -124,3 +126,27 @@ class TestProjectConversations(ExtensionServerMixin):
         assert await EXT_AI_Agents.unlink_conversation(
             admin_a.id, project.id, conversation.id
         ) == {"removed": 1}
+
+    async def test_ability_probes_flat_with_unrelated_data(
+        self, admin_a, model_registry
+    ):
+        """Filing a conversation and taking it out read that project and
+        conversation, however many others are filed."""
+        project = self._project(admin_a, model_registry)
+        filed = self._conversation(admin_a, model_registry)
+        await EXT_AI_Agents.link_conversation(admin_a.id, project.id, filed.id)
+        moved = self._conversation(admin_a, model_registry)
+
+        async def filed_and_removed():
+            await EXT_AI_Agents.link_conversation(admin_a.id, project.id, moved.id)
+            await EXT_AI_Agents.unlink_conversation(admin_a.id, project.id, moved.id)
+
+        database = model_registry.database_manager
+        await assert_abilities_flat(
+            {
+                "ai_agents.link_conversation": lambda: filed_and_removed(),
+                "ai_agents.unlink_conversation": lambda: filed_and_removed(),
+            },
+            database.engine,
+            extension_tables(database.Base.metadata, "ai_agents"),
+        )

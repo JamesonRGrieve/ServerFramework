@@ -12,6 +12,9 @@ from zephyrex.extensions.ai_chains.chain_fixtures_test import ChainFixtures
 from zephyrex.extensions.ai_chains.EXT_AI_Chains import EXT_AI_Chains
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.pydantic2.registry import ModelRegistry
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
+from zephyrex.testing.factories import create_user
+from zephyrex.testing.WorldCopy import extension_tables
 
 
 class TestAbilities(ChainFixtures):
@@ -59,6 +62,35 @@ class TestAbilities(ChainFixtures):
         )
         cancelled = await EXT_AI_Chains.cancel_chain_run(admin_a.id, run.id, "no")
         assert (cancelled["status"], cancelled["error"]) == ("cancelled", "no")
+
+    async def test_ability_probes_flat_with_unrelated_data(
+        self, server, admin_a, model_registry
+    ):
+        """Running, reading and cancelling read the one chain and run, and a
+        user with no chains lists none, however many others there are."""
+        me, nobody = admin_a.id, create_user(server).id
+        chain = self._counting_chain(admin_a, model_registry)
+        done = await EXT_AI_Chains.run_chain(me, chain.id, {"a": 2, "b": 3})
+        runs = self._m(ChainRunManager, admin_a, model_registry)
+
+        async def cancelled():
+            await EXT_AI_Chains.cancel_chain_run(me, runs.create(chain_id=chain.id).id)
+
+        database = model_registry.database_manager
+        await assert_abilities_flat(
+            {
+                "ai_chains.run_chain": lambda: (
+                    EXT_AI_Chains.run_chain(me, chain.id, {"a": 2, "b": 3})
+                ),
+                "ai_chains.get_chain_run": lambda: (
+                    EXT_AI_Chains.get_chain_run(me, done["id"])
+                ),
+                "ai_chains.cancel_chain_run": lambda: cancelled(),
+                "ai_chains.list_chains": lambda: EXT_AI_Chains.list_chains(nobody),
+            },
+            database.engine,
+            extension_tables(database.Base.metadata, "ai_chains"),
+        )
 
     async def test_another_user_reaches_nothing(self, admin_a, admin_b, model_registry):
         chain = self._counting_chain(admin_a, model_registry)
