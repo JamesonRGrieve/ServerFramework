@@ -268,6 +268,42 @@ class TestConversationAccess(AcquaintedServer):
             deleted_by = row.deleted_by_user_id
         assert deleted_by == user_b.id
 
+    @pytest.mark.parametrize(
+        "lost", ["removed", "deny_view", "deny_edit", "deny_delete"]
+    )
+    def test_an_author_shut_out_deletes_nothing(
+        self, server, admin_a, user_b, shared, lost
+    ):
+        """The author's delete runs without the database's own permission
+        check: the conversation's access is what it rests on."""
+        mine = self._post(server, user_b, shared["id"]).json()["message"]
+        url = f"/v1/message/{mine['id']}"
+        saving = self._saving(server, user_b, url)
+        if lost == "removed":
+            seat = self._membership(server, admin_a, shared["id"], user_b.id)
+            ended = server.delete(
+                f"/v1/conversation/{shared['id']}/participants/{user_b.id}",
+                headers={**auth(admin_a), **if_match_of(seat)},
+            )
+        else:
+            ended = server.post(
+                "/v1/access-denial",
+                json={
+                    "resource_type": "conversations",
+                    "resource_id": shared["id"],
+                    "user_id": user_b.id,
+                    lost: True,
+                },
+                headers=auth(admin_a),
+            )
+        assert ended.status_code < 300, ended.text
+        refused = server.delete(url, headers=saving)
+        if lost in ("deny_edit", "deny_delete"):  # still reads it: told why
+            assert refused.status_code == 403, refused.text
+        assert refused.status_code in (403, 404), refused.text
+        kept = server.get(url, headers=auth(admin_a))
+        assert kept.status_code == 200, kept.text
+
     def test_an_outsider_cannot_add_people(self, server, admin_b, user_b, shared):
         refused = self._add(server, admin_b, shared["id"], admin_b.id)
         assert refused.status_code in (403, 404), refused.text

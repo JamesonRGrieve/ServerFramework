@@ -1241,6 +1241,27 @@ class MessageManager(AbstractBLLManager, RouterMixin):
         announce(message.conversation_id, MESSAGE_UPDATED, id)
         return result
 
+    def _author_may_delete(self, message: MessageModel) -> bool:
+        """Whether the message's author, the requester, can still post in its
+        conversation and no explicit no there keeps them from deleting."""
+        from zephyrex.database.StaticPermissions import PermissionType, record_denied
+
+        author = str(self.requester.id)
+        if not can_edit(
+            self.model_registry, author, "conversation", message.conversation_id
+        ):
+            return False
+        manager = self.model_registry.DB.manager
+        with manager._get_db_session() as session:
+            return not record_denied(
+                author,
+                self.DB,
+                str(message.id),
+                session,
+                manager.Base,
+                PermissionType.DELETE,
+            )
+
     def delete(self, id: str) -> None:
         """The author or the conversation's owner deletes a message."""
         message = self.get(id=id)
@@ -1249,17 +1270,12 @@ class MessageManager(AbstractBLLManager, RouterMixin):
             announce(message.conversation_id, MESSAGE_DELETED, id)
             return
         if message.user_id == self.requester.id:
-            if not can_edit(
-                self.model_registry,
-                str(self.requester.id),
-                "conversation",
-                message.conversation_id,
-            ):
+            if not self._author_may_delete(message):
                 raise HTTPException(
                     status_code=403, detail="Only who can post here deletes a message"
                 )
             # Taking part grants no DELETE on the conversation, which the
-            # database would ask for: the author's right is checked here.
+            # database would ask for: the author's right is checked above.
             self.DB.delete(
                 requester_id=self.requester.id,
                 model_registry=self.model_registry,
