@@ -365,12 +365,17 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
             )
 
     def _members(self, list_id: str) -> List[str]:
-        return [
-            str(m.user_id)
-            for m in self._rows(
-                WatchListMemberModel, lambda db: [db.watch_list_id == list_id]
-            )
-        ]
+        return self._members_of([list_id])[list_id]
+
+    def _members_of(self, list_ids: List[str]) -> Dict[str, List[str]]:
+        """Who is on each list, in one read however many lists."""
+        found: Dict[str, List[str]] = {list_id: [] for list_id in list_ids}
+        if found:
+            for member in self._rows(
+                WatchListMemberModel, lambda db: [db.watch_list_id.in_(list_ids)]
+            ):
+                found[str(member.watch_list_id)].append(str(member.user_id))
+        return found
 
     def _list(self, list_id: str) -> tuple[Any, Set[str]]:
         """The list and everyone on it, if the requester may see it (they
@@ -400,44 +405,62 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
         return found[0]
 
     def _titles(self, list_id: str) -> List[TitleEntry]:
-        titles = self._rows(
-            WatchListTitleModel, lambda db: [db.watch_list_id == list_id]
+        return self._titles_of([list_id])[list_id]
+
+    def _titles_of(self, list_ids: List[str]) -> Dict[str, List[TitleEntry]]:
+        """The titles on each list and who wants them, in one read each
+        however many lists."""
+        found: Dict[str, List[TitleEntry]] = {list_id: [] for list_id in list_ids}
+        titles = (
+            self._rows(WatchListTitleModel, lambda db: [db.watch_list_id.in_(list_ids)])
+            if found
+            else []
         )
         ids = [title.id for title in titles]
         wants: Dict[str, List[str]] = {}
-        for want in self._rows(
-            WatchListWantModel, lambda db: [db.watch_list_title_id.in_(ids)]
-        ):
-            wants.setdefault(str(want.watch_list_title_id), []).append(
-                str(want.created_by_user_id)
+        if ids:
+            for want in self._rows(
+                WatchListWantModel, lambda db: [db.watch_list_title_id.in_(ids)]
+            ):
+                wants.setdefault(str(want.watch_list_title_id), []).append(
+                    str(want.created_by_user_id)
+                )
+        for title in sorted(titles, key=lambda t: t.created_at or datetime.min):
+            found[str(title.watch_list_id)].append(
+                TitleEntry(
+                    title_id=title.id,
+                    id=title.media_id,
+                    title=title.title,
+                    kind=title.kind,
+                    year=title.year,
+                    overview=title.overview,
+                    url=title.url,
+                    image=title.image,
+                    added_by=title.created_by_user_id,
+                    watched_on=title.watched_on,
+                    wanted_by=sorted(wants.get(title.id, [])),
+                    updated_at=title.updated_at or title.created_at,
+                )
             )
-        return [
-            TitleEntry(
-                title_id=title.id,
-                id=title.media_id,
-                title=title.title,
-                kind=title.kind,
-                year=title.year,
-                overview=title.overview,
-                url=title.url,
-                image=title.image,
-                added_by=title.created_by_user_id,
-                watched_on=title.watched_on,
-                wanted_by=sorted(wants.get(title.id, [])),
-                updated_at=title.updated_at or title.created_at,
-            )
-            for title in sorted(titles, key=lambda t: t.created_at or datetime.min)
-        ]
+        return found
 
     def _entry(self, watch_list: Any) -> WatchListEntry:
-        return WatchListEntry(
-            id=watch_list.id,
-            name=watch_list.name,
-            keeper_id=str(watch_list.created_by_user_id),
-            member_ids=sorted(self._members(watch_list.id)),
-            titles=self._titles(watch_list.id),
-            updated_at=watch_list.updated_at or watch_list.created_at,
-        )
+        return self._entries([watch_list])[0]
+
+    def _entries(self, lists: List[Any]) -> List[WatchListEntry]:
+        ids = [str(watch_list.id) for watch_list in lists]
+        members, titles = self._members_of(ids), self._titles_of(ids)
+        return [
+            WatchListEntry(
+                id=watch_list.id,
+                name=watch_list.name,
+                keeper_id=str(watch_list.created_by_user_id),
+                member_ids=sorted(members[str(watch_list.id)]),
+                titles=titles[str(watch_list.id)],
+                updated_at=watch_list.updated_at or watch_list.created_at,
+            )
+            for watch_list in lists
+        ]
 
     def _title_entry(self, title: Any) -> TitleEntry:
         return next(
@@ -498,9 +521,7 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
         # Every list the requester may see: the ones they keep and the ones
         # they were granted.
         lists = self._rows(WatchListModel, lambda db: [])
-        return WatchLists(
-            lists=[self._entry(w) for w in sorted(lists, key=lambda w: w.name)]
-        )
+        return WatchLists(lists=self._entries(sorted(lists, key=lambda w: w.name)))
 
     @custom_route(
         method="POST",

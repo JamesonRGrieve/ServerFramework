@@ -548,9 +548,9 @@ def test_a_swap_read_with_its_night_as_text_still_applies(stored):
 
 # Query probes (zephyrex.testing.QueryProbes), on a two-night rota of the
 # prober's: day 0 is the prober's, day 1 their mate's. Each ask takes a new
-# prober night, so asks never collide. RotaSwapManager.mine_route stays
-# pending: it lists every rota the prober is in, and the world's copies are
-# the prober's own rotas.
+# prober night, so asks never collide. The world's copies are the prober's own
+# rotas, so mine_route, which lists every rota one is in, is asked by someone
+# in none.
 def _probe_night(context: ProbeContext) -> str:
     context.extra["nights"] = context.extra.get("nights", 0) + 1
     return (MONDAY + timedelta(days=2 * context.extra["nights"])).isoformat()
@@ -583,6 +583,13 @@ def _probe_schedule(context: ProbeContext) -> Any:
     )
 
 
+def _probe_mine(context: ProbeContext) -> Any:
+    bystander = context.extra["bystander"]
+    return context.server.get(
+        "/v1/rotas/mine", headers={"Authorization": f"Bearer {bystander.jwt}"}
+    )
+
+
 def _probe_swaps(context: ProbeContext) -> Any:
     return context.server.get(
         f"/v1/rotas/{context.extra['rota_id']}/swaps", headers=context.headers
@@ -590,6 +597,7 @@ def _probe_swaps(context: ProbeContext) -> Any:
 
 
 QUERY_PROBES = {
+    "RotaSwapManager.mine_route": _probe_mine,
     "RotaSwapManager.ask_route": _probe_ask,
     "RotaSwapManager.answer_route": _probe_answer,
     "RotaSwapManager.schedule_route": _probe_schedule,
@@ -649,7 +657,11 @@ class TestRotaQueryProbes(ExtensionServerMixin):
                 team=team,
                 entity=None,
                 headers=headers,
-                extra={"rota_id": rota_id, "mate": mate},
+                extra={
+                    "rota_id": rota_id,
+                    "mate": mate,
+                    "bystander": create_user(server),
+                },
             ),
             registry.database_manager.engine,
             extension_tables(registry.database_manager.Base.metadata, "rota"),

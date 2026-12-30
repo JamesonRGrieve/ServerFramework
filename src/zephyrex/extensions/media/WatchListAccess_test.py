@@ -31,6 +31,7 @@ from zephyrex.extensions.media.BLL_Media import (
 from zephyrex.extensions.media.BLL_Media_test import CATALOGUE, acquainted
 from zephyrex.extensions.media.EXT_Media import EXT_Media
 from zephyrex.lib.Environment import env
+from zephyrex.lib.QueryBudget import collect_reports
 from zephyrex.logic.RootAccess import create_as, root_delete
 from zephyrex.testing.factories import create_user
 from zephyrex.testing.QueryProbes import (
@@ -329,9 +330,9 @@ def test_an_empty_database_migrates_both_ways(database: Connection):
 
 
 # Query probes (zephyrex.testing.QueryProbes). A probe whose call adds rows
-# to the list it reads starts a fresh list. WatchListManager.mine_route
-# stays pending: it lists every list the prober is on, and the world's
-# copies are the prober's own lists.
+# to the list it reads starts a fresh list. The world's copies are the
+# prober's own lists, so mine_route is asked by someone on none: it reads
+# none of them. What it does for someone on many is tested below.
 _PROBE_TITLE = "tmdb:movie:603"
 
 
@@ -379,6 +380,12 @@ def _probe_shared(context: ProbeContext) -> Dict[str, str]:
 def _probe_search(context: ProbeContext) -> Any:
     return context.server.get(
         "/v1/watch-lists/search", params={"q": "matrix"}, headers=context.headers
+    )
+
+
+def _probe_mine(context: ProbeContext) -> Any:
+    return context.server.get(
+        "/v1/watch-lists/mine", headers=_headers(context.extra["bystander"])
     )
 
 
@@ -440,6 +447,7 @@ def _probe_pick(context: ProbeContext) -> Any:
 
 QUERY_PROBES = {
     "WatchListManager.search_route": _probe_search,
+    "WatchListManager.mine_route": _probe_mine,
     "WatchListManager.start_route": _probe_start,
     "WatchListManager.add_member_route": _probe_add_member,
     "WatchListManager.remove_member_route": _probe_remove_member,
@@ -467,6 +475,44 @@ class TestWatchListQueryProbes(ExtensionServerMixin):
         monkeypatch.setattr(EXT_Media, "get_media_info", info)
         monkeypatch.setattr(EXT_Media, "search_media", search)
 
+    def test_mine_asks_as_much_however_many_lists(self, server: Any) -> None:
+        """One read each of the members, titles and wants, not one a list;
+        each list still shows its own."""
+        keeper, mate = create_user(server), create_user(server)
+        acquainted(server, keeper, mate)
+        context = ProbeContext(
+            server=server,
+            user=keeper,
+            team=None,
+            entity=None,
+            headers=_headers(keeper),
+            extra={"mate": mate},
+        )
+
+        def add() -> str:
+            list_id = _probe_list(context, member=True)
+            added = _probe_title(context, list_id)
+            assert added.status_code == 200, added.text
+            return list_id
+
+        def mine() -> Any:
+            server.get("/v1/watch-lists/mine", headers=context.headers)
+            with collect_reports() as reports:
+                found = server.get("/v1/watch-lists/mine", headers=context.headers)
+            assert found.status_code == 200, found.text
+            return found.json()["lists"], sum(r.statements for r in reports)
+
+        kept = {add()}
+        lists, few = mine()
+        assert {entry["id"] for entry in lists} == kept and few > 0
+        kept |= {add() for _ in range(5)}
+        lists, many = mine()
+        assert {entry["id"] for entry in lists} == kept
+        for entry in lists:
+            assert entry["member_ids"] == [mate.id]
+            assert [title["id"] for title in entry["titles"]] == [_PROBE_TITLE]
+        assert many == few
+
     def test_query_probes_flat_with_unrelated_data(self, server: Any) -> None:
         """Starting, sharing, filling and picking from one list do the same
         work however many other lists, members and titles there are."""
@@ -488,7 +534,7 @@ class TestWatchListQueryProbes(ExtensionServerMixin):
                 team=None,
                 entity=None,
                 headers=_headers(prober),
-                extra={"mate": mate},
+                extra={"mate": mate, "bystander": create_user(server)},
             ),
             registry.database_manager.engine,
             extension_tables(registry.database_manager.Base.metadata, "media"),

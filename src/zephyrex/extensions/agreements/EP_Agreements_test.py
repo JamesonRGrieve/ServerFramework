@@ -385,8 +385,9 @@ class TestAgreements(ExtensionServerMixin):
 
 # Query probes (zephyrex.testing.QueryProbes). A probe whose call would add
 # rows to an agreement it reads starts a fresh one. mine_route, remove_route
-# and remove_party_route stay pending: each answers with every agreement the
-# requester is in, and the world's copies are the prober's own agreements.
+# and remove_party_route answer with every agreement the requester is in, and
+# the world's copies are the prober's own: they are asked by someone who is in
+# none by then. test_mine_reads_parties_and_terms_once_however_many has the rest.
 def _probe_agreement(context: ProbeContext, *parties: Any) -> Dict[str, Any]:
     started = context.server.post(
         "/v1/agreements",
@@ -410,6 +411,37 @@ def _probe_shared(context: ProbeContext) -> Dict[str, Any]:
         context.extra["shared"] = term.json()
     shared: Dict[str, Any] = context.extra["shared"]
     return shared
+
+
+def _bystander(context: ProbeContext) -> Dict[str, str]:
+    return {"Authorization": f"Bearer {context.extra['bystander'].jwt}"}
+
+
+def _probe_mine(context: ProbeContext) -> Any:
+    return context.server.get("/v1/agreements/mine", headers=_bystander(context))
+
+
+def _probe_remove(context: ProbeContext) -> Any:
+    started = context.server.post(
+        "/v1/agreements",
+        json={"title": "Probe", "party_user_ids": []},
+        headers=_bystander(context),
+    )
+    assert started.status_code in (200, 201), started.text
+    return context.server.post(
+        f"/v1/agreements/{started.json()['id']}/remove",
+        json={},
+        headers=_bystander(context),
+    )
+
+
+def _probe_remove_party(context: ProbeContext) -> Any:
+    bystander = context.extra["bystander"]
+    return context.server.post(
+        f"/v1/agreements/{_probe_agreement(context, bystander)['id']}/parties/remove",
+        json={"user_id": bystander.id},
+        headers=_bystander(context),
+    )
 
 
 def _probe_start(context: ProbeContext) -> Any:
@@ -471,6 +503,9 @@ def _probe_confirm(context: ProbeContext) -> Any:
 
 
 QUERY_PROBES = {
+    "AgreementManager.mine_route": _probe_mine,
+    "AgreementManager.remove_route": _probe_remove,
+    "AgreementManager.remove_party_route": _probe_remove_party,
     "AgreementManager.start_route": _probe_start,
     "AgreementManager.change_route": _probe_change,
     "AgreementManager.add_party_route": _probe_add_party,
@@ -487,9 +522,10 @@ class TestAgreementsQueryProbes(ExtensionServerMixin):
     def test_query_probes_flat_with_unrelated_data(self, server: Any) -> None:
         """Starting, changing and confirming one agreement do the same work
         however many other agreements, parties and terms there are."""
-        prober, mate = create_user(server), create_user(server)
+        prober, mate, bystander = (create_user(server) for _ in range(3))
         team = create_team(server, prober.id, name=f"Probe {uuid.uuid4().hex}")
-        add_user_to_team(server, mate.id, team.id, env("USER_ROLE_ID"))
+        for member in (mate, bystander):
+            add_user_to_team(server, member.id, team.id, env("USER_ROLE_ID"))
         routes = [
             route
             for route in iter_custom_routes(server.app)
@@ -506,7 +542,7 @@ class TestAgreementsQueryProbes(ExtensionServerMixin):
                 team=team,
                 entity=None,
                 headers={"Authorization": f"Bearer {prober.jwt}"},
-                extra={"mate": mate},
+                extra={"mate": mate, "bystander": bystander},
             ),
             registry.database_manager.engine,
             extension_tables(registry.database_manager.Base.metadata, "agreements"),

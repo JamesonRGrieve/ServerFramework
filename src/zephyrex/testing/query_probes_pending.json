@@ -1,9 +1,6 @@
 {
   "about": "Framework custom routes with no query probe yet (zephyrex.testing.QueryProbes), as Manager.method. This list only shrinks: a route that gains a probe in its EP test is removed here (the test fails while both name it), and a new framework custom route needs a probe, not an entry here.",
   "pending": [
-    "AgreementManager.mine_route",
-    "AgreementManager.remove_party_route",
-    "AgreementManager.remove_route",
     "AttachmentManager.of_route",
     "BookManager.export_route",
     "CalendarManager.accounts_route",
@@ -42,7 +39,6 @@
     "RecordMetadataManager.of_route",
     "RoomManager.changes_route",
     "RoomManager.events_route",
-    "RotaSwapManager.mine_route",
     "SamlIdentityProviderManager.list_enabled_route",
     "ScimLinkManager.reconcile_route",
     "ScimResourceManager.list_groups_route",
@@ -54,7 +50,6 @@
     "UserX509LinkManager.login_route",
     "VTTEventsManager.events_route",
     "VTTStreamManager.stream_route",
-    "WatchListManager.mine_route",
     "WebAuthnCeremonyManager.authenticate_options",
     "WebAuthnCeremonyManager.authenticate_verify",
     "WebAuthnCeremonyManager.mfa_options",
