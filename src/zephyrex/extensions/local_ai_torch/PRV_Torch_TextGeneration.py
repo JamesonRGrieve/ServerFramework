@@ -22,10 +22,13 @@ from zephyrex.extensions.local_ai.LocalAI import (
     checked_temperature,
 )
 from zephyrex.extensions.local_ai.LocalModels import misconfigured
+from zephyrex.extensions.local_ai.Placement import usable_bytes
 from zephyrex.extensions.local_ai_torch.Torch import (
     PRETRAINED,
     TORCH_SETTINGS,
     AbstractTorchProvider,
+    cache_bytes,
+    free_bytes,
 )
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
@@ -39,6 +42,9 @@ class TextModel:
     tokenizer: Any
     # What every generation is told besides: its beams and its cache.
     generation: Dict[str, Any] = field(default_factory=dict)
+    # Set to read more at once than the model as it comes (beams, a stretched
+    # length): each answer is measured against the memory free first.
+    enlarged: bool = False
 
 
 @dataclass(frozen=True)
@@ -54,6 +60,26 @@ def end_of_text_ids(model: Any, tokenizer: Any) -> Set[int]:
     ids = set(found if isinstance(found, list) else [found])
     ids.add(tokenizer.eos_token_id)
     return {i for i in ids if isinstance(i, int)}
+
+
+def check_room(text_model: TextModel, tokens: int) -> None:
+    """Refuse an answer whose cache of ``tokens`` would not fit in the memory
+    free now: whoever may set up a model of their own sets its beams and its
+    length, and running out ends every model on the device, or the server."""
+    import torch
+
+    model, generation = text_model.model, text_model.generation
+    kind = generation.get("cache_implementation")
+    value_bytes = 1 if kind == "quantized" else model.dtype.itemsize
+    device = torch.device("cpu") if kind == "offloaded" else model.device
+    rows = generation.get("num_beams", 1)
+    needed = cache_bytes(model.config, tokens, rows, value_bytes)
+    free = free_bytes(torch, device)
+    if needed is not None and free is not None and needed > usable_bytes(free):
+        raise InvalidInputExternalError(
+            f"{tokens} tokens with {rows} beams take {needed} bytes of memory, "
+            "more than is free: ask for less text, or set fewer beams"
+        )
 
 
 def generate(
@@ -78,6 +104,8 @@ def generate(
         raise InvalidInputExternalError(
             f"the prompt is {prompt_length} tokens; the model reads at most {window}"
         )
+    if text_model.enlarged:
+        check_room(text_model, prompt_length + max_new_tokens)
     sampling: Dict[str, Any] = {}
     if temperature == 0:
         sampling = {"do_sample": False}
@@ -148,7 +176,8 @@ class PRV_Torch_TextGeneration(AbstractTorchProvider):
             generation["cache_implementation"] = "quantized"
             generation["cache_config"] = {"backend": "fp8"}
         tokenizer = AutoTokenizer.from_pretrained(directory, **PRETRAINED)
-        return TextModel(model, tokenizer, generation)
+        enlarged = beams > 1 or scaling is not None
+        return TextModel(model, tokenizer, generation, enlarged)
 
     @classmethod
     def beams(cls, instance: ProviderInstanceModel) -> int:

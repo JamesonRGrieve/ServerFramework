@@ -49,6 +49,12 @@ class FileAuthor(RouteModel):
     ref: str = Field(..., min_length=1, max_length=64)
     kind: Literal["user", "agent"]
     name: str = Field(..., min_length=1, max_length=MAX_NAME)
+    imported: bool = Field(
+        False,
+        description="The name is only what a loaded file said: no account here "
+        "wrote these messages. Not read when a file is loaded, where every "
+        "author is so",
+    )
 
 
 class FileMessage(RouteModel):
@@ -139,10 +145,16 @@ def save(
         kind: Literal["user", "agent"] = "user" if message.user_id else "agent"
         name = message.imported_author or names.get(str(message.user_id), AGENT)
         # Two people of one name stay two; a loaded name is all there is.
-        key = (kind, name, None if message.imported_author else message.user_id)
+        loaded = message.imported_author is not None
+        key = (kind, name, loaded, None if loaded else message.user_id)
         author = authors.setdefault(
             key,
-            FileAuthor(ref=f"a{len(authors) + 1}", kind=kind, name=name[:MAX_NAME]),
+            FileAuthor(
+                ref=f"a{len(authors) + 1}",
+                kind=kind,
+                name=name[:MAX_NAME],
+                imported=loaded,
+            ),
         )
         refs[str(message.id)] = f"m{number}"
         withheld = (

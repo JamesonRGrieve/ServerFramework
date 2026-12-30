@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional
 import pytest
 
 from zephyrex.extensions.ExternalErrors import BaseExternalError
+from zephyrex.extensions.local_ai_torch import PRV_Torch_TextGeneration as TextModule
 from zephyrex.extensions.local_ai_torch import Torch
 from zephyrex.extensions.local_ai_torch.PRV_Torch_Embedding import PRV_Torch_Embedding
 
@@ -100,6 +101,64 @@ def test_auto_takes_the_roomiest_card_or_the_cpu(
     free["cuda:1"] = 4 * GIB
     assert str(PRV_Torch_Embedding.device(MODEL, tmp_path)) == "cpu"
     assert PRV_Torch_Embedding.wants_gpu(MODEL) is False
+
+
+def sized(**more: Any) -> Any:
+    """A model of 2 layers and 4 heads of 8, with 2 of them kept."""
+    text = SimpleNamespace(
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        hidden_size=32,
+        **more,
+    )
+    return SimpleNamespace(get_text_config=lambda decoder: text)
+
+
+def test_what_reading_a_text_takes() -> None:
+    # A key and a value, 2 layers, 2 heads of 8, 10 tokens, half precision.
+    assert Torch.cache_bytes(sized(), 10, 1, 2) == 2 * 2 * 2 * 8 * 10 * 2
+    assert Torch.cache_bytes(sized(), 10, 16, 2) == 16 * 1280
+    assert Torch.cache_bytes(sized(head_dim=16), 10, 1, 2) == 2 * 1280
+    # A layer that looks back 4 tokens keeps 4; one of another kind, none.
+    kinds = ["full_attention", "sliding_attention"]
+    mixed = sized(layer_types=kinds, sliding_window=4)
+    assert Torch.cache_bytes(mixed, 10, 1, 2) == 2 * 2 * 8 * (10 + 4) * 2
+    other = sized(layer_types=["full_attention", "mamba"])
+    assert Torch.cache_bytes(other, 10, 1, 2) == 640
+    silent = SimpleNamespace(get_text_config=lambda decoder: SimpleNamespace())
+    assert Torch.cache_bytes(silent, 10, 1, 2) is None
+
+
+def test_what_a_device_has_free(monkeypatch: pytest.MonkeyPatch) -> None:
+    card = SimpleNamespace(
+        mem_get_info=lambda device: (100, 1000),
+        memory_reserved=lambda device: 50,
+        memory_allocated=lambda device: 20,
+    )
+    module = SimpleNamespace(cuda=card, xpu=SimpleNamespace())
+    monkeypatch.setattr(Torch, "available_memory", lambda: 7)
+    # What PyTorch keeps for itself and does not use is free to it.
+    assert Torch.free_bytes(module, SimpleNamespace(type="cuda")) == 130
+    assert Torch.free_bytes(module, SimpleNamespace(type="xpu")) is None
+    assert Torch.free_bytes(module, SimpleNamespace(type="cpu")) == 7
+
+
+def test_beams_that_would_not_fit_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(TextModule, "free_bytes", lambda torch, device: 2 * GIB)
+    model = SimpleNamespace(
+        config=sized(), device="cpu", dtype=SimpleNamespace(itemsize=4)
+    )
+
+    def answer(beams: int, **more: Any) -> None:
+        chosen = {"num_beams": beams, **more}
+        TextModule.check_room(TextModule.TextModel(model, None, chosen, True), 1 << 20)
+
+    answer(1)
+    with pytest.raises(BaseExternalError, match="16 beams"):
+        answer(16)
+    # A quarter of the memory in 8 bits.
+    answer(16, cache_implementation="quantized")
 
 
 def test_the_cards_pytorch_can_use() -> None:

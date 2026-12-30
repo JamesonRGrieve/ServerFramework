@@ -159,7 +159,9 @@ server seats participants on its own account.
 
 The schema is `ConversationFile` (`ConversationFile.py`): people by name only, up to 10000
 messages. A loaded message has `imported_author` and `written_at`, what the file says; it is
-never credited to an account. Feedback, artifacts and deleted messages are not in the file.
+never credited to an account. In a file and on a shared page its author is `imported`: show it,
+since the name is only what the file said. Feedback, artifacts and deleted messages are not in
+the file.
 
 ### A Person's Export
 With the privacy extension, a user's data export has a `conversations` section

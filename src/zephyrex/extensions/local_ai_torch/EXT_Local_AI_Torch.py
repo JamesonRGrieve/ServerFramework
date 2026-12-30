@@ -13,7 +13,8 @@ Transcription reads WAV (PCM) audio.
 A text model keeps what it has read in ``cache``: ``fp8`` takes less
 memory, ``offloaded`` leaves a GPU to the model. ``beams`` above 1 tries
 that many answers side by side (beam search). ``rope_scaling`` with
-``rope_factor`` stretches it to longer texts than it was trained on.
+``rope_factor`` stretches it to longer texts than it was trained on. With
+either, an answer whose cache would not fit in the memory free is refused.
 """
 
 from typing import Any, ClassVar, Dict, Optional, Set

@@ -19,13 +19,14 @@ from zephyrex.extensions.conversations.Conversations_access_test import (
 
 IMPORT = "/v1/conversation/import"
 
+BOT = {"ref": "bot", "kind": "agent", "name": "Helper"}
 FILE: Dict[str, Any] = {
     "format": "zephyrex.conversation",
     "version": 1,
     "conversation": {"name": "Old plans", "is_group_chat": True},
     "authors": [
         {"ref": "ada", "kind": "user", "name": "Ada Lovelace"},
-        {"ref": "bot", "kind": "agent", "name": "Helper"},
+        BOT,
     ],
     "messages": [
         {
@@ -116,6 +117,7 @@ class TestConversationFile(AcquaintedServer):
             "user",
         ]
         # Names only: no account's id or address leaves in a file.
+        assert not any(author["imported"] for author in saved["authors"])
         text = str(saved)
         for private in (admin_a.id, user_b.id, admin_a.email, conversation.id):
             assert str(private) not in text
@@ -160,8 +162,21 @@ class TestConversationFile(AcquaintedServer):
         saved = self._saved(server, admin_a, self._loaded(server, admin_a))
         again = self._saved(server, admin_a, self._loaded(server, admin_a, saved))
         assert [a["name"] for a in saved["authors"]] == ["Ada Lovelace", "Helper"]
+        assert all(a["imported"] for a in saved["authors"])
         for part in ("authors", "messages"):
             assert again[part] == saved[part]
+
+    def test_a_loaded_agent_is_not_an_agent_of_this_server(self, server, admin_a):
+        """One name, a loaded author and a real one: two authors, told apart
+        by ``imported``, on a page shared with strangers too."""
+        file = {**FILE, "authors": [FILE["authors"][0], {**BOT, "name": "Agent"}]}
+        conversation_id = self._loaded(server, admin_a, file)
+        self._manager(server, admin_a).messages.create_agent_message(
+            conversation_id=conversation_id, content="Beep"
+        )
+        saved = self._saved(server, admin_a, conversation_id)
+        agents = [a for a in saved["authors"] if a["name"] == "Agent"]
+        assert [a["imported"] for a in agents] == [True, False]
 
     def test_nobody_posts_as_a_loaded_message(self, server, admin_a):
         conversation_id = self._loaded(server, admin_a)

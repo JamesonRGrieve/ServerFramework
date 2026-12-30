@@ -150,6 +150,11 @@ def nvidia_driver() -> Optional[Dict[str, Optional[str]]]:
     return parse_nvidia_driver(_nvidia_smi())
 
 
+def available_memory() -> int:
+    """The bytes a program could take now without the server swapping."""
+    return int(psutil.virtual_memory().available)
+
+
 def detect() -> Dict[str, Any]:
     memory = psutil.virtual_memory()
     return {

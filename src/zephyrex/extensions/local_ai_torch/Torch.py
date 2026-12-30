@@ -26,6 +26,7 @@ from zephyrex.extensions.local_ai.LocalAI import (
     LOCAL_MODEL_SETTINGS,
     AbstractLocalAIProvider,
 )
+from zephyrex.extensions.local_ai.Hardware import available_memory
 from zephyrex.extensions.local_ai.LocalModels import misconfigured
 from zephyrex.extensions.local_ai.Placement import PLACING, roomiest
 from zephyrex.extensions.local_ai.Requirements import (
@@ -127,6 +128,39 @@ def free_cards(torch_module: Any) -> Dict[str, int]:
                     "%s:%d does not say what memory it has free: %s", kind, number, exc
                 )
     return found
+
+
+def free_bytes(torch_module: Any, device: Any) -> Optional[int]:
+    """What a model on ``device`` can still take: a card's free memory and
+    what PyTorch holds of it unused, or the server's own. None for a card
+    that does not say."""
+    if device.type not in ("cuda", "xpu"):
+        return available_memory()
+    cards = getattr(torch_module, device.type)
+    try:
+        held = cards.memory_reserved(device) - cards.memory_allocated(device)
+        return int(cards.mem_get_info(device)[0]) + max(0, int(held))
+    except (AttributeError, RuntimeError):
+        return None
+
+
+def cache_bytes(config: Any, tokens: int, rows: int, value_bytes: int) -> Optional[int]:
+    """What keeping ``tokens`` read tokens takes for ``rows`` texts side by
+    side: a key and a value per layer and head. None for a model that does
+    not say its sizes; a layer that keeps something else counts nothing."""
+    text = config.get_text_config(decoder=True)
+    layers = getattr(text, "num_hidden_layers", None)
+    heads = getattr(text, "num_attention_heads", None)
+    width = getattr(text, "hidden_size", None)
+    if not all(isinstance(size, int) and size > 0 for size in (layers, heads, width)):
+        return None
+    kept_heads = getattr(text, "num_key_value_heads", None) or heads
+    head_width = getattr(text, "head_dim", None) or width // heads
+    window = getattr(text, "sliding_window", None) or tokens
+    kinds = getattr(text, "layer_types", None) or ["full_attention"] * layers
+    lengths = {"full_attention": tokens, "sliding_attention": min(tokens, window)}
+    read = sum(lengths.get(kind, 0) for kind in kinds)
+    return int(2 * read * kept_heads * head_width * rows * value_bytes)
 
 
 class AbstractTorchProvider(AbstractLocalAIProvider):
