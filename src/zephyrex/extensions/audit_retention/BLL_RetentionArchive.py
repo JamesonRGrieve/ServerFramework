@@ -37,6 +37,7 @@ from typing import (
     Callable,
     ClassVar,
     Dict,
+    FrozenSet,
     Iterator,
     List,
     Optional,
@@ -363,6 +364,26 @@ class CloudArchives:
             return False
         lines = gzip.decompress(unseal(stored, key, archive.path)).split(b"\n")
         return len(lines) == archive.row_count
+
+
+def _archive_stores(model_registry: Any) -> FrozenSet[str]:
+    """The instances that hold an archive, marked or not."""
+    db = db_for(AuditRetentionArchiveModel, model_registry)
+    session = model_registry.DB.session()
+    try:
+        rows = session.execute(select(db.provider_instance_id).distinct())
+        return frozenset(str(instance_id) for (instance_id,) in rows)
+    finally:
+        session.close()
+
+
+def _keep_archive_stores_apart() -> None:
+    from zephyrex.extensions.cloud.Reserved import archive_stores_slot
+
+    archive_stores_slot.register(_archive_stores)
+
+
+_keep_archive_stores_apart()
 
 
 __all__ = [

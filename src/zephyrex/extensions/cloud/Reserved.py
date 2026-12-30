@@ -15,8 +15,16 @@ from typing import Any, FrozenSet
 from sqlalchemy import select
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
+from zephyrex.lib.ExtensionSlot import ExtensionSlot
 
 RESERVED_KEY = "reserved_for"
+
+# The stores that hold ``audit_retention``'s archives: kept apart even once
+# someone clears their mark, wherever that extension is loaded. If it can't
+# say, the call fails: no store is reached.
+archive_stores_slot: ExtensionSlot[[Any], FrozenSet[str]] = ExtensionSlot(
+    "cloud.archive_stores"
+)
 
 RESERVED_FOR = InstanceSetting(
     RESERVED_KEY,
@@ -27,7 +35,9 @@ RESERVED_FOR = InstanceSetting(
 
 
 def reserved_instances(model_registry: Any) -> FrozenSet[str]:
-    """The ids of the instances marked for one extension."""
+    """The ids of the instances marked for one extension, and of those that
+    hold archives."""
+    holding = archive_stores_slot.call_or(frozenset(), model_registry)
     from zephyrex.logic.BLL_Providers import ProviderInstanceSettingModel
     from zephyrex.logic.RootAccess import db_for
 
@@ -42,6 +52,6 @@ def reserved_instances(model_registry: Any) -> FrozenSet[str]:
                 db.deleted_at.is_(None),
             )
         )
-        return frozenset(str(instance_id) for (instance_id,) in rows)
+        return holding | {str(instance_id) for (instance_id,) in rows}
     finally:
         session.close()

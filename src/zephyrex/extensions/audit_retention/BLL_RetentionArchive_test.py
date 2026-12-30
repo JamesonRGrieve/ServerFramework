@@ -391,6 +391,49 @@ class TestNoCloudAbilityReachesTheArchive(ArchiveServer):
         assert [entry["name"] for entry in listed] == ["note.txt"]
         assert len(self.files(tmp_path)) == 1
 
+    async def test_clearing_the_mark_does_not_open_a_store_with_archives(
+        self, server, store, rotated, archives, tmp_path
+    ):
+        settings = self._settings(server, env("ROOT_ID"))
+        settings.delete(id=self._mark(server, store).id)
+        with pytest.raises(HTTPException) as refused:
+            await EXT_Cloud.download_file(PRV_LocalDisk_Cloud.name, rotated)
+        assert refused.value.status_code == 503
+        # Nor is anything archived there until it is marked again.
+        live = Live()
+        assert live.run(archives).purged_count == 0
+        assert live.ids() == ["0", "1"]
+        assert len(self.files(tmp_path)) == 1
+
+    @staticmethod
+    def _settings(server: Any, requester_id: str) -> Any:
+        from zephyrex.logic.BLL_Providers import ProviderInstanceSettingManager
+
+        return ProviderInstanceSettingManager(
+            requester_id=requester_id, model_registry=server.app.state.model_registry
+        )
+
+    def _mark(self, server: Any, store: Any) -> Any:
+        [mark] = self._settings(server, env("ROOT_ID")).list(
+            provider_instance_id=str(store.id), key="reserved_for"
+        )
+        return mark
+
+    def test_nobody_else_changes_the_mark(self, server, store):
+        mark = self._mark(server, store)
+        theirs = self._settings(server, create_user(server).id)
+        for change in (
+            lambda: theirs.update(id=mark.id, value=""),
+            lambda: theirs.delete(id=mark.id),
+            lambda: theirs.create(
+                provider_instance_id=str(store.id), key="reserved_for", value=""
+            ),
+        ):
+            with pytest.raises(HTTPException) as refused:
+                change()
+            assert refused.value.status_code in (403, 404)
+        assert self._mark(server, store).value == "audit_retention"
+
     async def test_naming_the_instance_is_refused_too(self, store):
         with pytest.raises(HTTPException) as refused:
             await EXT_Cloud.rotate_among(

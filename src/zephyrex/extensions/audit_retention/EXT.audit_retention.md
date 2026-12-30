@@ -86,7 +86,9 @@ What a deployment sets up:
 2. A cloud provider instance of root scope, with **its own bucket and
    credentials**, and the setting `reserved_for` = `audit_retention`. The mark
    keeps every cloud ability out of it, in every app on the database, whoever
-   granted it. It covers the instance and not the bucket: a second instance
+   granted it. Should someone clear it, nothing more is archived there, and
+   an app that loads `audit_retention` still keeps the cloud abilities out of
+   a store that holds archives. It covers the instance and not the bucket: a second instance
    with the same bucket would still reach the files.
 3. `AUDIT_RETENTION_ARCHIVE_INSTANCE_ID`: that instance's id.
 4. `AUDIT_RETENTION_ARCHIVE_KEYS`: `id:key` pairs, comma-separated, each key 32
