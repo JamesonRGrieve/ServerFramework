@@ -118,14 +118,16 @@ def _call_provider(
 ) -> _CallProvider:
     """The step that calls ``provider_instance``, carrying its in-flight
     limit (read from ``registry``'s cached settings, not per call). The call
-    is for the ``requester_id`` among its arguments, else for the
-    rotation's."""
+    is for the rotation's requester; where that is the server itself, for the
+    ``requester_id`` among its arguments, if it names one."""
     from zephyrex.logic import ProviderInFlight
     from zephyrex.logic.RequestPriority import priority_of
 
     limit, timeout = ProviderInFlight.limits_of(registry, provider_instance)
     rules = ProviderInFlight.priorities_of(registry, provider_instance) if limit else {}
-    user_id = kwargs.get("requester_id") or requester_id
+    user_id = requester_id
+    if requester_id is None or server_side(requester_id):
+        user_id = kwargs.get("requester_id") or requester_id
 
     def priority_from(origin: str) -> int:
         return priority_of(rules, origin, registry, user_id)

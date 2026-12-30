@@ -20,6 +20,7 @@ from zephyrex.extensions.ai.Rotation_in_flight_test import (
 from zephyrex.lib.Environment import env
 from zephyrex.logic import ProviderInFlight, RequestPriority
 from zephyrex.logic.BLL_Auth import TeamModel, UserModel, UserTeamModel
+from zephyrex.logic.BLL_Providers import _call_provider
 from zephyrex.logic.RequestPriority import (
     AGENT,
     BACKGROUND,
@@ -134,6 +135,26 @@ async def test_a_users_team_and_role_count(provider_instance, rotation_over, reg
         ],
     )
     assert sent == ["favoured", "admin", "plain", "own team"]
+
+
+def test_an_argument_names_the_user_only_for_the_server(provider_instance, registry):
+    plain, _ = member(registry, "USER_ROLE_ID")
+    favoured, team = member(registry, "USER_ROLE_ID")
+    instance = instance_with(
+        provider_instance,
+        max_in_flight="1",
+        priorities=json.dumps({"team": {team: 1}}),
+    )
+
+    def ranked(rotation_requester: str) -> int:
+        step = _call_provider(
+            registry, instance, (), {"requester_id": favoured}, rotation_requester
+        )
+        assert step.priority_from is not None
+        return step.priority_from("request")
+
+    assert ranked(plain) == DEFAULT_PRIORITY
+    assert ranked(env("ROOT_ID")) == 1
 
 
 def test_a_plain_role_is_the_one_in_the_instances_team(registry):
