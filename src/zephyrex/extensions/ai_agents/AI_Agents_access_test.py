@@ -46,7 +46,7 @@ def refused(status_codes, call, *args, **kwargs) -> None:
     assert caught.value.status_code in status_codes, caught.value.detail
 
 
-class TestAgentAccess(ExtensionServerMixin):
+class AgentServer(ExtensionServerMixin):
     extension_class = EXT_AI_Agents
 
     def _m(self, manager_class, user, model_registry) -> Any:
@@ -58,6 +58,8 @@ class TestAgentAccess(ExtensionServerMixin):
             name=f"Agent {uuid.uuid4()}", **fields
         )
 
+
+class TestAgentAccess(AgentServer):
     def test_the_owner_is_the_creator(self, admin_a, admin_b, model_registry):
         agent = self._agent(admin_b, model_registry, user_id=admin_a.id)
         assert agent.user_id == admin_b.id
@@ -452,9 +454,7 @@ class TestAgentAccess(ExtensionServerMixin):
         )
 
 
-class TestAgentHooks(ExtensionServerMixin):
-    extension_class = EXT_AI_Agents
-
+class TestAgentHooks(AgentServer):
     def test_a_new_team_gets_its_creators_agent(self, admin_a, model_registry):
         from zephyrex.logic.BLL_Auth import TeamManager
 
