@@ -2117,12 +2117,12 @@ class AgentMemoryManager(AbstractBLLManager, RouterMixin):
 
     def forget(self, agent_id: str, keys: List[str]) -> int:
         """Delete the given keys; how many entries went."""
-        removed = 0
-        for key in keys:
-            for entry in self.list(agent_id=agent_id, key=key):
-                self.delete(id=entry.id)
-                removed += 1
-        return removed
+        if not keys:
+            return 0
+        entries = self.list(agent_id=agent_id, filters=[self.DB.key.in_(keys)])
+        for entry in entries:
+            self.delete(id=entry.id)
+        return len(entries)
 
     def as_dict(self, agent_id: str) -> Dict[str, str]:
         """The agent's short-term memory as ``{key: content}``: at most
@@ -2307,15 +2307,41 @@ def associate_agent_with_conversation(context: HookContext) -> None:
     seats = ConversationAgentManager(requester_id=requester_id, model_registry=registry)
     agents = AgentManager(requester_id=requester_id, model_registry=registry)
     memberships = UserTeamManager(requester_id=requester_id, model_registry=registry)
-    for conversation in created_records(context.result):
-        if seats.list(conversation_id=conversation.id, active=True):
-            continue
+    created = list(created_records(context.result))
+    if not created:
+        return
+    # One read each, however many conversations or teams there are.
+    seated = {
+        seat.conversation_id
+        for seat in seats.list(
+            filters=[seats.DB.conversation_id.in_([c.id for c in created])],
+            active=True,
+        )
+    }
+    waiting = [c for c in created if c.id not in seated and c.user_id]
+    if not waiting:
+        return
+    teams_of: Dict[str, List[str]] = {}
+    for membership in memberships.list(
+        filters=[memberships.DB.user_id.in_({c.user_id for c in waiting})]
+    ):
+        teams_of.setdefault(membership.user_id, []).append(membership.team_id)
+    if not teams_of:
+        return
+    agents_of: Dict[str, List[Any]] = {}
+    for candidate in agents.list(
+        filters=[
+            agents.DB.team_id.in_({t for teams in teams_of.values() for t in teams}),
+            agents.DB.rotation_id.is_not(None),
+        ]
+    ):
+        agents_of.setdefault(candidate.team_id, []).append(candidate)
+    for conversation in waiting:
         team_agents = (
             agent
-            for membership in memberships.list(user_id=conversation.user_id)
-            for agent in agents.list(team_id=membership.team_id)
-            if agent.rotation_id
-            and can_edit(registry, str(requester_id), "agent", str(agent.id))
+            for team_id in teams_of.get(conversation.user_id, ())
+            for agent in agents_of.get(team_id, ())
+            if can_edit(registry, str(requester_id), "agent", str(agent.id))
         )
         agent = next(team_agents, None)
         if agent is not None:

@@ -301,7 +301,7 @@ def _mirrored(
     column = getattr(manager.DB, key)
     found: Dict[str, Any] = {}
     for start in range(0, len(ids), MIRROR_LOOKUP_BATCH):
-        for row in manager.list(
+        for row in manager.list(  # query-lint: one read per batch of ids
             provider_instance_id=provider_instance_id,
             filters=[column.in_(ids[start : start + MIRROR_LOOKUP_BATCH])],
         ):

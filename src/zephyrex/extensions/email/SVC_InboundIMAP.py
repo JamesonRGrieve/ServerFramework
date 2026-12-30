@@ -92,7 +92,7 @@ def polled_instances(model_registry: Any) -> Iterator[Tuple[Type[Any], Any]]:
             and provider_class.polls_imap
         ):
             continue
-        records = provider_db.list(
+        records = provider_db.list(  # query-lint: the few providers that poll
             requester_id=root_id,
             model_registry=model_registry,
             return_type="dto",
@@ -101,6 +101,7 @@ def polled_instances(model_registry: Any) -> Iterator[Tuple[Type[Any], Any]]:
         )
         for record in records:
             instances: List[ProviderInstanceModel] = instance_db.list(
+                # query-lint: a provider name has one record
                 requester_id=root_id,
                 model_registry=model_registry,
                 return_type="dto",

@@ -213,26 +213,26 @@ def _settings_table(registry: Any) -> Dict[str, Dict[str, str]]:
 
 
 def _read_settings(registry: Any) -> Dict[str, Dict[str, str]]:
-    """Every live instance's values of the settings, in one read per key."""
+    """Every live instance's values of the settings, in one read."""
     from zephyrex.lib.Environment import env
     from zephyrex.lib.SecretEncryption import decrypt_secret
     from zephyrex.logic.BLL_Providers import ProviderInstanceSettingModel
 
     table: Dict[str, Dict[str, str]] = {}
     db = ProviderInstanceSettingModel.DB(registry.DB.manager.Base)
-    for key in (MAX_IN_FLIGHT, QUEUE_TIMEOUT_SECONDS, PRIORITIES):
-        for row in db.list(
-            requester_id=env("ROOT_ID"),
-            model_registry=registry,
-            return_type="dto",
-            override_dto=ProviderInstanceSettingModel,
-            key=key,
-            deleted_at=None,
-        ):
-            if row.value is None:
-                continue
-            value = decrypt_secret(str(row.value)) if row.write_only else str(row.value)
-            table.setdefault(str(row.provider_instance_id), {})[key] = value
+    for row in db.list(
+        requester_id=env("ROOT_ID"),
+        model_registry=registry,
+        return_type="dto",
+        override_dto=ProviderInstanceSettingModel,
+        filters=[
+            db.key.in_((MAX_IN_FLIGHT, QUEUE_TIMEOUT_SECONDS, PRIORITIES)),
+            db.value.is_not(None),
+            db.deleted_at.is_(None),
+        ],
+    ):
+        value = decrypt_secret(str(row.value)) if row.write_only else str(row.value)
+        table.setdefault(str(row.provider_instance_id), {})[row.key] = value
     return table
 
 

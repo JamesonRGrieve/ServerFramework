@@ -477,7 +477,7 @@ class AbstractBLLTest(AbstractTest):
             target_team_id=team_id,
             model_registry=model_registry,
         )
-        self.tracked_entities["list_result"] = manager.list()
+        self.tracked_entities["list_result"] = manager.list()  # query-lint: under test
 
     @pytest.mark.dependency(depends=["test_create"], scope="class")
     def test_list(self, admin_a, team_a, server, model_registry):
@@ -1615,7 +1615,7 @@ class AbstractBLLTest(AbstractTest):
                 target_team_id=team.id,
                 model_registry=model_registry,
             )
-            return list(manager.list())
+            return list(manager.list())  # query-lint: under test
 
         assert_list_scaling(
             metric,

@@ -342,7 +342,7 @@ def erase_health(user_id: str, model_registry: Any) -> None:
     ):
         db = model.DB(base)
         rows = (
-            db.list(
+            db.list(  # query-lint: one read per table, however many rows
                 requester_id=root,
                 model_registry=model_registry,
                 filters=[db.created_by_user_id == user_id, db.deleted_at.is_(None)],

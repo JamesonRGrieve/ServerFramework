@@ -541,3 +541,26 @@ class TestAgentHooks(ExtensionServerMixin):
         assert [(s.agent_id, s.active, s.auto_respond) for s in seats] == [
             (agent.id, True, True)
         ]
+
+    def test_a_new_conversation_reads_its_teams_agents_at_once(
+        self, admin_a, team_a, model_registry, monkeypatch
+    ):
+        """However many teams its creator is in; it read them team by team."""
+        from zephyrex.extensions.conversations.BLL_Conversations import (
+            ConversationManager,
+        )
+        from zephyrex.logic.BLL_Auth import TeamManager
+
+        teams = self._m(TeamManager, admin_a, model_registry)
+        for _ in range(3):
+            teams.create(name=f"Team {uuid.uuid4()}")
+        reads = []
+        listed = AgentManager.list
+
+        def noted(manager, *args, **kwargs):
+            reads.append(kwargs)
+            return listed(manager, *args, **kwargs)
+
+        monkeypatch.setattr(AgentManager, "list", noted)
+        self._m(ConversationManager, admin_a, model_registry).create(name="Chat")
+        assert len(reads) == 1

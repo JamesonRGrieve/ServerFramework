@@ -1,12 +1,6 @@
 {
   "about": "Query lint findings in the framework's own modules (zephyrex.testing.QueryLint), per file and rule, as of its introduction (2026-12-14). Counts only go down: fix a finding (or give it a '# query-lint: <reason>' on its line) and lower its count in the same change.",
   "counts": {
-    "zephyrex/extensions/IdentityLink.py": {
-      "per-item": 1
-    },
-    "zephyrex/extensions/ai_agents/BLL_AI_Agents.py": {
-      "per-item": 3
-    },
     "zephyrex/extensions/ai_agents/EXT_AI_Agents.py": {
       "whole-table": 1
     },
@@ -21,18 +15,6 @@
     },
     "zephyrex/extensions/conversations/EXT_Conversations.py": {
       "whole-table": 1
-    },
-    "zephyrex/extensions/ecommerce/BLL_ECommerce.py": {
-      "per-item": 1
-    },
-    "zephyrex/extensions/email/SVC_InboundIMAP.py": {
-      "per-item": 2
-    },
-    "zephyrex/extensions/genealogy/BLL_Genealogy.py": {
-      "per-item": 1
-    },
-    "zephyrex/extensions/health/BLL_Health.py": {
-      "per-item": 1
     },
     "zephyrex/extensions/oauth_consumer/EXT_OAuthConsumer.py": {
       "whole-table": 1
@@ -54,13 +36,6 @@
     },
     "zephyrex/extensions/x509_provider/EXT_X509Provider.py": {
       "whole-table": 1
-    },
-    "zephyrex/logic/AbstractBLLTest.py": {
-      "whole-table": 2
-    },
-    "zephyrex/logic/ProviderInFlight.py": {
-      "per-item": 1,
-      "python-filter": 1
     }
   }
 }

@@ -260,7 +260,7 @@ class IdentityLinkKind:
         """``link`` deleted, its secrets wiped first; its dependents too."""
         for child, parent_column, child_secrets in self.dependents:
             ChildDB = child.DB(model_registry.DB.manager.Base)
-            rows: Optional[List[Any]] = ChildDB.list(
+            rows: Optional[List[Any]] = ChildDB.list(  # query-lint: one per table
                 requester_id=env("ROOT_ID"),
                 model_registry=model_registry,
                 filters=[
