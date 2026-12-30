@@ -279,6 +279,9 @@ version 1, and each change of it is the next, written with the change.
 version before it (`?since=<number>`: since another). Encrypted versions can't
 be compared (422). To go back to a version, save its content on the artifact
 again. A file only named by its `hosted_path` has no versions.
+`DELETE /v1/artifact-version/{id}` wipes an older version's text, for a secret
+that was pasted in and taken out again: its author may, and whoever may delete
+the file. The newest version is the file as it is (409); change the file first.
 
 **Editing a file with others and a model.** A section is some lines of one
 version (`number`, `first_line`, `last_line`; lines are counted from 1).

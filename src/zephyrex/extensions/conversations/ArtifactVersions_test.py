@@ -5,6 +5,7 @@ two, and the files in their folders."""
 from typing import Any, Dict, List, Optional
 
 import pytest
+from sqlalchemy import select
 
 from zephyrex.extensions.conversations import ArtifactFiles
 from zephyrex.extensions.conversations.ArtifactFiles import (
@@ -30,6 +31,7 @@ from zephyrex.testing.QueryProbes import (
     iter_custom_routes,
 )
 from zephyrex.testing.WorldCopy import extension_tables
+from zephyrex.testing.factories import if_match_of
 
 VERSIONS = "/v1/artifact-version"
 
@@ -237,6 +239,65 @@ class TestArtifactVersions(AcquaintedServer):
         )
         assert response.status_code in (404, 405), response.text
         assert len(self._versions(server, admin_a, made)) == 1
+
+    def _delete(self, server: Any, user: Any, version: Dict[str, Any]) -> int:
+        response = server.delete(
+            f"{VERSIONS}/{version['id']}",
+            headers={**auth(user), **if_match_of(version)},
+        )
+        status: int = response.status_code
+        return status
+
+    def _stored(self, server: Any, version_id: str) -> Any:
+        """A version's text as the table holds it, deleted or not."""
+        registry = server.app.state.model_registry
+        table = ArtifactVersionModel.DB(registry.DB.manager.Base).__table__
+        with registry.DB.manager._get_db_session() as session:
+            return session.execute(
+                select(table.c.content).where(table.c.id == version_id)
+            ).scalar()
+
+    def test_a_deleted_version_is_wiped(self, server, admin_a, user_b, chat):
+        made = self._file(server, admin_a, chat, content="tea")
+        artifacts = self._artifacts(server, user_b)
+        artifacts.update(made.id, content="password=hunter2")
+        artifacts.update(made.id, content="tea\nmilk")
+        first, secret, newest = self._versions(server, user_b, made)
+        # user_b wrote the second and third, admin_a the first.
+        assert self._delete(server, user_b, first) == 403
+        assert self._delete(server, user_b, newest) == 409
+        assert self._delete(server, user_b, secret) == 204
+        assert self._stored(server, secret["id"]) == ""
+        assert [v["number"] for v in self._versions(server, admin_a, made)] == [1, 3]
+        shown = self._difference(server, admin_a, newest["id"]).json()
+        assert (shown["since"], shown["added"], shown["removed"]) == (1, 1, 0)
+        assert self._difference(server, admin_a, newest["id"], 2).status_code == 422
+        artifacts.update(made.id, content="tea")
+        numbers = [v["number"] for v in self._versions(server, admin_a, made)]
+        assert numbers == [1, 3, 4]
+
+    def test_a_files_owner_deletes_anyones_version(
+        self, server, admin_a, admin_b, user_b, chat
+    ):
+        made = self._file(server, admin_a, chat, content="one")
+        artifacts = self._artifacts(server, user_b)
+        artifacts.update(made.id, content="two")
+        artifacts.update(made.id, content="three")
+        _, second, _ = self._versions(server, admin_a, made)
+        assert self._delete(server, admin_b, second) in (403, 404)
+        assert self._delete(server, admin_a, second) == 204
+
+    def test_who_left_deletes_nothing(self, server, admin_a, user_b, chat):
+        made = self._file(server, admin_a, chat, content="one")
+        artifacts = self._artifacts(server, user_b)
+        artifacts.update(made.id, content="two")
+        artifacts.update(made.id, content="three")
+        _, second, _ = self._versions(server, admin_a, made)
+        ConversationManager(
+            requester_id=admin_a.id, model_registry=server.app.state.model_registry
+        ).remove_participant(chat.id, user_b.id)
+        assert self._delete(server, user_b, second) in (403, 404)
+        assert self._stored(server, second["id"]) == "two"
 
     def test_the_files_in_their_folders(self, server, admin_a, admin_b, user_b, chat):
         made = self._file(server, admin_a, chat, content="tea", file_size=3)

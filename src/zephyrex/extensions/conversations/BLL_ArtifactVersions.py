@@ -7,6 +7,11 @@ changes, with the change and never apart from it. Whoever reads the artifact
 reads its versions, and nobody writes them. Going back to one is saving its
 content on the artifact again, which makes the newest version.
 
+An older version can be deleted, by whoever wrote it or whoever may delete the
+file: a secret pasted in and taken out again would stay readable in it. Its
+text is wiped, not only hidden, and its number is not used again. The newest
+version is the file as it is, and stays.
+
 An artifact changed for the first time since versions came keeps what it held
 before as its version 1. A file only named by its ``hosted_path`` has no
 content here, and so no versions.
@@ -21,6 +26,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel as RouteModel
 from pydantic import Field
 from sqlalchemy import func
+from sqlalchemy import update as sql_update
 
 from zephyrex.extensions.conversations.ArtifactFiles import Difference, difference
 from zephyrex.extensions.conversations.BLL_Conversations import (
@@ -36,6 +42,7 @@ from zephyrex.extensions.conversations.SectionHelp import (
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.OffLoop import call_off_loop
+from zephyrex.lib.RecordTarget import can_edit
 from zephyrex.lib.ValidationErrors import field_error
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -43,6 +50,7 @@ from zephyrex.logic.AbstractLogicManager import (
     ModelMeta,
     UpdateMixinModel,
 )
+from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.logic.BLL_Auth import UserModel
 from zephyrex.logic.RootAccess import create_as, db_for
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
@@ -121,7 +129,8 @@ def checked_lines(content: str, first_line: int, last_line: int) -> None:
 
 class ArtifactVersionManager(AbstractBLLManager, RouterMixin):
     """Read by whoever reads the artifact; written by the server alone
-    (``keep_version``)."""
+    (``keep_version``); deleted, but for the newest, by its author or whoever
+    may delete the artifact."""
 
     _model = ArtifactVersionModel
 
@@ -131,7 +140,82 @@ class ArtifactVersionManager(AbstractBLLManager, RouterMixin):
     routes_to_register: ClassVar[Optional[List[RouteType]]] = [
         RouteType.GET,
         RouteType.LIST,
+        RouteType.DELETE,
     ]
+
+    def _may_delete(self, version: ArtifactVersionModel) -> bool:
+        """The version's author, while they may change files there, and whoever
+        may delete the file; no one an explicit no keeps from deleting."""
+        from zephyrex.database.StaticPermissions import (
+            PermissionType,
+            record_denied,
+            user_has_permission,
+        )
+
+        asker = str(self.requester.id)
+        if server_side(asker):
+            return True
+        registry = self.model_registry
+        artifacts = db_for(ArtifactModel, registry)
+        base = registry.DB.manager.Base
+        artifact_id = str(version.artifact_id)
+        with registry.DB.manager._get_db_session() as session:
+            if record_denied(
+                asker, self.DB, str(version.id), session, base, PermissionType.DELETE
+            ):
+                return False
+            if user_has_permission(
+                asker,
+                artifacts,
+                artifact_id,
+                session,
+                PermissionType.DELETE,
+                declarative_base=base,
+            ):
+                return True
+            conversation_id = (
+                session.query(artifacts.conversation_id)
+                .filter(artifacts.id == artifact_id)
+                .scalar()
+            )
+        return version.user_id == asker and can_edit(
+            registry, asker, "conversation", str(conversation_id)
+        )
+
+    def delete(self, id: str) -> None:
+        version = self.get(id=id)
+        if not self._may_delete(version):
+            raise HTTPException(
+                status_code=403,
+                detail="A version is deleted by its author or the file's owner",
+            )
+        table = self.DB
+        manager = self.model_registry.DB.manager
+        with manager.unit_of_work():
+            if not self.list(
+                artifact_id=version.artifact_id,
+                filters=[table.number > version.number],
+                limit=1,
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail="The newest version is the file as it is: change the "
+                    "file first",
+                )
+            # Whether they may is checked above: the database lets only a
+            # row's creator delete it.
+            table.delete(
+                requester_id=self.requester.id,
+                model_registry=self.model_registry,
+                check_permissions=False,
+                id=id,
+            )
+            with manager._get_db_session() as session:
+                session.execute(
+                    sql_update(table.__table__)
+                    .where(table.__table__.c.id == str(id))
+                    .values(content="", updated_at=table.__table__.c.updated_at)
+                )
 
     @custom_route(
         method="GET",
@@ -147,13 +231,20 @@ class ArtifactVersionManager(AbstractBLLManager, RouterMixin):
     ) -> ArtifactDifference:
         """``since``: the number of the version to compare with."""
         version = self.get(id=version_id)
-        before: Optional[ArtifactVersionModel] = None
-        wanted = version.number - 1 if since is None else since
-        if wanted != 0:
-            found = self.list(artifact_id=version.artifact_id, number=wanted)
-            if not found:
+        if since is None:
+            # The one before it that is still there.
+            found = self.list(
+                artifact_id=version.artifact_id,
+                filters=[self.DB.number < version.number],
+                sort_by="number",
+                sort_order="desc",
+                limit=1,
+            )
+        else:
+            found = self.list(artifact_id=version.artifact_id, number=since)
+            if not found and since != 0:
                 raise field_error(("query", "since"), "This file has no such version")
-            before = found[0]
+        before: Optional[ArtifactVersionModel] = found[0] if found else None
         if version.encrypted or (before is not None and before.encrypted):
             raise field_error(
                 ("path", "version_id"), "Encrypted versions can't be compared"
