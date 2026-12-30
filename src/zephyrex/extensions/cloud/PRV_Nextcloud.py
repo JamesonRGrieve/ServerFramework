@@ -16,6 +16,7 @@ from defusedxml.ElementTree import fromstring as xml_fromstring
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.cloud.EXT_Cloud import AbstractCloudProvider
+from zephyrex.extensions.cloud.Reserved import RESERVED_FOR
 from zephyrex.extensions.ExternalErrors import NotConfiguredExternalError
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
@@ -40,6 +41,7 @@ class PRV_Nextcloud_Cloud(AbstractCloudProvider):
         ),
         InstanceSetting("username", "Account username", env="NEXTCLOUD_USERNAME"),
         InstanceSetting.api_key("App password", env="NEXTCLOUD_APP_PASSWORD"),
+        RESERVED_FOR,
     )
 
     @classmethod

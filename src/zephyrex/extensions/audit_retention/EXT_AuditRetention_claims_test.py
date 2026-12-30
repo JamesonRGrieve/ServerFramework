@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The extension names no archive store it does not ship. It claimed
-archival to S3/GCS; what ships is one callback that uploads to the
-object storage a deployment supplies (removed as backup_restore's S3
+archival to S3/GCS; what ships archives to whichever store the
+deployment's cloud extension reaches (removed as backup_restore's S3
 claim was, #25)."""
 
 from __future__ import annotations

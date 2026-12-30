@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from zephyrex.extensions.audit_retention.BLL_RetentionService import (
@@ -118,6 +118,23 @@ def create_retention_admin_router(
             requester_id=_resolve_requester(principal)
         )
         return {"policies": policies, "total": len(policies)}
+
+    @router.get("/admin/retention/archive")
+    def list_archives(
+        class_name: Optional[str] = Query(None, max_length=200),
+        principal: Any = Depends(auth_dep),
+    ) -> dict:
+        found = _resolve_service().archives(
+            requester_id=_resolve_requester(principal), class_name=class_name
+        )
+        return {"archives": found, "total": len(found)}
+
+    @router.post("/admin/retention/archive/{archive_id}/verify")
+    def verify_archive(archive_id: str, principal: Any = Depends(auth_dep)) -> dict:
+        intact = _resolve_service().verify_archive(
+            archive_id, requester_id=_resolve_requester(principal)
+        )
+        return {"id": archive_id, "intact": intact}
 
     @router.get("/admin/retention/legal-hold")
     def list_holds(principal: Any = Depends(auth_dep)) -> dict:

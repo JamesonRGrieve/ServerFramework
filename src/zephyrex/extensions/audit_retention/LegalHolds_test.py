@@ -27,6 +27,7 @@ from zephyrex.extensions.audit_retention.EXT_AuditRetention import (
     RETENTION_SERVICE_ID_SETTING,
     EXT_AuditRetention,
 )
+from zephyrex.extensions.audit_retention.MemoryArchives import MemoryArchives
 from zephyrex.extensions.audit_retention.MemoryHolds import MemoryHolds
 from zephyrex.extensions.oauth_provider.EP_OAuthProvider_test import OAuthFlows
 from zephyrex.lib.Environment import env, refresh_settings
@@ -306,18 +307,17 @@ class TestWhatThePassDoesWhenItCannotTell:
         rows = Rows()
         holds = MemoryHolds()
 
-        def archive(_rows: Any, _target: str) -> bool:
+        def placed_meanwhile() -> None:
             holds.place(rows.name, "subpoena", "root")
-            return True
 
         [report] = RetentionService(
             [
                 rows.registration(
-                    policy=RetentionPolicy(window="30d", archive_to="s3://audit/"),
-                    archive=archive,
+                    policy=RetentionPolicy(window="30d", archive_to="s3://audit/")
                 )
             ],
             holds=holds,
+            archives=MemoryArchives(before=placed_meanwhile),
         ).run_pass()
         assert report.archived_count == 1 and report.purged_count == 0
         assert rows.ids() == ["1"]

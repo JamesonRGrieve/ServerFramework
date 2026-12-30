@@ -1,88 +1,374 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Object-storage archive callback adapter for Item 56."""
+"""Archives of audit rows, in the operator's cloud store, encrypted.
+
+A class whose policy archives has its expired rows stored here before they
+are deleted: from then on the archive is their only copy. So nothing counts
+as archived until its file was read back and matched, and its record written.
+
+- **Where**: one provider instance of the ``cloud`` extension, named by id
+  (``AUDIT_RETENTION_ARCHIVE_INSTANCE_ID``). It is the operator's, and marked
+  ``reserved_for`` = ``audit_retention``, so no cloud ability reaches it
+  (``cloud.Reserved``). There is no other store to fall back on.
+- **How**: gzipped JSON lines, sealed with AES-256-GCM under a key from
+  ``AUDIT_RETENTION_ARCHIVE_KEYS``, bound to the file's path. Without a key
+  nothing is archived.
+- **What is kept of it**: a row of ``audit_retention_archives`` with the path,
+  the SHA-256 of the stored bytes, the key's id and the number of rows. Only
+  this module writes it; no route or GraphQL type reaches the table.
+
+A failure is told by its kind alone: never a key, a credential or a store's
+own words.
+"""
 
 from __future__ import annotations
 
-import asyncio
+import base64
+import binascii
 import gzip
 import hashlib
 import json
-import logging
+import os
+import re
+import uuid
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Literal, Sequence
+from typing import (
+    Any,
+    Callable,
+    ClassVar,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Protocol,
+    Sequence,
+    Tuple,
+)
 
-from zephyrex.logic.AbstractLogicManager import _cache_sync_run
+from pydantic import Field
+from sqlalchemy import select
 
-_logger = logging.getLogger(__name__)
+from zephyrex.extensions.audit_retention.EXT_AuditRetention import (
+    ARCHIVE_INSTANCE_SETTING,
+    ARCHIVE_KEYS_SETTING,
+)
+from zephyrex.lib.Environment import env
+from zephyrex.logic.AbstractLogicManager import (
+    ApplicationModel,
+    ModelMeta,
+    UpdateMixinModel,
+    _cache_sync_run,
+)
+from zephyrex.logic.RootAccess import db_for, root_id
+from zephyrex.pydantic2.registry import BaseModel, ModelRegistry
+from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
+
+# What the store's ``reserved_for`` must say.
+RESERVED_FOR_US = "audit_retention"
+
+# Rows of one file, before compression: well under what a store takes at once.
+MAX_BATCH_BYTES = 32 * 1024 * 1024
+MAX_LISTED = 200
+KEY_BYTES = 32
+NONCE_BYTES = 12
+_KEY_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
-def _serialize_jsonl(rows: Sequence[Dict[str, Any]]) -> bytes:
-    return ("\n".join(json.dumps(r, sort_keys=True, default=str) for r in rows)).encode(
-        "utf-8"
+class ArchiveRefused(RuntimeError):
+    """Nothing was archived. The message is this module's own: safe to keep
+    in a report."""
+
+
+class AuditRetentionArchiveModel(
+    ApplicationModel, UpdateMixinModel, metaclass=ModelMeta
+):
+    """One archived file of audit rows: where it is and what it must hash to."""
+
+    class_name: str = Field(..., description="The registration whose rows it holds")
+    provider_instance_id: str = Field(..., description="The store it is in")
+    path: str = Field(..., description="Its path in that store")
+    sha256: str = Field(..., description="The SHA-256 of its stored bytes, in hex")
+    size: int = Field(..., description="Its stored length in bytes")
+    row_count: int = Field(..., description="How many rows it holds")
+    key_id: str = Field(..., description="The id of the key it is encrypted with")
+    table_comment: ClassVar[str] = (
+        "Archived audit rows: each file's place, digest and key id"
+    )
+    table_indexes: ClassVar[tuple[TableIndex, ...]] = (
+        TableIndex(
+            name="ix_audit_retention_archives_class_name", columns=("class_name",)
+        ),
     )
 
+    class Create(BaseModel):
+        class_name: str
+        provider_instance_id: str
+        path: str
+        sha256: str
+        size: int
+        row_count: int
+        key_id: str
 
-def _maybe_run(result: Any) -> Any:
-    """Drive an object-storage upload result to completion.
-
-    ``object_storage.upload`` may return either a plain value (sync provider)
-    or a coroutine (async provider). Route the coroutine through the shared
-    ``_cache_sync_run`` bridge so it is driven on a worker thread when a loop
-    is already running in the calling thread. The previous inline copy called
-    ``asyncio.run`` unconditionally, which raises "cannot be called from a
-    running event loop" whenever the retention pass runs inside an async
-    context — silently failing every scheduled archive and blocking the purge.
-    ``timeout=None`` preserves the original unbounded upload behaviour.
-    """
-    if asyncio.iscoroutine(result):
-        return _cache_sync_run(result, timeout=None)
-    return result
+    class Update(BaseModel):
+        pass
 
 
-def make_object_storage_archive_callback(
-    object_storage: Any,
-    *,
-    bucket_or_prefix: str,
-    compression: Literal["gzip", "none"] = "gzip",
-    format: Literal["jsonl"] = "jsonl",
-) -> Callable[[Sequence[Dict[str, Any]], str], bool]:
-    """Build a `(rows, archive_to) -> bool` archive callback that uploads
-    compressed JSONL to the supplied object-storage provider.
-    """
-    if format != "jsonl":
-        raise ValueError(f"unsupported format: {format!r}")
-    if compression not in ("gzip", "none"):
-        raise ValueError(f"unsupported compression: {compression!r}")
+@dataclass(frozen=True)
+class Archive:
+    """The record of one archived file."""
 
-    def _archive(rows: Sequence[Dict[str, Any]], archive_to: str) -> bool:
+    id: str
+    class_name: str
+    provider_instance_id: str
+    path: str
+    sha256: str
+    size: int
+    row_count: int
+    key_id: str
+    created_at: datetime
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {**asdict(self), "created_at": self.created_at.isoformat()}
+
+
+class Archives(Protocol):
+    """Where the retention service archives."""
+
+    def store(self, class_name: str, rows: Sequence[Dict[str, Any]]) -> Archive:
+        """Archive the rows as one file. It returns once they can be read
+        back; otherwise it raises, and they must not be deleted."""
+
+    def listed(self, class_name: Optional[str], limit: int) -> List[Archive]:
+        """The newest archives first."""
+
+    def verify(self, archive_id: str) -> Optional[bool]:
+        """Whether the file is still what was stored; None: no such one."""
+
+
+def _line(row: Dict[str, Any]) -> bytes:
+    return json.dumps(row, sort_keys=True, default=str).encode("utf-8")
+
+
+def batches(
+    rows: Sequence[Dict[str, Any]], max_bytes: int = MAX_BATCH_BYTES
+) -> Iterator[List[Dict[str, Any]]]:
+    """``rows`` in order, in groups of at most ``max_bytes`` of JSON (a row
+    larger than that goes alone)."""
+    group: List[Dict[str, Any]] = []
+    held = 0
+    for row in rows:
+        length = len(_line(row)) + 1
+        if group and held + length > max_bytes:
+            yield group
+            group, held = [], 0
+        group.append(row)
+        held += length
+    if group:
+        yield group
+
+
+def archive_keys() -> List[Tuple[str, bytes]]:
+    """The deployment's archive keys, ``id:base64`` separated by commas. The
+    first one encrypts; the others still read what they encrypted."""
+    keys: List[Tuple[str, bytes]] = []
+    for entry in (env(ARCHIVE_KEYS_SETTING) or "").split(","):
+        if not entry.strip():
+            continue
+        key_id, _, encoded = entry.strip().partition(":")
         try:
-            body = _serialize_jsonl(rows)
-            if compression == "gzip":
-                body = gzip.compress(body)
-                ext = "jsonl.gz"
-            else:
-                ext = "jsonl"
-
-            ts_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-            digest_prefix = hashlib.sha256(body).hexdigest()[:12]
-            registration = (archive_to or "default").rstrip("/")
-            key = (
-                f"{bucket_or_prefix.rstrip('/')}/{registration}/"
-                f"{ts_ms}-{len(rows)}-{digest_prefix}.{ext}"
+            key = base64.b64decode(encoded, altchars=b"-_", validate=True)
+        except (binascii.Error, ValueError):
+            key = b""
+        # Never the entry itself: without its colon it is all key.
+        if not _KEY_ID.fullmatch(key_id) or len(key) != KEY_BYTES:
+            raise ArchiveRefused(
+                f"{ARCHIVE_KEYS_SETTING}: key {len(keys) + 1} is not an id, a colon "
+                f"and {KEY_BYTES} bytes in base64"
             )
+        if key_id in dict(keys):
+            raise ArchiveRefused(f"{ARCHIVE_KEYS_SETTING}: two keys have one id")
+        keys.append((key_id, key))
+    if not keys:
+        raise ArchiveRefused(f"{ARCHIVE_KEYS_SETTING} is not set")
+    return keys
 
-            result = object_storage.upload(key, body)
-            _maybe_run(result)
-            return True
-        except Exception:  # noqa: BLE001
-            _logger.exception(
-                "object-storage archive failed (archive_to=%s, rows=%d)",
-                archive_to,
-                len(rows),
+
+def seal(content: bytes, key: bytes, path: str) -> bytes:
+    """``content`` encrypted for ``path``: moved to another path, it no
+    longer opens."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    nonce = os.urandom(NONCE_BYTES)
+    return nonce + AESGCM(key).encrypt(nonce, content, path.encode("utf-8"))
+
+
+def unseal(stored: bytes, key: bytes, path: str) -> bytes:
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    try:
+        content: bytes = AESGCM(key).decrypt(
+            stored[:NONCE_BYTES], stored[NONCE_BYTES:], path.encode("utf-8")
+        )
+    except (InvalidTag, ValueError) as error:
+        raise ArchiveRefused("the archive does not open with its key") from error
+    return content
+
+
+def archive_path(class_name: str, now: datetime) -> str:
+    """A path nothing else has. The class's name is spelled in plain
+    characters; its record has the exact one."""
+    plain = re.sub(r"[^A-Za-z0-9_-]", "_", class_name)[:100]
+    stamp = now.strftime("%Y%m%dT%H%M%SZ")
+    return f"audit-retention/{plain}/{stamp}-{uuid.uuid4().hex}.jsonl.gz.enc"
+
+
+class CloudArchives:
+    """Archives in the cloud store the deployment names. ``registry`` finds
+    the app's model registry at each use, as ``DatabaseHolds`` does."""
+
+    def __init__(
+        self, registry: Callable[[], Optional[Any]] = ModelRegistry.attached
+    ) -> None:
+        self._find_registry = registry
+
+    @property
+    def _registry(self) -> Any:
+        registry = self._find_registry()
+        if registry is None:
+            raise ArchiveRefused("no app is bound to archive with")
+        return registry
+
+    def _store(self, instance_id: str) -> Tuple[Any, Any]:
+        """The store's provider class and instance, refused unless it is the
+        operator's, in use, and kept for these archives alone."""
+        from fastapi import HTTPException
+
+        from zephyrex.logic.BLL_Providers import (
+            ProviderInstanceManager,
+            is_operator_instance,
+        )
+
+        registry = self._registry
+        if "cloud" not in registry.loaded_extension_names():
+            raise ArchiveRefused("the cloud extension is not loaded")
+        from zephyrex.extensions.cloud.EXT_Cloud import EXT_Cloud
+        from zephyrex.extensions.cloud.Reserved import RESERVED_KEY
+
+        try:
+            instance = ProviderInstanceManager.trusted(registry).get(id=instance_id)
+            provider = EXT_Cloud.provider_class_for(instance)
+        except (HTTPException, LookupError) as error:
+            raise ArchiveRefused("the archive store is no cloud store") from error
+        if not is_operator_instance(instance):
+            raise ArchiveRefused("the archive store is not the operator's own")
+        if instance.enabled is False:
+            raise ArchiveRefused("the archive store is disabled")
+        if provider.setting(instance, RESERVED_KEY) != RESERVED_FOR_US:
+            raise ArchiveRefused(
+                f"the archive store's {RESERVED_KEY} is not {RESERVED_FOR_US}"
             )
+        return provider, instance
+
+    def _read(self, provider: Any, instance: Any, path: str) -> bytes:
+        content: bytes = _cache_sync_run(
+            provider.download(instance, path), timeout=None
+        )
+        return content
+
+    def store(self, class_name: str, rows: Sequence[Dict[str, Any]]) -> Archive:
+        from zephyrex.extensions.cloud.EXT_Cloud import MAX_UPLOAD_BYTES
+
+        instance_id = (env(ARCHIVE_INSTANCE_SETTING) or "").strip()
+        if not instance_id:
+            raise ArchiveRefused(f"{ARCHIVE_INSTANCE_SETTING} is not set")
+        key_id, key = archive_keys()[0]
+        provider, instance = self._store(instance_id)
+        now = datetime.now(timezone.utc)
+        path = archive_path(class_name, now)
+        sealed = seal(gzip.compress(b"\n".join(map(_line, rows))), key, path)
+        if len(sealed) > MAX_UPLOAD_BYTES:
+            raise ArchiveRefused("one row is larger than a store takes")
+        _cache_sync_run(provider.upload(instance, path, sealed), timeout=None)
+        digest = hashlib.sha256(sealed).hexdigest()
+        if hashlib.sha256(self._read(provider, instance, path)).hexdigest() != digest:
+            raise ArchiveRefused("the store gave back something else")
+        archive = Archive(
+            id=str(uuid.uuid4()),
+            class_name=class_name,
+            provider_instance_id=instance_id,
+            path=path,
+            sha256=digest,
+            size=len(sealed),
+            row_count=len(rows),
+            key_id=key_id,
+            created_at=now,
+        )
+        self._record(archive)
+        return archive
+
+    def _record(self, archive: Archive) -> None:
+        registry = self._registry
+        db = db_for(AuditRetentionArchiveModel, registry)
+        session = registry.DB.session()
+        try:
+            session.add(db(**asdict(archive), created_by_user_id=root_id()))
+            session.commit()
+        except BaseException:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def _records(
+        self, *, archive_id: Optional[str], class_name: Optional[str], limit: int
+    ) -> List[Archive]:
+        registry = self._registry
+        db = db_for(AuditRetentionArchiveModel, registry)
+        query = select(db).order_by(db.created_at.desc(), db.id).limit(limit)
+        if archive_id is not None:
+            query = query.where(db.id == archive_id)
+        if class_name is not None:
+            query = query.where(db.class_name == class_name)
+        session = registry.DB.session()
+        try:
+            return [
+                Archive(
+                    **{
+                        name: getattr(row, name)
+                        for name in Archive.__dataclass_fields__
+                    }
+                )
+                for row in session.execute(query).scalars()
+            ]
+        finally:
+            session.close()
+
+    def listed(self, class_name: Optional[str], limit: int) -> List[Archive]:
+        return self._records(archive_id=None, class_name=class_name, limit=limit)
+
+    def verify(self, archive_id: str) -> Optional[bool]:
+        """Its bytes hash to what was recorded, and open with their key to as
+        many rows. A store that can't be asked raises: that is no answer."""
+        found = self._records(archive_id=archive_id, class_name=None, limit=1)
+        if not found:
+            return None
+        archive = found[0]
+        key = dict(archive_keys()).get(archive.key_id)
+        if key is None:
+            raise ArchiveRefused(f"key {archive.key_id} is not configured")
+        provider, instance = self._store(archive.provider_instance_id)
+        stored = self._read(provider, instance, archive.path)
+        if hashlib.sha256(stored).hexdigest() != archive.sha256:
             return False
+        lines = gzip.decompress(unseal(stored, key, archive.path)).split(b"\n")
+        return len(lines) == archive.row_count
 
-    return _archive
 
-
-__all__ = ["make_object_storage_archive_callback"]
+__all__ = [
+    "Archive",
+    "ArchiveRefused",
+    "Archives",
+    "AuditRetentionArchiveModel",
+    "CloudArchives",
+]

@@ -14,6 +14,7 @@ from zephyrex.extensions.audit_retention.BLL_RetentionService import (
     RetentionRegistration,
     RetentionService,
 )
+from zephyrex.extensions.audit_retention.MemoryArchives import MemoryArchives
 from zephyrex.extensions.audit_retention.MemoryHolds import MemoryHolds
 from zephyrex.lib.Environment import env
 
@@ -28,16 +29,11 @@ def _row(idx: int, age_days: int, now: datetime) -> Dict[str, Any]:
 class _Bucket:
     def __init__(self, rows: Sequence[Dict[str, Any]]) -> None:
         self._rows: List[Dict[str, Any]] = list(rows)
-        self.archive_calls: List[Dict[str, Any]] = []
 
     def expired_query(self, cutoff: datetime) -> List[Dict[str, Any]]:
         return [
             r for r in self._rows if datetime.fromisoformat(r["created_at"]) < cutoff
         ]
-
-    def archive(self, rows: Sequence[Dict[str, Any]], target: str) -> bool:
-        self.archive_calls.extend(rows)
-        return True
 
     def delete(self, rows: Sequence[Dict[str, Any]]) -> int:
         ids = {r["id"] for r in rows}
@@ -95,6 +91,7 @@ def test_run_pass_bypasses_legal_hold_when_released():
 
     svc = RetentionService(
         holds=MemoryHolds(),
+        archives=MemoryArchives(),
         registrations=[
             RetentionRegistration(
                 name="audit_subpoena",
@@ -105,7 +102,6 @@ def test_run_pass_bypasses_legal_hold_when_released():
                 ),
                 expired_query=bucket.expired_query,
                 delete=bucket.delete,
-                archive=bucket.archive,
             )
         ],
         clock=lambda: now,
@@ -131,6 +127,7 @@ def test_run_pass_still_holds_when_not_released():
 
     svc = RetentionService(
         holds=MemoryHolds(),
+        archives=MemoryArchives(),
         registrations=[
             RetentionRegistration(
                 name="audit_subpoena",
@@ -141,7 +138,6 @@ def test_run_pass_still_holds_when_not_released():
                 ),
                 expired_query=bucket.expired_query,
                 delete=bucket.delete,
-                archive=bucket.archive,
             )
         ],
         clock=lambda: now,
@@ -160,6 +156,7 @@ def test_clear_release_re_engages_hold():
 
     svc = RetentionService(
         holds=MemoryHolds(),
+        archives=MemoryArchives(),
         registrations=[
             RetentionRegistration(
                 name="audit_subpoena",
@@ -170,7 +167,6 @@ def test_clear_release_re_engages_hold():
                 ),
                 expired_query=bucket.expired_query,
                 delete=bucket.delete,
-                archive=bucket.archive,
             )
         ],
         clock=lambda: now,
@@ -219,6 +215,7 @@ def test_a_release_that_cannot_be_audited_releases_nothing():
 
     svc = RetentionService(
         holds=MemoryHolds(),
+        archives=MemoryArchives(),
         registrations=[
             RetentionRegistration(
                 name="a",
@@ -227,7 +224,6 @@ def test_a_release_that_cannot_be_audited_releases_nothing():
                 ),
                 expired_query=bucket.expired_query,
                 delete=bucket.delete,
-                archive=bucket.archive,
             )
         ],
         audit_emit=boom,

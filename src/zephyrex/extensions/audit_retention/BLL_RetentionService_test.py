@@ -19,9 +19,9 @@ from zephyrex.extensions.audit_retention.BLL_RetentionPolicy import RetentionPol
 from zephyrex.extensions.audit_retention.BLL_RetentionService import (
     RetentionRegistration,
     RetentionService,
-    _digest_rows,
     make_retention_scheduled_service,
 )
+from zephyrex.extensions.audit_retention.MemoryArchives import MemoryArchives
 from zephyrex.extensions.audit_retention.MemoryHolds import MemoryHolds
 
 
@@ -37,8 +37,6 @@ class _Bucket:
 
     def __init__(self, rows: Sequence[Dict[str, Any]]) -> None:
         self._rows: List[Dict[str, Any]] = list(rows)
-        self.archive_calls: List[Dict[str, Any]] = []
-        self.archive_targets: List[str] = []
         self.delete_calls: List[List[Dict[str, Any]]] = []
 
     def expired_query(self, cutoff: datetime) -> List[Dict[str, Any]]:
@@ -47,14 +45,6 @@ class _Bucket:
             for row in self._rows
             if datetime.fromisoformat(row["created_at"]) < cutoff
         ]
-
-    def archive_ok(self, rows: Sequence[Dict[str, Any]], target: str) -> bool:
-        self.archive_calls.extend(rows)
-        self.archive_targets.append(target)
-        return True
-
-    def archive_fail(self, rows: Sequence[Dict[str, Any]], target: str) -> bool:
-        return False
 
     def delete(self, rows: Sequence[Dict[str, Any]]) -> int:
         self.delete_calls.append(list(rows))
@@ -73,15 +63,16 @@ def test_expired_rows_archived_then_purged():
     bucket = _Bucket([_row(i, 90 if i < 3 else 5, now) for i in range(5)])
     captured_audit: List[Dict[str, Any]] = []
 
+    archives = MemoryArchives()
     svc = RetentionService(
         holds=MemoryHolds(),
+        archives=archives,
         registrations=[
             RetentionRegistration(
                 name="audit_login",
                 policy=RetentionPolicy(window="30d", archive_to="s3://audit/"),
                 expired_query=bucket.expired_query,
                 delete=bucket.delete,
-                archive=bucket.archive_ok,
             )
         ],
         audit_emit=captured_audit.append,
@@ -92,25 +83,27 @@ def test_expired_rows_archived_then_purged():
 
     assert report.archived_count == 3
     assert report.purged_count == 3
-    assert report.archive_digest is not None
+    assert [a["id"] for a in report.archives] == [archives.records[0].id]
     assert report.errors == []
     assert len(bucket.remaining) == 2
-    assert bucket.archive_targets == ["s3://audit/"]
+    assert [row["id"] for row in archives.rows] == ["row-0", "row-1", "row-2"]
     assert len(captured_audit) == 1
     audit = captured_audit[0]
     assert audit["event_class"] == "retention_pass"
     assert audit["registration_name"] == "audit_login"
     assert audit["archived_count"] == 3
     assert audit["purged_count"] == 3
-    assert audit["archive_digest"] == report.archive_digest
+    assert audit["archives"] == report.archives
 
 
 def test_legal_hold_suppresses_purge():
     now = datetime(2026, 4, 30, tzinfo=timezone.utc)
     bucket = _Bucket([_row(i, 365, now) for i in range(4)])
 
+    archives = MemoryArchives()
     svc = RetentionService(
         holds=MemoryHolds(),
+        archives=archives,
         registrations=[
             RetentionRegistration(
                 name="audit_subpoena",
@@ -121,7 +114,6 @@ def test_legal_hold_suppresses_purge():
                 ),
                 expired_query=bucket.expired_query,
                 delete=bucket.delete,
-                archive=bucket.archive_ok,
             )
         ],
         clock=lambda: now,
@@ -133,7 +125,7 @@ def test_legal_hold_suppresses_purge():
     assert report.purged_count == 0
     assert report.skipped_due_to_legal_hold == 4
     assert bucket.delete_calls == []
-    assert bucket.archive_calls == []
+    assert archives.files == []
     assert len(bucket.remaining) == 4
 
 
@@ -141,15 +133,18 @@ def test_archive_failure_aborts_purge():
     now = datetime(2026, 4, 30, tzinfo=timezone.utc)
     bucket = _Bucket([_row(i, 90, now) for i in range(3)])
 
+    def away() -> None:
+        raise RuntimeError("bucket-7: no such key")
+
     svc = RetentionService(
         holds=MemoryHolds(),
+        archives=MemoryArchives(before=away),
         registrations=[
             RetentionRegistration(
                 name="audit_login",
                 policy=RetentionPolicy(window="30d", archive_to="s3://audit/"),
                 expired_query=bucket.expired_query,
                 delete=bucket.delete,
-                archive=bucket.archive_fail,
             )
         ],
         clock=lambda: now,
@@ -160,6 +155,8 @@ def test_archive_failure_aborts_purge():
     assert report.archived_count == 0
     assert report.purged_count == 0
     assert report.skipped_due_to_archive_failure == 3
+    # Its kind alone: a store's words can name the bucket.
+    assert report.errors == ["archive: RuntimeError"]
     assert bucket.delete_calls == []
     assert len(bucket.remaining) == 3
 
@@ -176,7 +173,6 @@ def test_archives_required_when_target_is_not_none():
                 policy=RetentionPolicy(window="30d", archive_to="s3://audit/"),
                 expired_query=bucket.expired_query,
                 delete=bucket.delete,
-                archive=None,
             )
         ],
         clock=lambda: now,
@@ -185,7 +181,9 @@ def test_archives_required_when_target_is_not_none():
     [report] = svc.run_pass()
 
     assert report.skipped_due_to_archive_failure == 2
-    assert any("no archive callback" in e for e in report.errors)
+    assert any(
+        "AUDIT_RETENTION_ARCHIVE_INSTANCE_ID is not set" in e for e in report.errors
+    )
 
 
 def test_purge_without_archive_when_target_is_none():
@@ -200,7 +198,6 @@ def test_purge_without_archive_when_target_is_none():
                 policy=RetentionPolicy(window="30d", archive_to="none"),
                 expired_query=bucket.expired_query,
                 delete=bucket.delete,
-                archive=None,
             )
         ],
         clock=lambda: now,
@@ -209,7 +206,7 @@ def test_purge_without_archive_when_target_is_none():
     [report] = svc.run_pass()
 
     assert report.archived_count == 0
-    assert report.archive_digest is None
+    assert report.archives == []
     assert report.purged_count == 2
     assert len(bucket.remaining) == 0
 
@@ -218,15 +215,16 @@ def test_forever_policy_is_noop():
     now = datetime(2026, 4, 30, tzinfo=timezone.utc)
     bucket = _Bucket([_row(i, 365 * 10, now) for i in range(3)])
 
+    archives = MemoryArchives()
     svc = RetentionService(
         holds=MemoryHolds(),
+        archives=archives,
         registrations=[
             RetentionRegistration(
                 name="audit_critical",
                 policy=RetentionPolicy(window="forever", archive_to="s3://audit/"),
                 expired_query=bucket.expired_query,
                 delete=bucket.delete,
-                archive=bucket.archive_ok,
             )
         ],
         clock=lambda: now,
@@ -261,17 +259,6 @@ def test_no_expired_rows_is_silent():
     assert report.archived_count == 0
     assert report.purged_count == 0
     assert report.errors == []
-
-
-def test_digest_is_stable_for_same_input():
-    rows = [{"id": f"r-{i}", "ts": "2026-01-01"} for i in range(5)]
-    assert _digest_rows(rows) == _digest_rows(list(rows))
-
-
-def test_digest_changes_when_rows_change():
-    rows_a = [{"id": "r-1"}]
-    rows_b = [{"id": "r-2"}]
-    assert _digest_rows(rows_a) != _digest_rows(rows_b)
 
 
 def test_query_failure_recorded_as_error_not_raised():

@@ -2664,7 +2664,20 @@ class AbstractStaticExtension(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=f"No {cls.name} provider is configured",
             )
+        withheld = cls.withheld_instances(root.model_registry)
+        if withheld:
+            kwargs["provider_instance_ids"] = [
+                str(entry.provider_instance_id)
+                for entry in root._get_ordered_rotation_provider_instances()
+                if str(entry.provider_instance_id) not in withheld
+            ]
         return await root.arotate(cls.provider_call(method_name), *args, **kwargs)
+
+    @classmethod
+    def withheld_instances(cls, model_registry: Any) -> frozenset[str]:
+        """Provider instances no rotation of this extension may use, whoever
+        asks: none, unless an extension keeps some for one purpose."""
+        return frozenset()
 
     @classmethod
     async def rotate_provider_for(
@@ -2737,6 +2750,7 @@ class AbstractStaticExtension(
         # Live rows only: a ROOT read also returns deleted providers and
         # instances, and a deleted instance is never rotated onto.
         registry = root.model_registry
+        withheld = cls.withheld_instances(registry)
         providers = ProviderManager.trusted(registry)
         instances = ProviderInstanceManager.trusted(registry)
         instance_ids = [
@@ -2744,6 +2758,7 @@ class AbstractStaticExtension(
             for name in provider_names
             for instance in instances.list(provider_id=providers.get(name=name).id)
         ]
+        instance_ids = [i for i in instance_ids if str(i) not in withheld]
         if not instance_ids:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -2832,6 +2847,8 @@ class AbstractStaticExtension(
                 if not has_allowance(registry, str(as_user), cls.name):
                     system = []
             usable = {str(i.id): i for i in [*seen, *system]}
+        for instance_id in cls.withheld_instances(registry):
+            usable.pop(instance_id, None)
         if instance_ids is not None:
             missing = [str(i) for i in instance_ids if str(i) not in usable]
             if missing:

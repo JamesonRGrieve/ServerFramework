@@ -360,7 +360,7 @@ def _cache_sync_run(coro, timeout: float | None = 2):
 
     Shared source of truth for the sync->async bridge used across the
     framework (cache/BLL read-write paths, the Valkey replay-cache and
-    rate-limit backends, and the audit-retention archive callback). When a
+    rate-limit backends, and audit retention's archives). When a
     loop is already running in the calling thread the coroutine is driven on
     a dedicated worker thread — bounded by ``timeout`` seconds, or unbounded
     when ``timeout`` is ``None`` — so it never re-enters the running loop

@@ -4,8 +4,9 @@
 Wraps :class:`logic.AbstractService.ScheduledService` so deployments can
 schedule nightly retention passes against tagged audit-event classes.
 The service walks every registered entry, identifies rows whose
-retention window has expired, archives them via the deployment's
-:func:`archive_callback`, then purges them via :func:`delete_callback`.
+retention window has expired, archives them where their policy says so
+(``BLL_RetentionArchive``: encrypted, in the operator's cloud store), then
+purges them via :func:`delete_callback`.
 Legal holds suppress purge regardless of the window: a hold on the whole
 class (``BLL_RetentionHolds``, which also records the ones declared in code as
 ``RetentionPolicy.legal_hold``), and ``privacy``'s holds on a user, which keep
@@ -16,9 +17,9 @@ optional :func:`audit_emit_callback`. That event itself carries the
 ``forever_default()`` retention policy so the regulator-defensible
 chain is preserved.
 
-The service does not own the storage layer. Callers wire the four
-callbacks (:func:`expired_query_callback`, :func:`archive_callback`,
-:func:`delete_callback`, :func:`audit_emit_callback`); the framework
+The service does not own the rows. Callers wire the three
+callbacks (:func:`expired_query_callback`, :func:`delete_callback`,
+:func:`audit_emit_callback`); the framework
 provides the schedule, the legal-hold check, the archive-success gate,
 and the audit emission. This keeps the service composable with any
 audit backend (InfluxDB, Postgres, S3, etc.) without baking a
@@ -27,12 +28,12 @@ particular store into the runtime.
 Cross-references:
   - Item 56 — retention contract.
   - Item 28 — :class:`ScheduledService` is the runtime.
-  - Item 43 — object-storage abstract supplies the archive backend.
+  - The ``cloud`` extension supplies the archive's store.
 """
 
 from __future__ import annotations
 
-import hashlib
+import asyncio
 import json
 import uuid
 from dataclasses import dataclass, field
@@ -51,6 +52,13 @@ from typing import (
 
 from fastapi import HTTPException
 
+from zephyrex.extensions.audit_retention.BLL_RetentionArchive import (
+    MAX_LISTED,
+    ArchiveRefused,
+    Archives,
+    CloudArchives,
+    batches,
+)
 from zephyrex.extensions.audit_retention.BLL_RetentionHolds import (
     DatabaseHolds,
     Hold,
@@ -89,6 +97,14 @@ def _root_itself_only(requester_id: str) -> None:
         )
 
 
+def _told(failure: Exception) -> str:
+    """What a report says of a failure: this extension's own words, else its
+    kind alone, since a store's words can carry a bucket or a credential."""
+    if isinstance(failure, ArchiveRefused):
+        return str(failure)
+    return type(failure).__name__
+
+
 class LegalHoldReleaseUnaudited(RuntimeError):
     """A legal-hold release refused because its audit event could not be
     emitted: the hold stays in force, since a release that lifts the hold on
@@ -110,10 +126,6 @@ class RetentionRegistration:
             responsible for honoring its own per-class filters.
         delete: a callable that purges the supplied rows from the live
             store and returns the count actually deleted.
-        archive: optional callable that archives the supplied rows to
-            ``policy.archive_to`` and returns ``True`` on success.
-            Required when ``policy.archives()`` is True; ignored when
-            the policy is purge-without-archive.
         user_columns: this class's own columns that name a user, besides
             ``USER_COLUMNS``. A row naming a user under a ``privacy`` hold is
             kept. While any user is held, a row with none of these columns
@@ -124,7 +136,6 @@ class RetentionRegistration:
     policy: RetentionPolicy
     expired_query: Callable[[datetime], Sequence[Dict[str, Any]]]
     delete: Callable[[Sequence[Dict[str, Any]]], int]
-    archive: Optional[Callable[[Sequence[Dict[str, Any]], str], bool]] = None
     user_columns: Tuple[str, ...] = ()
 
     def may_name(self, row: Dict[str, Any], held: FrozenSet[str]) -> bool:
@@ -146,9 +157,9 @@ class RetentionPassReport:
     """Summary of a single retention pass.
 
     Returned by :meth:`RetentionService.run_pass` and emitted as the
-    audit-of-the-audit event payload. The cryptographic digest is
-    over the JSON-serialized archived batch (when archived) so a
-    regulator can independently verify integrity.
+    audit-of-the-audit event payload. ``archives`` names each file
+    stored, by its record's id and the SHA-256 of its stored bytes, so
+    a regulator can verify it.
     """
 
     name: str
@@ -157,16 +168,10 @@ class RetentionPassReport:
     skipped_due_to_legal_hold: int = 0
     skipped_due_to_user_hold: int = 0
     skipped_due_to_archive_failure: int = 0
-    archive_digest: Optional[str] = None
+    archives: List[Dict[str, Any]] = field(default_factory=list)
     started_at: Optional[datetime] = None
     finished_at: Optional[datetime] = None
     errors: List[str] = field(default_factory=list)
-
-
-def _digest_rows(rows: Sequence[Dict[str, Any]]) -> str:
-    """SHA-256 over a stable JSON serialization of the row batch."""
-    payload = json.dumps(rows, sort_keys=True, default=str).encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()
 
 
 def _cutoff_for(policy: RetentionPolicy, now: datetime) -> Optional[datetime]:
@@ -193,12 +198,14 @@ class RetentionService:
         audit_emit: Optional[Callable[[Dict[str, Any]], None]] = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         holds: Optional[Holds] = None,
+        archives: Optional[Archives] = None,
     ) -> None:
         self._registrations: List[RetentionRegistration] = list(registrations)
         self._audit_emit = audit_emit
         self._clock = clock
         self._self_audit_policy = forever_default()
         self._holds: Holds = holds if holds is not None else DatabaseHolds()
+        self._archives: Archives = archives if archives is not None else CloudArchives()
 
     @property
     def registrations(self) -> List[RetentionRegistration]:
@@ -418,6 +425,37 @@ class RetentionService:
                 exc_info=True,
             )
 
+    # -- Archives --------------------------------------------------------------
+
+    def archives(
+        self,
+        *,
+        requester_id: str,
+        class_name: Optional[str] = None,
+        limit: int = MAX_LISTED,
+    ) -> List[Dict[str, Any]]:
+        """The newest archived files first: what each holds and must hash to."""
+        _operator_only(requester_id)
+        found = self._archives.listed(class_name, max(1, min(limit, MAX_LISTED)))
+        return [archive.as_dict() for archive in found]
+
+    def verify_archive(self, archive_id: str, *, requester_id: str) -> bool:
+        """Whether an archived file is still what was stored: 404 for one
+        never recorded, 503 when its store or key can't answer."""
+        _operator_only(requester_id)
+        try:
+            intact = self._archives.verify(archive_id)
+        except Exception as exc:
+            logger.error("Archive %s can't be checked: %s", archive_id, _told(exc))
+            raise HTTPException(
+                status_code=503, detail=f"It can't be checked now: {_told(exc)}"
+            ) from exc
+        if intact is None:
+            raise HTTPException(status_code=404, detail="No such archive")
+        if not intact:
+            logger.error("Archive %s is not what was stored", archive_id)
+        return intact
+
     # -- The pass --------------------------------------------------------------
 
     def run_pass(self) -> List[RetentionPassReport]:
@@ -490,34 +528,44 @@ class RetentionService:
         if not rows:
             return
 
-        if reg.policy.archives():
-            if reg.archive is None:
-                report.skipped_due_to_archive_failure = len(rows)
-                report.errors.append(
-                    "policy.archives() is True but no archive callback provided"
-                )
-                return
+        if not reg.policy.archives():
+            self._delete_unheld(reg, rows, report)
+            return
+        # Each file's rows are deleted once it is stored and read back, before
+        # the next: a failure keeps only the rows not yet archived.
+        for batch in batches(rows):
             try:
-                ok = bool(reg.archive(rows, reg.policy.archive_to))
+                archive = self._archives.store(reg.name, batch)
             except Exception as exc:  # noqa: BLE001
-                report.skipped_due_to_archive_failure = len(rows)
-                report.errors.append(f"archive: {exc!r}")
+                report.skipped_due_to_archive_failure = (
+                    len(rows) - report.archived_count
+                )
+                report.errors.append(f"archive: {_told(exc)}")
                 return
-            if not ok:
-                report.skipped_due_to_archive_failure = len(rows)
+            report.archived_count += len(batch)
+            report.archives.append({"id": archive.id, "sha256": archive.sha256})
+            if not self._delete_unheld(reg, batch, report):
+                # Archiving more would store again what stays.
                 return
-            report.archive_digest = _digest_rows(rows)
-            report.archived_count = len(rows)
 
-        # The holds again, right before deleting: archiving takes its time,
-        # and one placed meanwhile keeps its rows.
+    def _delete_unheld(
+        self,
+        reg: RetentionRegistration,
+        rows: Sequence[Dict[str, Any]],
+        report: RetentionPassReport,
+    ) -> bool:
+        """Delete the ``rows`` no hold keeps; whether that went well. The
+        holds are read again right before: archiving takes its time, and one
+        placed meanwhile keeps its rows."""
         try:
             with self._holds.deleting() as (classes, users):
                 rows = self._unheld(reg, rows, report, classes, users)
                 if rows:
-                    report.purged_count = int(reg.delete(rows))
+                    report.purged_count += int(reg.delete(rows))
         except Exception as exc:  # noqa: BLE001
             report.errors.append(f"delete: {exc!r}")
+            return False
+        return True
 
     def _emit_self_audit(self, report: RetentionPassReport) -> None:
         if self._audit_emit is None:
@@ -530,7 +578,7 @@ class RetentionService:
             skipped_due_to_legal_hold=report.skipped_due_to_legal_hold,
             skipped_due_to_user_hold=report.skipped_due_to_user_hold,
             skipped_due_to_archive_failure=report.skipped_due_to_archive_failure,
-            archive_digest=report.archive_digest,
+            archives=list(report.archives),
             started_at=report.started_at.isoformat() if report.started_at else None,
             finished_at=report.finished_at.isoformat() if report.finished_at else None,
             errors=list(report.errors),
@@ -557,6 +605,7 @@ def make_retention_scheduled_service(
     cron_expression: Optional[str] = None,
     cron_evaluator: Optional[Callable[..., Any]] = None,
     holds: Optional[Holds] = None,
+    archives: Optional[Archives] = None,
 ):
     """Wrap a :class:`RetentionService` in a :class:`ScheduledService`.
 
@@ -572,7 +621,9 @@ def make_retention_scheduled_service(
     """
     from zephyrex.logic.AbstractService import ScheduledService
 
-    inner = RetentionService(registrations, audit_emit=audit_emit, holds=holds)
+    inner = RetentionService(
+        registrations, audit_emit=audit_emit, holds=holds, archives=archives
+    )
 
     class _RetentionScheduled(ScheduledService):
         retention_service: RetentionService = inner
@@ -589,7 +640,8 @@ def make_retention_scheduled_service(
                 )
 
         async def update(self) -> None:
-            inner.run_pass()
+            # Off the event loop: a pass reads, stores and deletes for long.
+            await asyncio.to_thread(inner.run_pass)
 
     scheduled = _RetentionScheduled(
         requester_id=requester_id,

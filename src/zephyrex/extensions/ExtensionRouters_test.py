@@ -32,6 +32,8 @@ RETENTION_ROUTES = {
     ("GET", "/admin/retention/legal-hold"),
     ("POST", "/admin/retention/legal-hold"),
     ("GET", "/admin/retention/policy"),
+    ("GET", "/admin/retention/archive"),
+    ("POST", "/admin/retention/archive/{archive_id}/verify"),
 }
 
 

@@ -211,6 +211,13 @@ class EXT_Cloud(AbstractStaticExtension):
     _abilities: ClassVar[set[str]] = AbstractCloudProvider._abilities
 
     @classmethod
+    def withheld_instances(cls, model_registry: Any) -> frozenset[str]:
+        """The stores kept for one extension (``cloud.Reserved``)."""
+        from zephyrex.extensions.cloud.Reserved import reserved_instances
+
+        return reserved_instances(model_registry)
+
+    @classmethod
     def get_required_permissions(cls) -> list[str]:
         return ["cloud:read", "cloud:write"]
 

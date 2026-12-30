@@ -8,6 +8,7 @@ from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.cloud.EXT_Cloud import AbstractCloudProvider, run_sdk_call
+from zephyrex.extensions.cloud.Reserved import RESERVED_FOR
 from zephyrex.extensions.ExternalErrors import TransientExternalError
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency, importable
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
@@ -36,6 +37,7 @@ class PRV_Dropbox_Cloud(AbstractCloudProvider):
     description: ClassVar[str] = "A Dropbox account or app folder"
     instance_settings: ClassVar[Tuple[InstanceSetting, ...]] = (
         InstanceSetting.api_key("Dropbox access token", env="DROPBOX_ACCESS_TOKEN"),
+        RESERVED_FOR,
     )
     dependencies: ClassVar[Dependencies] = Dependencies(
         [

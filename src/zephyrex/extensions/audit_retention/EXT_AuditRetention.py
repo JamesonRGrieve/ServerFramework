@@ -9,9 +9,15 @@ from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractStaticExtension,
     ability,
 )
+from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
 from zephyrex.lib.Logging import logger
 from zephyrex.lib.OffLoop import off_loop
 
+# The cloud provider instance archives go to, and the keys that encrypt them
+# (``id:base64`` of 32 bytes, comma-separated; the first encrypts). Declared
+# here, not imported: the class is read before its models are.
+ARCHIVE_INSTANCE_SETTING = "AUDIT_RETENTION_ARCHIVE_INSTANCE_ID"
+ARCHIVE_KEYS_SETTING = "AUDIT_RETENTION_ARCHIVE_KEYS"
 # The id of the ScheduledService (make_retention_scheduled_service) whose
 # RetentionService the admin routes act on. Empty, the default: retention is
 # not configured and no admin route is served.
@@ -33,9 +39,27 @@ class EXT_AuditRetention(AbstractStaticExtension):
         "and legal-hold workflows for the framework's audit log"
     )
 
-    _env: ClassVar[Dict[str, Any]] = {RETENTION_SERVICE_ID_SETTING: ""}
+    _env: ClassVar[Dict[str, Any]] = {
+        RETENTION_SERVICE_ID_SETTING: "",
+        ARCHIVE_INSTANCE_SETTING: "",
+        ARCHIVE_KEYS_SETTING: "",
+    }
+    dependencies: ClassVar[Dependencies] = Dependencies(
+        [
+            EXT_Dependency(
+                name="cloud",
+                friendly_name="Cloud storage",
+                optional=True,
+                reason="Where rows are archived before they are deleted",
+            )
+        ]
+    )
     # The operator's (ROOT and SYSTEM), and never an agent's.
-    _abilities: ClassVar[Set[str]] = {"retention_policy", "legal_hold"}
+    _abilities: ClassVar[Set[str]] = {
+        "retention_policy",
+        "legal_hold",
+        "retention_archive",
+    }
     _providers: ClassVar[List] = []
 
     @classmethod
@@ -111,6 +135,35 @@ class EXT_AuditRetention(AbstractStaticExtension):
             change(class_name, reason=reason, requester_id=requester_id)
         holds: List[Dict[str, Any]] = service.legal_holds(requester_id=requester_id)
         return holds
+
+    @classmethod
+    @ability("retention_archive", agent_invocable=False)
+    @off_loop
+    def retention_archive(
+        cls,
+        requester_id: str,
+        action: str = "status",
+        class_name: Optional[str] = None,
+        archive_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """``status``: the newest archived files, of ``class_name`` if named.
+        ``verify``: whether ``archive_id``'s file is still what was stored."""
+        service = cls._service()
+        if action == "status":
+            return {
+                "archives": service.archives(
+                    requester_id=requester_id, class_name=class_name
+                )
+            }
+        if action != "verify" or not archive_id:
+            raise HTTPException(
+                status_code=422,
+                detail="action is status, or verify with an archive_id",
+            )
+        return {
+            "id": archive_id,
+            "intact": service.verify_archive(archive_id, requester_id=requester_id),
+        }
 
     @classmethod
     def routers(cls, model_registry: Any) -> List[APIRouter]:

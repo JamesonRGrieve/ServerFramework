@@ -115,9 +115,10 @@ class RetentionPolicy:
             ``"forever"``. Default ``"30d"``.
         archive_to: opaque target identifier. The framework recognizes
             ``"none"`` to mean "purge without archive" (only valid for
-            short-window non-regulated logs); any other value is passed
-            verbatim to the deployment's archive backend (Item 43's
-            object-storage abstract). Default ``"none"``.
+            short-window non-regulated logs); any other value means the
+            rows are archived first, in the one store the deployment
+            configures (``BLL_RetentionArchive``), and is a label only.
+            Default ``"none"``.
         legal_hold: optional reason string. While non-None, the
             retention service refuses to purge entries of this class
             regardless of the window — used for regulatory holds

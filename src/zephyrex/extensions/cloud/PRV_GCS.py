@@ -9,6 +9,7 @@ from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.cloud.EXT_Cloud import AbstractCloudProvider, run_sdk_call
+from zephyrex.extensions.cloud.Reserved import RESERVED_FOR
 from zephyrex.extensions.ExternalErrors import (
     NotConfiguredExternalError,
     InvalidInputExternalError,
@@ -55,6 +56,7 @@ class PRV_GCS_Cloud(AbstractCloudProvider):
             multiline=True,
             optional=True,
         ),
+        RESERVED_FOR,
     )
     dependencies: ClassVar[Dependencies] = Dependencies(
         [

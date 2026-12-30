@@ -20,6 +20,7 @@ from typing import Any, ClassVar
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.cloud.EXT_Cloud import AbstractCloudProvider
+from zephyrex.extensions.cloud.Reserved import RESERVED_FOR
 from zephyrex.extensions.ExternalErrors import (
     NotConfiguredExternalError,
     InvalidInputExternalError,
@@ -41,6 +42,7 @@ class PRV_LocalDisk_Cloud(AbstractCloudProvider):
             "The store's root directory on the server",
             env="CLOUD_LOCAL_DIRECTORY",
         ),
+        RESERVED_FOR,
     )
 
     @classmethod

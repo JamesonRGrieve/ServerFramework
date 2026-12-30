@@ -8,6 +8,7 @@ from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple
 
 from zephyrex.extensions.AbstractExtensionProvider import InstanceSetting
 from zephyrex.extensions.cloud.EXT_Cloud import AbstractCloudProvider, run_sdk_call
+from zephyrex.extensions.cloud.Reserved import RESERVED_FOR
 from zephyrex.extensions.ExternalErrors import (
     NotConfiguredExternalError,
     InvalidInputExternalError,
@@ -54,6 +55,7 @@ class PRV_Azure_Cloud(AbstractCloudProvider):
         ),
         InstanceSetting.api_key("Storage account key", env="AZURE_STORAGE_KEY"),
         InstanceSetting("container", "Container name", env="AZURE_STORAGE_CONTAINER"),
+        RESERVED_FOR,
     )
     dependencies: ClassVar[Dependencies] = Dependencies(
         [
