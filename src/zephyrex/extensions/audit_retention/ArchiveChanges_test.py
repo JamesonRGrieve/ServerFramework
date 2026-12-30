@@ -378,13 +378,15 @@ class TestTheRoutesAndTheAbility(RetentionServer):
         deleted = server.post(f"{path}/delete", json=body, headers=root)
         assert deleted.status_code == 200, deleted.text
 
-    def test_nobody_else_does(self, server, served) -> None:
+    def test_nobody_else_does(self, server, served, set_env) -> None:
         case, path = served
+        key = f"system-{uuid.uuid4()}"
+        set_env("SYSTEM_API_KEY", key)
         user = create_user(server)
         for headers, status in (
             ({}, 401),
             ({"Authorization": f"Bearer {user.jwt}"}, 403),
-            ({"X-API-Key": env("SYSTEM_API_KEY")}, 403),
+            ({"X-API-Key": key}, 403),
         ):
             for what in ("restore", "delete"):
                 answer = server.post(
