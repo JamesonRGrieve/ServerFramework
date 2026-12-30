@@ -323,3 +323,26 @@ def test_make_retention_scheduled_service_exposes_inner():
 
     assert hasattr(scheduled, "retention_service")
     assert isinstance(scheduled.retention_service, RetentionService)
+
+
+def test_a_release_that_fails_after_its_event_is_corrected_in_the_audit():
+    """The event goes out first; the hold then stays, so a second event with
+    the same id says that the release did not happen."""
+
+    class ReadOnly(MemoryHolds):
+        def release(self, class_name: str, reason: str, by: str) -> None:
+            raise RuntimeError("database went read-only")
+
+    holds = ReadOnly()
+    holds.place("a", "case", "root")
+    events: List[Dict[str, Any]] = []
+    svc = RetentionService(registrations=[], holds=holds, audit_emit=events.append)
+    with pytest.raises(RuntimeError):
+        svc.release_legal_hold("a", reason="x", requester_id=env("ROOT_ID"))
+    assert [event["event_class"] for event in events] == [
+        "retention_legal_hold_release",
+        "retention_legal_hold_release_failed",
+    ]
+    assert events[0]["event_id"] == events[1]["event_id"]
+    assert events[1]["failure"] == "RuntimeError"
+    assert not svc.is_released("a")

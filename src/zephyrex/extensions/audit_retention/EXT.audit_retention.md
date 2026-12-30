@@ -57,7 +57,9 @@ putting a hold back adds a row.
   outside any request. An issued API key (even ROOT's own), any session, and
   code that names ROOT inside someone else's request are refused. The service
   checks this, so an `admin_check` of your own cannot loosen it.
-- **Audit**: a release is emitted first, and refused (503) if that fails. A
+- **Audit**: a release is emitted first, and refused (503) if that fails. If
+  the release itself then fails, a `retention_legal_hold_release_failed` event
+  with the same `event_id` follows. A
   hold that was placed stands even if its event fails.
 - **When holds cannot be read**, a pass deletes nothing and reports why. The
   extension must therefore be loaded in the app whose service runs: it owns

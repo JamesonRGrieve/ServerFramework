@@ -292,7 +292,9 @@ class RetentionService:
         returns its event id. The event is emitted first, and the hold is
         released only once it is recorded: if ``audit_emit`` raises, nothing
         is released, the failure is logged with the event, and
-        :class:`LegalHoldReleaseUnaudited` is raised. With no ``audit_emit``
+        :class:`LegalHoldReleaseUnaudited` is raised. If the release itself
+        then fails, a ``retention_legal_hold_release_failed`` event with the
+        same event id follows, and the failure is raised. With no ``audit_emit``
         configured, the hold's own row is the record of who released it, and
         a warning says so.
         """
@@ -329,8 +331,39 @@ class RetentionService:
                 registration_name,
                 requester_id,
             )
-        self._holds.release(registration_name, reason, str(requester_id))
+        try:
+            self._holds.release(registration_name, reason, str(requester_id))
+        except Exception as exc:
+            self._emit_release_failed(event_id, registration_name, requester_id, exc)
+            raise
         return event_id
+
+    def _emit_release_failed(
+        self, event_id: str, name: str, by: str, failure: Exception
+    ) -> None:
+        """Correct the release event already sent: this release did not
+        happen. The failure is named by its kind only."""
+        kind = type(failure).__name__
+        logger.error("The release of the legal hold on %s failed: %s", name, kind)
+        if self._audit_emit is None:
+            return
+        try:
+            self._audit_emit(
+                self._event(
+                    "retention_legal_hold_release_failed",
+                    event_id=event_id,
+                    registration_name=name,
+                    requester_id=by,
+                    failure=kind,
+                    failed_at=self._clock().isoformat(),
+                )
+            )
+        except Exception:  # noqa: BLE001
+            logger.error(
+                "Release event %s stands uncorrected: its hold was not released",
+                event_id,
+                exc_info=True,
+            )
 
     def reengage_legal_hold(self, registration_name: str, *, requester_id: str) -> Hold:
         """Put back the hold last released on ``registration_name`` (404 when
