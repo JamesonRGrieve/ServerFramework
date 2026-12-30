@@ -148,7 +148,8 @@ class TestReplyBeingWritten(ExtensionServerMixin):
             started_at=utc_now(),
         )
         assert len(self._replying(server, teammate, chat)) == 1
-        MessageManager(requester_id=teammate.id, model_registry=model_registry).delete(
+        # By the conversation's owner, who may delete anyone's.
+        MessageManager(requester_id=admin_a.id, model_registry=model_registry).delete(
             id=message.id
         )
         assert self._replying(server, teammate, chat) == []

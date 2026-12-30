@@ -177,7 +177,7 @@ def test_a_case_there_is_not_is_406(client):
     assert answer.status_code == 406
 
 
-def test_the_apps_own_records(server, admin_a):
+def test_the_apps_own_records(server, admin_a, team_a):
     headers = {"Authorization": f"Bearer {admin_a.jwt}"}
     plain = server.get("/v1/team", headers=headers)
     camel = server.get("/v1/team", headers={**headers, **CAMEL})
