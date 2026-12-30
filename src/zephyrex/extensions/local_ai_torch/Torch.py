@@ -149,11 +149,12 @@ def cache_bytes(config: Any, tokens: int, rows: int, value_bytes: int) -> Option
     side: a key and a value per layer and head. None for a model that does
     not say its sizes; a layer that keeps something else counts nothing."""
     text = config.get_text_config(decoder=True)
-    layers = getattr(text, "num_hidden_layers", None)
-    heads = getattr(text, "num_attention_heads", None)
-    width = getattr(text, "hidden_size", None)
-    if not all(isinstance(size, int) and size > 0 for size in (layers, heads, width)):
+    names = ("num_hidden_layers", "num_attention_heads", "hidden_size")
+    sizes = [getattr(text, name, None) for name in names]
+    told = [size for size in sizes if isinstance(size, int) and size > 0]
+    if len(told) != len(names):
         return None
+    layers, heads, width = told
     kept_heads = getattr(text, "num_key_value_heads", None) or heads
     head_width = getattr(text, "head_dim", None) or width // heads
     window = getattr(text, "sliding_window", None) or tokens
