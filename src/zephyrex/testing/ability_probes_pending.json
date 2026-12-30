@@ -74,27 +74,9 @@
     "mcp_client.list_resources",
     "mcp_client.list_tools",
     "mcp_client.read_resource",
-    "oauth_provider.oauth_provider_list_grants",
-    "oauth_provider.oauth_provider_register_client",
-    "oauth_provider.oauth_provider_revoke_grant",
     "oauth_provider.oauth_provider_rotate_signing_keys",
-    "payment.customer_create",
-    "payment.customer_get",
-    "payment.payment_capture",
-    "payment.payment_create",
-    "payment.payment_get",
-    "payment.payment_list",
-    "payment.payment_refund",
-    "payment.subscription_cancel",
-    "payment.subscription_create",
-    "payment.subscription_get",
-    "payment.subscription_list",
-    "payment.subscription_status",
     "saml_consumer.list_saml_identity_providers",
     "scim_provider.push_scim_target",
-    "scim_provider.reconcile_scim_target",
-    "x509_provider.x509_provider_issue_cert",
-    "x509_provider.x509_provider_list_certs",
-    "x509_provider.x509_provider_revoke_cert"
+    "scim_provider.reconcile_scim_target"
   ]
 }

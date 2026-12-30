@@ -45,6 +45,9 @@ from zephyrex.logic.BLL_Providers import (
     RotationProviderInstanceManager,
     RotationProviderInstanceModel,
 )
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
+from zephyrex.testing.factories import create_user
+from zephyrex.testing.WorldCopy import extension_tables
 
 WEBHOOK_SECRET = "whsec_ext_test"
 Answer = Tuple[int, Dict[str, str], bytes]
@@ -526,6 +529,51 @@ class TestAbilities(ExtensionServerMixin):
         assert ending["cancel_at_period_end"] and ending["active"]
         account.subscriptions[made["external_id"]]["status"] = "canceled"
         assert not (await EXT_Payment.subscription_status(fresh_user.id))["active"]
+
+    async def test_ability_probes_flat_with_unrelated_data(
+        self, server, stripe, fresh_user, registry
+    ):
+        """Each reads the one payment, subscription or customer it is about;
+        someone who has none lists none."""
+        me, root, nobody = fresh_user.id, env("ROOT_ID"), create_user(server).id
+        # One for each call: a probe is called twice before the copies are
+        # made and twice after.
+        unlinked = [create_user(server).id for _ in range(4)]
+        await EXT_Payment.customer_create(me)
+        subscribed = (await EXT_Payment.subscription_create(me, "price_1"))["id"]
+        paid = (await EXT_Payment.payment_create(me, 20, "USD", capture=False))["id"]
+        probes = {
+            "payment.customer_create": lambda: (
+                EXT_Payment.customer_create(unlinked.pop())
+            ),
+            "payment.customer_get": lambda: EXT_Payment.customer_get(me),
+            "payment.payment_create": lambda: EXT_Payment.payment_create(me, 5, "USD"),
+            "payment.payment_get": lambda: EXT_Payment.payment_get(me, paid),
+            "payment.payment_list": lambda: EXT_Payment.payment_list(nobody),
+            "payment.payment_capture": lambda: EXT_Payment.payment_capture(root, paid),
+            "payment.payment_refund": lambda: (
+                EXT_Payment.payment_refund(root, paid, amount="1")
+            ),
+            "payment.subscription_create": lambda: (
+                EXT_Payment.subscription_create(me, "price_2")
+            ),
+            "payment.subscription_get": lambda: (
+                EXT_Payment.subscription_get(me, subscribed)
+            ),
+            "payment.subscription_list": lambda: EXT_Payment.subscription_list(nobody),
+            "payment.subscription_cancel": lambda: (
+                EXT_Payment.subscription_cancel(me, subscribed)
+            ),
+            "payment.subscription_status": lambda: (
+                EXT_Payment.subscription_status(nobody)
+            ),
+        }
+        database = registry.database_manager
+        await assert_abilities_flat(
+            probes,
+            database.engine,
+            extension_tables(database.Base.metadata, "payment"),
+        )
 
     async def test_a_deleted_account_is_billed_no_more(
         self, stripe, fresh_user, registry

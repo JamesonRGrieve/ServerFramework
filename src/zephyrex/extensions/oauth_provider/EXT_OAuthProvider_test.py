@@ -14,6 +14,9 @@ from zephyrex.extensions.oauth_provider.BLL_OAuthProvider import (
 from zephyrex.extensions.oauth_provider.EXT_OAuthProvider import EXT_OAuthProvider
 from zephyrex.lib.Environment import env
 from zephyrex.pydantic2.registry import ModelRegistry
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
+from zephyrex.testing.factories import create_user
+from zephyrex.testing.WorldCopy import extension_tables
 
 REDIRECT = "https://rp.example.test/callback"
 
@@ -79,6 +82,45 @@ class TestAbilities(ExtensionServerMixin):
         assert grant.id not in [
             g["id"] for g in await EXT_OAuthProvider.list_grants(user_b.id)
         ]
+
+    async def test_ability_probes_flat_with_unrelated_data(
+        self, server, admin_a, user_b
+    ):
+        """Registering a client and withdrawing a consent read that one, and a
+        user who consented to nothing lists none, however many others there
+        are. oauth_provider_rotate_signing_keys stays in
+        ability_probes_pending.json, as its route does in the routes' list: it
+        reads every key that is still published."""
+        registry = server.app.state.model_registry
+        nobody = create_user(server).id
+
+        async def registered():
+            return await EXT_OAuthProvider.register_client(
+                admin_a.id, "Probed App", [REDIRECT], allowed_scopes=["openid"]
+            )
+
+        async def withdrawn():
+            made = await registered()
+            client = OauthClientManager(
+                requester_id=admin_a.id, model_registry=registry
+            ).get(id=made["id"])
+            grant = OauthGrantManager(
+                requester_id=user_b.id, model_registry=registry
+            ).consent(client, ["openid"])
+            await EXT_OAuthProvider.revoke_grant(user_b.id, grant.id)
+
+        database = registry.database_manager
+        await assert_abilities_flat(
+            {
+                "oauth_provider.oauth_provider_register_client": lambda: registered(),
+                "oauth_provider.oauth_provider_revoke_grant": lambda: withdrawn(),
+                "oauth_provider.oauth_provider_list_grants": lambda: (
+                    EXT_OAuthProvider.list_grants(nobody)
+                ),
+            },
+            database.engine,
+            extension_tables(database.Base.metadata, "oauth_provider"),
+        )
 
     async def test_a_grant_cannot_be_made_for_someone_else(
         self, server, admin_a, user_b

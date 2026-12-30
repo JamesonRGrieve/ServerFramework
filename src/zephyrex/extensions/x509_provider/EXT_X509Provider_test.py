@@ -35,6 +35,7 @@ from zephyrex.extensions.x509_provider.PRV_X509CertificateAuthority import (
 )
 from zephyrex.lib.Environment import env, refresh_settings
 from zephyrex.logic.BLL_Providers import ProviderInstanceSettingModel
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
 from zephyrex.testing.factories import create_user, generate_test_email
 from zephyrex.testing.QueryProbes import (
     ProbeContext,
@@ -695,6 +696,37 @@ class TestX509Provider(ExtensionServerMixin):
         parsed = x509.load_pem_x509_crl(crl["crl_pem"].encode())
         serial = int(issued["certificate"]["serial_number"], 16)
         assert parsed.get_revoked_certificate_by_serial_number(serial) is not None
+
+    async def test_ability_probes_flat_with_unrelated_data(
+        self, server, authority, admin_a
+    ):
+        """Issuing and revoking read the one certificate, and a user with none
+        lists none, however many others were issued."""
+        nobody = create_user(server, email=generate_test_email("x509-none")).id
+
+        async def issued():
+            return await EXT_X509Provider.x509_provider_issue_cert(
+                requester_id=admin_a.id, csr_pem=csr_pem()
+            )
+
+        async def revoked():
+            made = await issued()
+            await EXT_X509Provider.x509_provider_revoke_cert(
+                requester_id=admin_a.id, certificate_id=made["certificate"]["id"]
+            )
+
+        database = server.app.state.model_registry.database_manager
+        await assert_abilities_flat(
+            {
+                "x509_provider.x509_provider_issue_cert": lambda: issued(),
+                "x509_provider.x509_provider_revoke_cert": lambda: revoked(),
+                "x509_provider.x509_provider_list_certs": lambda: (
+                    EXT_X509Provider.x509_provider_list_certs(requester_id=nobody)
+                ),
+            },
+            database.engine,
+            extension_tables(database.Base.metadata, "x509_provider"),
+        )
 
     async def test_abilities_need_a_requester_and_a_known_reason(self, authority):
         with pytest.raises(HTTPException) as missing:
