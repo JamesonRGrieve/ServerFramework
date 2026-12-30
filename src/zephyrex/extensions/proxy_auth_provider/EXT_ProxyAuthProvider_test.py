@@ -35,6 +35,11 @@ from zephyrex.logic.BLL_Providers import (
     ProviderInstanceSettingManager,
     ProviderManager,
 )
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
 
 SECRET = "a-shared-secret-of-at-least-32-bytes!"
 Answer = Tuple[int, Dict[str, str], List[bytes], bool]
@@ -596,3 +601,47 @@ class TestProxy(ExtensionServerMixin):
             )
             assert response.status_code == 405, method
         assert upstream.received == []
+
+    # Query probes (zephyrex.testing.QueryProbes). A copy of an instance keeps
+    # its name, and an upstream is looked up by name: each call declares its
+    # own, so the copies are of other upstreams.
+    def test_query_probes_flat_with_unrelated_data(
+        self, server, declare, upstream, user_b, team_b
+    ):
+        """A proxied request reads its own upstream and its settings, however
+        many others are declared."""
+        upstream.routes["/item"] = plain()
+
+        def probe(method: str) -> Callable[[ProbeContext], Any]:
+            def call(context: ProbeContext) -> Any:
+                name, _ = declare(upstream.base_url)
+                # A session cookie would need a CSRF token to DELETE.
+                context.server.cookies.clear()
+                return context.server.request(
+                    method, f"/v1/proxy/{name}/item", headers=context.headers
+                )
+
+            return call
+
+        probes = {
+            "ProxyAuthManager.get_route": probe("GET"),
+            "ProxyAuthManager.delete_route": probe("DELETE"),
+        }
+        routes = [r for r in iter_custom_routes(server.app) if r.key in probes]
+        assert {route.key for route in routes} == set(probes)
+        declare(upstream.base_url)
+        database = server.app.state.model_registry.database_manager
+        tables = database.Base.metadata.tables
+        assert_probes_flat(
+            routes,
+            probes,
+            ProbeContext(
+                server=server,
+                user=user_b,
+                team=team_b,
+                entity=None,
+                headers=auth(user_b),
+            ),
+            database.engine,
+            [tables["provider_instances"], tables["provider_instance_settings"]],
+        )

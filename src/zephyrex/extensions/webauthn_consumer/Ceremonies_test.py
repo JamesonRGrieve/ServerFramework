@@ -36,6 +36,7 @@ from zephyrex.extensions.webauthn_consumer.SoftwareAuthenticator_test import (
     b64url,
 )
 from zephyrex.lib.Environment import env
+from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
 from zephyrex.lib.SessionCookies import SESSION_COOKIE
 from zephyrex.logic.BLL_Auth import UserModel
 from zephyrex.testing.factories import (
@@ -45,6 +46,12 @@ from zephyrex.testing.factories import (
     create_user,
     current_if_match,
 )
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 RP_ID = "example.test"
 ORIGIN = "https://app.example.test"
@@ -890,3 +897,85 @@ class TestReauthentication:
         assert sign_in_methods(user.id, registry(server))["passkey"] is False
         register(server, user, key)
         assert sign_in_methods(user.id, registry(server))["passkey"] is True
+
+
+# Query probes (zephyrex.testing.QueryProbes). A ceremony is options, then
+# verify, so each probe runs both, for a new user: a copy of a key belongs to
+# the same person, and their options name all their keys.
+def _probe_user(context: ProbeContext) -> Any:
+    reset_rate_limit_counts()
+    context.server.cookies.clear()
+    return new_user(context.server)
+
+
+def _probe_registration(context: ProbeContext) -> Any:
+    user = _probe_user(context)
+    begun = begin_registration(context.server, user.jwt)
+    return finish_registration(
+        context.server,
+        user.jwt,
+        begun["ceremony_id"],
+        SoftwareAuthenticator().create(begun["public_key"], ORIGIN),
+    )
+
+
+def _probe_sign_in(context: ProbeContext) -> Any:
+    user, key = _probe_user(context), SoftwareAuthenticator()
+    register(context.server, user, key)
+    return sign_in(context.server, key, user.email)
+
+
+def _probe_second_factor(context: ProbeContext) -> Any:
+    user, key = _probe_user(context), SoftwareAuthenticator()
+    register(context.server, user, key)
+    challenge = TestSecondFactor._password_login(context.server, user)
+    return TestSecondFactor._answer(context.server, challenge, key)
+
+
+def _probe_reauthentication(context: ProbeContext) -> Any:
+    user, key = _probe_user(context), SoftwareAuthenticator()
+    register(context.server, user, key)
+    context.server.cookies.clear()
+    started = context.server.post(
+        REAUTHENTICATE_OPTIONS, json={}, headers=bearer(user.jwt)
+    )
+    assert started.status_code == 200, started.text
+    begun = started.json()
+    context.server.cookies.clear()
+    return context.server.post(
+        REAUTHENTICATE_VERIFY,
+        json={
+            "ceremony_id": begun["ceremony_id"],
+            "credential": key.get(begun["public_key"], ORIGIN),
+        },
+        headers=bearer(user.jwt),
+    )
+
+
+QUERY_PROBES = {
+    "WebAuthnCeremonyManager.register_options": _probe_registration,
+    "WebAuthnCeremonyManager.register_verify": _probe_registration,
+    "WebAuthnCeremonyManager.authenticate_options": _probe_sign_in,
+    "WebAuthnCeremonyManager.authenticate_verify": _probe_sign_in,
+    "WebAuthnCeremonyManager.mfa_options": _probe_second_factor,
+    "WebAuthnCeremonyManager.mfa_verify": _probe_second_factor,
+    "WebAuthnCeremonyManager.reauthenticate_options": _probe_reauthentication,
+    "WebAuthnCeremonyManager.reauthenticate_verify": _probe_reauthentication,
+}
+
+
+class TestQueryProbes:
+    def test_query_probes_flat_with_unrelated_data(self, server: TestClient) -> None:
+        """A ceremony reads its own challenge and its user's keys, however
+        many other keys and ceremonies there are."""
+        register(server, new_user(server), SoftwareAuthenticator())
+        routes = [r for r in iter_custom_routes(server.app) if r.key in QUERY_PROBES]
+        assert {route.key for route in routes} == set(QUERY_PROBES)
+        database = registry(server).database_manager
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(server=server, user=None, team=None, entity=None, headers={}),
+            database.engine,
+            extension_tables(database.Base.metadata, "webauthn_consumer"),
+        )
