@@ -26,6 +26,12 @@ from zephyrex.extensions.entitlements.BLL_Entitlements import (
 from zephyrex.extensions.entitlements.EXT_Entitlements import EXT_Entitlements
 from zephyrex.extensions.entitlements.Plans import Plan
 from zephyrex.lib.Environment import env
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 BASIC = Plan(name="basic", rank=0, features=frozenset({"map"}), limits={"people": 10})
 PLUS = Plan(
@@ -81,11 +87,53 @@ def plans():
     Plans.PRODUCTS.update(saved_products)
 
 
-# Query probes (zephyrex.testing.QueryProbes): EntitlementSeatManager's six
-# routes stay in query_probes_pending.json. current, seats and purchase read
-# every seat, subscription or payment the requester has, and the world's
-# copies are the prober's own; give_seat and take_back_seat meet the plan's
-# seat count with the copies (402); products reads no table.
+# Query probes (zephyrex.testing.QueryProbes). The world's copies are more
+# seats between two others: a prober with a plan and no seat out reads its own
+# plan and seats, and gives its one seat and takes it back in each call.
+# purchase_route stays pending: it pays a provider; products_route reads no
+# table.
+def _probe_plan(context: ProbeContext) -> Any:
+    return context.server.get("/v1/entitlement", headers=context.headers)
+
+
+def _probe_seats(context: ProbeContext) -> Any:
+    return context.server.get("/v1/entitlement/seats", headers=context.headers)
+
+
+def _give(context: ProbeContext) -> Any:
+    given = context.server.post(
+        "/v1/entitlement/seats",
+        json={"user_id": context.extra["mate"].id},
+        headers=context.headers,
+    )
+    assert given.status_code == 200, given.text
+    return given
+
+
+def _probe_take_back(context: ProbeContext) -> Any:
+    seat = _give(context).json()["id"]
+    return context.server.delete(
+        f"/v1/entitlement/seats/{seat}", headers=context.headers
+    )
+
+
+def _probe_give(context: ProbeContext) -> Any:
+    given = _give(context)
+    taken = context.server.delete(
+        f"/v1/entitlement/seats/{given.json()['id']}", headers=context.headers
+    )
+    assert taken.status_code == 200, taken.text
+    return given
+
+
+QUERY_PROBES = {
+    "EntitlementSeatManager.current_route": _probe_plan,
+    "EntitlementSeatManager.seats_route": _probe_seats,
+    "EntitlementSeatManager.give_seat_route": _probe_give,
+    "EntitlementSeatManager.take_back_seat_route": _probe_take_back,
+}
+
+
 class TestEntitlements(ExtensionServerMixin):
     extension_class = EXT_Entitlements
 
@@ -134,6 +182,36 @@ class TestEntitlements(ExtensionServerMixin):
         assert response.status_code == 200, response.text
         body: Dict[str, Any] = response.json()
         return body
+
+    def test_query_probes_flat_with_unrelated_data(self, server):
+        """One's plan and seats take the same work however many seats others
+        give one another."""
+        giver, prober = self._new_user(server), self._new_user(server)
+        for user, mate in (
+            (giver, self._teammate_of(server, giver)),
+            (prober, self._teammate_of(server, prober)),
+        ):
+            self._subscribe(server, user.id, active=True)
+            context = ProbeContext(
+                server=server,
+                user=user,
+                team=None,
+                entity=None,
+                headers=self._headers(user),
+                extra={"mate": mate},
+            )
+            if user is giver:
+                _give(context)
+        routes = [r for r in iter_custom_routes(server.app) if r.key in QUERY_PROBES]
+        assert {route.key for route in routes} == set(QUERY_PROBES)
+        database = server.app.state.model_registry.database_manager
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            context,
+            database.engine,
+            extension_tables(database.Base.metadata, "entitlements"),
+        )
 
     def test_everyone_starts_on_the_free_plan(self, server, user_b):
         body = self._plan(server, user_b)
