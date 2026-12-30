@@ -21,6 +21,9 @@ from zephyrex.extensions.ai_agents.BLL_AI_Agents import (
 )
 from zephyrex.extensions.ai_agents.EXT_AI_Agents import EXT_AI_Agents
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
+from zephyrex.testing.factories import create_user
+from zephyrex.testing.WorldCopy import extension_tables
 
 
 class TestAbilities(ExtensionServerMixin):
@@ -54,6 +57,27 @@ class TestAbilities(ExtensionServerMixin):
         theirs = self._agent(admin_b, model_registry)
         ids = {a["id"] for a in await EXT_AI_Agents.list_agents(admin_a.id)}
         assert mine.id in ids and theirs.id not in ids
+
+    async def test_query_probes_flat_with_unrelated_data(
+        self, server, admin_a, model_registry
+    ):
+        agent = self._agent(admin_a, model_registry)
+        due = datetime.now(timezone.utc) + timedelta(days=1)
+        await EXT_AI_Agents.schedule_task(
+            admin_a.id, agent.id, "probe", due_at=due.isoformat()
+        )
+        nobody = create_user(server)
+        manager = model_registry.database_manager
+        await assert_abilities_flat(
+            {
+                "ai_agents.list_agents": lambda: EXT_AI_Agents.list_agents(nobody.id),
+                "ai_agents.list_tasks": lambda: EXT_AI_Agents.list_tasks(
+                    admin_a.id, agent.id
+                ),
+            },
+            manager.engine,
+            extension_tables(manager.Base.metadata, "ai_agents"),
+        )
 
     async def test_a_one_shot_task(self, admin_a, model_registry):
         agent = self._agent(admin_a, model_registry)

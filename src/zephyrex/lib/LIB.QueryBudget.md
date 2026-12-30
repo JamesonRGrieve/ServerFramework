@@ -85,6 +85,12 @@ task or thread the request started) stops counting when the scope closes.
   and it is called again. Its statements and rows read must not grow by one
   per copy. The framework's routes start in
   `testing/query_probes_pending.json`, which only shrinks.
+- **Ability probes** (`zephyrex.testing.AbilityProbes`): the same for each
+  ability that takes a `requester_id`. A test calls
+  `assert_abilities_flat({"extension.ability": lambda: ...}, engine, tables)`;
+  one that lists all its user has is probed as a user with none. The
+  framework's start in `testing/ability_probes_pending.json`, which only
+  shrinks.
 - **Query lint** (`zephyrex.testing.QueryLint`, in `AbstractEXTTest`): reads
   the extension's source for `list()` with no arguments, listed rows
   filtered in Python by an attribute, and `list()` once per loop item. A

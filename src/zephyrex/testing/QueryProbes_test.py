@@ -11,6 +11,11 @@ from typing import Any, Dict
 import pytest
 
 from zephyrex.lib.QueryBudget import QueryReport
+from zephyrex.testing.AbilityProbes import (
+    abilities_pending,
+    measure_ability,
+    user_abilities,
+)
 from zephyrex.testing.QueryProbes import (
     ProbeWork,
     extension_of,
@@ -119,3 +124,33 @@ def test_every_mounted_framework_route_is_pending_or_probed(app: Any) -> None:
         and f'"{route.key}"' not in tests
     )
     assert not missing, f"Custom routes with no query probe: {missing}"
+
+
+def test_pending_abilities_are_all_loaded(app: Any) -> None:
+    keys = set(user_abilities(app.state.model_registry))
+    assert len(keys) > 100, "the walk reached too few abilities"
+    stale = sorted(abilities_pending() - keys)
+    assert not stale, f"ability_probes_pending.json names no ability: {stale}"
+
+
+def test_every_ability_that_acts_for_a_user_is_pending_or_probed(app: Any) -> None:
+    """As for routes: a probe is found by its name, quoted in a test file."""
+    import zephyrex
+
+    root = Path(zephyrex.__file__).parent
+    tests = "\n".join(p.read_text() for p in root.rglob("*_test.py"))
+    keys = {
+        name
+        for name, method in user_abilities(app.state.model_registry).items()
+        if method.__module__.startswith("zephyrex.")
+    }
+    probed = {name for name in keys if f'"{name}": lambda' in tests}
+    missing = sorted(keys - probed - abilities_pending())
+    assert not missing, f"Abilities with no query probe: {missing}"
+    both = sorted(probed & abilities_pending())
+    assert not both, f"Drop these from ability_probes_pending.json: {both}"
+
+
+async def test_an_ability_probe_that_runs_no_statement_fails() -> None:
+    with pytest.raises(AssertionError, match="ran no statement"):
+        await measure_ability("rolls.roll", lambda: None)

@@ -19,10 +19,21 @@ from __future__ import annotations
 
 import inspect
 import json
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+)
 
 from zephyrex.lib.CustomRoute import CustomRouteSpec
 from zephyrex.lib.QueryBudget import QueryReport, collect_reports
@@ -182,6 +193,23 @@ def growth(before: ProbeWork, after: ProbeWork, copies: int) -> List[str]:
     return found
 
 
+@contextmanager
+def grown_world(engine: Any, tables: List[Any]) -> Iterator[Any]:
+    """``tables`` grown by PROBE_COPIES copies of themselves, taken out again
+    at the end for the tests that share the database."""
+    from zephyrex.testing.WorldCopy import copy_world, remove_world
+
+    copied = copy_world(engine, tables, PROBE_COPIES)
+    assert copied.copied, (
+        f"Copying {[t.name for t in tables]} added nothing "
+        f"(skipped: {copied.skipped}); the probes would measure nothing"
+    )
+    try:
+        yield copied
+    finally:
+        remove_world(engine, tables, copied)
+
+
 def assert_probes_flat(
     routes: Iterable[CustomRoute],
     probes: Mapping[str, QueryProbe],
@@ -193,26 +221,17 @@ def assert_probes_flat(
     copies of themselves, measure again, and fail on any route whose work
     grew: the check every probe runs, whatever test class declares it. The
     copies are taken out again, for the tests that share the database."""
-    from zephyrex.testing.WorldCopy import copy_world, remove_world
-
     probed = [route for route in routes if route.key in probes]
     assert probed, "no route has a probe here; the check would measure nothing"
     before = {route.key: measure(probes[route.key], context, route) for route in probed}
-    copied = copy_world(engine, tables, PROBE_COPIES)
-    assert copied.copied, (
-        f"Copying {[t.name for t in tables]} added nothing "
-        f"(skipped: {copied.skipped}); the probes would measure nothing"
-    )
     failures = []
-    try:
+    with grown_world(engine, tables) as copied:
         for route in probed:
             after = measure(probes[route.key], context, route)
             failures += [
                 f"{route.name}: {problem}"
                 for problem in growth(before[route.key], after, PROBE_COPIES)
             ]
-    finally:
-        remove_world(engine, tables, copied)
     assert not failures, (
         "\n".join(failures) + f"\n(copied: {copied.copied}; "
         f"not copied: {copied.skipped})"

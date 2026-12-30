@@ -10,6 +10,9 @@ from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.ai_prompts.EXT_AI_Prompts import EXT_AI_Prompts
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.pydantic2.registry import ModelRegistry
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
+from zephyrex.testing.factories import create_user
+from zephyrex.testing.WorldCopy import extension_tables
 
 
 class TestAbilities(ExtensionServerMixin):
@@ -56,3 +59,26 @@ class TestAbilities(ExtensionServerMixin):
         with pytest.raises(HTTPException) as raised:
             await EXT_AI_Prompts.list_prompts("")
         assert raised.value.status_code == 400
+
+    async def test_query_probes_flat_with_unrelated_data(self, server, admin_a):
+        saved = await EXT_AI_Prompts.save_prompt(admin_a.id, "Probe", "{A}")
+        nobody = create_user(server)
+        manager = server.app.state.model_registry.database_manager
+        await assert_abilities_flat(
+            {
+                "ai_prompts.list_prompts": lambda: EXT_AI_Prompts.list_prompts(
+                    nobody.id
+                ),
+                "ai_prompts.get_prompt": lambda: EXT_AI_Prompts.get_prompt(
+                    admin_a.id, saved["id"]
+                ),
+                "ai_prompts.build_prompt": lambda: EXT_AI_Prompts.build_prompt(
+                    admin_a.id, saved["id"], {"A": "x"}
+                ),
+                "ai_prompts.save_prompt": lambda: EXT_AI_Prompts.save_prompt(
+                    admin_a.id, "Probe", "{A}", prompt_id=saved["id"]
+                ),
+            },
+            manager.engine,
+            extension_tables(manager.Base.metadata, "ai_prompts"),
+        )
