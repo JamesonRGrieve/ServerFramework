@@ -26,6 +26,7 @@ from zephyrex.extensions.entitlements.BLL_Entitlements import (
 from zephyrex.extensions.entitlements.EXT_Entitlements import EXT_Entitlements
 from zephyrex.extensions.entitlements.Plans import Plan
 from zephyrex.lib.Environment import env
+from zephyrex.testing.factories import if_match_of
 from zephyrex.testing.QueryProbes import (
     ProbeContext,
     assert_probes_flat,
@@ -111,16 +112,19 @@ def _give(context: ProbeContext) -> Any:
 
 
 def _probe_take_back(context: ProbeContext) -> Any:
-    seat = _give(context).json()["id"]
+    seat = _give(context).json()
     return context.server.delete(
-        f"/v1/entitlement/seats/{seat}", headers=context.headers
+        f"/v1/entitlement/seats/{seat['id']}",
+        headers={**context.headers, **if_match_of(seat)},
     )
 
 
 def _probe_give(context: ProbeContext) -> Any:
     given = _give(context)
+    seat = given.json()
     taken = context.server.delete(
-        f"/v1/entitlement/seats/{given.json()['id']}", headers=context.headers
+        f"/v1/entitlement/seats/{seat['id']}",
+        headers={**context.headers, **if_match_of(seat)},
     )
     assert taken.status_code == 200, taken.text
     return given
