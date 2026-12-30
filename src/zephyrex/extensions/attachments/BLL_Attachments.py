@@ -180,7 +180,7 @@ class AssetModel(ApplicationModel, UpdateMixinModel, metaclass=ModelMeta):
     name: str = Field(..., description="The file's name")
     content_type: str = Field(..., description="Its media type")
     size: int = Field(..., description="Its length in bytes")
-    sha256: str = Field(..., description="The SHA-256 of its bytes, in hex")
+    sha256: str = Field(..., description="The SHA-256 of its stored bytes, in hex")
     provider: str = Field(..., description="The cloud provider holding it")
     path: str = Field(..., description="Its path in that provider's store")
     encrypted: bool = Field(False, description="Whether its stored bytes are encrypted")
@@ -312,7 +312,9 @@ class AssetManager(AbstractBLLManager, RouterMixin):
             name=cleaned,
             content_type=content_type,
             size=len(content),
-            sha256=hashlib.sha256(content).hexdigest(),
+            # Of an encrypted file, the hash of what it encrypts to: its own
+            # would tell whoever reads the database which known file it is.
+            sha256=hashlib.sha256(kept).hexdigest(),
             provider=str(stored["provider"]),
             path=str(stored.get("path", path)),
         )

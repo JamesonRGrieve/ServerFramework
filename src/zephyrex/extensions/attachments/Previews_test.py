@@ -6,6 +6,7 @@ picture's preview reads wherever the picture does, a file stored encrypted
 is unreadable in the store and whole to its readers, and never falls back
 to plain storage."""
 
+import hashlib
 import io
 import uuid
 from typing import Any, Dict, Tuple
@@ -166,6 +167,9 @@ class TestPreviewsAndEncryption(StoredFiles):
         assert asset["encrypted"] is True
         # Its own size, not the stored one: what the quota counts.
         assert asset["size"] == len(content)
+        # The stored bytes' hash: the file's own would say which file it is.
+        stored = hashlib.sha256(store[asset["path"]]).hexdigest()
+        assert asset["sha256"] == stored != hashlib.sha256(content).hexdigest()
         # One object, no preview beside it, and nothing of the picture in it.
         assert list(store) == [asset["path"]]
         assert b"PNG" not in store[asset["path"]][:16]
