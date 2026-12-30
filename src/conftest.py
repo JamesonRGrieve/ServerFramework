@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-import gc
 import os
 import shutil
 import sys
@@ -658,20 +657,17 @@ def sandbox_credentials_for():
 
 @pytest.fixture(scope="module", autouse=True)
 def _module_collects_its_cycles():
-    """Run the cyclic collector once a module's fixtures are torn down.
+    """Run the cyclic collector once a module's fixtures are torn down, if
+    the worker's memory grew (``zephyrex.testing.collection``).
 
-    The collector runs by allocation counts, not module boundaries, so
-    garbage held in reference cycles can outlive its module on a worker.
-    On land/harness 68b75449, shard b climbed about 1.1G a minute to
-    14.29G and was OOM-killed (sf-tests-61); the same tree plus only a
-    memory trace that collects after every module held at 7.3G
-    (sf-tests-62). An autouse module fixture is set up before the
-    module's own fixtures, so this runs after they are torn down."""
+    An autouse module fixture is set up before the module's own fixtures, so
+    this runs after they are torn down."""
     yield
-    gc.collect()
+    collect_if_grown()
 
 
 from conftest_http import local_http_server  # noqa: F401
+from zephyrex.testing.collection import collect_if_grown  # noqa: E402
 from zephyrex.testing.network import offline  # noqa: F401,E402
 
 # Test modules import these from ``conftest``; they live in the packaged
