@@ -3,11 +3,12 @@
 
 Every :data:`TICK_SECONDS`, in one worker of the server, it runs
 ``ship_entries``. When InfluxDB is away the entries wait in ``audit_logs`` and
-the next tick tries again; nothing is given up on.
+the next tick tries again; nothing is given up on. An entry InfluxDB refuses
+for what it holds is tried again when the server next starts.
 """
 
 import asyncio
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Set
 
 from zephyrex.extensions.meta_logging.InfluxAuditStore import ship_entries
 from zephyrex.lib.Logging import logger
@@ -36,10 +37,11 @@ class AuditShippingService(AbstractService):
             **kwargs,
         )
         self.model_registry = model_registry
+        self._refused: Set[str] = set()
 
     async def update(self) -> None:
         try:
-            await asyncio.to_thread(ship_entries, self.model_registry)
+            await asyncio.to_thread(ship_entries, self.model_registry, self._refused)
         except Exception as exc:  # InfluxDB or the database is away: next tick
             logger.warning(
                 "meta_logging: audit entries wait, InfluxDB did not take them "

@@ -10,7 +10,7 @@ agree with whatever these queries assume."""
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator, List
+from typing import Any, Iterator, List, Set
 
 import pytest
 from fastapi import HTTPException
@@ -21,6 +21,8 @@ from zephyrex.extensions.meta_logging.BLL_Meta_Logging import (
     AuditLogModel,
 )
 from zephyrex.extensions.meta_logging.InfluxAuditStore import (
+    InfluxAuditStore,
+    _remove_rows,
     audit_store,
     flux_text,
     purge_entries,
@@ -67,6 +69,11 @@ def _log(registry: Any, action: str, **fields: Any) -> AuditLogModel:
 
 def _waiting(registry: Any, action: str) -> List[Any]:
     return live_rows(AuditLogModel, registry, where=lambda db: [db.action == action])
+
+
+def purge_entries_of(registry: Any, action: str) -> None:
+    """Leave no entry behind for the tests that send all there is."""
+    _remove_rows(registry, [entry.id for entry in _waiting(registry, action)])
 
 
 @pytest.fixture
@@ -121,6 +128,59 @@ class TestWhileInfluxDBIsAway:
             with pytest.raises(HTTPException) as refused:
                 _manager(registry).list(**criteria)
             assert refused.value.status_code == 422
+
+
+class TestAnEntryInfluxDBRefuses:
+    """What a refusal does to the entries around it: the writes are stood in
+    for, the table is the app's own."""
+
+    @pytest.fixture
+    def refuse(self, monkeypatch: pytest.MonkeyPatch) -> Any:
+        """Refuse any batch holding the entry named, with a status."""
+        rest = pytest.importorskip("influxdb_client.rest")
+        for name, value in CLOSED.items():
+            monkeypatch.setenv(name, value)
+        written: List[str] = []
+
+        def refusing(entry_id: str, status: int) -> List[str]:
+            def write(self: Any, entries: Any) -> None:
+                if entry_id in [entry.id for entry in entries]:
+                    raise rest.ApiException(status=status, reason="refused")
+                written.extend(entry.id for entry in entries)
+
+            monkeypatch.setattr(InfluxAuditStore, "write", write)
+            return written
+
+        return refusing
+
+    def test_it_waits_alone_and_the_rest_go(
+        self, registry: Any, action: str, refuse: Any
+    ) -> None:
+        entries = [_log(registry, action) for _ in range(7)]
+        bad = entries[2].id
+        written = refuse(bad, 422)
+        refused: Set[str] = set()
+        ship_entries(registry, refused)
+        assert refused == {bad}
+        assert [entry.id for entry in _waiting(registry, action)] == [bad]
+        assert {entry.id for entry in entries} - set(written) == {bad}
+
+        later = _log(registry, action)
+        assert ship_entries(registry, refused) == 1
+        assert written[-1] == later.id
+        purge_entries_of(registry, action)
+
+    def test_a_refusal_of_the_token_sets_nothing_aside(
+        self, registry: Any, action: str, refuse: Any
+    ) -> None:
+        entry = _log(registry, action)
+        refuse(entry.id, 401)
+        refused: Set[str] = set()
+        with pytest.raises(Exception, match="401"):
+            ship_entries(registry, refused)
+        assert refused == set()
+        assert [waiting.id for waiting in _waiting(registry, action)] == [entry.id]
+        purge_entries_of(registry, action)
 
 
 @pytest.mark.external_api(provider="influxdb")

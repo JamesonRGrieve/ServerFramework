@@ -4,7 +4,9 @@
 Every entry is first a row of ``audit_logs``, in the app's own database, so
 an InfluxDB outage neither loses an entry nor refuses the action it records.
 ``ship_entries`` then writes waiting rows to InfluxDB and removes each once
-InfluxDB has confirmed it: the table holds only what is not sent yet. A crash
+InfluxDB has confirmed it: the table holds only what is not sent yet. An entry
+InfluxDB refuses for what it holds stays there, logged as an error, and the
+ones after it still go. A crash
 between the two sends the same point again, which InfluxDB stores once.
 
 Set up means: the app loaded the ``database`` extension, and its root
@@ -22,7 +24,7 @@ import json
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from fastapi import HTTPException
 from sqlalchemy import delete
@@ -33,6 +35,11 @@ from zephyrex.logic.RootAccess import db_for, live_row
 
 MEASUREMENT = "audit_log"
 BATCH_SIZE = 500
+# Answers to a write that are about the points in it, not about the server,
+# the token or the bucket.
+_REFUSED_POINTS = frozenset({400, 413, 422})
+# More refused entries than this is no longer about single entries.
+MAX_REFUSED = 1000
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _TAGS = ("action", "resource_type", "success")
 # Stored as fields of their own, to filter and sort by; "" stands for none.
@@ -297,31 +304,67 @@ def _remove_rows(model_registry: Any, ids: Sequence[str]) -> int:
         return int(result.rowcount)
 
 
-def ship_entries(model_registry: Any) -> int:
+def _write_each(
+    store: InfluxAuditStore, entries: Sequence[Any], refused: Set[str]
+) -> List[str]:
+    """Write ``entries``; the ids of those InfluxDB took. A batch refused for
+    what is in it is halved until the entries at fault stand alone: their ids
+    go to ``refused``. Any other failure is raised."""
+    from influxdb_client.rest import ApiException
+
+    try:
+        store.write(entries)
+        return [entry.id for entry in entries]
+    except ApiException as error:
+        if error.status not in _REFUSED_POINTS:
+            raise
+        if len(entries) == 1:
+            refused.add(entries[0].id)
+            logger.error(
+                "meta_logging: InfluxDB refuses audit entry %s (%s %s); it stays "
+                "in audit_logs",
+                entries[0].id,
+                error.status,
+                error.reason,
+            )
+            return []
+    middle = len(entries) // 2
+    return [
+        *_write_each(store, entries[:middle], refused),
+        *_write_each(store, entries[middle:], refused),
+    ]
+
+
+def ship_entries(model_registry: Any, refused: Optional[Set[str]] = None) -> int:
     """Send waiting entries, oldest first, until none is left; how many went.
-    Raises when InfluxDB does not confirm a batch, which then stays."""
+    Raises when InfluxDB does not confirm a batch, which then stays. Entries
+    in ``refused`` are passed over, and those InfluxDB refuses are added."""
     store = audit_store(model_registry)
     if store is None:
         return 0
+    refused = set() if refused is None else refused
     from zephyrex.extensions.meta_logging.BLL_Meta_Logging import AuditLogModel
     from zephyrex.logic.RootAccess import root_id
 
     db = db_for(AuditLogModel, model_registry)
     sent = 0
     while True:
+        if len(refused) > MAX_REFUSED:
+            raise RuntimeError(f"InfluxDB refuses over {MAX_REFUSED} audit entries")
         entries = db.list(
             requester_id=root_id(),
             model_registry=model_registry,
             return_type="dto",
             override_dto=AuditLogModel,
+            filters=[db.id.not_in(refused)] if refused else [],
             order_by=[db.created_at.asc(), db.id.asc()],
             limit=BATCH_SIZE,
         )
         if not entries:
             return sent
-        store.write(entries)
-        _remove_rows(model_registry, [entry.id for entry in entries])
-        sent += len(entries)
+        taken = _write_each(store, entries, refused)
+        _remove_rows(model_registry, taken)
+        sent += len(taken)
 
 
 def purge_entries(model_registry: Any, entries: Sequence[Dict[str, Any]]) -> int:

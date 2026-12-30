@@ -76,7 +76,9 @@ back to) names a 2.x server keeps its audit log there (`InfluxAuditStore.py`).
 - An entry is first a row of `audit_logs`. The `audit_shipping` service sends
   waiting rows every 5 seconds, in one worker of the server, and removes each
   once InfluxDB has confirmed it. While InfluxDB is away entries wait there: none
-  is lost and no action is refused.
+  is lost and no action is refused. An entry InfluxDB itself refuses (400, 413,
+  422) stays in the table, is logged as an error and holds up no other; it is
+  tried again when the server next starts.
 - `AuditLogManager`'s `get`, `list`, `search` and `count` answer sent and waiting
   entries as one log, or 503 while InfluxDB is away. They filter and sort by
   `action`, `resource_type`, `resource_id`, `user_id`, `created_by_user_id`,
