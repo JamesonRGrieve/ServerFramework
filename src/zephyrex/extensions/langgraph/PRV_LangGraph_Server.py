@@ -26,6 +26,7 @@ from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 MAX_ANSWER_CHARACTERS = 1_000_000
 MAX_ERROR_CHARACTERS = 500
 FAILED = "__error__"
+MARK = "zephyrex_started_by"
 
 
 class PRV_LangGraph_Server(AbstractLangGraphProvider):
@@ -96,9 +97,22 @@ class PRV_LangGraph_Server(AbstractLangGraphProvider):
         ]
 
     @classmethod
-    async def start(cls, instance: ProviderInstanceModel) -> str:
-        made = cls.expected(await cls.send(instance, "POST", "/threads", {}), dict)
+    async def start(cls, instance: ProviderInstanceModel, mark: str) -> str:
+        asked = {"metadata": {MARK: mark}}
+        made = cls.expected(await cls.send(instance, "POST", "/threads", asked), dict)
         return str(cls.expected(made.get("thread_id"), str))
+
+    @classmethod
+    async def mark_of(
+        cls, instance: ProviderInstanceModel, thread_id: str
+    ) -> Optional[str]:
+        found = cls.expected(
+            await cls.send(instance, "GET", f"/threads/{thread_id}"), dict
+        )
+        # Every thread says its metadata: one that doesn't can't be told whose
+        # it is.
+        mark = cls.expected(found.get("metadata"), dict).get(MARK)
+        return None if mark is None else str(mark)
 
     @classmethod
     async def run(

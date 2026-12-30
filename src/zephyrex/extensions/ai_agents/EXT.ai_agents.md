@@ -131,7 +131,10 @@ Microsoft...), the one last signed in with. Connect one or more to it
 (`POST /v1/agent-account` `{agent_id, identity_id}`; the owner's own
 accounts only) and at their provider it uses no other. If those are paused
 (`PUT /v1/auth/oauth/identity/{id}/paused` `{paused}`) or unlinked its tools
-are refused there, until the connection is removed.
+are refused there, until the connection is removed. Pausing stops new use:
+a call already under way finishes, and a token already handed to one stays
+good at the provider until it expires (an hour or so). To end that at once,
+withdraw the app's access at the provider.
 
 ### Extensions a team switches off
 
@@ -143,7 +146,9 @@ of the user it acts as. What is off is no tool: a turn isn't offered it, and
 a chain's step fails saying so. A change counts from the next turn or step.
 
 This takes tools away and nothing else. It grants no ability, closes no
-route of the extension, and doesn't reach a member's agents outside the team.
+route of the extension, and doesn't reach a member's agents outside the team:
+a member can make an agent with no team and use there what the team switched
+off. It shapes what the team's agents do; it is no limit on its members.
 
 ## Routes
 

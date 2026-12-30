@@ -5,8 +5,9 @@
 Each provider instance is one server. Every ability names its server (the
 instance's name or id) and acts for the user named by ``requester_id``, so it
 reaches only the servers (and so the stored keys) that user can see. A
-thread, LangGraph's conversation, belongs to its server: whoever may use the
-server and knows a thread's id may read it.
+thread, LangGraph's conversation, is marked with who started it, and is
+nobody else's here. One started some other way has no mark: whoever may use
+its server and knows its id may read it and go on from it.
 
 A run is sent once. It may have acted before it failed, so a failure is the
 caller's to judge and never sent again. A run the caller stops waiting for is
@@ -16,8 +17,11 @@ The other way round, a LangGraph agent uses this server's routes as tools
 through its MCP endpoint (``MCP=true``; EXT.langgraph.md shows how).
 """
 
+import hashlib
 from abc import abstractmethod
 from typing import Any, ClassVar, Dict, List, Mapping, Optional, Set
+
+from fastapi import HTTPException
 
 from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractStaticExtension,
@@ -33,6 +37,12 @@ RUN_TIMEOUT_SECONDS = 300.0
 MAX_AGENTS = 1000
 MAX_NAME_LENGTH = 256
 INTERRUPTS = "__interrupt__"
+
+
+def thread_mark(user_id: str) -> str:
+    """What a thread carries of who started it: the same for the same user,
+    and no id of this server's."""
+    return hashlib.sha256(f"langgraph-thread:{user_id}".encode()).hexdigest()
 
 
 def run_request(
@@ -116,8 +126,15 @@ class AbstractLangGraphProvider(AbstractStaticProvider):
 
     @classmethod
     @abstractmethod
-    async def start(cls, instance: ProviderInstanceModel) -> str:
-        """A new thread's id."""
+    async def start(cls, instance: ProviderInstanceModel, mark: str) -> str:
+        """A new thread's id; the thread carries ``mark``."""
+
+    @classmethod
+    @abstractmethod
+    async def mark_of(
+        cls, instance: ProviderInstanceModel, thread_id: str
+    ) -> Optional[str]:
+        """The mark a thread carries, if any."""
 
     @classmethod
     @abstractmethod
@@ -176,11 +193,21 @@ class EXT_LangGraph(AbstractStaticExtension):
     async def start_langgraph_thread(
         cls, requester_id: str, server: str
     ) -> Dict[str, Any]:
-        """Start a thread, whose runs remember one another."""
+        """Start a thread, whose runs remember one another; it is the user's
+        alone."""
         started: str = await cls.rotate_on_instance(
-            server, "start", requester_id=requester_id
+            server, "start", thread_mark(requester_id), requester_id=requester_id
         )
         return {"thread_id": started}
+
+    @classmethod
+    async def _check_thread(cls, requester_id: str, server: str, thread: str) -> None:
+        """404 for a thread another user started."""
+        mark: Optional[str] = await cls.rotate_on_instance(
+            server, "mark_of", thread, requester_id=requester_id
+        )
+        if mark is not None and mark != thread_mark(requester_id):
+            raise HTTPException(status_code=404, detail="Thread not found")
 
     @classmethod
     @ability("run_langgraph_agent")
@@ -201,6 +228,8 @@ class EXT_LangGraph(AbstractStaticExtension):
         it again on the same thread with an ``answer``."""
         asked = run_request(agent, message, input, answer, thread_id)
         thread = path_segment(thread_id, "thread_id") if thread_id is not None else None
+        if thread is not None:
+            await cls._check_thread(requester_id, server, thread)
         with ask_once():
             state = await cls.rotate_on_instance(
                 server, "run", asked, thread, requester_id=requester_id
@@ -215,6 +244,7 @@ class EXT_LangGraph(AbstractStaticExtension):
         """A thread as it stands: its state, the agent's last words, and what
         it waits to be told."""
         thread = path_segment(thread_id, "thread_id")
+        await cls._check_thread(requester_id, server, thread)
         found: Dict[str, Any] = await cls.rotate_on_instance(
             server, "state", thread, requester_id=requester_id
         )

@@ -10,13 +10,13 @@ Add a provider instance of `langgraph_server` per server: its `url`, and its API
 |---|---|
 | `list_langgraph_servers` | The servers the user can see |
 | `list_langgraph_agents` | A server's agents |
-| `start_langgraph_thread` | Starts a thread, whose runs remember one another |
+| `start_langgraph_thread` | Starts a thread, whose runs remember one another; only the user who started it can use it from here |
 | `run_langgraph_agent` | Runs an agent to its end: a `message`, or the graph's own `input` |
 | `read_langgraph_thread` | A thread's state now |
 
 An agent that stops to ask something returns its `questions`. Run it again on the same thread with an `answer`.
 
-A run is sent once: it may have acted before it failed, so it is never retried. It may take up to 5 minutes, and is cancelled when the caller stops waiting. A thread belongs to its server, so anyone who may use the server and knows a thread's id can read it.
+A run is sent once: it may have acted before it failed, so it is never retried. It may take up to 5 minutes, and is cancelled when the caller stops waiting. A thread started here is marked with who started it (a hash, in its metadata), and is "not found" to anyone else. A thread started some other way has no mark: anyone who may use the server and knows its id can read it and go on from it. Whoever holds the server's own API key can read every thread.
 
 ## Their agents using this server
 

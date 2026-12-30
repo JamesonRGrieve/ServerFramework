@@ -25,6 +25,7 @@ from zephyrex.extensions.langgraph.EXT_LangGraph import (
     last_words,
     outcome,
     run_request,
+    thread_mark,
 )
 from zephyrex.extensions.langgraph.PRV_LangGraph_Server import PRV_LangGraph_Server
 from zephyrex.lib.Environment import env
@@ -71,6 +72,10 @@ def a_user(registry: Any) -> str:
         display_name="Test User",
     )
     return str(user.id)
+
+
+def a_thread(metadata: Dict[str, str]) -> httpx.Response:
+    return httpx.Response(200, json={"thread_id": THREAD, "metadata": metadata})
 
 
 def sent(request: httpx.Request) -> Any:
@@ -173,7 +178,25 @@ class TestServer:
 
     async def test_a_new_thread(self, server: Any, stand_in: StandIn) -> None:
         stand_in.on(HOST, httpx.Response(200, json={"thread_id": THREAD}), "/threads")
-        assert await PRV_LangGraph_Server.start(server) == THREAD
+        assert await PRV_LangGraph_Server.start(server, "ann") == THREAD
+        [request] = stand_in.to(HOST)
+        assert sent(request) == {"metadata": {module.MARK: "ann"}}
+
+    @pytest.mark.parametrize(
+        "carried, mark", [({module.MARK: "ann"}, "ann"), ({}, None)]
+    )
+    async def test_whose_a_thread_is(
+        self, server: Any, stand_in: StandIn, carried: Dict[str, str], mark: Any
+    ) -> None:
+        stand_in.on(HOST, a_thread(carried), f"/threads/{THREAD}")
+        assert await PRV_LangGraph_Server.mark_of(server, THREAD) == mark
+
+    async def test_a_thread_that_does_not_say(
+        self, server: Any, stand_in: StandIn
+    ) -> None:
+        stand_in.on(HOST, httpx.Response(200, json={"thread_id": THREAD}))
+        with pytest.raises(PermanentExternalError, match="not answer as"):
+            await PRV_LangGraph_Server.mark_of(server, THREAD)
 
     async def test_a_failed_run(self, server: Any, stand_in: StandIn) -> None:
         failed = {"__error__": {"error": "ValueError", "message": "no such tool"}}
@@ -186,7 +209,7 @@ class TestServer:
         with pytest.raises(PermanentExternalError, match="not answer as"):
             await PRV_LangGraph_Server.agents(server)
         with pytest.raises(PermanentExternalError, match="not answer as"):
-            await PRV_LangGraph_Server.start(server)
+            await PRV_LangGraph_Server.start(server, "ann")
 
     async def test_a_refused_key(self, server: Any, stand_in: StandIn) -> None:
         stand_in.on(HOST, httpx.Response(401, json={"detail": "no"}))
@@ -205,7 +228,7 @@ class TestServer:
         self, server: Any, stand_in: StandIn
     ) -> None:
         stand_in.on(HOST, httpx.Response(200, json={"thread_id": THREAD}))
-        await PRV_LangGraph_Server.start(server)
+        await PRV_LangGraph_Server.start(server, "ann")
         await PRV_LangGraph_Server.run(server, {}, None)
         waits = [r.extensions["timeout"]["read"] for r in stand_in.to(HOST)]
         assert waits == [30.0, RUN_TIMEOUT_SECONDS]
@@ -236,6 +259,8 @@ class TestAbilities:
             return httpx.Response(200, json=paused)
 
         stand_in.on(HOST, httpx.Response(200, json={"thread_id": THREAD}), "/threads")
+        mine = {module.MARK: thread_mark(ROOT)}
+        stand_in.on(HOST, a_thread(mine), f"/threads/{THREAD}")
         stand_in.on(HOST, answer, f"/threads/{THREAD}/runs/wait")
         started = await EXT_LangGraph.start_langgraph_thread(ROOT, server.name)
         thread = started["thread_id"]
@@ -251,9 +276,28 @@ class TestAbilities:
 
     async def test_a_thread_read_back(self, server: Any, stand_in: StandIn) -> None:
         state = {"values": SAID, "interrupts": [{"value": "Which?", "id": "2"}]}
+        # Started some other way: it carries no mark.
+        stand_in.on(HOST, a_thread({}), f"/threads/{THREAD}")
         stand_in.on(HOST, httpx.Response(200, json=state), f"/threads/{THREAD}/state")
         found = await EXT_LangGraph.read_langgraph_thread(ROOT, server.name, THREAD)
         assert (found["text"], found["questions"]) == ("Hi there", ["Which?"])
+
+    async def test_a_thread_is_its_starters_alone(
+        self, server: Any, stand_in: StandIn
+    ) -> None:
+        theirs = {module.MARK: thread_mark("someone else")}
+        stand_in.on(HOST, a_thread(theirs), f"/threads/{THREAD}")
+        for call in (
+            EXT_LangGraph.read_langgraph_thread(ROOT, server.name, THREAD),
+            EXT_LangGraph.run_langgraph_agent(
+                ROOT, server.name, "mailer", message="Hello", thread_id=THREAD
+            ),
+        ):
+            with pytest.raises(HTTPException) as refused:
+                await call
+            assert refused.value.status_code == 404
+        # Only whose it is was asked: nothing ran and nothing was read.
+        assert {r.url.path for r in stand_in.to(HOST)} == {f"/threads/{THREAD}"}
 
     async def test_a_run_that_failed_is_not_sent_again(
         self, server: Any, stand_in: StandIn
