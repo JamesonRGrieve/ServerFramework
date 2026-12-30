@@ -14,6 +14,21 @@ from zephyrex.extensions.audit_retention.EP_Retention_Admin import (
     resolve_retention_service_from_registry,
 )
 from zephyrex.extensions.audit_retention.BLL_RetentionService import RetentionService
+from zephyrex.extensions.audit_retention.MemoryHolds import MemoryHolds
+from zephyrex.lib.Environment import env
+from zephyrex.logic.RequestAuth import (
+    ROOT_KEY,
+    remember_authentication,
+    request_auth_scope,
+)
+
+
+def _service(*held: str, **options: Any) -> RetentionService:
+    """A service with a hold in place on each class ``held``."""
+    holds = MemoryHolds()
+    for name in held:
+        holds.place(name, "case", "root")
+    return RetentionService(registrations=[], holds=holds, **options)
 
 
 class _FakePrincipal:
@@ -35,6 +50,14 @@ def _make_app(
         return admin_principal
 
     app = FastAPI()
+
+    @app.middleware("http")
+    async def signed_in_with_roots_key(request: Any, call_next: Any) -> Any:
+        """What the framework's own middleware and auth record."""
+        with request_auth_scope():
+            remember_authentication(ROOT_KEY, None)
+            return await call_next(request)
+
     router = create_retention_admin_router(
         retention_service=retention_service,
         admin_check=admin_check,
@@ -44,7 +67,7 @@ def _make_app(
 
 
 def test_post_release_requires_admin_returns_401_when_unauthenticated():
-    svc = RetentionService(registrations=[])
+    svc = _service()
     client = _make_app(svc, raise_unauthenticated=True)
 
     resp = client.post(
@@ -57,8 +80,8 @@ def test_post_release_requires_admin_returns_401_when_unauthenticated():
 
 def test_post_release_returns_200_with_event_id_on_success():
     captured: List[Dict[str, Any]] = []
-    svc = RetentionService(registrations=[], audit_emit=captured.append)
-    client = _make_app(svc, admin_principal=_FakePrincipal("admin-42"))
+    svc = _service("audit_login", audit_emit=captured.append)
+    client = _make_app(svc, admin_principal=_FakePrincipal(env("ROOT_ID")))
 
     resp = client.post(
         "/admin/retention/legal-hold/release",
@@ -73,7 +96,7 @@ def test_post_release_returns_200_with_event_id_on_success():
     assert svc.is_released("audit_login")
     assert len(captured) == 1
     assert captured[0]["event_class"] == "retention_legal_hold_release"
-    assert captured[0]["requester_id"] == "admin-42"
+    assert captured[0]["requester_id"] == env("ROOT_ID")
     assert captured[0]["reason"] == "case closed"
 
 
@@ -81,8 +104,8 @@ def test_post_release_answers_503_and_releases_nothing_when_unaudited():
     def boom(_payload):
         raise RuntimeError("audit pipe broke")
 
-    svc = RetentionService(registrations=[], audit_emit=boom)
-    client = _make_app(svc, admin_principal=_FakePrincipal("admin-42"))
+    svc = _service("audit_login", audit_emit=boom)
+    client = _make_app(svc, admin_principal=_FakePrincipal(env("ROOT_ID")))
 
     resp = client.post(
         "/admin/retention/legal-hold/release",
@@ -98,10 +121,10 @@ def test_post_release_answers_503_and_releases_nothing_when_unaudited():
 
 
 def test_get_release_lists_released_registrations():
-    svc = RetentionService(registrations=[])
-    svc.release_legal_hold("a", reason="x", requester_id="op")
-    svc.release_legal_hold("b", reason="y", requester_id="op")
-    client = _make_app(svc, admin_principal=_FakePrincipal("admin-1"))
+    svc = _service("a", "b")
+    svc.release_legal_hold("a", reason="x", requester_id=env("ROOT_ID"))
+    svc.release_legal_hold("b", reason="y", requester_id=env("ROOT_ID"))
+    client = _make_app(svc, admin_principal=_FakePrincipal(env("ROOT_ID")))
 
     resp = client.get("/admin/retention/legal-hold/release")
 
@@ -112,9 +135,9 @@ def test_get_release_lists_released_registrations():
 
 
 def test_delete_release_reengages_hold():
-    svc = RetentionService(registrations=[])
-    svc.release_legal_hold("audit_x", reason="r", requester_id="op")
-    client = _make_app(svc, admin_principal=_FakePrincipal("admin-1"))
+    svc = _service("audit_x")
+    svc.release_legal_hold("audit_x", reason="r", requester_id=env("ROOT_ID"))
+    client = _make_app(svc, admin_principal=_FakePrincipal(env("ROOT_ID")))
 
     resp = client.delete("/admin/retention/legal-hold/release/audit_x")
 
@@ -124,8 +147,8 @@ def test_delete_release_reengages_hold():
 
 
 def test_delete_release_404_when_not_released():
-    svc = RetentionService(registrations=[])
-    client = _make_app(svc, admin_principal=_FakePrincipal("admin-1"))
+    svc = _service()
+    client = _make_app(svc, admin_principal=_FakePrincipal(env("ROOT_ID")))
 
     resp = client.delete("/admin/retention/legal-hold/release/nope")
 
@@ -133,8 +156,8 @@ def test_delete_release_404_when_not_released():
 
 
 def test_post_release_validates_body():
-    svc = RetentionService(registrations=[])
-    client = _make_app(svc, admin_principal=_FakePrincipal("admin-1"))
+    svc = _service()
+    client = _make_app(svc, admin_principal=_FakePrincipal(env("ROOT_ID")))
 
     resp = client.post(
         "/admin/retention/legal-hold/release",
@@ -185,7 +208,7 @@ def test_router_with_resolver_returns_503_when_unresolved():
     app = FastAPI()
     router = create_retention_admin_router(
         retention_service_resolver=resolver,
-        admin_check=lambda: _FakePrincipal("admin-1"),
+        admin_check=lambda: _FakePrincipal(env("ROOT_ID")),
     )
     app.include_router(router)
     client = TestClient(app)
@@ -199,11 +222,7 @@ def _default_guarded(model_registry: Any) -> TestClient:
     """The router with no ``admin_check``: the default guard."""
     app = FastAPI()
     app.state.model_registry = model_registry
-    app.include_router(
-        create_retention_admin_router(
-            retention_service=RetentionService(registrations=[])
-        )
-    )
+    app.include_router(create_retention_admin_router(retention_service=_service()))
     return TestClient(app)
 
 

@@ -22,6 +22,7 @@ from zephyrex.extensions.audit_retention.BLL_RetentionService import (
     _digest_rows,
     make_retention_scheduled_service,
 )
+from zephyrex.extensions.audit_retention.MemoryHolds import MemoryHolds
 
 
 def _row(idx: int, age_days: int, now: datetime) -> Dict[str, Any]:
@@ -73,6 +74,7 @@ def test_expired_rows_archived_then_purged():
     captured_audit: List[Dict[str, Any]] = []
 
     svc = RetentionService(
+        holds=MemoryHolds(),
         registrations=[
             RetentionRegistration(
                 name="audit_login",
@@ -108,6 +110,7 @@ def test_legal_hold_suppresses_purge():
     bucket = _Bucket([_row(i, 365, now) for i in range(4)])
 
     svc = RetentionService(
+        holds=MemoryHolds(),
         registrations=[
             RetentionRegistration(
                 name="audit_subpoena",
@@ -139,6 +142,7 @@ def test_archive_failure_aborts_purge():
     bucket = _Bucket([_row(i, 90, now) for i in range(3)])
 
     svc = RetentionService(
+        holds=MemoryHolds(),
         registrations=[
             RetentionRegistration(
                 name="audit_login",
@@ -165,6 +169,7 @@ def test_archives_required_when_target_is_not_none():
     bucket = _Bucket([_row(i, 90, now) for i in range(2)])
 
     svc = RetentionService(
+        holds=MemoryHolds(),
         registrations=[
             RetentionRegistration(
                 name="audit_login",
@@ -188,6 +193,7 @@ def test_purge_without_archive_when_target_is_none():
     bucket = _Bucket([_row(i, 90, now) for i in range(2)])
 
     svc = RetentionService(
+        holds=MemoryHolds(),
         registrations=[
             RetentionRegistration(
                 name="audit_debug",
@@ -213,6 +219,7 @@ def test_forever_policy_is_noop():
     bucket = _Bucket([_row(i, 365 * 10, now) for i in range(3)])
 
     svc = RetentionService(
+        holds=MemoryHolds(),
         registrations=[
             RetentionRegistration(
                 name="audit_critical",
@@ -237,6 +244,7 @@ def test_no_expired_rows_is_silent():
     bucket = _Bucket([_row(i, 5, now) for i in range(3)])
 
     svc = RetentionService(
+        holds=MemoryHolds(),
         registrations=[
             RetentionRegistration(
                 name="audit_login",
@@ -273,6 +281,7 @@ def test_query_failure_recorded_as_error_not_raised():
         raise RuntimeError("db unreachable")
 
     svc = RetentionService(
+        holds=MemoryHolds(),
         registrations=[
             RetentionRegistration(
                 name="audit_login",

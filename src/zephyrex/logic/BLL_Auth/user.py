@@ -1511,7 +1511,10 @@ class UserManager(AbstractBLLManager, RouterMixin):
         db = db_manager.get_session()
 
         try:
+            from zephyrex.database.StaticPermissions import is_root_id
             from zephyrex.logic.RequestAuth import (
+                ROOT_KEY,
+                SERVER_KEY,
                 remember_authentication,
                 token_authenticated_at,
             )
@@ -1536,6 +1539,9 @@ class UserManager(AbstractBLLManager, RouterMixin):
                 if not principal and token:
                     principal = resolve_principal_from_api_key(token)
                 if principal:
+                    remember_authentication(
+                        ROOT_KEY if is_root_id(principal) else SERVER_KEY, None
+                    )
                     return (  # type: ignore[no-any-return]
                         db.query(UserModel.DB(db_manager.Base))
                         .filter(UserModel.DB(db_manager.Base).id == principal)

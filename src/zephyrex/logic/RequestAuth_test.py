@@ -28,7 +28,11 @@ from zephyrex.logic import RequestAuth
 from zephyrex.logic.BLL_Auth import UserManager, UserModel
 from zephyrex.logic.BLL_Auth._shared import _session_hooks
 from zephyrex.logic.RequestAuth import (
+    ROOT_KEY,
+    SERVER_KEY,
+    acts_as_root_itself,
     forget_session,
+    remember_authentication,
     remember_requester,
     remember_session,
     remembered_requester,
@@ -99,6 +103,50 @@ def test_forgetting_a_session_checks_it_again() -> None:
         assert not session_verified("jti-1") and session_verified("jti-2")
         forget_session()
         assert not session_verified("jti-2")
+
+
+# ---- ROOT itself ---------------------------------------------------------------------
+
+
+def test_root_is_itself_only_by_its_own_key_or_outside_any_request() -> None:
+    root = env("ROOT_ID")
+    assert acts_as_root_itself(root), "server code outside a request"
+    for not_root in (env("SYSTEM_ID"), "someone", "", None):
+        assert not acts_as_root_itself(not_root)
+    for kind, issued_at in (
+        (SERVER_KEY, None),
+        ("api_key", None),
+        ("session", 1.0),
+    ):
+        with request_auth_scope():
+            assert not acts_as_root_itself(root), "nothing presented yet"
+            remember_authentication(kind, issued_at)
+            assert not acts_as_root_itself(root), kind
+    with request_auth_scope():
+        remember_authentication(ROOT_KEY, None)
+        assert acts_as_root_itself(root)
+        assert not acts_as_root_itself(env("SYSTEM_ID"))
+
+
+def test_a_task_outliving_a_request_is_not_root_itself() -> None:
+    """Its request is over, so nothing says who asked: not the same as
+    server code no request started."""
+
+    async def main() -> bool:
+        over = asyncio.Event()
+
+        async def outliving() -> bool:
+            await over.wait()
+            return acts_as_root_itself(env("ROOT_ID"))
+
+        with request_auth_scope():
+            remember_authentication("session", 1.0)
+            task = asyncio.ensure_future(outliving())
+            await asyncio.sleep(0)
+        over.set()
+        return await task
+
+    assert asyncio.run(main()) is False
 
 
 # ---- the revocation check ------------------------------------------------------------

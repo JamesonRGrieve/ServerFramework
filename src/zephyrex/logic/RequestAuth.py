@@ -32,8 +32,12 @@ from contextvars import ContextVar
 from typing import Any, Dict, Iterator, Optional, Set, Tuple
 
 # How a request authenticated: ("session", the token's iat in epoch
-# seconds) or ("api_key", None).
+# seconds), ("api_key", None) for an issued key, or, for a key the deployment
+# configured, (ROOT_KEY, None) or (SERVER_KEY, None). The kind only: never the
+# credential.
 Authentication = Tuple[str, Optional[float]]
+ROOT_KEY = "root_key"
+SERVER_KEY = "server_key"
 
 
 class _Memo:
@@ -131,6 +135,23 @@ def request_authentication() -> Optional[Authentication]:
         return None
     with memo.lock:
         return memo.authentication if memo.open else None
+
+
+def acts_as_root_itself(requester_id: Optional[str]) -> bool:
+    """Whether ``requester_id`` is ROOT, and is the one really asking: the
+    request presented the configured ``ROOT_API_KEY``, or this is server code
+    outside any request.
+
+    ROOT never has a session, so nothing else a request can carry is ROOT.
+    For what the operator alone may do, where naming ROOT is not enough: code
+    serving another person's request may pass ROOT's id, and so may a task
+    that request started and that runs on after it (its memo is closed, not
+    absent), which is refused too."""
+    from zephyrex.database.StaticPermissions import is_root_id
+
+    if requester_id is None or not is_root_id(str(requester_id)):
+        return False
+    return _memo.get() is None or request_authentication() == (ROOT_KEY, None)
 
 
 def remembered_requester(user_id: str) -> Any:

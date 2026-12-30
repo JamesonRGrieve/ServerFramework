@@ -47,6 +47,7 @@ from zephyrex.logic.AbstractLogicManager import (
     ModelMeta,
     UpdateMixinModel,
 )
+from zephyrex.logic.LegalHolds import held_users_slot
 from zephyrex.logic.RootAccess import (
     create_as,
     db_for,
@@ -179,6 +180,17 @@ def held_user_ids(model_registry: Any) -> FrozenSet[str]:
             where=lambda db: [db.released_at.is_(None)],
         )
     )
+
+
+def _held_where_loaded(model_registry: Any) -> FrozenSet[str]:
+    """``held_user_ids`` for ``logic.LegalHolds``: nobody in an app that did
+    not load this extension, whose table it does not have."""
+    if "privacy" not in model_registry.loaded_extension_names():
+        return frozenset()
+    return held_user_ids(model_registry)
+
+
+held_users_slot.register(_held_where_loaded)
 
 
 def active_hold(model_registry: Any, user_id: str) -> Optional[PrivacyLegalHoldModel]:

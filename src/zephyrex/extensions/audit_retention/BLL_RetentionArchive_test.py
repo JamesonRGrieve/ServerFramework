@@ -13,6 +13,7 @@ import pytest
 from zephyrex.extensions.audit_retention.BLL_RetentionArchive import (
     make_object_storage_archive_callback,
 )
+from zephyrex.extensions.audit_retention.MemoryHolds import MemoryHolds
 
 
 class _FakeObjectStorage:
@@ -226,6 +227,7 @@ def test_retention_service_purges_under_running_loop_with_async_archive():
         return len(rs)
 
     svc = RetentionService(
+        holds=MemoryHolds(),
         registrations=[
             RetentionRegistration(
                 name="audit_login",
@@ -280,6 +282,7 @@ def test_archive_callback_integrates_with_retention_service():
         return len(rs)
 
     svc = RetentionService(
+        holds=MemoryHolds(),
         registrations=[
             RetentionRegistration(
                 name="audit_login",

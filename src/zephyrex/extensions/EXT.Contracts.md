@@ -699,7 +699,7 @@ Unified per-user / per-team / per-user-within-team quota record.
 ### `RetentionService` (class)
 
 - Module: `zephyrex.extensions.audit_retention.BLL_RetentionService`
-- Signature: `RetentionService(registrations: 'Iterable[RetentionRegistration]', *, audit_emit: 'Optional[Callable[[Dict[str, Any]], None]]' = None, clock: 'Callable[[], datetime]' = <function RetentionService.<lambda>>) -> 'None'`
+- Signature: `RetentionService(registrations: 'Iterable[RetentionRegistration]', *, audit_emit: 'Optional[Callable[[Dict[str, Any]], None]]' = None, clock: 'Callable[[], datetime]' = <function RetentionService.<lambda>>, holds: 'Optional[Holds]' = None) -> 'None'`
 - Live docstring: Item 56 driver. Use :func:`make_retention_scheduled_service` to
 
 Sweeps RetentionPolicy-bearing models and archives or purges expired rows.

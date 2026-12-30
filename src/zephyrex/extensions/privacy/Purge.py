@@ -47,7 +47,6 @@ from sqlalchemy import (
     not_,
     or_,
     select,
-    text,
     tuple_,
 )
 from sqlalchemy.engine import CursorResult
@@ -56,6 +55,8 @@ from sqlalchemy.orm import Session
 
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
+from zephyrex.logic.LegalHolds import HOLDS_LOCK_KEY as HOLDS_LOCK_KEY
+from zephyrex.logic.LegalHolds import lock_holds as lock_holds
 from zephyrex.logic.AbstractService import AbstractService
 
 PURGE_SETTING = "PRIVACY_PURGE_DELETED_AFTER_DAYS"
@@ -71,9 +72,6 @@ OWNER_COLUMNS = ("user_id", "created_by_user_id")
 CHUNK = 500
 # BLL_Retention.PrivacyLegalHoldModel's table, read through the purge's own session.
 HOLDS_TABLE = "privacy_legal_holds"
-# The advisory lock every hold placement and purge pass takes on PostgreSQL
-# ("privacy!" as eight bytes).
-HOLDS_LOCK_KEY = 0x7072697661637921
 
 Kept = Dict[str, Set[Tuple[Any, ...]]]
 
@@ -136,29 +134,6 @@ def _chunks(values: List[Any]) -> List[List[Any]]:
 def _in_list(rows: List[Tuple[Any, ...]]) -> List[Any]:
     """Primary keys for ``_key(table).in_``: the value for a one-column key."""
     return [row[0] if len(row) == 1 else row for row in rows]
-
-
-def lock_holds(session: Session) -> None:
-    """Serialize ``session``'s transaction, until it ends, with every other
-    that places a legal hold or runs a purge pass: a hold is then either
-    seen by a pass or placed only once the pass has committed.
-
-    PostgreSQL: a transaction-scoped advisory lock on one fixed key.
-    SQLite: its single write lock, taken up front by ``BEGIN IMMEDIATE``
-    (pysqlite begins no transaction of its own before a write; inside one
-    already open, as a test's rollback scope, the first write takes it).
-    Other databases take no lock: the re-check before each pass commits
-    still catches a hold placed earlier in the pass."""
-    connection = session.connection()
-    name = connection.dialect.name
-    if name == "postgresql":
-        session.execute(
-            text("SELECT pg_advisory_xact_lock(:key)"), {"key": HOLDS_LOCK_KEY}
-        )
-    elif name == "sqlite":
-        raw = connection.connection.dbapi_connection
-        if raw is not None and not getattr(raw, "in_transaction", True):
-            connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 
 def held_in(

@@ -29,6 +29,9 @@ RETENTION_ROUTES = {
     ("POST", "/admin/retention/legal-hold/release"),
     ("DELETE", "/admin/retention/legal-hold/release/{registration_name}"),
     ("GET", "/admin/retention/legal-hold/release"),
+    ("GET", "/admin/retention/legal-hold"),
+    ("POST", "/admin/retention/legal-hold"),
+    ("GET", "/admin/retention/policy"),
 }
 
 

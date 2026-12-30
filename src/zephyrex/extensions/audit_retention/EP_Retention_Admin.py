@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Admin surface for Item 56 — legal-hold release on RetentionService."""
+"""Admin surface for Item 56: retention's policies and legal holds.
+
+Every rule about who may do what is in ``RetentionService``: ``admin_check``
+decides who gets this far, and can never let anyone past the service's own
+checks."""
 
 from __future__ import annotations
 
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -15,20 +19,24 @@ from zephyrex.extensions.audit_retention.BLL_RetentionService import (
 from zephyrex.pydantic2.fastapi import AuthType
 from zephyrex.pydantic2.fastapi.resource import get_auth_dependency
 
+MAX_REASON = 2_000
+
 
 class LegalHoldReleaseRequest(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    """Which class's hold, and why: to place one and to release one."""
 
-    registration_name: str = Field(..., min_length=1)
-    reason: str = Field(..., min_length=1)
+    model_config = ConfigDict(extra="forbid")
+
+    registration_name: str = Field(..., min_length=1, max_length=200)
+    reason: str = Field(..., min_length=1, max_length=MAX_REASON)
 
 
 def _default_admin_check(
     request: Request, user: Any = get_auth_dependency(AuthType.JWT)
 ) -> Any:
     """A signed-in requester (401 otherwise) who is ROOT or SYSTEM (403
-    otherwise): releasing a legal hold lifts it on held data, an operator's
-    act. ``Request`` is imported at module level: this module's annotations
+    otherwise); a release asks for ROOT itself besides, in the service.
+    ``Request`` is imported at module level: this module's annotations
     are strings, which FastAPI resolves from its globals."""
     from zephyrex.logic.AbstractLogicManager.ownership import server_side
 
@@ -40,7 +48,7 @@ def _default_admin_check(
     if not server_side(str(requester_id)):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Legal holds are released by the operator only",
+            detail="Audit retention is the operator's only",
         )
     return user
 
@@ -104,13 +112,47 @@ def create_retention_admin_router(
 
     router = APIRouter(tags=["retention-admin"])
 
+    @router.get("/admin/retention/policy")
+    def list_policies(principal: Any = Depends(auth_dep)) -> dict:
+        policies = _resolve_service().policies(
+            requester_id=_resolve_requester(principal)
+        )
+        return {"policies": policies, "total": len(policies)}
+
+    @router.get("/admin/retention/legal-hold")
+    def list_holds(principal: Any = Depends(auth_dep)) -> dict:
+        holds = _resolve_service().legal_holds(
+            requester_id=_resolve_requester(principal)
+        )
+        return {"holds": holds, "total": len(holds)}
+
+    @router.post("/admin/retention/legal-hold", status_code=201)
+    def place_legal_hold(
+        body: LegalHoldReleaseRequest, principal: Any = Depends(auth_dep)
+    ) -> dict:
+        _resolve_service().place_legal_hold(
+            body.registration_name,
+            reason=body.reason,
+            requester_id=_resolve_requester(principal),
+        )
+        return {"status": "held", "registration_name": body.registration_name}
+
     @router.post("/admin/retention/legal-hold/release")
     def release_legal_hold(
         body: LegalHoldReleaseRequest,
         principal: Any = Depends(auth_dep),
     ) -> dict:
+        from zephyrex.logic.RequestAuth import in_request
+
         svc = _resolve_service()
         requester_id = _resolve_requester(principal)
+        if not in_request():
+            # Mounted on an app without the framework's middleware, nothing
+            # says how this request signed in: it is not server code.
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This app cannot tell who is asking",
+            )
         try:
             event_id = svc.release_legal_hold(
                 body.registration_name,
@@ -134,21 +176,19 @@ def create_retention_admin_router(
         registration_name: str,
         principal: Any = Depends(auth_dep),
     ) -> dict:
-        svc = _resolve_service()
-        if not svc.is_released(registration_name):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"{registration_name} is not in the release set",
-            )
-        svc.clear_release(registration_name)
+        _resolve_service().reengage_legal_hold(
+            registration_name, requester_id=_resolve_requester(principal)
+        )
         return {"status": "reengaged", "registration_name": registration_name}
 
     @router.get("/admin/retention/legal-hold/release")
     def list_released(
         principal: Any = Depends(auth_dep),
     ) -> dict:
-        svc = _resolve_service()
-        released = svc.list_released()
+        holds = _resolve_service().legal_holds(
+            requester_id=_resolve_requester(principal)
+        )
+        released = [hold["class_name"] for hold in holds if not hold["held"]]
         return {"released": released, "total": len(released)}
 
     return router
