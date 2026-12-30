@@ -45,6 +45,7 @@ from zephyrex.extensions.kerberos_consumer.PRV_KerberosKeytab import (
 )
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
 from zephyrex.testing.factories import INTERNAL_ACCOUNTS, if_match_of
 from zephyrex.testing.QueryProbes import (
     ProbeContext,
@@ -678,6 +679,22 @@ class TestKerberosNegotiate(ExtensionServerMixin):
         assert principal not in [
             p["principal"] for p in theirs.json()["kerberos_principals"]
         ]
+
+    async def test_ability_probes_flat_with_unrelated_data(self, server, user_b):
+        """A user with no link reads none, however many others have one."""
+        principal = f"copied-{uuid.uuid4().hex[:8]}@{REALM}"
+        self.root_links(server).create(user_id=user_b.id, principal=principal)
+        nobody = create_user(server).id
+        database = server.app.state.model_registry.database_manager
+        await assert_abilities_flat(
+            {
+                "kerberos_consumer.kerberos_linked_principals": lambda: (
+                    EXT_KerberosConsumer.kerberos_linked_principals(nobody)
+                ),
+            },
+            database.engine,
+            extension_tables(database.Base.metadata, "kerberos_consumer"),
+        )
 
     # -- channel bindings -------------------------------------------------
 

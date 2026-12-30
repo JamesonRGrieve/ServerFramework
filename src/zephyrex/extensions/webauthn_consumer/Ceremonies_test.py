@@ -39,6 +39,7 @@ from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
 from zephyrex.lib.SessionCookies import SESSION_COOKIE
 from zephyrex.logic.BLL_Auth import UserModel
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
 from zephyrex.testing.factories import (
     INTERNAL_ACCOUNTS,
     TEST_PASSWORD,
@@ -778,6 +779,29 @@ class TestAbilities:
         assert refused.value.status_code in (403, 404)
         asyncio.run(EXT_WebAuthnConsumer.remove_credential(owner.id, mine["id"]))
         assert asyncio.run(EXT_WebAuthnConsumer.list_credentials(owner.id)) == []
+
+    async def test_ability_probes_flat_with_unrelated_data(
+        self, server: TestClient
+    ) -> None:
+        """A user with no key lists none, and removing one reads that one,
+        however many others there are."""
+        owner, nobody = new_user(server), new_user(server)
+        # One for each call: a probe is called twice before the copies are
+        # made and twice after.
+        keys = [register(server, owner, SoftwareAuthenticator()) for _ in range(4)]
+        database = registry(server).database_manager
+        await assert_abilities_flat(
+            {
+                "webauthn_consumer.webauthn_consumer_list_credentials": lambda: (
+                    EXT_WebAuthnConsumer.list_credentials(nobody.id)
+                ),
+                "webauthn_consumer.webauthn_consumer_remove_credential": lambda: (
+                    EXT_WebAuthnConsumer.remove_credential(owner.id, keys.pop()["id"])
+                ),
+            },
+            database.engine,
+            extension_tables(database.Base.metadata, "webauthn_consumer"),
+        )
 
     def test_an_ability_needs_a_requester(self) -> None:
         with pytest.raises(HTTPException) as refused:

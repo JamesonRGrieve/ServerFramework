@@ -21,6 +21,7 @@ from zephyrex.extensions.scim_consumer.SCIMPatch import PATCH_OP_URN
 from zephyrex.lib.Environment import env, refresh_settings
 from zephyrex.logic.BLL_Auth import TeamModel, UserManager, UserModel, UserTeamModel
 from zephyrex.pydantic2.registry import ModelRegistry
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
 from zephyrex.testing.factories import create_user, current_if_match
 from zephyrex.testing.QueryProbes import (
     ProbeContext,
@@ -833,6 +834,27 @@ class TestAbilities(ScimServer):
     async def test_others_see_no_connections(self, admin_a, okta):
         connections = await EXT_SCIMConsumer.list_scim_connections(admin_a.id)
         assert okta["id"] not in {c["id"] for c in connections}
+
+    async def test_ability_probes_flat_with_unrelated_data(
+        self, server, registry, okta
+    ):
+        """Someone who may see no connection lists none; the log reads the
+        newest entries it is asked for, however many there are."""
+        self.provision(server, okta)
+        root_id, nobody = env("ROOT_ID"), create_user(server).id
+        database = registry.database_manager
+        await assert_abilities_flat(
+            {
+                "scim_consumer.list_scim_connections": lambda: (
+                    EXT_SCIMConsumer.list_scim_connections(nobody)
+                ),
+                "scim_consumer.scim_provisioning_log": lambda: (
+                    EXT_SCIMConsumer.scim_provisioning_log(root_id, okta["id"], 1)
+                ),
+            },
+            database.engine,
+            extension_tables(database.Base.metadata, "scim_consumer"),
+        )
 
 
 # Query probes (zephyrex.testing.QueryProbes), signed in with a connection's

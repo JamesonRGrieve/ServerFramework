@@ -32,6 +32,7 @@ from zephyrex.lib.Environment import env
 from zephyrex.lib.SessionCookies import SESSION_COOKIE
 from zephyrex.extensions.auth_session.BLL_Session import SessionModel
 from zephyrex.logic.BLL_Auth import UserManager, UserModel, UserTeamModel
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
 from zephyrex.testing.factories import (
     INTERNAL_ACCOUNTS,
     create_user,
@@ -833,6 +834,27 @@ class TestSAMLSignIn(ExtensionServerMixin):
             headers={"Authorization": f"Bearer {token}", **if_match_of(identity)},
         )
         assert unlinked.status_code in (200, 204), unlinked.text
+
+    async def test_ability_probes_flat_with_unrelated_data(
+        self, server: TestClient, idp: LocalIdP
+    ) -> None:
+        """A user with no identity reads none, however many others have one.
+        list_saml_identity_providers stays in ability_probes_pending.json, as
+        its route does in the routes' list: the copies are enabled IdPs too."""
+        summary = self.add_idp(server, idp)
+        finished = self.round_trip(server, idp, summary, name_id=new_email())[2]
+        assert SESSION_COOKIE in cookies_set(finished)
+        nobody = create_user(server).id
+        database = registry_of(server).database_manager
+        await assert_abilities_flat(
+            {
+                "saml_consumer.list_saml_identities": lambda: (
+                    EXT_SAMLConsumer.list_saml_identities(nobody)
+                ),
+            },
+            database.engine,
+            extension_tables(database.Base.metadata, "saml_consumer"),
+        )
 
     def test_query_probes_flat_with_unrelated_data(
         self, server: TestClient, idp: LocalIdP, local_http_server: Callable[..., Any]

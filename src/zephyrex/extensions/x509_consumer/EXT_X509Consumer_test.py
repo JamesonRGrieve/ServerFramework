@@ -12,6 +12,9 @@ from zephyrex.extensions.x509_consumer.BLL_X509Consumer import (
 )
 from zephyrex.extensions.x509_consumer.EXT_X509Consumer import EXT_X509Consumer
 from zephyrex.lib.Environment import env
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
+from zephyrex.testing.factories import create_user
+from zephyrex.testing.WorldCopy import extension_tables
 
 
 class TestDeclaration:
@@ -53,6 +56,17 @@ class TestLinkedIdentitiesAbility(ExtensionServerMixin):
         manager.create(user_id=admin_a.id, trust_anchor_id=str(anchor.id), identity="a")
         mine = await EXT_X509Consumer.x509_linked_identities(requester_id=user_b.id)
         assert [link["identity"] for link in mine] == ["b"]
+        # Someone with no link reads none, however many others have one.
+        nobody = create_user(server).id
+        await assert_abilities_flat(
+            {
+                "x509_consumer.x509_linked_identities": lambda: (
+                    EXT_X509Consumer.x509_linked_identities(nobody)
+                ),
+            },
+            registry.database_manager.engine,
+            extension_tables(registry.database_manager.Base.metadata, "x509_consumer"),
+        )
 
     async def test_without_a_requester_it_is_refused(self, server: Any) -> None:
         with pytest.raises(Exception) as refused:

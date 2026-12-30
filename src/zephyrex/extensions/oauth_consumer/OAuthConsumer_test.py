@@ -69,6 +69,7 @@ from zephyrex.logic.BLL_Providers import (
     ProviderInstanceSettingManager,
     ProviderManager,
 )
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
 from zephyrex.testing.QueryProbes import (
     ProbeContext,
     assert_probes_flat,
@@ -1031,6 +1032,26 @@ class TestAbilities(OAuthCase):
                     requester_id=user_b.id, identity_id=identity.id
                 )
             )
+
+    async def test_ability_probes_flat_with_unrelated_data(self, server, flow, idp):
+        """A user with no identity lists none, and a token is read from its
+        one identity, however many others there are."""
+        user_id = flow.sign_in(idp, flow.oidc(idp)).json()["user_id"]
+        identity = flow.identities(user_id)[0].id
+        nobody = create_user(server).id
+        database = flow.registry.database_manager
+        await assert_abilities_flat(
+            {
+                "oauth_consumer.list_oauth_identities": lambda: (
+                    EXT_OAuthConsumer.list_oauth_identities(nobody)
+                ),
+                "oauth_consumer.oauth_access_token": lambda: (
+                    EXT_OAuthConsumer.oauth_access_token(user_id, identity)
+                ),
+            },
+            database.engine,
+            extension_tables(database.Base.metadata, "oauth_consumer"),
+        )
 
 
 class TestWhichAccount(OAuthCase):

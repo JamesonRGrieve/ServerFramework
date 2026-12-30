@@ -15,6 +15,9 @@ from zephyrex.extensions.proxy_auth_consumer.EXT_ProxyAuthConsumer import (
     EXT_ProxyAuthConsumer,
 )
 from zephyrex.lib.Environment import env
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
+from zephyrex.testing.factories import create_user
+from zephyrex.testing.WorldCopy import extension_tables
 
 
 class TestDeclaration:
@@ -102,6 +105,26 @@ class TestLinkedIdentitiesAbility(ExtensionServerMixin):
         identities = [link["identity"] for link in mine]
         assert f"ability-b-{suffix}" in identities
         assert not any(identity.startswith("ability-a-") for identity in identities)
+
+    async def test_ability_probes_flat_with_unrelated_data(
+        self, server: Any, user_b: Any
+    ) -> None:
+        """A user with no link reads none, however many others have one."""
+        UserProxyAuthLinkManager(
+            model_registry=server.app.state.model_registry,
+            requester_id=env("ROOT_ID"),
+        ).create(user_id=user_b.id, identity=f"copied-{uuid.uuid4().hex[:8]}")
+        nobody = create_user(server).id
+        database = server.app.state.model_registry.database_manager
+        await assert_abilities_flat(
+            {
+                "proxy_auth_consumer.proxy_auth_linked_identities": lambda: (
+                    EXT_ProxyAuthConsumer.proxy_auth_linked_identities(nobody)
+                ),
+            },
+            database.engine,
+            extension_tables(database.Base.metadata, "proxy_auth_consumer"),
+        )
 
     async def test_without_a_requester_it_is_refused(self, server: Any) -> None:
         with pytest.raises(Exception) as refused:

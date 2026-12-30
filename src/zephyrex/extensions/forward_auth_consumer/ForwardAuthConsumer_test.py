@@ -38,6 +38,7 @@ from zephyrex.logic.BLL_Providers import (
     ProviderInstanceSettingManager,
     ProviderManager,
 )
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
 from zephyrex.testing.factories import (
     INTERNAL_ACCOUNTS,
     if_match_of,
@@ -842,6 +843,27 @@ class TestForwardAuthSignIn(ExtensionServerMixin):
             requester_id=user_b.id
         )
         assert identity in [link["identity"] for link in listed]
+
+    async def test_ability_probes_flat_with_unrelated_data(
+        self, server, service, user_b
+    ):
+        """A user with no link reads none, however many others have one."""
+        self.root_links(server).create(
+            user_id=user_b.id,
+            provider_instance_id=str(service.id),
+            identity=f"copied-{uuid.uuid4().hex[:8]}",
+        )
+        nobody = create_user(server).id
+        database = server.app.state.model_registry.database_manager
+        await assert_abilities_flat(
+            {
+                "forward_auth_consumer.forward_auth_linked_identities": lambda: (
+                    EXT_ForwardAuthConsumer.forward_auth_linked_identities(nobody)
+                ),
+            },
+            database.engine,
+            extension_tables(database.Base.metadata, "forward_auth_consumer"),
+        )
 
     def test_the_verifier_read_does_not_hold_the_event_loop(
         self, server: Any, monkeypatch: pytest.MonkeyPatch
