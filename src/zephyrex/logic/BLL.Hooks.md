@@ -735,6 +735,13 @@ async def note_request(context: RouteHookContext) -> None:
 | Async | AFTER only | both |
 | Not covered | `touch`, and queries built by hand on a session | GraphQL: hook the logic layer to see both |
 
+A route's BEFORE hook runs for anyone who can reach the route, signed in or
+not. Use it to refuse early (maintenance, a blocked address), and keep it
+cheap. The request's headers, path and body are only claims at that point, so
+don't look up private data for them, write on their word, or name in the
+refusal anything a stranger shouldn't learn. A rule about who is asking
+belongs in `hook_bll`, where `context.manager.requester` is known.
+
 An extension's hooks, on any of the three layers, run only in apps that loaded
 the extension, though the hook tables are shared by every app in the process.
 

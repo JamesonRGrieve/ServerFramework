@@ -87,8 +87,10 @@ class RouteHookContext:
     """One request to one route, as its hooks see it.
 
     BEFORE hooks run ahead of sign-in and validation, so who is asking is
-    not known yet. AFTER hooks run for a refused request too: ``response``
-    is then None and ``error`` is what refused it."""
+    not known yet, and anyone who can reach the route can make one run: it
+    may refuse a request, never grant or record on its claims. AFTER hooks
+    run for a refused request too: ``response`` is then None and ``error``
+    is what refused it."""
 
     def __init__(self, manager: type, operation: str, request: Request) -> None:
         self.manager = manager
