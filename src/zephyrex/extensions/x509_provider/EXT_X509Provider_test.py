@@ -24,6 +24,7 @@ from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.extensions.x509_provider.BLL_X509Provider import (
     X509IssuedCertificateManager,
+    X509IssuedCertificateModel,
 )
 from zephyrex.extensions.x509_provider.CertificateAuthority import Authority
 from zephyrex.extensions.x509_provider.EXT_X509Provider import EXT_X509Provider
@@ -536,6 +537,53 @@ class TestX509Provider(ExtensionServerMixin):
         )
         assert again.status_code == 409
 
+    def test_the_crl_does_not_read_what_expired_long_ago(
+        self, server, active, admin_a, monkeypatch
+    ):
+        """Records are kept for good: read with the rest, every certificate
+        ever revoked would slow each request for the list, which anyone may
+        make."""
+        fp = active["fingerprint_sha256"]
+        registry = server.app.state.model_registry
+        now = datetime.now(timezone.utc)
+        # Expired long ago, expired within the margin, and still valid.
+        ends = (now - timedelta(days=2), now - timedelta(hours=1), None)
+        serials, ids = [], []
+        for end in ends:
+            record = self._issue(server, admin_a).json()
+            certificate_id = record["certificate"]["id"]
+            revoked = server.post(
+                f"{PREFIX}/certificate/{certificate_id}/revoke",
+                json={},
+                headers=auth(admin_a),
+            )
+            assert revoked.status_code == 200, revoked.text
+            if end is not None:
+                X509IssuedCertificateModel.DB(registry.DB.manager.Base).update(
+                    requester_id=env("ROOT_ID"),
+                    model_registry=registry,
+                    id=certificate_id,
+                    new_properties={"not_after": end},
+                )
+            serials.append(leaf_of(record).serial_number)
+            ids.append(certificate_id)
+
+        read = []
+        listed = X509IssuedCertificateManager.list
+
+        def noted(manager, *args, **kwargs):
+            found = listed(manager, *args, **kwargs)
+            read.extend(str(row.id) for row in found)
+            return found
+
+        monkeypatch.setattr(X509IssuedCertificateManager, "list", noted)
+        crl = self._crl(server, fp)
+
+        assert [i in read for i in ids] == [False, True, True]
+        assert [
+            crl.get_revoked_certificate_by_serial_number(s) is not None for s in serials
+        ] == [False, False, True]
+
     def test_the_administrator_revokes_anyones(self, server, active, user_b):
         record = self._issue(server, user_b).json()
         response = server.post(
@@ -718,9 +766,10 @@ class TestX509Provider(ExtensionServerMixin):
 
 # Query probes (zephyrex.testing.QueryProbes). The prober issues and revokes
 # its own certificates. Staying in query_probes_pending.json: list_route (every
-# CA), crl_route (every certificate its CA revoked), and generate_route and
-# import_route, which add a CA and read every CA (the administrator's few,
-# each with its settings) to place it, so each call grows what the next reads.
+# CA), crl_route (every certificate its CA revoked that is still valid), and
+# generate_route and import_route, which add a CA and read every CA (the
+# administrator's few, each with its settings) to place it, so each call grows
+# what the next reads.
 def _probe_issue(context: ProbeContext) -> Any:
     return context.server.post(
         f"{PREFIX}/certificate/issue",

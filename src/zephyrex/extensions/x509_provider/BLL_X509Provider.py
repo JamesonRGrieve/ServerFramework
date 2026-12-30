@@ -588,13 +588,23 @@ def _revoke_on_account_deletion(user_id: str, model_registry: Any) -> None:
     revoke_certificates_of(user_id, model_registry)
 
 
+CRL_READ_MARGIN = timedelta(days=1)
+
+
 def revocation_list_der(model_registry: Any, ca_fingerprint: str) -> bytes:
     """The CRL of the CA with this fingerprint, signed now (DER)."""
     authority = Authorities(model_registry).by_fingerprint(ca_fingerprint)
     now = _now()
     records = X509IssuedCertificateManager(
         model_registry=model_registry, requester_id=_root()
-    ).list(ca_fingerprint_sha256=ca_fingerprint, is_revoked=True)
+    ).list(
+        ca_fingerprint_sha256=ca_fingerprint,
+        is_revoked=True,
+        # Not every one ever revoked. A day more than is needed, so that no
+        # difference between clocks leaves out one still valid; the check
+        # below is the exact one.
+        not_after={"after": now - CRL_READ_MARGIN},
+    )
     revoked = [
         Revocation(
             serial_number=int(record.serial_number, 16),
