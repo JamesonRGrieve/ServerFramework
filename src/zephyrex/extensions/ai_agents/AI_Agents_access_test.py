@@ -564,3 +564,24 @@ class TestAgentHooks(ExtensionServerMixin):
         monkeypatch.setattr(AgentManager, "list", noted)
         self._m(ConversationManager, admin_a, model_registry).create(name="Chat")
         assert len(reads) == 1
+
+    def test_an_agent_with_an_empty_rotation_is_not_seated(
+        self, admin_a, model_registry
+    ):
+        """It has nothing to think with: "" is no rotation, like None."""
+        from zephyrex.extensions.conversations.BLL_Conversations import (
+            ConversationManager,
+        )
+        from zephyrex.logic.BLL_Auth import TeamManager
+
+        team = self._m(TeamManager, admin_a, model_registry).create(
+            name=f"Team {uuid.uuid4()}"
+        )
+        agent = self._agent(admin_a, model_registry, team_id=team.id, rotation_id="")
+        conversation = self._m(ConversationManager, admin_a, model_registry).create(
+            name="Chat"
+        )
+        seats = self._m(ConversationAgentManager, admin_a, model_registry).list(
+            conversation_id=conversation.id
+        )
+        assert agent.id not in {seat.agent_id for seat in seats}

@@ -2333,6 +2333,7 @@ def associate_agent_with_conversation(context: HookContext) -> None:
         filters=[
             agents.DB.team_id.in_({t for teams in teams_of.values() for t in teams}),
             agents.DB.rotation_id.is_not(None),
+            agents.DB.rotation_id != "",  # a create or update may store ""
         ]
     ):
         agents_of.setdefault(candidate.team_id, []).append(candidate)
