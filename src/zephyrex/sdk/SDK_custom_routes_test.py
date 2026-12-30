@@ -106,6 +106,13 @@ def test_a_name_that_would_shadow_a_standard_operation_is_kept_whole() -> None:
     assert IF_MATCH_ARG not in {a.name for a in ops["get_route"].args}
 
 
+def test_a_word_a_language_keeps_names_no_method() -> None:
+    """``POST /v1/conversation/import`` made a Python client that did not
+    compile."""
+    ops = _ops(ConversationManager)
+    assert "import_route" in ops and "import" not in ops
+
+
 def test_a_route_not_served_over_rest_stays_out() -> None:
     assert "graphql" not in _ops(_Shadowing)
 

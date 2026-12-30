@@ -32,6 +32,7 @@ uses it too, so every language agrees by construction.
 
 from __future__ import annotations
 
+import keyword
 import re
 from dataclasses import dataclass
 from typing import Any, List, Optional, Tuple, Type, cast
@@ -345,15 +346,25 @@ def operations_for(
     return operations
 
 
+# Rust's own words, which name no method there (TypeScript's may).
+_RUST_KEYWORDS = frozenset(
+    "abstract as async await become box break const continue crate do dyn else "
+    "enum extern false final fn for gen if impl in let loop macro match mod move "
+    "mut override priv pub ref return self static struct super trait true try "
+    "type typeof unsafe unsized use virtual where while yield".split()
+)
+
 # Names a custom operation may not take: the standard operations' (a custom
-# ``get_route`` would shadow GET by id) and the generated clients' own
-# members (a Rust ``new`` is the constructor).
-_RESERVED_NAMES = frozenset(op.name for op in STANDARD_OPERATIONS) | {
-    "changes",
-    "new",
-    "http",
-    "request",
-}
+# ``get_route`` would shadow GET by id), the generated clients' own members
+# (a Rust ``new`` is the constructor), and the words a client's language keeps
+# for itself (``import_route`` as ``import`` is no Python). Such a route keeps
+# its method's whole name.
+_RESERVED_NAMES = (
+    frozenset(op.name for op in STANDARD_OPERATIONS)
+    | {"changes", "new", "http", "request"}
+    | frozenset(keyword.kwlist)
+    | _RUST_KEYWORDS
+)
 
 _PATH_PARAM = re.compile(r"{(\w+)}")
 

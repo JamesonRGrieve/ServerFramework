@@ -52,7 +52,7 @@ from zephyrex.logic.AbstractLogicManager import (
 )
 from zephyrex.logic.AbstractLogicManager.ownership import server_side
 from zephyrex.logic.BLL_Auth import UserModel
-from zephyrex.logic.RootAccess import create_as, db_for
+from zephyrex.logic.RootAccess import create_as, db_for, root_id
 from zephyrex.pydantic2.fastapi import AuthType, RouterMixin
 from zephyrex.pydantic2.fastapi.types import RouteType
 from zephyrex.pydantic2.registry import BaseModel
@@ -202,19 +202,20 @@ class ArtifactVersionManager(AbstractBLLManager, RouterMixin):
                     detail="The newest version is the file as it is: change the "
                     "file first",
                 )
-            # Whether they may is checked above: the database lets only a
-            # row's creator delete it.
+            # Whether they may is checked above. The database lets only a
+            # row's creator delete it, so it goes as ROOT, and says who asked.
             table.delete(
-                requester_id=self.requester.id,
-                model_registry=self.model_registry,
-                check_permissions=False,
-                id=id,
+                requester_id=root_id(), model_registry=self.model_registry, id=id
             )
             with manager._get_db_session() as session:
                 session.execute(
                     sql_update(table.__table__)
                     .where(table.__table__.c.id == str(id))
-                    .values(content="", updated_at=table.__table__.c.updated_at)
+                    .values(
+                        content="",
+                        deleted_by_user_id=str(self.requester.id),
+                        updated_at=table.__table__.c.updated_at,
+                    )
                 )
 
     @custom_route(

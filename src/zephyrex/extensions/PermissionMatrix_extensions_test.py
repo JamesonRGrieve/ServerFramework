@@ -523,6 +523,9 @@ HINTS: Dict[Tuple[str, str], Any] = {
 
 # Manager cells that cannot be asked, and why.
 MANAGER_NOT_ASKED: Dict[Tuple[str, str, str], str] = {
+    ("conversations", "artifact_versions", "DELETE"): "409 even to ROOT: the "
+    "probe's version is its file's newest, which stays. Who may delete an "
+    "older one is asked in ArtifactVersions_test",
     ("ai_chains", "chain_runs", "EDIT"): "the probe's edit is refused even to "
     "ROOT: its only editable field is a status the runner owns",
     ("ai_memories", "memories", "EDIT"): "the probe's edit is refused even to "
