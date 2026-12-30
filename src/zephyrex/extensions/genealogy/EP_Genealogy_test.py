@@ -13,7 +13,14 @@ from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.genealogy.BLL_Genealogy import PersonModel, RelationshipModel
 from zephyrex.extensions.genealogy.EXT_Genealogy import EXT_Genealogy
 from zephyrex.extensions.genealogy.GEDCOM import parse
-from zephyrex.testing.QueryProbes import ProbeContext, QueryProbe
+from zephyrex.testing.factories import create_user, if_match_of
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    QueryProbe,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 
 def _person_get(suffix: str) -> QueryProbe:
@@ -66,8 +73,6 @@ class TestPersonEP(AbstractEPTest, ExtensionServerMixin):
     create_fields = {"name": lambda: f"Person {uuid.uuid4()}"}
     update_fields = {"description": lambda: f"Updated {uuid.uuid4()}"}
     unique_fields: List[str] = []
-    # linked_network_route stays pending: it answers 404 to a requester
-    # with no self person, which the prober has none of.
     query_probes = {
         "PersonManager.ancestors_route": _person_get("/ancestors"),
         "PersonManager.descendants_route": _person_get("/descendants"),
@@ -83,6 +88,9 @@ class TestPersonEP(AbstractEPTest, ExtensionServerMixin):
             "exports every person the requester can see, so its reads grow "
             "with the requester's own people by design (zxs-fast-52: 1 -> 21 "
             "rows with six copies of their tree)"
+        ),
+        "PersonManager.linked_network_route": (
+            "probed by two accounts that link each other, in TestLinkedNetwork"
         ),
     }
 
@@ -807,15 +815,77 @@ class TestLinkedNetwork(ExtensionServerMixin):
         assert {node["name"] for node in nodes.values()} == {"Mallory", "Sam"}
 
     def test_someone_without_a_self_person_is_told_so(self, server):
-        from zephyrex.testing.factories import create_user, generate_test_email
-
-        newcomer = create_user(
-            server, email=generate_test_email("newcomer"), last_name="New"
-        )
+        newcomer = create_user(server)
         response = server.get(
             "/v1/person/linked-network", headers=self._headers(newcomer)
         )
         assert response.status_code == 404
+
+    def _probe_network(self, context: ProbeContext) -> Any:
+        """Two accounts' merged network. A network is all of both trees, and
+        the world's copies are more of what people have, so the trees are
+        made and taken away within the call."""
+        server, me, mate = context.server, context.user, context.extra["mate"]
+        made: List[Any] = []
+
+        def make(user: Any, kind: str, fields: Dict[str, Any]) -> str:
+            response = server.post(
+                f"/v1/{kind}", json={kind: fields}, headers=self._headers(user)
+            )
+            assert response.status_code == 201, response.text
+            row = response.json()[kind]
+            made.append((user, kind, row))
+            return str(row["id"])
+
+        for user, other in ((me, mate), (mate, me)):
+            own = make(user, "person", {"name": "Me", "linked_user_id": user.id})
+            tied = make(user, "person", {"name": "Them", "linked_user_id": other.id})
+            make(
+                user,
+                "relationship",
+                {
+                    "person_id": own,
+                    "target_person_id": tied,
+                    "kind": "partnership",
+                    "discriminator": "dating",
+                },
+            )
+        network = server.get(
+            "/v1/person/linked-network?kinds=partnership", headers=self._headers(me)
+        )
+        assert {node["key"] for node in network.json()["nodes"]} == {
+            f"user:{me.id}",
+            f"user:{mate.id}",
+        }, network.text
+        for user, kind, row in reversed(made):
+            gone = server.delete(
+                f"/v1/{kind}/{row['id']}",
+                headers={**self._headers(user), **if_match_of(row)},
+            )
+            assert gone.status_code == 204, gone.text
+        return network
+
+    def test_a_network_reads_only_its_own_trees(self, server, polycule):
+        """The same work, however many people others have in their trees."""
+        me, mate = create_user(server), create_user(server)
+        key = "PersonManager.linked_network_route"
+        routes = [r for r in iter_custom_routes(server.app) if r.key == key]
+        assert len(routes) == 1
+        database = server.app.state.model_registry.database_manager
+        assert_probes_flat(
+            routes,
+            {key: self._probe_network},
+            ProbeContext(
+                server=server,
+                user=me,
+                team=None,
+                entity=None,
+                headers=self._headers(me),
+                extra={"mate": mate},
+            ),
+            database.engine,
+            extension_tables(database.Base.metadata, "genealogy"),
+        )
 
 
 class TestErasure(ExtensionServerMixin):

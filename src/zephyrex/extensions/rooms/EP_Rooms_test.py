@@ -26,7 +26,13 @@ from zephyrex.lib.Rooms import room_of
 from zephyrex.logic.BLL_Auth import TeamManager, UserModel, UserTeamManager
 from zephyrex.logic.RootAccess import root_update
 from zephyrex.testing.factories import create_team, create_user
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
 from zephyrex.testing.streams import revoke_token
+from zephyrex.testing.WorldCopy import extension_tables
 
 FRAME_TIMEOUT_SECONDS = 5.0
 ROOM_HOOKS = ("rooms_created", "rooms_updated", "note_rooms", "_after_delete")
@@ -483,6 +489,48 @@ class TestRooms(ExtensionServerMixin):
         assert removed >= len(aged)
         assert self._events(model_registry, team_a.id) == []
         assert {e.id for e in self._events(model_registry, team_b.id)} == fresh
+
+    def test_polling_reads_a_page_however_long_the_history(
+        self, server: Any, model_registry: Any
+    ) -> None:
+        """The copies are more changes in the same room: asking where to
+        start reads one of them, and a page no more than its limit.
+        events_route, a stream that never ends, stays pending."""
+        user = create_user(server)
+        team = create_team(server, user.id, name=f"History {user.id[:8]}")
+        self._rename(model_registry, user, team.id)
+        first = self._cursor(model_registry, user, team.id)
+        assert first is not None
+        for _ in range(3):
+            self._rename(model_registry, user, team.id)
+
+        def probe(context: ProbeContext) -> Any:
+            url = f"/v1/room/team/{team.id}/changes"
+            start = context.server.get(url, headers=context.headers)
+            assert start.status_code == 200 and start.json()["next"], start.text
+            page = context.server.get(
+                url, params={"after": first, "limit": 1}, headers=context.headers
+            )
+            assert len(page.json()["changes"]) == 1, page.text
+            return page
+
+        key = "RoomManager.changes_route"
+        routes = [r for r in iter_custom_routes(server.app) if r.key == key]
+        assert len(routes) == 1
+        database = model_registry.database_manager
+        assert_probes_flat(
+            routes,
+            {key: probe},
+            ProbeContext(
+                server=server,
+                user=user,
+                team=team,
+                entity=None,
+                headers={"Authorization": f"Bearer {user.jwt}"},
+            ),
+            database.engine,
+            extension_tables(database.Base.metadata, "rooms"),
+        )
 
     def test_the_sweep_runs_once_per_server(self, model_registry) -> None:
         services = EXT_Rooms.register_services(model_registry, env("SYSTEM_ID"))
