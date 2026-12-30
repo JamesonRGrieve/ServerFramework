@@ -208,12 +208,14 @@ is always theirs, in no team; nothing is ever overwritten.
   (`{extension, name}`, plain text) for the owner to grant. 422 for an
   unknown field, over 100 prompts, 1000 tools, 200,000 characters in a
   prompt or 1,000,000 in all.
-- **Never copied:** memories, triggers, conversations, turns, accounts, keys.
+- **Never copied:** memories, triggers, conversations, turns, accounts, keys,
+  the team, labels and the favourite mark.
 - A context prompt, rotation or provider instance the requester can't see is
   left out and counted in `left_out`, never named. If a clone loses all the
   agent's pins, or an instance it was kept off or limited on, it gets no
   rotation either, so it never thinks on a model the original didn't.
-- A grant whose ability no longer exists is dropped without mention.
+- A clone's grants whose ability no longer exists are counted in
+  `left_out.tools_gone`. A file lists only tools the agent could use.
 
 ## Abilities
 

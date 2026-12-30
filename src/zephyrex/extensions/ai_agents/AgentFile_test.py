@@ -30,6 +30,7 @@ from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import (
     PromptManager,
 )
 from zephyrex.lib.Environment import env
+from zephyrex.logic.BLL_Extensions import AbilityManager
 from zephyrex.logic.BLL_Providers import (
     ProviderInstanceManager,
     ProviderManager,
@@ -164,6 +165,22 @@ class TestAgentFile(AgentServer):
                 manager_class, admin_a, copied["agent"]["id"], model_registry
             )
         assert {"memories", "triggers"} <= set(copied["left_out"]["never_copied"])
+
+    def test_a_tool_that_no_longer_exists_is_counted(
+        self, server, admin_a, model_registry
+    ):
+        agent = self._agent(admin_a, model_registry)
+        name = f"gone_{uuid.uuid4().hex[:8]}"
+        self._grant(admin_a, agent, model_registry, name)
+        self._grant(admin_a, agent, model_registry, "list_agents")
+        self._m(AbilityManager, env("SYSTEM_ID"), model_registry).delete(
+            ensure_ability(model_registry, name)
+        )
+        copied = self._clone(server, admin_a, agent)
+        assert copied["left_out"]["tools_gone"] == 1
+        assert copied["left_out"]["tools"] == []
+        grants = self._m(AgentAbilityManager, admin_a, model_registry)
+        assert [g.name for g in grants.grants(copied["agent"]["id"])] == ["list_agents"]
 
     def test_someone_elses_prompt_and_rotation_stay_behind(
         self, server, admin_a, team_a, teammate, model_registry

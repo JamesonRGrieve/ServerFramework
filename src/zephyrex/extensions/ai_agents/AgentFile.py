@@ -52,6 +52,9 @@ NEVER_COPIED = (
     "turns",
     "accounts",
     "keys",
+    "team",
+    "labels",
+    "favourite",
 )
 # Nor has a file these: its reader could not use the instances, and an
 # address in it would have their browser call a server of the writer's.
@@ -120,6 +123,9 @@ class LeftOut(RouteModel):
         description="Of a clone: those only an administrator may grant. Of a "
         "loaded agent: all the file names"
     )
+    tools_gone: int = Field(
+        description="Of a clone: how many it had that no longer exist"
+    )
     context_prompts: int = Field(description="How many whoever copied it couldn't see")
     provider_instances: int = Field(
         description="How many provider instances the requester can't use"
@@ -163,7 +169,8 @@ def clone(agents: Any, agent_id: str) -> Tuple[Any, LeftOut]:
         linked_ids = {str(row.provider_instance_id) for row in [*pins, *limits]}
         usable = _usable_instances(agents, linked_ids, limits)
         rotation_id = _rotation_id(agents, source, pins, linked_ids, usable)
-        held = grants.performed(_in_order(grants, agent_id))
+        granted = _in_order(grants, agent_id)
+        held = grants.performed(granted)
     allowed, refused = [], []
     for link, grant in held:
         if grants.may_grant(grant.extension, grant.name):
@@ -219,6 +226,7 @@ def clone(agents: Any, agent_id: str) -> Tuple[Any, LeftOut]:
         )
     return made, LeftOut(
         tools=[_tool(grant) for grant in refused],
+        tools_gone=len(granted) - len(held),
         context_prompts=sum(str(link.prompt_id) not in prompts for link in linked),
         provider_instances=len(linked_ids - usable),
         rotation=bool(source.rotation_id) and rotation_id is None,
@@ -295,6 +303,7 @@ def load(agents: Any, file: AgentFile) -> Tuple[Any, LeftOut]:
         )
     return made, LeftOut(
         tools=file.tools,
+        tools_gone=0,
         context_prompts=file.context_prompts_left_out,
         provider_instances=0,
         rotation=file.agent.rotation is not None,
