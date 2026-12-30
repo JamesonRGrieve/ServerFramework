@@ -70,7 +70,21 @@ def _probe_preview(context: ProbeContext) -> Any:
     return read
 
 
+def _probe_of(context: ProbeContext) -> Any:
+    """Of a team with no attachments: the world's copies are more of them on
+    the record that has one."""
+    return context.server.get(
+        "/v1/attachment/of",
+        params={
+            "target_entity_type": "team",
+            "target_entity_id": str(context.team.id),
+        },
+        headers=context.headers,
+    )
+
+
 QUERY_PROBES = {
+    "AttachmentManager.of_route": _probe_of,
     "AssetManager.upload_route": _probe_upload,
     "AssetManager.content_route": _probe_content,
     "AssetManager.preview_route": _probe_preview,
@@ -483,6 +497,12 @@ class TestAttachments(ExtensionServerMixin):
         (admin_a's own included: the copies keep their uploader). The
         upload read every one of its uploader's files to add up the quota."""
         asset = self._upload(server, admin_a).json()["asset"]
+        full, bare = (
+            create_team(server, admin_a.id, name=f"Probe {uuid.uuid4().hex[:8]}")
+            for _ in range(2)
+        )
+        attached = self._attach(server, admin_a, asset["id"], str(full.id))
+        assert attached.status_code == 201, attached.text
         routes = [
             route
             for route in iter_custom_routes(server.app)
@@ -496,7 +516,7 @@ class TestAttachments(ExtensionServerMixin):
             ProbeContext(
                 server=server,
                 user=admin_a,
-                team=None,
+                team=bare,
                 entity=asset,
                 headers=auth(admin_a),
             ),

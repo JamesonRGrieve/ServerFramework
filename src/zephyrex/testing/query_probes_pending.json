@@ -1,8 +1,6 @@
 {
   "about": "Framework custom routes with no query probe yet (zephyrex.testing.QueryProbes), as Manager.method. This list only shrinks: a route that gains a probe in its EP test is removed here (the test fails while both name it), and a new framework custom route needs a probe, not an entry here.",
   "pending": [
-    "AttachmentManager.of_route",
-    "BookManager.export_route",
     "CalendarManager.accounts_route",
     "CalendarManager.connect_route",
     "CalendarManager.disconnect_route",
@@ -36,7 +34,6 @@
     "ProxyAuthManager.delete_route",
     "ProxyAuthManager.get_route",
     "RadiusLoginManager.servers_route",
-    "RecordMetadataManager.of_route",
     "RoomManager.changes_route",
     "RoomManager.events_route",
     "SamlIdentityProviderManager.list_enabled_route",

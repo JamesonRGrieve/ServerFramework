@@ -32,8 +32,8 @@ def auth(user: Any) -> Dict[str, str]:
 
 
 # Query probes (zephyrex.testing.QueryProbes): each writes on the prober's
-# team. RecordMetadataManager.of_route stays pending: it returns every row
-# on the record, and the world's copies are the prober's own rows on it.
+# team. The world's copies are more rows on that team, and of_route returns
+# every row on a record, so it is asked of a team that has none.
 def _probe_row(context: ProbeContext) -> Dict[str, Any]:
     made = context.server.post(
         "/v1/record_metadata",
@@ -50,6 +50,17 @@ def _probe_row(context: ProbeContext) -> Dict[str, Any]:
     assert made.status_code == 201, made.text
     row: Dict[str, Any] = made.json()["record_metadata"]
     return row
+
+
+def _probe_of(context: ProbeContext) -> Any:
+    return context.server.get(
+        "/v1/record_metadata/of",
+        params={
+            "target_entity_type": "team",
+            "target_entity_id": str(context.extra["bare_team"].id),
+        },
+        headers=context.headers,
+    )
 
 
 def _probe_add(context: ProbeContext) -> Any:
@@ -107,6 +118,7 @@ def _probe_remove(context: ProbeContext) -> Any:
 
 
 QUERY_PROBES = {
+    "RecordMetadataManager.of_route": _probe_of,
     "RecordMetadataManager.add_route": _probe_add,
     "RecordMetadataManager.change_route": _probe_change,
     "RecordMetadataManager.change_batch_route": _probe_change_batch,
@@ -509,6 +521,7 @@ class TestRecordMetadata(ExtensionServerMixin):
                 team=team,
                 entity=None,
                 headers=auth(prober),
+                extra={"bare_team": create_team(server, prober.id, name="Bare")},
             ),
             registry.database_manager.engine,
             extension_tables(registry.database_manager.Base.metadata, "metadata"),

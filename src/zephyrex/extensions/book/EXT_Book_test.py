@@ -13,10 +13,26 @@ from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.book.EXT_Book import EXT_Book
 from zephyrex.pydantic2.registry import ModelRegistry
 from zephyrex.testing.factories import if_match_of
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 
 def auth(user) -> Dict[str, str]:
     return {"Authorization": f"Bearer {user.jwt}"}
+
+
+def _probe_export(context: ProbeContext) -> Any:
+    return context.server.get(
+        f"/v1/book/{context.entity['id']}/export", headers=context.headers
+    )
+
+
+# Query probes (zephyrex.testing.QueryProbes).
+QUERY_PROBES = {"BookManager.export_route": _probe_export}
 
 
 class TestBooks(ExtensionServerMixin):
@@ -177,3 +193,24 @@ class TestBooks(ExtensionServerMixin):
         with pytest.raises(HTTPException) as raised:
             await EXT_Book.create_book("", "Nobody's book")
         assert raised.value.status_code == 400
+
+    def test_query_probes_flat_with_unrelated_data(self, server, admin_a, book):
+        """A book's export reads its own chapters, however many other books
+        their owner has."""
+        self._chapter(server, admin_a, book["id"], 1, "Once upon a time")
+        routes = [r for r in iter_custom_routes(server.app) if r.key in QUERY_PROBES]
+        assert {route.key for route in routes} == set(QUERY_PROBES)
+        database = server.app.state.model_registry.database_manager
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=admin_a,
+                team=None,
+                entity=book,
+                headers=auth(admin_a),
+            ),
+            database.engine,
+            extension_tables(database.Base.metadata, "book"),
+        )
