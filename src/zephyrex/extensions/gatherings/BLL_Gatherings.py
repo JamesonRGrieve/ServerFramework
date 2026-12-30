@@ -1258,6 +1258,9 @@ class GatheringManager(AbstractBLLManager, RouterMixin):
             guest = change.held.guest(self._me)
             if guest is None:
                 raise HTTPException(status_code=409, detail="You are the host")
+            # Nobody is kept from saying no. It can't be used to pester: a place
+            # given up is taken again only at the end of the line.
+            change.unlimited = True
             now = utc_now()
             guest.answer, guest.note = body.answer, body.note
             guest.answered_at = now
