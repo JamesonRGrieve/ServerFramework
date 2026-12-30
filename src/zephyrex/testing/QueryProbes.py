@@ -191,8 +191,9 @@ def assert_probes_flat(
 ) -> None:
     """Measure each of ``routes``' probes, grow ``tables`` by PROBE_COPIES
     copies of themselves, measure again, and fail on any route whose work
-    grew: the check every probe runs, whatever test class declares it."""
-    from zephyrex.testing.WorldCopy import copy_world
+    grew: the check every probe runs, whatever test class declares it. The
+    copies are taken out again, for the tests that share the database."""
+    from zephyrex.testing.WorldCopy import copy_world, remove_world
 
     probed = [route for route in routes if route.key in probes]
     assert probed, "no route has a probe here; the check would measure nothing"
@@ -203,12 +204,15 @@ def assert_probes_flat(
         f"(skipped: {copied.skipped}); the probes would measure nothing"
     )
     failures = []
-    for route in probed:
-        after = measure(probes[route.key], context, route)
-        failures += [
-            f"{route.name}: {problem}"
-            for problem in growth(before[route.key], after, PROBE_COPIES)
-        ]
+    try:
+        for route in probed:
+            after = measure(probes[route.key], context, route)
+            failures += [
+                f"{route.name}: {problem}"
+                for problem in growth(before[route.key], after, PROBE_COPIES)
+            ]
+    finally:
+        remove_world(engine, tables, copied)
     assert not failures, (
         "\n".join(failures) + f"\n(copied: {copied.copied}; "
         f"not copied: {copied.skipped})"

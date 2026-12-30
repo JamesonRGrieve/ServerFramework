@@ -23,7 +23,7 @@ from sqlalchemy import (
     update,
 )
 
-from zephyrex.testing.WorldCopy import copy_world, extension_tables
+from zephyrex.testing.WorldCopy import copy_world, extension_tables, remove_world
 
 metadata = MetaData()
 users = Table("users", metadata, Column("id", String, primary_key=True))
@@ -119,6 +119,35 @@ def test_no_copies_changes_nothing(engine: Any) -> None:
     assert not result.copied and len(_rows(engine, traits)) == 2
 
 
+def test_removing_the_copies_leaves_what_was_there(engine: Any) -> None:
+    """Else the next probe on the database copies the copies."""
+    tables = extension_tables(metadata, "rpg")
+    before = {t.name: _rows(engine, t) for t in tables}
+    result = copy_world(engine, tables, 3)
+    with engine.begin() as conn:  # a test's own row, made meanwhile, stays
+        conn.execute(insert(records), [{"id": "r2", "entity_id": "t2"}])
+    remove_world(engine, tables, result)
+    before["records"].append({"id": "r2", "entity_id": "t2"})
+    assert {t.name: _rows(engine, t) for t in tables} == before
+
+
+def test_copies_another_row_names_are_warned_of() -> None:
+    engine = create_engine("sqlite://")
+    event.listen(engine, "connect", lambda c, _: c.execute("PRAGMA foreign_keys=ON"))
+    metadata.create_all(engine)
+    try:
+        with engine.begin() as conn:
+            conn.execute(insert(systems), [{"id": "s1", "slug": "dh"}])
+        result = copy_world(engine, [systems], 1)
+        [copy] = result.keys["systems"]
+        with engine.begin() as conn:
+            conn.execute(insert(traits), [{"id": "t1", "system_id": copy}])
+        with pytest.warns(UserWarning, match="1 copied rows stay in systems"):
+            remove_world(engine, [systems], result)
+    finally:
+        engine.dispose()
+
+
 def test_a_unique_index_only_the_database_holds_is_suffixed() -> None:
     """A migration's unique index the models don't declare (the sessions'
     ``session_key``) is unique all the same: copies get the suffix."""
@@ -168,5 +197,7 @@ def test_rows_naming_one_another_are_copied_whatever_their_order() -> None:
         assert set(made.values()) - {None} <= set(made)
         assert sum(parent is None for parent in made.values()) == 2
         assert sum(made.get(p) == role for role, p in made.items()) == 4
+        remove_world(engine, [roles], copied)
+        assert {r["id"]: r["parent_id"] for r in _rows(engine, roles)} == parents
     finally:
         engine.dispose()

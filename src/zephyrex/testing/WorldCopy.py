@@ -17,11 +17,16 @@ unique or only the database does (a unique index a migration made). A table
 whose copy still breaks a constraint, or whose key is not a single string
 column, is left out and named in the result, so a probe can say what it did
 not grow.
+
+:func:`remove_world` takes the copies out again. Tests of one worker share a
+database, so copies left in it are copied by the next probe, and the one after:
+a few probes in a row turned hundreds of rows into millions.
 """
 
 from __future__ import annotations
 
 import uuid
+import warnings
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set
 
@@ -30,6 +35,7 @@ from sqlalchemy import (
     Table,
     UniqueConstraint,
     bindparam,
+    delete,
     insert,
     inspect,
     select,
@@ -37,6 +43,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
+
+_KEYS_AT_ONCE = 500
 
 
 @dataclass
@@ -46,6 +54,8 @@ class WorldCopy:
     copies: int
     copied: Dict[str, int] = field(default_factory=dict)
     skipped: Dict[str, str] = field(default_factory=dict)
+    # The copies' keys, by table, for remove_world.
+    keys: Dict[str, List[str]] = field(default_factory=dict)
 
 
 def extension_tables(metadata: Any, extension: str) -> List[Table]:
@@ -172,4 +182,36 @@ def copy_world(engine: Engine, tables: Sequence[Table], copies: int) -> WorldCop
                 result.skipped.setdefault(table.name, reason)
                 continue
             result.copied[table.name] = result.copied.get(table.name, 0) + len(copied)
+            result.keys.setdefault(table.name, []).extend(row[key] for row in copied)
     return result
+
+
+def remove_world(engine: Engine, tables: Sequence[Table], world: WorldCopy) -> None:
+    """Delete the copies ``world`` made of ``tables``, given in the order they
+    were copied in. A table that keeps some (another row names them) is warned
+    of."""
+    for table in reversed(tables):
+        keys = world.keys.pop(table.name, [])
+        key = _string_key(table)
+        if not keys or key is None:
+            continue
+        parts = [
+            keys[at : at + _KEYS_AT_ONCE] for at in range(0, len(keys), _KEYS_AT_ONCE)
+        ]
+        links = sorted(_own_links(table))
+        try:
+            with engine.begin() as conn:
+                if links:
+                    for part in parts:
+                        conn.execute(
+                            update(table)
+                            .where(table.c[key].in_(part))
+                            .values({name: None for name in links})
+                        )
+                for part in parts:
+                    conn.execute(delete(table).where(table.c[key].in_(part)))
+        except SQLAlchemyError as refused:
+            reason = str(refused).splitlines()[0][:200]
+            warnings.warn(
+                f"{len(keys)} copied rows stay in {table.name}: {reason}", stacklevel=2
+            )
