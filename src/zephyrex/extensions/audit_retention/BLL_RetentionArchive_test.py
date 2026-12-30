@@ -98,7 +98,11 @@ class TestBatches:
         assert len(groups) > 1 and max(map(len, groups)) > 1
 
     def test_a_row_over_the_limit_goes_alone(self) -> None:
-        rows = [{"id": 1}, {"id": 2, "note": "x" * 500}, {"id": 3}]
+        rows: List[Dict[str, Any]] = [
+            {"id": 1},
+            {"id": 2, "note": "x" * 500},
+            {"id": 3},
+        ]
         assert [len(g) for g in batches(rows, max_bytes=100)] == [1, 1, 1]
 
     def test_a_failure_keeps_only_what_is_not_archived(

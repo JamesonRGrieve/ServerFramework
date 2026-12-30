@@ -80,7 +80,7 @@ def _naming(who: str) -> Callable[[], str]:
 
 
 class RetentionServer(OAuthFlows):
-    extension_class = EXT_AuditRetention
+    extension_class: Any = EXT_AuditRetention
     with_optional_extensions = (
         "privacy",
         "auth_api_keys",
@@ -367,8 +367,8 @@ class TestWhoMayDoWhat(RetentionServer):
         """A release with ``headers`` is refused and the hold stays."""
         answer = server.post(RELEASE, json=self._body(rows), headers=headers)
         assert answer.status_code in (401, 403), answer.text
-        service = ServiceRegistry.get(SERVICE_ID).retention_service
-        assert not service.is_released(rows.name)
+        scheduled: Any = ServiceRegistry.get(SERVICE_ID)
+        assert not scheduled.retention_service.is_released(rows.name)
         return int(answer.status_code)
 
     def test_roots_configured_key_releases_and_is_never_recorded(self, server, held):
