@@ -623,12 +623,12 @@ class ContentNegotiationMiddleware:
             json_body = b""
             if raw_body:
                 try:
+                    # Parsing and re-encoding is CPU work: off the loop.
                     if file_route is not None:
-                        json_body = await multipart_as_json(
-                            raw_body, content_type_value, file_route
+                        json_body = await anyio.to_thread.run_sync(
+                            multipart_as_json, raw_body, content_type_value, file_route
                         )
                     else:
-                        # Parsing and re-encoding is CPU work: off the loop.
                         json_body = await anyio.to_thread.run_sync(
                             _transcode_to_json, raw_body, req_fmt
                         )

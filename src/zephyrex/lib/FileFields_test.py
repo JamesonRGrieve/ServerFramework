@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ValidationError
 
+from zephyrex.lib import ContentNegotiation, FileFields
 from zephyrex.lib.ContentNegotiation import ContentNegotiationMiddleware
 from zephyrex.lib.FileFields import (
     MIME_MULTIPART,
@@ -174,6 +176,38 @@ class TestMultipart:
     def test_what_is_refused(self, client: TestClient, files: Any) -> None:
         answer = client.post("/v1/picture", data={"title": "Boat"}, files=files)
         assert answer.status_code == 422, answer.text
+
+    def test_too_large_a_file_is_refused_before_it_is_encoded(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def encode(content: bytes) -> bytes:
+            raise AssertionError("encoded")
+
+        monkeypatch.setattr(FileFields.base64, "b64encode", encode)
+        big = {"picture": ("p.png", PNG + b"x" * LIMIT, "image/png")}
+        answer = client.post("/v1/picture", data={"title": "Boat"}, files=big)
+        assert answer.status_code == 422, answer.text
+        assert "at most 64 bytes" in answer.text
+
+    def test_the_body_is_read_off_the_event_loop(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        on_loop: List[bool] = []
+        read = ContentNegotiation.multipart_as_json
+
+        def watched(*args: Any) -> bytes:
+            try:
+                asyncio.get_running_loop()
+                on_loop.append(True)
+            except RuntimeError:
+                on_loop.append(False)
+            return read(*args)
+
+        monkeypatch.setattr(ContentNegotiation, "multipart_as_json", watched)
+        files = {"picture": ("p.png", PNG, "image/png")}
+        answer = client.post("/v1/picture", data={"title": "Boat"}, files=files)
+        assert answer.status_code == 200, answer.text
+        assert on_loop == [False]
 
     def test_a_malformed_body_is_422(self, client: TestClient) -> None:
         for content_type in (MIME_MULTIPART, f"{MIME_MULTIPART}; boundary=b"):

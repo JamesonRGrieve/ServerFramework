@@ -23,6 +23,7 @@ larger file belongs to a ``raw_body`` route, which reads it once it knows who
 is sending.
 """
 
+import asyncio
 import base64
 import binascii
 import json
@@ -167,9 +168,14 @@ def _refused(detail: str) -> HTTPException:
     return HTTPException(status_code=422, detail=detail)
 
 
-async def multipart_as_json(body: bytes, content_type: str, route: FileRoute) -> bytes:
+def multipart_as_json(body: bytes, content_type: str, route: FileRoute) -> bytes:
     """A multipart body as the JSON its route reads; an HTTPException (422)
-    for one that can't be."""
+    for one that can't be. CPU work: call it on a thread of its own, never on
+    the event loop."""
+    return asyncio.run(_as_json(body, content_type, route))
+
+
+async def _as_json(body: bytes, content_type: str, route: FileRoute) -> bytes:
 
     async def once() -> Any:
         yield body
@@ -201,8 +207,11 @@ async def _fields(parts: List[Tuple[str, Any]], route: FileRoute) -> Dict[str, A
         if not isinstance(part, UploadFile):
             fields[name] = part
             continue
-        content = await part.read()
         marked = route.fields.get(name)
+        if marked is not None and (part.size or 0) > marked.max_bytes:
+            # Before it is copied and encoded, not after.
+            raise _refused(f"{name!r} may be at most {marked.max_bytes} bytes")
+        content = await part.read()
         if marked is not None:
             fields[name] = base64.b64encode(content).decode("ascii")
             if marked.name_field and part.filename:
