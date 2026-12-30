@@ -208,6 +208,10 @@ is always theirs, in no team; nothing is ever overwritten.
   (`{extension, name}`, plain text) for the owner to grant. 422 for an
   unknown field, over 100 prompts, 1000 tools, 200,000 characters in a
   prompt or 1,000,000 in all.
+- **`imported`** on an agent is true when it came from a file, and on any
+  clone of such an agent. The server alone sets it and nobody can clear it: a
+  client warns by it before tools are granted, since someone else may have
+  written the instructions. Agents imported before this field say false.
 - **Never copied:** memories, triggers, conversations, turns, accounts, keys,
   the team, labels and the favourite mark.
 - A context prompt, rotation or provider instance the requester can't see is

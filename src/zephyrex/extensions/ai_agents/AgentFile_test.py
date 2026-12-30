@@ -330,6 +330,24 @@ class TestAgentFile(AgentServer):
         )
         assert original.id not in {link.prompt_id for link in links}
 
+    def test_an_agent_from_a_file_says_so_for_good(
+        self, server, admin_a, model_registry
+    ):
+        """What a client warns by before tools are granted: read back later,
+        kept by a copy, and nobody's to clear or to claim."""
+        response = server.post(IMPORT, json=FILE, headers=auth(admin_a))
+        assert response.status_code == 201, response.text
+        loaded = response.json()["agent"]
+        assert loaded["imported"] is True
+        agents = self._m(AgentManager, admin_a, model_registry)
+        agents.update(id=loaded["id"], name="Mine now", imported=False)
+        kept = agents.get(id=loaded["id"])
+        assert (kept.name, kept.imported) == ("Mine now", True)
+        assert self._clone(server, admin_a, kept)["agent"]["imported"] is True
+        own = agents.create(name="Written here", imported=True)
+        assert own.imported is False
+        assert self._clone(server, admin_a, own)["agent"]["imported"] is False
+
     def test_a_file_grants_nothing(self, server, admin_b, model_registry):
         """Its tools are only listed, as the text they are."""
         tools = [*FILE["tools"], {"extension": "<b>x</b>", "name": "'; drop"}]

@@ -262,6 +262,12 @@ class AgentModel(
         description="Whether it updates a conversation's tags after each message, "
         "at one more model call each time",
     )
+    # Set by AgentFile alone; no client's create or update takes it.
+    imported: bool = Field(
+        False,
+        description="Whether its instructions came from a file, or it is a copy "
+        "of such an agent: someone else may have written them",
+    )
 
     table_comment: ClassVar[str] = (
         "An Agent represents a container of configuration and memories with which to communicate."

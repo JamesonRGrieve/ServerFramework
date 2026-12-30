@@ -178,12 +178,14 @@ def clone(agents: Any, agent_id: str) -> Tuple[Any, LeftOut]:
         else:
             refused.append(grant)
     with agents.model_registry.database_manager.unit_of_work():
-        made = agents.create(
-            name=f"{source.name} (copy)",
-            image_url=source.image_url,
-            keeps_tags=source.keeps_tags,
-            rotation_id=rotation_id,
-        )
+        with agents.trusted_fields("imported"):
+            made = agents.create(
+                name=f"{source.name} (copy)",
+                image_url=source.image_url,
+                keeps_tags=source.keeps_tags,
+                rotation_id=rotation_id,
+                imported=source.imported,
+            )
         links.create(
             entities=[
                 {"agent_id": made.id, "prompt_id": link.prompt_id}
@@ -287,7 +289,12 @@ def load(agents: Any, file: AgentFile) -> Tuple[Any, LeftOut]:
     links = bll._as(bll.AgentContextPromptManager, agents)
     prompts = bll._as(PromptManager, agents)
     with agents.model_registry.database_manager.unit_of_work():
-        made = agents.create(name=file.agent.name, keeps_tags=file.agent.keeps_tags)
+        with agents.trusted_fields("imported"):
+            made = agents.create(
+                name=file.agent.name,
+                keeps_tags=file.agent.keeps_tags,
+                imported=True,
+            )
         texts = prompts.create(
             entities=[
                 {
