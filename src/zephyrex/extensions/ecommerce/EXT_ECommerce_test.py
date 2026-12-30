@@ -32,6 +32,13 @@ from zephyrex.extensions.ecommerce.PRV_Shopify import (
     shopify_status,
 )
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
+from zephyrex.testing.factories import create_user
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 PLACED = datetime.now(UTC) - timedelta(days=2)
 
@@ -210,6 +217,35 @@ class TestMirror(ExtensionServerMixin):
         assert report["revenue"] == {"CAD": "40"}
         assert report["by_status"]["cancelled"] == 1
         assert report["top_skus"][0] == {"sku": "MUG-1", "quantity": 2}
+
+    def test_the_report_reads_only_ones_own_stores(self, server, store):
+        """A report adds up every order of the requester's, so it is asked
+        by someone with none, while others' stores fill up. sync_route stays
+        in query_probes_pending.json: it reads the store itself."""
+        registry = server.app.state.model_registry
+        mirror(registry, store["id"], "order", self._orders())
+        user = create_user(server)
+
+        def probe(context: ProbeContext) -> Any:
+            report = context.server.get(
+                "/v1/store_order/report", params={"days": 7}, headers=context.headers
+            )
+            assert report.json()["orders"] == 0, report.text
+            return report
+
+        key = "StoreOrderManager.report_route"
+        routes = [r for r in iter_custom_routes(server.app) if r.key == key]
+        assert len(routes) == 1
+        database = registry.database_manager
+        assert_probes_flat(
+            routes,
+            {key: probe},
+            ProbeContext(
+                server=server, user=user, team=None, entity=None, headers=auth(user)
+            ),
+            database.engine,
+            extension_tables(database.Base.metadata, "ecommerce"),
+        )
 
     def test_another_user_cannot_sync_the_store(self, server, admin_b, store):
         response = server.post(

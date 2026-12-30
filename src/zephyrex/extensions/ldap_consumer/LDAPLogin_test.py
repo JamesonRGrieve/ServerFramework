@@ -50,6 +50,12 @@ from zephyrex.testing.factories import (
     if_match_of,
     internal_account_email,
 )
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 DIRECTORY_ROUTE = "/v1/ldap/directory"
 IDENTITY_ROUTE = "/v1/ldap/identity"
@@ -311,6 +317,68 @@ class TestDirectories:
         assert found.status_code == 200, found.text
         assert found.json()["external_id"] == entry_uuid(
             directory, directory.people["alice"].dn
+        )
+
+
+# Query probes (zephyrex.testing.QueryProbes) against the real OpenLDAP.
+# LdapLoginManager.directories_route stays in query_probes_pending.json: the
+# sign-in page lists every enabled directory.
+def _probe_check(context: ProbeContext) -> Any:
+    return context.server.get(
+        f"{DIRECTORY_ROUTE}/{context.entity['id']}/check", headers=context.headers
+    )
+
+
+def _probe_lookup(context: ProbeContext) -> Any:
+    # A session left by the sign-in probe would need a CSRF token here.
+    context.server.cookies.clear()
+    return context.server.post(
+        f"{DIRECTORY_ROUTE}/{context.entity['id']}/lookup",
+        json={"username": "alice"},
+        headers=context.headers,
+    )
+
+
+def _probe_login(context: ProbeContext) -> Any:
+    reset_rate_limit_counts()
+    return login(
+        context.server, context.entity["id"], "alice", context.extra["password"]
+    )
+
+
+QUERY_PROBES = {
+    "LdapDirectoryManager.check_route": _probe_check,
+    "LdapDirectoryManager.lookup_route": _probe_lookup,
+    "LdapLoginManager.login_route": _probe_login,
+}
+
+
+class TestQueryProbes:
+    def test_query_probes_flat_with_unrelated_data(
+        self,
+        server: TestClient,
+        registry: Any,
+        directory: Directory,
+        ldaps: Dict[str, Any],
+    ) -> None:
+        """Checking one directory, finding someone in it and signing in with
+        it read that directory, however many others and links there are."""
+        routes = [r for r in iter_custom_routes(server.app) if r.key in QUERY_PROBES]
+        assert {route.key for route in routes} == set(QUERY_PROBES)
+        database = registry.database_manager
+        assert_probes_flat(
+            routes,
+            QUERY_PROBES,
+            ProbeContext(
+                server=server,
+                user=None,
+                team=None,
+                entity=ldaps,
+                headers=root(),
+                extra={"password": directory.people["alice"].password},
+            ),
+            database.engine,
+            extension_tables(database.Base.metadata, "ldap_consumer"),
         )
 
 
