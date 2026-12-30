@@ -18,6 +18,7 @@ from zephyrex.extensions.ExternalErrors import (
     NotConfiguredExternalError,
     PermanentExternalError,
 )
+from zephyrex.extensions.langgraph import EXT_LangGraph as ext
 from zephyrex.extensions.langgraph import PRV_LangGraph_Server as module
 from zephyrex.extensions.langgraph.EXT_LangGraph import (
     RUN_TIMEOUT_SECONDS,
@@ -114,6 +115,13 @@ class TestRequests:
     ) -> None:
         with pytest.raises(InvalidInputExternalError):
             run_request(agent, message, given, answer, thread)
+
+
+def test_a_mark_is_its_users_and_this_servers(monkeypatch: pytest.MonkeyPatch) -> None:
+    ann = thread_mark("ann")
+    assert ann == thread_mark("ann") != thread_mark("bob")
+    monkeypatch.setattr(ext, "signing_key", lambda context: b"another server's")
+    assert thread_mark("ann") != ann
 
 
 class TestAnswers:

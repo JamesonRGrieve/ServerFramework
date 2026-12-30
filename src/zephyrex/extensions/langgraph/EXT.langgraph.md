@@ -16,7 +16,7 @@ Add a provider instance of `langgraph_server` per server: its `url`, and its API
 
 An agent that stops to ask something returns its `questions`. Run it again on the same thread with an `answer`.
 
-A run is sent once: it may have acted before it failed, so it is never retried. It may take up to 5 minutes, and is cancelled when the caller stops waiting. A thread started here is marked with who started it (a hash, in its metadata), and is "not found" to anyone else. A thread started some other way has no mark: anyone who may use the server and knows its id can read it and go on from it. Whoever holds the server's own API key can read every thread.
+A run is sent once: it may have acted before it failed, so it is never retried. It may take up to 5 minutes, and is cancelled when the caller stops waiting. A thread started here is marked with who started it (a keyed hash, in its metadata; changing `JWT_SECRET` makes earlier threads "not found" to all), and is "not found" to anyone else. A thread started some other way has no mark: anyone who may use the server and knows its id can read it and go on from it. Whoever holds the server's own API key can read every thread.
 
 ## Their agents using this server
 

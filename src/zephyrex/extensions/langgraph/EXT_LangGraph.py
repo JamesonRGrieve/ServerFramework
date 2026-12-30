@@ -18,6 +18,7 @@ through its MCP endpoint (``MCP=true``; EXT.langgraph.md shows how).
 """
 
 import hashlib
+import hmac
 from abc import abstractmethod
 from typing import Any, ClassVar, Dict, List, Mapping, Optional, Set
 
@@ -31,6 +32,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.lib.Dependencies import Dependencies
 from zephyrex.lib.ProviderHTTPClient import path_segment
+from zephyrex.lib.SignedValues import signing_key
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel, ask_once
 
 RUN_TIMEOUT_SECONDS = 300.0
@@ -41,8 +43,10 @@ INTERRUPTS = "__interrupt__"
 
 def thread_mark(user_id: str) -> str:
     """What a thread carries of who started it: the same for the same user,
-    and no id of this server's."""
-    return hashlib.sha256(f"langgraph-thread:{user_id}".encode()).hexdigest()
+    and nothing the LangGraph server can match to an id or make itself. A new
+    JWT_SECRET makes every earlier thread nobody's here."""
+    key = signing_key("langgraph-thread")
+    return hmac.new(key, user_id.encode(), hashlib.sha256).hexdigest()
 
 
 def run_request(

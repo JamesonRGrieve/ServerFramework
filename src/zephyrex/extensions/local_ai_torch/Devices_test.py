@@ -161,6 +161,20 @@ def test_beams_that_would_not_fit_are_refused(monkeypatch: pytest.MonkeyPatch) -
     answer(16, cache_implementation="quantized")
 
 
+@pytest.mark.parametrize("config, free", [(None, 2 * GIB), (sized(), None)])
+def test_what_cannot_be_measured_gets_no_beams(
+    monkeypatch: pytest.MonkeyPatch, config: Any, free: Optional[int]
+) -> None:
+    monkeypatch.setattr(TextModule, "free_bytes", lambda torch, device: free)
+    silent = SimpleNamespace(get_text_config=lambda decoder: SimpleNamespace())
+    model = SimpleNamespace(
+        config=config or silent, device="cpu", dtype=SimpleNamespace(itemsize=4)
+    )
+    text_model = TextModule.TextModel(model, None, {"num_beams": 2}, True)
+    with pytest.raises(BaseExternalError, match="does not say"):
+        TextModule.check_room(text_model, 10)
+
+
 def test_the_cards_pytorch_can_use() -> None:
     def cards(*free: int) -> SimpleNamespace:
         return SimpleNamespace(

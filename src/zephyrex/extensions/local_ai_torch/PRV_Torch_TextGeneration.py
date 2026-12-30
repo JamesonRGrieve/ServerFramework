@@ -75,7 +75,13 @@ def check_room(text_model: TextModel, tokens: int) -> None:
     rows = generation.get("num_beams", 1)
     needed = cache_bytes(model.config, tokens, rows, value_bytes)
     free = free_bytes(torch, device)
-    if needed is not None and free is not None and needed > usable_bytes(free):
+    if needed is None or free is None:
+        what = "this model" if needed is None else f"device {device}"
+        raise InvalidInputExternalError(
+            f"{what} does not say what memory it has or takes, so it runs only "
+            "without beams and rope_scaling"
+        )
+    if needed > usable_bytes(free):
         raise InvalidInputExternalError(
             f"{tokens} tokens with {rows} beams take {needed} bytes of memory, "
             "more than is free: ask for less text, or set fewer beams"
