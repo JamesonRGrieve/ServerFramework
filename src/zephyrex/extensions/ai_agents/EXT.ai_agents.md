@@ -185,8 +185,35 @@ off. It shapes what the team's agents do; it is no limit on its members.
   answers (or the one it was asked for in), whatever branch the conversation
   has been put on since.
 - `GET /v1/agent/{agent_id}/abilities`: the agent's tools.
+- `POST /v1/agent/{agent_id}/clone`: 201 `{agent, left_out}`. See Copies.
+- `GET /v1/agent/{agent_id}/export`: the agent as a file.
+- `POST /v1/agent/import` (the file): 201 `{agent, left_out}`.
 - `GET /v1/activity/hierarchy/{invocation_instance_id}`: a turn's activity
   trees.
+
+## Copies
+
+Whoever can see an agent may clone or export it (`AgentFile`). The new agent
+is always theirs, in no team; nothing is ever overwritten.
+
+- **Clone:** the name with " (copy)", the picture, `keeps_tags`, and links to
+  the same context prompts, rotation and provider instances. Grants come
+  along as they are, switched off ones too, except those the requester may
+  not make (Tools, above).
+- **Export:** name, `keeps_tags`, the rotation's name, the context prompts'
+  texts and the names of the tools the agent may use. No ids, picture or
+  provider instances. 409 when it is over a file's limits.
+- **Import:** a new agent with prompts of its own from the texts. It has no
+  rotation and no tools: the file's tools come back in `left_out.tools`
+  (`{extension, name}`, plain text) for the owner to grant. 422 for an
+  unknown field, over 100 prompts, 1000 tools, 200,000 characters in a
+  prompt or 1,000,000 in all.
+- **Never copied:** memories, triggers, conversations, turns, accounts, keys.
+- A context prompt, rotation or provider instance the requester can't see is
+  left out and counted in `left_out`, never named. If a clone loses all the
+  agent's pins, or an instance it was kept off or limited on, it gets no
+  rotation either, so it never thinks on a model the original didn't.
+- A grant whose ability no longer exists is dropped without mention.
 
 ## Abilities
 

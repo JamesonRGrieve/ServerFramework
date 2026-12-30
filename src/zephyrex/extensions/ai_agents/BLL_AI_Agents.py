@@ -53,6 +53,13 @@ from sqlalchemy import or_, select
 
 from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
+from zephyrex.extensions.ai_agents.AgentFile import (
+    AgentFile,
+    LeftOut,
+    clone,
+    load,
+    save,
+)
 from zephyrex.extensions.ai_agents.BLL_AI_ExtensionRules import switched_off
 from zephyrex.extensions.ai_memories.BLL_AI_Memories import MAX_MEMORY_CHARACTERS
 from zephyrex.extensions.ai_prompts.BLL_AI_Prompts import PromptManager, PromptModel
@@ -924,6 +931,13 @@ class GrantedAbilities(RouteModel):
     abilities: List[GrantedAbility]
 
 
+class NewAgent(RouteModel):
+    """An agent made from another, or from a file."""
+
+    agent: AgentModel
+    left_out: LeftOut
+
+
 class AgentManager(AbstractBLLManager, RouterMixin):
     _model = AgentModel
 
@@ -1046,6 +1060,48 @@ class AgentManager(AbstractBLLManager, RouterMixin):
                 for tool, grant in tool_names(grants).items()
             ]
         )
+
+    @custom_route(
+        method="POST",
+        path="/{agent_id}/clone",
+        input_model=None,
+        output_model=NewAgent,
+        status_code=201,
+        authentication_type="jwt",
+        openapi_tags=("Agent Management",),
+        summary="A new agent of yours set up as this one, and what it lacks",
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
+    )
+    def clone_route(self, agent_id: str) -> NewAgent:
+        made, left_out = clone(self, agent_id)
+        return NewAgent(agent=made, left_out=left_out)
+
+    @custom_route(
+        method="GET",
+        path="/{agent_id}/export",
+        output_model=AgentFile,
+        authentication_type="jwt",
+        openapi_tags=("Agent Management",),
+        summary="An agent as a file, to load again with /import",
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
+    )
+    def export_route(self, agent_id: str) -> AgentFile:
+        return save(self, agent_id)
+
+    @custom_route(
+        method="POST",
+        path="/import",
+        input_model=AgentFile,
+        output_model=NewAgent,
+        status_code=201,
+        authentication_type="jwt",
+        openapi_tags=("Agent Management",),
+        summary="A new agent of yours, without tools, from a file /export made",
+        expose_in=(ExposeIn.REST, ExposeIn.SDK),
+    )
+    def import_route(self, body: AgentFile) -> NewAgent:
+        made, left_out = load(self, body)
+        return NewAgent(agent=made, left_out=left_out)
 
 
 def _may_hold_a_key(model_registry: Any, user_id: str, agent_id: str) -> bool:
@@ -1859,11 +1915,8 @@ class AgentAbilityManager(AbstractBLLManager, RouterMixin):
     def _refuse_server_authority(self, ability: Any) -> None:
         """403 for a grant the requester may not make: an ability that acts
         with the server's authority, granted by anyone but ROOT or SYSTEM."""
-        from zephyrex.extensions.ai_agents.AbilityInvoker import may_grant
-
         extension = _catalog(ExtensionManager, self).get(id=ability.extension_id).name
-        method = loaded_ability(self.model_registry, extension, ability.name)
-        if not may_grant(self.requester.id, extension, ability.name, method):
+        if not self.may_grant(extension, ability.name):
             raise HTTPException(
                 status_code=403,
                 detail=(
@@ -1871,6 +1924,13 @@ class AgentAbilityManager(AbstractBLLManager, RouterMixin):
                     "only an administrator may grant it to an agent"
                 ),
             )
+
+    def may_grant(self, extension: str, name: str) -> bool:
+        """Whether the requester may grant ``extension``'s ability ``name``."""
+        from zephyrex.extensions.ai_agents.AbilityInvoker import may_grant
+
+        method = loaded_ability(self.model_registry, extension, name)
+        return may_grant(self.requester.id, extension, name, method)
 
     def usable(self, agent: Any) -> List[AbilityGrant]:
         """The agent's grants, less those of the extensions its team or its
@@ -1888,6 +1948,11 @@ class AgentAbilityManager(AbstractBLLManager, RouterMixin):
         the extension that performs it. A grant whose ability is gone is
         left out."""
         links = self.list(agent_id=agent_id, enabled=True)
+        return [grant for _, grant in self.performed(links)]
+
+    def performed(self, links: List[Any]) -> List[Tuple[Any, AbilityGrant]]:
+        """Each of these grants' rows with the ability it grants, less those
+        whose ability is gone."""
         if not links:
             return []
         # Two queries for the whole set (not two per grant): a turn reads its
@@ -1909,19 +1974,18 @@ class AgentAbilityManager(AbstractBLLManager, RouterMixin):
                 else []
             )
         }
-        found: List[AbilityGrant] = []
+        found: List[Tuple[Any, AbilityGrant]] = []
         for link in links:
             ability = by_id.get(str(link.ability_id))
             if ability is None or str(ability.extension_id) not in extension_names:
                 continue
-            found.append(
-                AbilityGrant(
-                    ability_id=link.ability_id,
-                    name=ability.name,
-                    extension=extension_names[str(ability.extension_id)],
-                    granted_by=link.created_by_user_id,
-                )
+            grant = AbilityGrant(
+                ability_id=link.ability_id,
+                name=ability.name,
+                extension=extension_names[str(ability.extension_id)],
+                granted_by=link.created_by_user_id,
             )
+            found.append((link, grant))
         return found
 
 

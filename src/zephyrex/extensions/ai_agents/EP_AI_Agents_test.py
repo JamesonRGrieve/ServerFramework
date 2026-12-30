@@ -67,6 +67,41 @@ def _probe_agent_abilities(context: ProbeContext) -> Any:
     )
 
 
+def _probe_import_agent(context: ProbeContext) -> Any:
+    return context.server.post(
+        "/v1/agent/import",
+        json={
+            "format": "zephyrex.agent",
+            "version": 1,
+            "agent": {"name": "Probe"},
+            "context_prompts": [
+                {"name": "One", "content": "Be brief."},
+                {"name": "Two", "content": "Be kind."},
+            ],
+        },
+        headers=context.headers,
+    )
+
+
+def _with_prompts(context: ProbeContext) -> str:
+    """An agent with context prompts, the same one every call."""
+    if "loaded" not in context.extra:
+        context.extra["loaded"] = _probe_import_agent(context).json()["agent"]["id"]
+    return str(context.extra["loaded"])
+
+
+def _probe_clone_agent(context: ProbeContext) -> Any:
+    return context.server.post(
+        f"/v1/agent/{_with_prompts(context)}/clone", headers=context.headers
+    )
+
+
+def _probe_export_agent(context: ProbeContext) -> Any:
+    return context.server.get(
+        f"/v1/agent/{_with_prompts(context)}/export", headers=context.headers
+    )
+
+
 @pytest.mark.ep
 @pytest.mark.agents
 class TestAgentEndpoints(AbstractEPTest, ExtensionServerMixin):
@@ -97,7 +132,12 @@ class TestAgentEndpoints(AbstractEPTest, ExtensionServerMixin):
         "favourite": True,
     }
     unique_fields = ["name"]
-    query_probes = {"AgentManager.abilities_route": _probe_agent_abilities}
+    query_probes = {
+        "AgentManager.abilities_route": _probe_agent_abilities,
+        "AgentManager.clone_route": _probe_clone_agent,
+        "AgentManager.export_route": _probe_export_agent,
+        "AgentManager.import_route": _probe_import_agent,
+    }
     query_probes_pending = {
         "AgentManager.turn_route": PROBED_ON_A_TURN,
         "AgentManager.ask_route": (
