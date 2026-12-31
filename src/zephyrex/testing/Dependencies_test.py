@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A test whose dependency failed is skipped, naming the failure; one whose
 dependency was skipped for its own reason, or never ran, still runs (#171).
+A dependency runs before what builds on it, also when a subclass overrides it.
 pytest-dependency stays installed and loaded here, as in a run that replaces
 addopts, to show its stricter rule is switched off."""
 
@@ -9,7 +10,7 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Dict, List, Tuple
 from xml.etree import ElementTree
 
 import pytest
@@ -77,6 +78,45 @@ _CHAINS = textwrap.dedent("""
         @pytest.mark.dependency(depends=["test_create"], scope="class")
         def test_get(self):
             pass
+
+
+    class SharedTests:
+        @pytest.mark.parametrize("kind", ["db", "model"])
+        def test_create(self, kind):
+            pass
+
+        @pytest.mark.dependency(depends=["test_create"], scope="class")
+        def test_get(self):
+            pass
+
+        def test_unrelated(self):
+            pass
+
+        @pytest.mark.dependency(depends=["test_get"], scope="class")
+        def test_update(self):
+            pass
+
+
+    class TestOverriddenCreate(SharedTests):
+        @pytest.mark.parametrize("kind", ["db", "model"])
+        def test_create(self, kind):
+            assert kind == "db"
+
+
+    class TestOverriddenGet(SharedTests):
+        @pytest.mark.dependency(depends=["test_create"], scope="class")
+        def test_get(self):
+            pass
+
+
+    class TestCircle:
+        @pytest.mark.dependency(depends=["test_two"], scope="class")
+        def test_one(self):
+            pass
+
+        @pytest.mark.dependency(depends=["test_one"], scope="class")
+        def test_two(self):
+            pass
     """)
 
 
@@ -93,6 +133,11 @@ class _Run:
 
     def message(self, test: str) -> str:
         return self.outcomes[test][1]
+
+    def order(self, cls: str) -> List[str]:
+        """The tests of one class, in the order they ran."""
+        ran = [name.split("::", 1) for name in self.outcomes]
+        return [test for owner, test in ran if owner == cls]
 
 
 @pytest.fixture(scope="module")
@@ -117,7 +162,7 @@ def chains(tmp_path_factory: pytest.TempPathFactory) -> _Run:
             "-p",
             "no:randomly",
             "-o",
-            "addopts=",
+            "addopts=--order-dependencies",
             "--junitxml=report.xml",
             "chains_test.py",
         ],
@@ -150,7 +195,7 @@ def test_a_failed_dependency_skips_its_dependents_and_says_why(chains):
     assert "TestFailedCreate::test_create" in chains.message(
         "TestFailedCreate::test_update"
     )
-    assert "skipped behind a failed dependency: 4" in chains.stdout
+    assert "skipped behind a failed dependency: 6" in chains.stdout
 
 
 def test_a_dependency_skipped_for_its_own_reason_does_not_stop_its_dependent(
@@ -174,3 +219,37 @@ def test_a_named_dependency_is_found_by_its_name(chains):
 
 def test_a_passed_dependency_lets_its_dependent_run(chains):
     assert chains.outcome("TestPassedCreate::test_get") == "passed"
+
+
+def test_an_overridden_dependency_still_runs_first(chains):
+    """pytest collects an override after every inherited test."""
+    assert chains.order("TestOverriddenCreate") == [
+        "test_create[db]",
+        "test_create[model]",
+        "test_get",
+        "test_unrelated",
+        "test_update",
+    ]
+    # So its failure reaches the tests built on it, and only those.
+    assert chains.outcome("TestOverriddenCreate::test_get") == "skipped"
+    assert chains.outcome("TestOverriddenCreate::test_update") == "skipped"
+    assert chains.outcome("TestOverriddenCreate::test_unrelated") == "passed"
+
+
+def test_only_a_dependency_is_moved(chains):
+    assert chains.order("TestOverriddenGet") == [
+        "test_create[db]",
+        "test_create[model]",
+        "test_unrelated",
+        "test_get",
+        "test_update",
+    ]
+
+
+def test_tests_that_depend_on_each_other_both_run(chains):
+    assert chains.outcome("TestCircle::test_one") == "passed"
+    assert chains.outcome("TestCircle::test_two") == "passed"
+
+
+def test_no_dependency_is_reported_as_unresolved(chains):
+    assert "Cannot resolve the dependency marker" not in chains.stdout

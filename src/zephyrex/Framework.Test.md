@@ -264,12 +264,12 @@ Standard fixtures available across all test layers:
 - Provide required overrides (class_under_test, create_fields, update_fields)
 - Use descriptive test method names indicating behavior being tested
 - Keep tests focused on single behavior or scenario
-- Use `pytest.mark.dependency` *sparingly* — only for short vertical chains where one test's failure makes the rest meaningless (e.g., `install_pip → bond → send` in provider tests). Avoid cross-file or cross-module dependency markers; they couple unrelated test files and slow failure discovery instead of expediting it.
+- Use `pytest.mark.dependency` *sparingly* — only for short vertical chains where one test's failure makes the rest meaningless (e.g., `install_pip → bond → send` in provider tests). Avoid cross-file or cross-module dependency markers; they couple unrelated test files and slow failure discovery instead of expediting it. The test named in `depends` needs no marker of its own; it runs first even when a subclass overrides it, and only its failure skips the tests built on it (`testing/dependencies.py`).
 - Prefer parametrization over per-case test methods. Abstract security matrices (e.g., `EMAIL_SECURITY_DENY_MATRIX` in `extensions/AbstractPRVTest.py`) let new providers inherit dozens of denial tests without per-class duplication.
 
 #### Data Management
 - Use provided fixtures for consistent test data
-- A module-, class-, package- or session-scoped fixture that patches the environment to build its app (`DATABASE_NAME`, `DATABASE_PATH`, `SEED_DATA`, ...) builds inside `pytest.MonkeyPatch.context()` and yields *after* it. Tests of different modules interleave on a worker (`--order-dependencies`), so a patch held open for the fixture's life makes every other app built meanwhile boot against its database; the app captures its database settings at build, so nothing needs the patch afterwards. `testing/FixtureHygiene_test.py` enforces this.
+- A module-, class-, package- or session-scoped fixture that patches the environment to build its app (`DATABASE_NAME`, `DATABASE_PATH`, `SEED_DATA`, ...) builds inside `pytest.MonkeyPatch.context()` and yields *after* it. Tests of different modules interleave on a worker (`--dist loadscope` hands out classes, not files), so a patch held open for the fixture's life makes every other app built meanwhile boot against its database; the app captures its database settings at build, so nothing needs the patch afterwards. `testing/FixtureHygiene_test.py` enforces this.
 - Clean up test data after execution
 - Avoid hardcoded values - use parametrization
 - Test with realistic data scenarios

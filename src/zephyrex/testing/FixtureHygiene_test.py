@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A fixture wider than one test must not hold environment patches open.
 
-The suite runs with ``--order-dependencies``, so tests of different modules
+``--dist loadscope`` hands out classes, not files, so tests of different modules
 interleave on a worker. A module- or class-scoped fixture that yields inside
 ``pytest.MonkeyPatch.context()`` keeps its patches (DATABASE_NAME,
 DATABASE_PATH, SEED_DATA=false, ...) for its whole life, and every other
