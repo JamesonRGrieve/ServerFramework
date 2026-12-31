@@ -89,6 +89,10 @@ def _count_collected_tests() -> int:
         text=True,
         timeout=COLLECT_TIMEOUT_SECONDS,
     )
+    if result.returncode != STATUS_CLEAN:
+        # A module that fails to import is missing from the count.
+        output = (result.stdout or result.stderr).strip()[-FAILURE_OUTPUT_CHARS:]
+        raise ToolFailed(f"pytest --co exited {result.returncode}: {output}")
     for line in result.stdout.splitlines():
         if "tests collected" in line or "test collected" in line:
             m = re.search(r"(\d+)\s+tests?\s+collected", line)

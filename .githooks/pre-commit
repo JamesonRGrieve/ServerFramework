@@ -3,11 +3,10 @@
 # Pre-commit gate — blocks commit on any regression.
 # Install: git config core.hooksPath .githooks
 #
-# The suite and the ratchet run on the working tree, not on a snapshot of the
-# index: the package is installed editable from this tree's src/, and several
-# sessions may share the tree, so the hook never moves anyone's unstaged work
-# aside. It refuses instead to commit a file whose staged content differs from
-# the content it would test.
+# The suite and the ratchet run on a copy of the index, which is exactly what
+# this commit will hold. An unstaged edit, an untracked file and another
+# session's work in the same checkout are neither tested nor touched, so a
+# commit that needs one of them fails here and not on the next checkout.
 set -euo pipefail
 
 REPO="$(git rev-parse --show-toplevel)"
@@ -19,41 +18,57 @@ SUITE_LOG="$(git rev-parse --absolute-git-dir)/pre-commit-last.log"
 # Lines of the suite's own summary echoed when it passes.
 SUMMARY_LINES=3
 RATCHET_BASELINE=".ratchet-baseline.json"
+# This machine's speed floors: gitignored, so not in the index.
+SPEED_FLOORS=".efficiency-baseline.local.json"
 
-# A file staged with more edits left unstaged would be tested as the working
-# tree has it and committed as the index has it. (Git points GIT_INDEX_FILE
-# at the index being committed, so these diffs compare against that.)
-partially_staged=$(comm -12 \
-  <(git diff --cached --name-only --no-renames | sort) \
-  <(git diff --name-only --no-renames | sort))
-if [ -n "$partially_staged" ]; then
-  echo "$partially_staged" | sed 's/^/  /'
-  echo "[pre-commit] FAIL: these files have unstaged changes beyond what is staged;"
-  echo "[pre-commit]       the gate would test content this commit does not hold."
-  echo "[pre-commit]       Stage them fully (or set the extra edits aside) and commit again."
-  exit 1
+SNAPSHOT="$(mktemp -d "${TMPDIR:-/tmp}/pre-commit-tree.XXXXXX")"
+trap 'rm -rf -- "$SNAPSHOT"' EXIT
+# Git points GIT_INDEX_FILE at the index being committed, and this reads it.
+git checkout-index --all --prefix="$SNAPSHOT/"
+if [ -f "$SPEED_FLOORS" ]; then
+  cp -- "$SPEED_FLOORS" "$SNAPSHOT/$SPEED_FLOORS"
 fi
 
-echo "[pre-commit] Running test suite..."
+# Git's own variables would point a git command the suite runs at this
+# repository, whatever directory it runs in. PYTHONPATH comes before the
+# editable install, which names the checkout's src/.
+gate() (
+  unset $(git rev-parse --local-env-vars)
+  cd "$SNAPSHOT" || exit 1
+  PYTHONPATH="$SNAPSHOT/src" "$VENV_PYTHON" "$@"
+)
+
+echo "[pre-commit] Running test suite on the staged content..."
 # Every test path pytest.ini names (the package, the SDK, scripts/).
-if ! "$VENV_PYTHON" -m pytest -q --tb=short -rfE >"$SUITE_LOG" 2>&1; then
+if ! gate -m pytest -q --tb=short -rfE >"$SUITE_LOG" 2>&1; then
   grep -E "^(FAILED|ERROR) " "$SUITE_LOG" || true
   tail -n "$SUMMARY_LINES" "$SUITE_LOG"
   echo "[pre-commit] FAIL: tests did not pass (full output: $SUITE_LOG)"
+  echo "[pre-commit]       Only staged content is tested: a file the commit needs"
+  echo "[pre-commit]       must be staged too."
   exit 1
 fi
 tail -n "$SUMMARY_LINES" "$SUITE_LOG"
+if [ -f "$SNAPSHOT/$SPEED_FLOORS" ]; then
+  cp -- "$SNAPSHOT/$SPEED_FLOORS" "$SPEED_FLOORS"
+fi
 
 echo "[pre-commit] Running ratchet checks..."
-baseline_before=$(git hash-object "$RATCHET_BASELINE")
-if ! "$VENV_PYTHON" scripts/ratchet-check.py; then
+baseline_before=$(git hash-object "$SNAPSHOT/$RATCHET_BASELINE")
+if ! gate scripts/ratchet-check.py; then
   echo "[pre-commit] FAIL: ratchet regression detected"
   exit 1
 fi
 
 # An improvement moved the baseline: it belongs in this commit, or the
 # ratchet never moves forward.
-if [ "$(git hash-object "$RATCHET_BASELINE")" != "$baseline_before" ]; then
+if [ "$(git hash-object "$SNAPSHOT/$RATCHET_BASELINE")" != "$baseline_before" ]; then
+  if ! git diff --quiet -- "$RATCHET_BASELINE"; then
+    echo "[pre-commit] FAIL: the ratchet improved $RATCHET_BASELINE, which has"
+    echo "[pre-commit]       unstaged edits. Stage them or set them aside."
+    exit 1
+  fi
+  cp -- "$SNAPSHOT/$RATCHET_BASELINE" "$RATCHET_BASELINE"
   case "$(basename "${GIT_INDEX_FILE:-index}")" in
     index | index.lock)
       git add -- "$RATCHET_BASELINE"
