@@ -355,13 +355,21 @@ def page_bounds(start_index: Optional[str], count: Optional[str]) -> Tuple[int, 
 def list_response(
     resources: Sequence[Dict[str, Any]], start: int, size: int
 ) -> Dict[str, Any]:
-    page = list(resources[start - 1 : start - 1 + size])
+    """The page of ``resources`` from ``start`` (1-based), ``size`` long."""
+    page = resources[start - 1 : start - 1 + size]
+    return page_response(page, len(resources), start)
+
+
+def page_response(
+    page: Sequence[Dict[str, Any]], total: int, start: int
+) -> Dict[str, Any]:
+    """A ListResponse of ``page``, which starts at ``start`` of ``total``."""
     return {
         "schemas": [LIST_RESPONSE_URN],
-        "totalResults": len(resources),
+        "totalResults": total,
         "startIndex": start,
         "itemsPerPage": len(page),
-        "Resources": page,
+        "Resources": list(page),
     }
 
 

@@ -30,13 +30,23 @@ Resources carry weak ETags; PUT, PATCH and DELETE honour ``If-Match``
 import hmac
 import secrets
 from datetime import datetime
-from typing import Any, Callable, ClassVar, Dict, List, Optional, Set
+from typing import (
+    Any,
+    Callable,
+    ClassVar,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Set,
+    Tuple,
+)
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel as RouteModel
 from pydantic import ConfigDict, Field
-from sqlalchemy import func, or_
+from sqlalchemy import and_, func, or_, select
 
 from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 from zephyrex.lib.DateTimeUtils import utc_now
@@ -49,7 +59,14 @@ from zephyrex.extensions.scim_consumer.SCIMErrors import (
     bad_request,
 )
 from zephyrex.extensions.scim_consumer.SCIMFilter import (
+    CORE_URNS,
+    And,
+    Compare,
+    Filter,
+    Or,
+    ValuePath,
     filter_resources,
+    read_filter,
     sort_resources,
 )
 from zephyrex.extensions.scim_consumer.SCIMPatch import apply_patch
@@ -66,6 +83,7 @@ from zephyrex.extensions.scim_consumer.SCIMResources import (
     group_resource,
     list_response,
     page_bounds,
+    page_response,
     parse_group,
     parse_user,
     project,
@@ -471,21 +489,28 @@ class ScimDirectory:
 
     # -- reading ----------------------------------------------------------
 
-    def _rows(
-        self, db: Any, *filters: Any, limit: Optional[int] = None
-    ) -> List[Dict[str, Any]]:
-        """Live rows (root's reads include deleted ones unless told not to)."""
+    def _rows(self, db: Any, *filters: Any, **window: Any) -> List[Dict[str, Any]]:
+        """Live rows (root's reads include deleted ones unless told not to);
+        ``window`` is the read's ``limit``, ``offset`` and ``order_by``."""
         rows: List[Dict[str, Any]] = db.list(
             requester_id=self.root_id,
             model_registry=self.registry,
             filters=[db.deleted_at.is_(None), *filters],
-            limit=limit,
             return_type="dict",
+            **window,
         )
         return rows
 
     def location(self, resource_type: str, identifier: str) -> str:
         return f"{self.base}/{resource_type}s/{identifier}"
+
+    def _of_type(self, resource_type: str) -> Tuple[Any, ...]:
+        """What picks the connection's links of ``resource_type``."""
+        db = self.links_db
+        return (
+            db.scim_connection_id == self.connection.id,
+            db.resource_type == resource_type,
+        )
 
     def _links(
         self,
@@ -499,18 +524,12 @@ class ScimDirectory:
         db = self.links_db
         rows = self._rows(
             db,
-            db.scim_connection_id == self.connection.id,
-            db.resource_type == resource_type,
+            *self._of_type(resource_type),
             *(() if ended else (db.deprovisioned_at.is_(None),)),
             *filters,
             limit=limit,
         )
         return sorted(rows, key=lambda row: (str(row.get("created_at")), row["id"]))
-
-    def links(self, resource_type: str) -> List[Dict[str, Any]]:
-        """Every live link of ``resource_type``: for the listing routes only;
-        everything else reads the links it names."""
-        return self._links(resource_type)
 
     def link(self, resource_type: str, local_id: str) -> Dict[str, Any]:
         found = self._links(resource_type, self.links_db.local_id == local_id, limit=1)
@@ -599,19 +618,112 @@ class ScimDirectory:
             if link["local_id"] in teams
         ]
 
-    def resources(self, resource_type: str) -> List[Dict[str, Any]]:
-        links = self.links(resource_type)
+    def _render(
+        self, resource_type: str, links: List[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
         if resource_type == USER:
             return self.render_users(links)
         return self.render_groups(links)
 
-    def resource(self, resource_type: str, local_id: str) -> Dict[str, Any]:
-        links = [self.link(resource_type, local_id)]
-        rendered = (
-            self.render_users(links)
-            if resource_type == USER
-            else self.render_groups(links)
+    def page(
+        self, resource_type: str, start: int, size: int
+    ) -> Tuple[int, List[Dict[str, Any]]]:
+        """How many resources there are, and the ``size`` from ``start``
+        (1-based), oldest first; only those are read."""
+        db = self.links_db
+        rows = self.users_db if resource_type == USER else self.teams_db
+        # A link whose account or team was deleted locally is not listed.
+        filters = [
+            *self._of_type(resource_type),
+            db.deleted_at.is_(None),
+            db.deprovisioned_at.is_(None),
+            db.local_id.in_(select(rows.id).where(rows.deleted_at.is_(None))),
+        ]
+        total: int = db.count(
+            requester_id=self.root_id, model_registry=self.registry, filters=filters
         )
+        if size == 0 or start > total:
+            return total, []
+        links = self._rows(
+            db,
+            *filters,
+            order_by=[db.created_at, db.id],
+            offset=start - 1,
+            limit=size,
+        )
+        return total, self._render(resource_type, links)
+
+    def candidates(
+        self, resource_type: str, expression: Optional[Filter]
+    ) -> List[Dict[str, Any]]:
+        """Every resource ``expression`` can select, and maybe more: the
+        caller still filters. An ``eq`` on a name, an email or an id (the
+        lookup an identity provider makes before each push) reads only the
+        resources that hold the value; other filters read them all."""
+        narrowed = (
+            None if expression is None else self._narrowing(resource_type, expression)
+        )
+        filters = () if narrowed is None else (narrowed,)
+        return self._render(resource_type, self._links(resource_type, *filters))
+
+    def _narrowing(
+        self, resource_type: str, node: Filter, parent: Optional[str] = None
+    ) -> Any:
+        """A condition on the links that everything ``node`` selects meets,
+        or None when the database cannot tell."""
+        if isinstance(node, (And, Or)):
+            sides = [
+                self._narrowing(resource_type, side, parent)
+                for side in (node.left, node.right)
+            ]
+            known = [side for side in sides if side is not None]
+            if isinstance(node, And):
+                return and_(*known) if known else None
+            return or_(*known) if len(known) == len(sides) else None
+        if not isinstance(node, (Compare, ValuePath)):
+            return None
+        if node.path.urn is not None and node.path.urn.lower() not in CORE_URNS:
+            return None
+        if isinstance(node, ValuePath):
+            return self._narrowing(
+                resource_type, node.inner, node.path.attribute.lower()
+            )
+        if node.operator != "eq" or not isinstance(node.value, str):
+            return None
+        dotted = f"{parent}.{node.path.dotted}" if parent else node.path.dotted
+        return self._holding(resource_type, dotted, node.value)
+
+    def _holding(self, resource_type: str, attribute: str, value: str) -> Any:
+        """The links whose resource can hold ``value`` as ``attribute``."""
+        # Databases lower-case letters beyond ASCII each their own way, and
+        # PostgreSQL takes no NUL: such a value is compared in Python alone.
+        if not value or not value.isascii() or "\x00" in value:
+            return None
+        links = self.links_db
+        if attribute == "id":
+            return links.local_id == value
+        if attribute == "externalid":
+            return links.external_id == value
+        columns: Dict[str, Tuple[Any, ...]]
+        if resource_type == USER:
+            rows = self.users_db
+            columns = {
+                # An account without a user name shows its email as one.
+                "username": (rows.username, rows.email),
+                "displayname": (rows.display_name,),
+                "emails": (rows.email,),
+                "emails.value": (rows.email,),
+            }
+        else:
+            rows = self.teams_db
+            columns = {"displayname": (rows.name,)}
+        if attribute not in columns:
+            return None
+        holds = or_(*(func.lower(c) == value.lower() for c in columns[attribute]))
+        return links.local_id.in_(select(rows.id).where(holds))
+
+    def resource(self, resource_type: str, local_id: str) -> Dict[str, Any]:
+        rendered = self._render(resource_type, [self.link(resource_type, local_id)])
         if not rendered:
             raise ScimError(404, f"{resource_type} {local_id} not found")
         return rendered[0]
@@ -1032,19 +1144,25 @@ class ScimResourceManager(AbstractBLLManager, RouterMixin):
     def _list(self, request: Request, resource_type: str) -> ScimResponse:
         query = request.query_params
 
+        def shown(resources: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            return [
+                project(r, query.get("attributes"), query.get("excludedAttributes"))
+                for r in resources
+            ]
+
         def answer(directory: ScimDirectory) -> ScimResponse:
             start, size = page_bounds(query.get("startIndex"), query.get("count"))
+            expression = read_filter(query.get("filter"))
+            if expression is None and not (query.get("sortBy") or "").strip():
+                total, page = directory.page(resource_type, start, size)
+                return ScimResponse(page_response(shown(page), total, start))
             selected = filter_resources(
-                directory.resources(resource_type), query.get("filter")
+                directory.candidates(resource_type, expression), expression
             )
             ordered = sort_resources(
                 selected, query.get("sortBy"), query.get("sortOrder")
             )
-            shown = [
-                project(r, query.get("attributes"), query.get("excludedAttributes"))
-                for r in ordered
-            ]
-            return ScimResponse(list_response(shown, start, size))
+            return ScimResponse(list_response(shown(ordered), start, size))
 
         return self._serve(request, answer)
 

@@ -18,6 +18,7 @@ from zephyrex.extensions.scim_consumer.SCIMFilter import (
     matches,
     parse_filter,
     parse_patch_path,
+    read_filter,
     sort_resources,
 )
 
@@ -44,7 +45,7 @@ PEOPLE = [ALICE, BOB]
 
 
 def selected(text: str) -> List[str]:
-    return [r["id"] for r in filter_resources(PEOPLE, text)]
+    return [r["id"] for r in filter_resources(PEOPLE, read_filter(text))]
 
 
 def refused(text: str) -> ScimError:

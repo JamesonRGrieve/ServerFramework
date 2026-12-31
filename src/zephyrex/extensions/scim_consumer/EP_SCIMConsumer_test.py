@@ -11,20 +11,29 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
+from zephyrex.lib.QueryBudget import collect_reports
 from zephyrex.lib.SecretDigest import secret_digest
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.scim_consumer.BLL_SCIMConsumer import (
     ScimProvisioningLogManager,
 )
 from zephyrex.extensions.scim_consumer.EXT_SCIMConsumer import EXT_SCIMConsumer
+from zephyrex.extensions.scim_consumer.SCIMFilter import matches, parse_filter
 from zephyrex.extensions.scim_consumer.SCIMPatch import PATCH_OP_URN
 from zephyrex.lib.Environment import env, refresh_settings
-from zephyrex.logic.BLL_Auth import TeamModel, UserManager, UserModel, UserTeamModel
+from zephyrex.logic.BLL_Auth import (
+    TeamManager,
+    TeamModel,
+    UserManager,
+    UserModel,
+    UserTeamModel,
+)
 from zephyrex.pydantic2.registry import ModelRegistry
 from zephyrex.testing.AbilityProbes import assert_abilities_flat
 from zephyrex.testing.factories import create_user, current_if_match
 from zephyrex.testing.QueryProbes import (
     ProbeContext,
+    ProbeWork,
     assert_probes_flat,
     iter_custom_routes,
 )
@@ -858,9 +867,8 @@ class TestAbilities(ScimServer):
 
 
 # Query probes (zephyrex.testing.QueryProbes), signed in with a connection's
-# token. A write takes a fresh user or group each call; a read shares one.
-# list_users_route and list_groups_route stay in query_probes_pending.json:
-# they answer the connection's whole set, and the copies are its own.
+# token. A write takes a fresh user or group each call; a read shares one. The
+# copies belong to other connections; TestListingReads grows the connection.
 def _probe_user(context: ProbeContext) -> Dict[str, Any]:
     made = context.server.post(
         f"{SCIM}/Users", json=user_body(unique("probe")), headers=context.headers
@@ -893,6 +901,16 @@ def _probe_get(kind: str) -> Any:
     def probe(context: ProbeContext) -> Any:
         return context.server.get(
             f"{SCIM}/{kind}/{_probe_shared(context, kind)}", headers=context.headers
+        )
+
+    return probe
+
+
+def _probe_list(kind: str) -> Any:
+    def probe(context: ProbeContext) -> Any:
+        _probe_shared(context, kind)
+        return context.server.get(
+            f"{SCIM}/{kind}", params={"count": 1}, headers=context.headers
         )
 
     return probe
@@ -994,6 +1012,8 @@ QUERY_PROBES = {
     ),
     "ScimResourceManager.resource_types_route": _probe_discovery("ResourceTypes"),
     "ScimResourceManager.schemas_route": _probe_discovery("Schemas"),
+    "ScimResourceManager.list_users_route": _probe_list("Users"),
+    "ScimResourceManager.list_groups_route": _probe_list("Groups"),
     "ScimResourceManager.get_user_route": _probe_get("Users"),
     "ScimResourceManager.get_group_route": _probe_get("Groups"),
     "ScimResourceManager.create_user_route": _probe_create_user,
@@ -1005,6 +1025,157 @@ QUERY_PROBES = {
     "ScimResourceManager.delete_user_route": _probe_delete_user,
     "ScimResourceManager.delete_group_route": _probe_delete_group,
 }
+
+
+class TestListingReads(ScimServer):
+    """A listing answers what filtering every resource would, and reads only
+    the page or the resources its filter names."""
+
+    @pytest.fixture(scope="class")
+    def idp(self, server, root) -> Dict[str, Any]:
+        """A connection of its own, so its whole set is known."""
+        return self.register(server, root)
+
+    def list(self, server, connection, kind="Users", **params: Any) -> Dict[str, Any]:
+        response = server.get(
+            f"{SCIM}/{kind}", params=params, headers=bearer(connection["token"])
+        )
+        assert response.status_code == 200, response.text
+        listed: Dict[str, Any] = response.json()
+        return listed
+
+    def group(self, server, connection, name: str, **extra: Any) -> Dict[str, Any]:
+        made = server.post(
+            f"{SCIM}/Groups",
+            json={"schemas": [GROUP_URN], "displayName": name, **extra},
+            headers=bearer(connection["token"]),
+        )
+        assert made.status_code == 201, made.text
+        created: Dict[str, Any] = made.json()
+        return created
+
+    def rows_read(self, server, connection, kind: str, **params: Any) -> int:
+        self.list(server, connection, kind, **params)
+        with collect_reports() as reports:
+            self.list(server, connection, kind, **params)
+        assert reports
+        return ProbeWork.of(reports).rows
+
+    def test_rows_read_do_not_grow_with_the_connection(self, server, root):
+        connection = self.register(server, root)
+        user = self.provision(server, connection, unique("first"), externalId="u-1")
+        self.provision(server, connection)
+        group = self.group(server, connection, unique("First"), externalId="g-1")
+        self.group(server, connection, unique("Second"))
+        email = user["emails"][0]["value"]
+        calls = [
+            ("Users", {"count": 1}),
+            ("Users", {"count": 1, "startIndex": 2}),
+            ("Users", {"filter": f'userName eq "{user["userName"].upper()}"'}),
+            ("Users", {"filter": f'emails[value eq "{email}"]'}),
+            ("Users", {"filter": 'externalId eq "u-1"'}),
+            ("Users", {"filter": f'id eq "{user["id"]}" and active eq true'}),
+            ("Groups", {"count": 1}),
+            ("Groups", {"filter": f'displayName eq "{group["displayName"]}"'}),
+            ("Groups", {"filter": 'externalId eq "g-1" or externalId eq "g-0"'}),
+        ]
+        before = [self.rows_read(server, connection, k, **p) for k, p in calls]
+        for _ in range(8):
+            self.provision(server, connection)
+            self.group(server, connection, unique("More"))
+        after = [self.rows_read(server, connection, k, **p) for k, p in calls]
+        assert after == before, calls
+
+    def test_filters_select_what_they_did_over_the_whole_set(self, server, idp):
+        prefix = unique("eq")
+        first = self.provision(
+            server, idp, f"{prefix}-A", externalId=f"{prefix}-X", displayName="Ann"
+        )
+        self.provision(server, idp, f"{prefix}-b", displayName="ann")
+        self.provision(server, idp, f"{prefix}-É", emails=[{"value": "e@example.com"}])
+        everyone = self.list(server, idp, count=200)["Resources"]
+        email = first["emails"][0]["value"]
+        for text, some in (
+            (f'userName eq "{prefix}-a"', True),
+            (
+                f'{USER_URN}:userName eq "{prefix}-a"',
+                True,
+            ),
+            (f'urn:example:other:userName eq "{prefix}-a"', False),
+            (f'userName eq "{email}"', False),
+            (f'userName eq "{prefix}-é"', True),
+            ('displayName eq "ANN"', True),
+            (f'displayName eq "ann" and userName ew "-b"', True),
+            (f'displayName eq "ann" and not (userName eq "{prefix}-a")', True),
+            (f'userName eq "{prefix}-a" or displayName eq "ann"', True),
+            (f'userName eq "{prefix}-a" or userName sw "{prefix}"', True),
+            (f'emails eq "{email.upper()}"', True),
+            (f'emails.value eq "{email}"', True),
+            (f'emails[type eq "work" and value eq "{email}"]', True),
+            (f'emails[type eq "home" and value eq "{email}"]', False),
+            (f'externalId eq "{prefix}-X"', True),
+            (f'externalId eq "{prefix}-x"', False),
+            (f'id eq "{first["id"]}"', True),
+            (f'id eq "{first["id"].upper()}"', False),
+            (f'userName ne "{prefix}-a"', True),
+            ('userName eq ""', False),
+            ("userName eq null", False),
+            ('userName eq "\\u0000"', False),
+            ('externalId eq "\\ud800"', False),
+            ("active eq true", True),
+        ):
+            expected = [r["id"] for r in everyone if matches(parse_filter(text), r)]
+            assert bool(expected) is some, text
+            page = self.list(server, idp, filter=text, count=200)
+            assert [r["id"] for r in page["Resources"]] == expected, text
+            assert page["totalResults"] == len(expected), text
+
+    def test_an_account_without_a_user_name_is_found_by_its_email(
+        self, server, registry, idp
+    ):
+        made = self.provision(server, idp)
+        UserModel.DB(registry.DB.manager.Base).update(
+            requester_id=env("ROOT_ID"),
+            model_registry=registry,
+            id=made["id"],
+            new_properties={"username": None},
+        )
+        email = made["emails"][0]["value"]
+        [found] = self.list(server, idp, filter=f'userName eq "{email}"')["Resources"]
+        assert (found["id"], found["userName"]) == (made["id"], email)
+
+    def test_pages_cover_every_resource_once_oldest_first(self, server, root):
+        connection = self.register(server, root)
+        made = [self.provision(server, connection)["id"] for _ in range(5)]
+        pages = [
+            self.list(server, connection, startIndex=start, count=2)
+            for start in (1, 3, 5)
+        ]
+        assert [r["id"] for p in pages for r in p["Resources"]] == made
+        assert [p["itemsPerPage"] for p in pages] == [2, 2, 1]
+        assert {p["totalResults"] for p in pages} == {5}
+        for params in ({"count": 0}, {"startIndex": 6}, {"startIndex": 10**30}):
+            page = self.list(server, connection, **params)
+            assert (page["totalResults"], page["Resources"]) == (5, []), params
+
+    def test_a_locally_deleted_account_or_team_is_not_counted(
+        self, server, registry, root
+    ):
+        connection = self.register(server, root)
+        gone, kept = (self.provision(server, connection)["id"] for _ in range(2))
+        lost, held = (
+            self.group(server, connection, unique("Team"))["id"] for _ in range(2)
+        )
+        UserManager(requester_id=env("ROOT_ID"), model_registry=registry).delete(
+            id=gone
+        )
+        TeamManager(requester_id=env("ROOT_ID"), model_registry=registry).delete(
+            id=lost
+        )
+        for kind, left in (("Users", kept), ("Groups", held)):
+            page = self.list(server, connection, kind)
+            assert page["totalResults"] == 1
+            assert [r["id"] for r in page["Resources"]] == [left]
 
 
 class TestScimQueryProbes(ScimServer):

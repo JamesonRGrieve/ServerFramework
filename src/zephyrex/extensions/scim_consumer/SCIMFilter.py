@@ -276,6 +276,11 @@ def parse_filter(text: str) -> Filter:
     return expression
 
 
+def read_filter(text: Optional[str]) -> Optional[Filter]:
+    """A request's ``filter`` parameter, parsed; None when absent or blank."""
+    return None if text is None or not text.strip() else parse_filter(text)
+
+
 def parse_patch_path(text: str) -> PatchPath:
     """A PATCH ``path``, or a 400 ``invalidPath``."""
     parser = _Parser(_tokens(text, INVALID_PATH), INVALID_PATH)
@@ -503,10 +508,9 @@ def sort_resources(
 
 
 def filter_resources(
-    resources: Sequence[Dict[str, Any]], text: Optional[str]
+    resources: Sequence[Dict[str, Any]], expression: Optional[Filter]
 ) -> Tuple[Dict[str, Any], ...]:
-    """The resources a ``filter`` parameter selects (all when absent)."""
-    if text is None or not text.strip():
+    """The resources ``expression`` selects (all when there is none)."""
+    if expression is None:
         return tuple(resources)
-    expression = parse_filter(text)
     return tuple(r for r in resources if matches(expression, r))
