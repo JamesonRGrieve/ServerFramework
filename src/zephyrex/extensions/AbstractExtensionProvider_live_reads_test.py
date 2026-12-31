@@ -36,6 +36,7 @@ from zephyrex.logic.BLL_Providers import (
     ProviderInstanceManager,
     ProviderManager,
     RotationManager,
+    RotationProviderInstanceManager,
     root_rotation_name,
 )
 
@@ -74,6 +75,15 @@ def probe(monkeypatch, model_registry) -> Dict[str, Any]:
     return {"name": name, "class": provider_class, "row": provider, "instances": made}
 
 
+def link(model_registry: Any, *instances: Any) -> None:
+    """Put ``instances`` in EXT_AI's root rotation."""
+    root = EXT_AI.root
+    assert root is not None
+    links = as_root(RotationProviderInstanceManager, model_registry)
+    for instance in instances:
+        links.create(rotation_id=root.target_id, provider_instance_id=instance.id)
+
+
 def delete_provider(model_registry: Any, probe: Dict[str, Any]) -> None:
     as_root(ProviderManager, model_registry).delete(probe["row"].id)
 
@@ -110,6 +120,7 @@ class TestRootReadsCountLiveRows(ExtensionServerMixin):
 
         monkeypatch.setattr(root, "arotate", capture)
         gone, kept = probe["instances"]
+        link(model_registry, gone, kept)
         as_root(ProviderInstanceManager, model_registry).delete(gone.id)
         assert await EXT_AI.rotate_among([probe["name"]], "nothing") == "ran"
         assert rotated == [[str(kept.id)]]
@@ -169,6 +180,7 @@ class TestRootReadsCountLiveRows(ExtensionServerMixin):
             EXT_AI, "withheld_instances", classmethod(lambda cls, registry: {"none"})
         )
         instance_id = str(probe["instances"][0].id)
+        link(model_registry, probe["instances"][0])
         threads: List[int] = []
 
         def record(*args: Any) -> None:
@@ -190,10 +202,24 @@ class TestRootReadsCountLiveRows(ExtensionServerMixin):
                 event.remove(Engine, "before_cursor_execute", record)
             assert threads and threading.get_ident() not in threads
 
-    async def test_a_withheld_instance_is_never_among_them(self, probe, monkeypatch):
+    async def test_an_instance_outside_the_rotation_is_not_read(
+        self, probe, model_registry, monkeypatch
+    ):
+        """A provider's other instances are its users' own: a call the
+        rotation serves read them all, however many users had one."""
+        root = EXT_AI.root
+        assert root is not None
+        linked, _other = probe["instances"]
+        link(model_registry, linked)
+        assert EXT_AI._instance_ids_among(root, [probe["name"]]) == [linked.id]
+
+    async def test_a_withheld_instance_is_never_among_them(
+        self, probe, model_registry, monkeypatch
+    ):
         """The query leaves it out: it is read for no call."""
         root = EXT_AI.root
         assert root is not None
+        link(model_registry, *probe["instances"])
         ids = [str(i.id) for i in probe["instances"]]
         used: List[str] = []
 

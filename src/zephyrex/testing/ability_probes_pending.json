@@ -1,17 +1,6 @@
 {
   "about": "Framework abilities that act for a user and have no query probe yet (zephyrex.testing.AbilityProbes), as extension.ability. This list only shrinks: an ability that gains a probe is removed here, and a new one needs a probe, not an entry here.",
   "pending": [
-    "ai.chat",
-    "ai.chat_stream",
-    "ai.complete_text",
-    "ai.complete_text_stream",
-    "ai.decide",
-    "ai.embed",
-    "ai.generate_image",
-    "ai.generate_text",
-    "ai.speak",
-    "ai.transcribe",
-    "ai.transcribe_timed",
     "local_ai_gguf.chat",
     "local_ai_gguf.check_requirements",
     "local_ai_gguf.complete_text",

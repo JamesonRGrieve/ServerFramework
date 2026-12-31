@@ -2771,11 +2771,15 @@ class AbstractStaticExtension(
 
     @classmethod
     def _instance_ids_among(cls, root: Any, provider_names: List[str]) -> List[str]:
-        """Every live instance of the providers named that is not withheld."""
+        """The root rotation's live instances of the providers named that
+        are not withheld. The query asks for those alone: a provider's other
+        instances are its users' own, one or more for each of them."""
         from zephyrex.logic.BLL_Providers import (
             ProviderInstanceManager,
             ProviderManager,
+            RotationProviderInstanceModel,
         )
+        from zephyrex.logic.RootAccess import db_for
 
         # Live rows only: a ROOT read also returns deleted providers and
         # instances, and a deleted instance is never rotated onto.
@@ -2783,7 +2787,16 @@ class AbstractStaticExtension(
         withheld = cls.withheld_instances(registry)
         providers = ProviderManager.trusted(registry)
         instances = ProviderInstanceManager.trusted(registry)
-        allowed = [instances.DB.id.not_in(sorted(withheld))] if withheld else []
+        links = db_for(RotationProviderInstanceModel, registry)
+        allowed = [
+            instances.DB.id.in_(
+                select(links.provider_instance_id).where(
+                    links.rotation_id == root.target_id, links.deleted_at.is_(None)
+                )
+            )
+        ]
+        if withheld:
+            allowed.append(instances.DB.id.not_in(sorted(withheld)))
         return [
             instance.id
             for name in provider_names
@@ -2833,12 +2846,15 @@ class AbstractStaticExtension(
                 continue
         as_root = ProviderInstanceManager(model_registry=registry, requester_id=root_id)
 
+        named = None if instance_ids is None else sorted({str(i) for i in instance_ids})
+
         def of_these_providers(db: Any) -> List[Any]:
             return [
                 db.deleted_at.is_(None),
                 db.provider_id.in_(sorted(provider_ids)),
                 # One that says neither counts as enabled.
                 db.enabled.is_not(False),
+                *([] if named is None else [db.id.in_(named)]),
             ]
 
         live = of_these_providers(as_root.DB)
