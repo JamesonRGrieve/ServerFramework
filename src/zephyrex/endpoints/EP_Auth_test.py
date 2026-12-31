@@ -12,6 +12,7 @@ from zephyrex.lib import Naming
 from zephyrex.AbstractTest import ParentEntity, SkipThisTest
 from zephyrex.endpoints.AbstractEPTest import AbstractEPTest, HttpMethod, StatusCode
 from zephyrex.lib.Environment import env
+from zephyrex.lib.InboundSecurity import reset_rate_limit_counts
 from zephyrex.lib.Logging import logger
 from zephyrex.pydantic2.strawberry import convert_field_name
 
@@ -888,6 +889,8 @@ class TestUserAndSessionEndpoints(AbstractEPTest):
         headers = self._get_appropriate_headers(owner.jwt)
 
         def seed(index: int) -> None:
+            # create_user signs in, which is rate-limited and not the subject.
+            reset_rate_limit_counts()
             person = create_user(server, email=generate_test_email(f"member_{index}"))
             add_user_to_team(server, person.id, team.id, env("USER_ROLE_ID"))
 
