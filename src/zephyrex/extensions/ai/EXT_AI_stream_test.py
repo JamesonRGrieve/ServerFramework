@@ -168,6 +168,15 @@ class TestStreams:
         assert [r.path for r in server.requests][-1] == "/ok/chat/completions"
 
 
+async def cancelled(call: Any) -> None:
+    """Start ``call``, cancel it while it waits, and let its record be kept."""
+    request = asyncio.create_task(call)
+    await asyncio.sleep(0.05)
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+
+
 class Slow(AbstractAIProvider):
     """A provider that is still writing when its reader leaves."""
 
@@ -231,6 +240,49 @@ class TestAStreamThatEndsEarly:
                 break
             await asyncio.sleep(0.01)
         assert recorded == [("one", self.ESTIMATE, "someone")]
+
+    async def test_leaving_before_the_first_event_is_charged_what_was_sent(
+        self, recorded
+    ):
+        class Waiting(Slow):
+            @classmethod
+            async def complete_stream(cls, *args: Any, **kwargs: Any):
+                await asyncio.sleep(60)
+                yield {"content": "too late"}
+
+        await cancelled(Waiting.open_stream("one", self.ASKED, requester_id="someone"))
+        assert recorded == [("one", {"input_tokens": 2, "output_tokens": 0}, "someone")]
+
+    async def test_a_provider_that_fails_before_it_answers_is_not_charged(
+        self, recorded
+    ):
+        class Refusing(Slow):
+            @classmethod
+            async def complete_stream(cls, *args: Any, **kwargs: Any):
+                raise TransientExternalError("overloaded")
+                yield {}
+
+        with pytest.raises(TransientExternalError):
+            await Refusing.open_stream("one", self.ASKED, requester_id="someone")
+        assert recorded == []
+
+    async def test_a_call_answered_whole_is_charged_what_was_sent_when_cancelled(
+        self, recorded
+    ):
+        class Thinking(Slow):
+            @classmethod
+            async def complete(cls, *args: Any, **kwargs: Any):
+                await asyncio.sleep(60)
+
+            embed = continue_text = complete
+
+        someone = {"requester_id": "someone"}
+        await cancelled(Thinking.chat("one", self.ASKED, **someone))
+        await cancelled(Thinking.complete_text("one", "Hello?", **someone))
+        assert recorded == [("one", {"input_tokens": 2}, "someone")] * 2
+        recorded.clear()
+        await cancelled(Thinking.embed_for("one", ["Hello?"], **someone))
+        assert ("one", {"requests": 1}, "someone") in recorded
 
     async def test_a_whole_stream_is_charged_what_it_reports_once(self, recorded):
         await collect(await Whole.open_stream("one", self.ASKED))

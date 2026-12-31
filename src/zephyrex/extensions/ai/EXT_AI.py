@@ -35,8 +35,8 @@ import asyncio
 import base64
 import binascii
 import json
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping
-from contextlib import aclosing
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
@@ -435,8 +435,9 @@ class AbstractAIProvider(AbstractStaticProvider):
             temperature,
             params=checked_params(params),
         )
-        letters = sum(len(message["content"] or "") for message in asked)
-        async with aclosing(metered(instance, letters, requester_id, events)) as told:
+        async with aclosing(
+            metered(instance, letters_in(asked), requester_id, events)
+        ) as told:
             async for event in told:
                 yield event
 
@@ -511,13 +512,16 @@ class AbstractAIProvider(AbstractStaticProvider):
     ) -> dict[str, Any]:
         """:meth:`continue_text`, its tokens recorded as :meth:`chat`
         records them."""
-        answer = await cls.continue_text(
-            instance,
-            checked_prompt(prompt),
-            max_tokens,
-            temperature,
-            params=checked_params(params),
-        )
+        asked = checked_prompt(prompt)
+        left = asked_only(len(asked))
+        async with charged_when_left(record_usage, instance, left, requester_id):
+            answer = await cls.continue_text(
+                instance,
+                asked,
+                max_tokens,
+                temperature,
+                params=checked_params(params),
+            )
         await keep_off_loop(
             record_usage, instance, answer.get("usage") or {}, requester_id
         )
@@ -626,14 +630,17 @@ class AbstractAIProvider(AbstractStaticProvider):
     ) -> dict[str, Any]:
         """One chat turn, its tokens recorded against ``instance`` and the
         user named by ``requester_id``."""
-        answer = await cls.complete(
-            instance,
-            checked_messages(messages),
-            checked_tools(tools),
-            max_tokens,
-            temperature,
-            params=checked_params(params),
-        )
+        asked = checked_messages(messages)
+        left = asked_only(letters_in(asked))
+        async with charged_when_left(record_usage, instance, left, requester_id):
+            answer = await cls.complete(
+                instance,
+                asked,
+                checked_tools(tools),
+                max_tokens,
+                temperature,
+                params=checked_params(params),
+            )
         await keep_off_loop(
             record_usage, instance, answer.get("usage") or {}, requester_id
         )
@@ -705,7 +712,8 @@ class AbstractAIProvider(AbstractStaticProvider):
     ) -> dict[str, Any]:
         """:meth:`embed`, recorded against ``instance`` and the user named
         by ``requester_id`` (as :meth:`chat` records its tokens)."""
-        answer = await cls.embed(instance, texts)
+        async with charged_when_left(served, instance, {}, requester_id):
+            answer = await cls.embed(instance, texts)
         return await keep_off_loop(served, instance, answer, requester_id)
 
     @classmethod
@@ -717,7 +725,8 @@ class AbstractAIProvider(AbstractStaticProvider):
         requester_id: str | None = None,
     ) -> dict[str, Any]:
         """:meth:`image`, recorded as :meth:`embed_for` records."""
-        answer = await cls.image(instance, prompt, size)
+        async with charged_when_left(served, instance, {}, requester_id):
+            answer = await cls.image(instance, prompt, size)
         return await keep_off_loop(served, instance, answer, requester_id)
 
     @classmethod
@@ -730,7 +739,8 @@ class AbstractAIProvider(AbstractStaticProvider):
         requester_id: str | None = None,
     ) -> dict[str, Any]:
         """:meth:`transcribe`, recorded as :meth:`embed_for` records."""
-        answer = await cls.transcribe(instance, audio, filename, language)
+        async with charged_when_left(served, instance, {}, requester_id):
+            answer = await cls.transcribe(instance, audio, filename, language)
         return await keep_off_loop(served, instance, answer, requester_id)
 
     @classmethod
@@ -743,7 +753,8 @@ class AbstractAIProvider(AbstractStaticProvider):
         requester_id: str | None = None,
     ) -> dict[str, Any]:
         """:meth:`transcribe_timed`, recorded as :meth:`embed_for` records."""
-        answer = await cls.transcribe_timed(instance, audio, filename, language)
+        async with charged_when_left(served, instance, {}, requester_id):
+            answer = await cls.transcribe_timed(instance, audio, filename, language)
         return await keep_off_loop(served, instance, answer, requester_id)
 
     @classmethod
@@ -755,7 +766,8 @@ class AbstractAIProvider(AbstractStaticProvider):
         requester_id: str | None = None,
     ) -> dict[str, Any]:
         """:meth:`speak`, recorded as :meth:`embed_for` records."""
-        answer = await cls.speak(instance, text, voice)
+        async with charged_when_left(served, instance, {}, requester_id):
+            answer = await cls.speak(instance, text, voice)
         return await keep_off_loop(served, instance, answer, requester_id)
 
     @classmethod
@@ -811,11 +823,14 @@ async def metered(
     that ends before it (the reader left, or the provider failed midway) has
     still cost what it wrote, and never says how much: what is recorded then
     is an estimate from the ``asked`` characters of text sent and those
-    received. Nothing is recorded for one that wrote nothing."""
+    received. A reader who leaves before the first event is charged for the
+    text sent; a provider that fails before it is not, as it answered nothing
+    and the rotation moves on."""
     written = 0
-    ended = False
+    opened = ended = False
     try:
         async for event in events:
+            opened = True
             if "finish_reason" in event:
                 ended = True
                 await keep_off_loop(
@@ -825,14 +840,41 @@ async def metered(
                 written += len(event.get("content") or "")
                 written += len(event.get("reasoning") or "")
             yield event
+    except asyncio.CancelledError:
+        opened = True
+        raise
     finally:
         await _closed(events)
-        if written and not ended:
+        if opened and not ended:
             usage = {
                 "input_tokens": estimated_tokens(asked),
                 "output_tokens": estimated_tokens(written),
             }
             await keep_off_loop(record_usage, instance, usage, requester_id)
+
+
+@asynccontextmanager
+async def charged_when_left(
+    record: Callable[..., Any], *args: Any
+) -> AsyncIterator[None]:
+    """A call answered whole reports its usage only at its end. When it is
+    cancelled before (a chain stopped while a step runs), the provider has
+    been asked all the same: ``record`` it, called with ``args``."""
+    try:
+        yield
+    except asyncio.CancelledError:
+        await keep_off_loop(record, *args)
+        raise
+
+
+def asked_only(letters: int) -> dict[str, int]:
+    """The usage of a call that never answered: about what was sent."""
+    return {"input_tokens": estimated_tokens(letters)}
+
+
+def letters_in(messages: list[dict[str, Any]]) -> int:
+    """How many characters of text ``messages`` (checked) hold."""
+    return sum(len(message["content"] or "") for message in messages)
 
 
 def served(

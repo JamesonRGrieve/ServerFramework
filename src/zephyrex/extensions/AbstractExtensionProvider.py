@@ -2783,11 +2783,13 @@ class AbstractStaticExtension(
         withheld = cls.withheld_instances(registry)
         providers = ProviderManager.trusted(registry)
         instances = ProviderInstanceManager.trusted(registry)
+        allowed = [instances.DB.id.not_in(sorted(withheld))] if withheld else []
         return [
             instance.id
             for name in provider_names
-            for instance in instances.list(provider_id=providers.get(name=name).id)
-            if str(instance.id) not in withheld
+            for instance in instances.list(
+                provider_id=providers.get(name=name).id, filters=allowed
+            )
         ]
 
     # The order a user's chain takes its instances in: their own first, then

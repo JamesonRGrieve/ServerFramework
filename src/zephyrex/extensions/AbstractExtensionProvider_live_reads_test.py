@@ -190,6 +190,30 @@ class TestRootReadsCountLiveRows(ExtensionServerMixin):
                 event.remove(Engine, "before_cursor_execute", record)
             assert threads and threading.get_ident() not in threads
 
+    async def test_a_withheld_instance_is_never_among_them(self, probe, monkeypatch):
+        """The query leaves it out: it is read for no call."""
+        root = EXT_AI.root
+        assert root is not None
+        ids = [str(i.id) for i in probe["instances"]]
+        used: List[str] = []
+
+        async def ran(*args: Any, provider_instance_ids: Any, **kwargs: Any) -> None:
+            used[:] = [str(i) for i in provider_instance_ids]
+
+        monkeypatch.setattr(root, "arotate", ran)
+        await EXT_AI.rotate_among([probe["name"]], "nothing")
+        assert sorted(used) == sorted(ids)
+        withheld = {ids[0]}
+        monkeypatch.setattr(
+            EXT_AI, "withheld_instances", classmethod(lambda cls, registry: withheld)
+        )
+        await EXT_AI.rotate_among([probe["name"]], "nothing")
+        assert used == [ids[1]]
+        withheld.add(ids[1])
+        with pytest.raises(HTTPException) as refused:
+            await EXT_AI.rotate_among([probe["name"]], "nothing")
+        assert refused.value.status_code == 503
+
     def test_instances_of_lists_no_deleted_providers_instance(
         self, probe, model_registry
     ):

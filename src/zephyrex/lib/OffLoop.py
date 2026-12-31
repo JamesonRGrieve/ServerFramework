@@ -58,20 +58,22 @@ async def keep_off_loop(func: Callable[P, R], *args: P.args, **kwargs: P.kwargs)
     keeping = asyncio.create_task(run_in_threadpool(func, *args, **kwargs))
     _KEEPING.add(keeping)
     keeping.add_done_callback(_KEEPING.discard)
+    name = getattr(func, "__qualname__", type(func).__name__)
     try:
         with anyio.CancelScope(shield=True):
             return await asyncio.shield(keeping)
     except asyncio.CancelledError:
-        keeping.add_done_callback(_log_unheard)
+        keeping.add_done_callback(functools.partial(_log_unheard, name))
         raise
 
 
-def _log_unheard(keeping: "asyncio.Task[Any]") -> None:
-    """Log why a record could not be kept once its request had gone."""
+def _log_unheard(name: str, keeping: "asyncio.Task[Any]") -> None:
+    """Log that ``name`` could not keep its record once its request had gone:
+    the kind of failure only, as a database error's text holds the row."""
     if keeping.cancelled():
-        logger.error("A record was not kept: the server stopped first")
+        logger.error("%s kept no record: the server stopped first", name)
     elif (failure := keeping.exception()) is not None:
-        logger.error("A record was not kept: %s: %s", type(failure).__name__, failure)
+        logger.error("%s kept no record: %s", name, type(failure).__name__)
 
 
 def off_loop(func: Callable[P, R]) -> Callable[P, Awaitable[R]]:

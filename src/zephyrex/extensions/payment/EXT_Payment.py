@@ -631,6 +631,12 @@ class EXT_Payment(AbstractStaticExtension):
         subscriptions = cls._subscriptions(requester_id)
         return subscriptions, subscriptions.get(id=subscription_id)
 
+    @classmethod
+    def _every_subscription(cls, requester_id: str) -> Tuple[Any, List[Any]]:
+        """The requester's subscriptions, and each as last recorded."""
+        subscriptions = cls._subscriptions(requester_id)
+        return subscriptions, subscriptions.list()
+
     # Customers.
 
     @classmethod
@@ -920,10 +926,8 @@ class EXT_Payment(AbstractStaticExtension):
         again from its provider (the last record where one cannot be)."""
         from zephyrex.extensions.payment.BLL_Payment import refreshed
 
-        subscriptions = await call_off_loop(cls._subscriptions, requester_id)
-        records = await refreshed(
-            subscriptions, await call_off_loop(subscriptions.list)
-        )
+        subscriptions, last = await call_off_loop(cls._every_subscription, requester_id)
+        records = await refreshed(subscriptions, last)
         return {
             "active": any(record.active for record in records),
             "subscriptions": [_row(record) for record in records],

@@ -326,7 +326,12 @@ def test_a_record_is_kept_when_its_task_is_cancelled():
     assert asyncio.run(cancelled(at_once=False)) == ["kept"]
 
 
+def _fails_to_write() -> None:
+    raise ValueError("a row's private values")
+
+
 def test_a_failed_write_nobody_waits_for_is_logged(monkeypatch):
+    """By its name and the kind of failure, never the failure's text."""
     logged: List[str] = []
     monkeypatch.setattr(
         off_loop_module.logger,
@@ -335,10 +340,7 @@ def test_a_failed_write_nobody_waits_for_is_logged(monkeypatch):
     )
 
     async def abandoned() -> None:
-        def write() -> None:
-            raise ValueError("no such row")
-
-        request = asyncio.create_task(keep_off_loop(write))
+        request = asyncio.create_task(keep_off_loop(_fails_to_write))
         await asyncio.sleep(0)
         request.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -349,7 +351,7 @@ def test_a_failed_write_nobody_waits_for_is_logged(monkeypatch):
             await asyncio.sleep(0.01)
 
     asyncio.run(abandoned())
-    assert logged == ["A record was not kept: ValueError: no such row"]
+    assert logged == ["_fails_to_write kept no record: ValueError"]
 
 
 def test_what_is_kept_runs_on_a_worker_thread_and_answers():
