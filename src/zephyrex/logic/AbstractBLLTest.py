@@ -12,7 +12,7 @@ from zephyrex.lib.TypeUnions import is_optional as is_optional_annotation
 from zephyrex.lib.TypeUnions import non_none_args
 from zephyrex.lib.Scalability import ScalabilityProfile, ScalingMetric
 from zephyrex.testing.factories import create_team, create_user, generate_test_email
-from zephyrex.testing.scalability import assert_list_scaling
+from zephyrex.testing.scalability import ListProbe, probe_list_scaling
 from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 
 
@@ -1588,9 +1588,7 @@ class AbstractBLLTest(AbstractTest):
             key=lambda m: m.value,
         ),
     )
-    def test_scalability_list_n_factor(
-        self, server, model_registry, metric: ScalingMetric
-    ):
+    def test_scalability_list_n_factor(self, request, server, metric: ScalingMetric):
         """Big-O assertion: manager.list() must stay within the configured
         exponent for time, query count, and peak memory as the BLL surface
         scales out. Catches accidental N+1 in resolver chains, hook-storm
@@ -1598,6 +1596,13 @@ class AbstractBLLTest(AbstractTest):
 
         Rows are seeded by a user of the probe's own, admin of a team of its
         own, and the fit is against the rows list() returns."""
+        probe_list_scaling(
+            request, server, metric, self.scalability_profile, self._list_probe
+        )
+
+    def _list_probe(self, server: Any) -> ListProbe:
+        """``class_under_test(...).list()`` on ``server``, for a new user."""
+        model_registry = server.app.state.model_registry
         self.server = server
         self.model_registry = model_registry
         prober = create_user(server, email=generate_test_email("scalability"))
@@ -1622,9 +1627,7 @@ class AbstractBLLTest(AbstractTest):
             )
             return list(manager.list())  # query-lint: under test
 
-        assert_list_scaling(
-            metric,
-            self.scalability_profile,
+        return ListProbe(
             seed=seed,
             listed=lambda: len(list_rows()),
             list_rows=list_rows,

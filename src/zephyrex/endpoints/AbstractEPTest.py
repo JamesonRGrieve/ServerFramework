@@ -54,7 +54,7 @@ from zephyrex.lib.Scalability import ScalabilityProfile, ScalingMetric
 from zephyrex.logic.AbstractBLLTest import AbstractBLLTest
 from zephyrex.pydantic2.fastapi.limits import MAX_PAGE_SIZE
 from zephyrex.testing.factories import create_team, create_user, generate_test_email
-from zephyrex.testing.scalability import assert_list_scaling
+from zephyrex.testing.scalability import ListProbe, probe_list_scaling
 from zephyrex.testing.QueryProbes import (
     ProbeContext,
     QueryProbe,
@@ -6268,7 +6268,9 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
             key=lambda m: cast(ScalingMetric, m).value,
         ),
     )
-    def test_scalability_GET_list_n_factor(self, server: Any, metric: ScalingMetric):
+    def test_scalability_GET_list_n_factor(
+        self, request: Any, server: Any, metric: ScalingMetric
+    ):
         """Big-O assertion: GET /<base_endpoint> must stay within the
         configured exponent across the request/response stack as row count
         grows. Time covers handler + serialization, query count covers DB
@@ -6277,6 +6279,12 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
         The rows are seeded by a user of the probe's own, admin of a team of
         its own, and the fit is against the rows the list returns (up to the
         largest page), so other tests' rows don't flatten the curve."""
+        probe_list_scaling(
+            request, server, metric, self.scalability_profile, self._list_probe
+        )
+
+    def _list_probe(self, server: Any) -> ListProbe:
+        """GET of this resource's list on ``server``, for a new user."""
         prober = create_user(server, email=generate_test_email("scalability"))
         team = create_team(server, prober.id, name=f"Scalability {uuid.uuid4().hex}")
 
@@ -6304,9 +6312,7 @@ class AbstractEPTest(AbstractTest, AbstractGraphQLTest):
             )
             return response
 
-        assert_list_scaling(
-            metric,
-            self.scalability_profile,
+        return ListProbe(
             seed=seed,
             listed=lambda: len(self._assert_entities_in_response(list_response())),
             list_rows=list_response,

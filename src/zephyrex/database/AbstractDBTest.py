@@ -16,7 +16,7 @@ from zephyrex.lib.Logging import logger
 from zephyrex.pydantic2.registry import obj_to_dict
 from zephyrex.lib.Scalability import ScalabilityProfile, ScalingMetric
 from zephyrex.testing.factories import create_team, create_user, generate_test_email
-from zephyrex.testing.scalability import assert_list_scaling
+from zephyrex.testing.scalability import ListProbe, probe_list_scaling
 
 # Database lock retries are now handled automatically by pytest hooks in conftest.py
 
@@ -1263,7 +1263,7 @@ class AbstractDBTest(AbstractTest):
             key=lambda m: m.value,
         ),
     )
-    def test_scalability_list_n_factor(self, server, metric: ScalingMetric):
+    def test_scalability_list_n_factor(self, request, server, metric: ScalingMetric):
         """Big-O assertion: sqlalchemy_model.list() must stay within the
         configured exponent for time, query count, and peak memory as the
         underlying row count grows. Catches accidental N+1, O(n^2) joins,
@@ -1271,9 +1271,16 @@ class AbstractDBTest(AbstractTest):
 
         Rows are seeded by a user of the probe's own, admin of a team of its
         own, and the fit is against the rows list() returns."""
+        probe_list_scaling(
+            request, server, metric, self.scalability_profile, self._list_probe
+        )
+
+    def _list_probe(self, server: Any) -> ListProbe:
+        """``sqlalchemy_model.list()`` on ``server``, for a new user."""
         self.db = server.app.state.model_registry.database_manager.get_session()
         self._server = server
         self.model_registry = server.app.state.model_registry
+        self.sqlalchemy_model = None  # the other server's, if it had one
         self.ensure_model(server)
         prober = create_user(server, email=generate_test_email("scalability"))
         team = create_team(server, prober.id, name=f"Scalability {uuid.uuid4().hex}")
@@ -1295,9 +1302,7 @@ class AbstractDBTest(AbstractTest):
                 )
             )
 
-        assert_list_scaling(
-            metric,
-            self.scalability_profile,
+        return ListProbe(
             seed=seed,
             listed=lambda: len(list_rows()),
             list_rows=list_rows,
