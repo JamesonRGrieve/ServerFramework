@@ -14,7 +14,7 @@ from typing import Any, Dict, FrozenSet, List
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import insert, select
+from sqlalchemy import insert, inspect, select
 
 from zephyrex.extensions.privacy import Erasure, Export
 from zephyrex.logic.RootAccess import db_for
@@ -188,11 +188,13 @@ def test_sessions_export_without_their_secrets(server: Any) -> None:
 # -- What an export reads ------------------------------------------------------
 
 
-def _filled(conn: Any, column: Any, user_id: str, made: Dict[str, str]) -> Any:
+def _filled(
+    conn: Any, column: Any, required: bool, user_id: str, made: Dict[str, str]
+) -> Any:
     """A value for ``column`` in a row that is ``user_id``'s."""
     if column.name.endswith("user_id") and not column.name.startswith("deleted_by"):
         return user_id
-    if column.nullable:
+    if not required:
         return None
     for key in column.foreign_keys:
         target = key.column.table
@@ -205,11 +207,22 @@ def _filled(conn: Any, column: Any, user_id: str, made: Dict[str, str]) -> Any:
 
 
 def _fill(engine: Any, tables: List[Any], user_id: str) -> None:
-    """A row of ``user_id``'s in each of ``tables``, in dependency order."""
+    """A row of ``user_id``'s in each of ``tables``, in dependency order. The
+    database says what a row needs: it can ask for more than the model does."""
     made: Dict[str, str] = {}
+    database = inspect(engine)
+    needed = {
+        (table.name, column["name"])
+        for table in tables
+        for column in database.get_columns(table.name)
+        if not column["nullable"]
+    }
     with engine.begin() as conn:
         for table in tables:
-            row = {c.name: _filled(conn, c, user_id, made) for c in table.columns}
+            row = {
+                c.name: _filled(conn, c, (table.name, c.name) in needed, user_id, made)
+                for c in table.columns
+            }
             conn.execute(insert(table), [row])
             made[table.name] = row["id"]
 
