@@ -200,6 +200,35 @@ class TestHoldsAreEveryWorkers(RetentionServer):
         [report] = self.worker(server, rows.registration()).run_pass()
         assert report.skipped_due_to_legal_hold == 1 and rows.ids() == ["1"]
 
+    def test_a_hold_put_back_is_seen_by_the_last_read_too(self, server, monkeypatch):
+        """The class has a released hold and one in place. A pass that takes
+        it for released still keeps its rows: it asks again right before."""
+        rows = Rows()
+        root = env("ROOT_ID")
+        service = self.worker(server, rows.registration("case-1"))
+        service.release_legal_hold(rows.name, reason="closed", requester_id=root)
+        service.reengage_legal_hold(rows.name, requester_id=root)
+        assert self.stored(server, rows.name) == 2
+        monkeypatch.setattr(DatabaseHolds, "latest", lambda _holds: {})
+        [report] = service.run_pass()
+        assert report.errors == [] and report.skipped_due_to_legal_hold == 1
+        assert report.purged_count == 0 and rows.ids() == ["1"]
+
+    def test_when_the_last_read_fails_nothing_is_deleted(self, server, monkeypatch):
+        rows = Rows()
+        service = self.worker(server, rows.registration())
+
+        def away(_holds: Any) -> Any:
+            raise RuntimeError("database away")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(DatabaseHolds, "_classes_held", away)
+            [report] = service.run_pass()
+        assert "database away" in report.errors[0]
+        assert report.purged_count == 0 and rows.ids() == ["1"]
+        [report] = service.run_pass()
+        assert report.errors == [] and rows.ids() == []
+
     def test_a_release_fills_its_row_and_putting_back_adds_one(self, server):
         rows = Rows()
         root = env("ROOT_ID")
