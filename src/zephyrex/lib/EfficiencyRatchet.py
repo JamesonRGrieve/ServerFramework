@@ -22,14 +22,16 @@ Two baseline files:
 
 from __future__ import annotations
 
+import gc
 import json
 import math
 import subprocess
 import sys
 import textwrap
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Sequence, cast
+from typing import Callable, Iterator, Sequence, cast
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 # Portable complexity exponents only: tracked.
@@ -54,6 +56,25 @@ DEFAULT_SCALING_REPEATS = 5
 # The same for the point ratchets: how often each is timed, fastest kept.
 DEFAULT_REPEATS = 5
 SUBPROCESS_REPEATS = 3
+
+# A floor is the fastest value this machine ever gave, so the limit tightens
+# while one busy moment can spoil a measurement. A value over the limit is
+# measured this many more times, this far apart, and the best is judged: a
+# real regression is slow in every round.
+RETRY_ROUNDS = 2
+RETRY_PAUSE_SECONDS = 5.0
+
+
+@contextmanager
+def gc_paused() -> Iterator[None]:
+    """Hold the cyclic collector off, and leave it as it was."""
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()
 
 
 def _read_mhz() -> float:
@@ -90,8 +111,35 @@ def _save(data: dict[str, float], path: Path | None = None) -> None:
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
+def _over_limit(key: str, normalized: float, tolerance: float) -> bool:
+    best = _load(LOCAL_BASELINE_FILE).get(key)
+    return best is not None and normalized > best * (1.0 + tolerance)
+
+
+def _judge(
+    key: str, measure: Callable[[], tuple[float, float]], tolerance: float
+) -> None:
+    """Ratchet the best of ``measure()``'s ``(elapsed, mhz)``, measured again
+    only while it is over the limit."""
+    rounds = [measure()]
+    while (
+        _over_limit(key, min(e * m for e, m in rounds), tolerance)
+        and len(rounds) <= RETRY_ROUNDS
+    ):
+        time.sleep(RETRY_PAUSE_SECONDS)
+        rounds.append(measure())
+    elapsed, mhz = min(rounds, key=lambda one: one[0] * one[1])
+    values = [e * m for e, m in rounds]
+    _check(key, elapsed * mhz, elapsed, mhz, tolerance, values)
+
+
 def _check(
-    key: str, normalized: float, elapsed: float, mhz: float, tolerance: float
+    key: str,
+    normalized: float,
+    elapsed: float,
+    mhz: float,
+    tolerance: float,
+    rounds: Sequence[float] = (),
 ) -> None:
     if key.startswith(SCALING_KEY_PREFIX):
         raise ValueError(f"{key}: a wall-time key must not use the scaling prefix")
@@ -107,7 +155,8 @@ def _check(
     assert normalized <= limit, (
         f"Efficiency regression: {key}\n"
         f"  Current:  {elapsed:.6f}s × {mhz:.0f} MHz = {normalized:.2f} MHz·s\n"
-        f"  Baseline: {best:.2f} MHz·s (limit: {limit:.2f}, +{tolerance:.0%})"
+        f"  Baseline: {best:.2f} MHz·s (limit: {limit:.2f}, +{tolerance:.0%})\n"
+        f"  Rounds:   {', '.join(f'{value:.2f}' for value in rounds or [normalized])}"
     )
 
 
@@ -123,21 +172,27 @@ def ratchet(
 
     The time is this process's CPU time (every thread: a test client serves
     its requests on another one), and the fastest of ``repeats``: wall time
-    also counts whatever else the machine is running. ``fn`` must do the
-    whole work each time it is called, not answer from a cache.
+    also counts whatever else the machine is running. The cyclic collector is
+    paused: one pass walks everything the process holds, which in a full test
+    run is far more than ``fn`` made. ``fn`` must do the whole work each time
+    it is called, not answer from a cache.
 
     For sub-millisecond operations, pass ``iterations`` > 1 to loop the
     function and divide, pushing the measurement above context-switch noise.
     """
     mhz = _read_mhz()
-    samples = []
-    for _ in range(repeats):
-        start = time.process_time()
-        for _ in range(iterations):
-            fn()
-        samples.append((time.process_time() - start) / iterations)
-    elapsed = min(samples)
-    _check(key, elapsed * mhz, elapsed, mhz, tolerance)
+
+    def measure() -> tuple[float, float]:
+        samples = []
+        for _ in range(repeats):
+            with gc_paused():
+                start = time.process_time()
+                for _ in range(iterations):
+                    fn()
+                samples.append((time.process_time() - start) / iterations)
+        return min(samples), mhz
+
+    _judge(key, measure, tolerance)
 
 
 def ratchet_subprocess(
@@ -162,21 +217,23 @@ def ratchet_subprocess(
     """)
     )
 
-    runs = []
-    for _ in range(repeats):
-        result = subprocess.run(
-            [sys.executable, "-c", wrapper],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            cwd=str(_REPO_ROOT),
-        )
-        if result.returncode != 0:
-            raise RuntimeError(f"Benchmark subprocess failed:\n{result.stderr}")
-        runs.append(json.loads(result.stdout.strip().splitlines()[-1]))
+    def measure() -> tuple[float, float]:
+        runs = []
+        for _ in range(repeats):
+            result = subprocess.run(
+                [sys.executable, "-c", wrapper],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                cwd=str(_REPO_ROOT),
+            )
+            if result.returncode != 0:
+                raise RuntimeError(f"Benchmark subprocess failed:\n{result.stderr}")
+            data = json.loads(result.stdout.strip().splitlines()[-1])
+            runs.append((data["elapsed"], data["mhz"]))
+        return min(runs, key=lambda run: run[0] * run[1])
 
-    data = min(runs, key=lambda run: run["elapsed"] * run["mhz"])
-    _check(key, data["elapsed"] * data["mhz"], data["elapsed"], data["mhz"], tolerance)
+    _judge(key, measure, tolerance)
 
 
 def _lstsq_slope(xs: Sequence[float], ys: Sequence[float]) -> float:

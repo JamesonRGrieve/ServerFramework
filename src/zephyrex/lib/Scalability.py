@@ -35,7 +35,6 @@ Design choices:
   scaling and we want them caught.
 """
 
-import gc
 import math
 import statistics
 import time
@@ -47,6 +46,8 @@ from typing import Callable, Dict, Iterator, List, Optional
 
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
+
+from zephyrex.lib.EfficiencyRatchet import gc_paused
 
 
 class ScalingMetric(str, Enum):
@@ -181,16 +182,13 @@ def measure_time() -> Iterator[Callable[[], float]]:
     collection before every sample, which on a test worker's heap (every app
     built so far) costs far more than the operations measured.
     """
-    was_enabled = gc.isenabled()
-    gc.disable()
     elapsed = [0.0]
-    start = time.perf_counter()
-    try:
-        yield lambda: elapsed[0]
-    finally:
-        elapsed[0] = time.perf_counter() - start
-        if was_enabled:
-            gc.enable()
+    with gc_paused():
+        start = time.perf_counter()
+        try:
+            yield lambda: elapsed[0]
+        finally:
+            elapsed[0] = time.perf_counter() - start
 
 
 @contextmanager

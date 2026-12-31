@@ -11,6 +11,7 @@ with large margin, and they point the baseline at a tmp file so the real
 
 from __future__ import annotations
 
+import gc
 import math
 from pathlib import Path
 
@@ -114,6 +115,63 @@ class TestPointRatchet:
     def _tmp_baseline(self, tmp_path, monkeypatch):
         monkeypatch.setattr(ER, "LOCAL_BASELINE_FILE", tmp_path / "local.json")
         monkeypatch.setattr(ER, "_read_mhz", lambda: 1.0)
+        monkeypatch.setattr(ER, "RETRY_PAUSE_SECONDS", 0.0)
+
+    @staticmethod
+    def _takes(monkeypatch, *seconds):
+        """Each timed repeat takes the next of ``seconds``; the list of those
+        still to come."""
+        left = list(seconds)
+        ticks = iter([tick for s in seconds for tick in (0.0, s)])
+
+        def clock():
+            tick = next(ticks)
+            if tick:
+                left.pop(0)
+            return tick
+
+        monkeypatch.setattr(ER.time, "process_time", clock)
+        return left
+
+    def test_a_slow_round_is_measured_again(self, monkeypatch):
+        ER._save({"demo": 10.0}, ER.LOCAL_BASELINE_FILE)
+        left = self._takes(monkeypatch, 20.0, 11.0, 99.0)
+        ER.ratchet("demo", lambda: None, repeats=1)
+        assert left == [99.0]  # and no more than needed
+
+    def test_slow_in_every_round_fails_and_names_them(self, monkeypatch):
+        ER._save({"demo": 10.0}, ER.LOCAL_BASELINE_FILE)
+        self._takes(monkeypatch, 20.0, 12.0, 13.0)
+        with pytest.raises(AssertionError, match="20.00, 12.00, 13.00") as failure:
+            ER.ratchet("demo", lambda: None, repeats=1)
+        assert "= 12.00 MHz" in str(failure.value)
+        assert ER._load(ER.LOCAL_BASELINE_FILE) == {"demo": 10.0}
+
+    def test_a_value_within_the_limit_is_measured_once(self, monkeypatch):
+        ER._save({"demo": 10.0}, ER.LOCAL_BASELINE_FILE)
+        left = self._takes(monkeypatch, 11.0, 1.0)
+        ER.ratchet("demo", lambda: None, repeats=1)
+        assert left == [1.0]
+
+    def test_a_slow_process_is_measured_again(self, tmp_path):
+        ER._save({"demo": 10.0}, ER.LOCAL_BASELINE_FILE)
+        runs = tmp_path / "runs"
+        script = f"""
+from pathlib import Path
+_runs = Path({str(runs)!r})
+_runs.write_text((_runs.read_text() if _runs.exists() else "") + "x")
+_elapsed = {{1: 20.0, 2: 11.0}}[len(_runs.read_text())]
+_mhz = 1.0
+"""
+        ER.ratchet_subprocess("demo", script, repeats=1)
+        assert runs.read_text() == "xx"
+
+    def test_the_collector_is_paused_while_timing(self):
+        seen = []
+        assert gc.isenabled()
+        ER.ratchet("demo", lambda: seen.append(gc.isenabled()), repeats=2)
+        assert seen == [False, False]
+        assert gc.isenabled()
 
     def test_the_fastest_repeat_is_kept(self, monkeypatch):
         ticks = iter([0.0, 9.0, 9.0, 11.0, 11.0, 14.0])  # 9, 2 and 3 seconds

@@ -155,7 +155,7 @@ Extension Test → Provider Test (inherits DB + server)
 ### Pytest Integration
 - **Parallel Execution**: pytest-xdist for concurrent test execution
 - **Nothing Lost**: a run in which a collected test never reports fails and names it (`zephyrex.testing.completeness`, a plugin a consumer's conftest can load too)
-- **Speed Tests Last**: `lib/Efficiency_test.py` runs on one worker once the others are done (`src/conftest_serial.py`); its floors are CPU time, per machine
+- **Speed Tests Last**: `lib/Efficiency_test.py` runs on one worker once the others are done (`src/conftest_serial.py`); its floors are CPU time, per machine, and a value over the limit is measured twice more before it fails
 - **Test Markers**: Category-based test organization (`-m db`, `-m bll`, `-m ep`, `-m auth`)
 - **Fixture Management**: Database setup and teardown fixtures
 - **Test Discovery**: Automatic test file and method discovery
