@@ -9,15 +9,21 @@ a coroutine method on the loop and run any other method on a worker thread
 context variables into the thread).
 """
 
+import asyncio
 import functools
 import inspect
-from typing import Any, Awaitable, Callable, ParamSpec, TypeVar
+from typing import Any, Awaitable, Callable, ParamSpec, Set, TypeVar
 
 import anyio
 from starlette.concurrency import run_in_threadpool
 
+from zephyrex.lib.Logging import logger
+
 P = ParamSpec("P")
 R = TypeVar("R")
+
+# Writes under way: the loop itself holds its tasks only weakly.
+_KEEPING: Set["asyncio.Task[Any]"] = set()
 
 
 def runs_on_loop(func: Callable[..., Any]) -> bool:
@@ -43,9 +49,29 @@ async def keep_off_loop(func: Callable[P, R], *args: P.args, **kwargs: P.kwargs)
     has just been given up. For the write that records what another service
     has already done (a payment taken, an account made there): on the loop it
     followed the answer at once, but waiting for a thread is a point where a
-    client's disconnect would otherwise stop it, and the record be lost."""
-    with anyio.CancelScope(shield=True):
-        return await run_in_threadpool(func, *args, **kwargs)
+    client's disconnect would otherwise stop it, and the record be lost.
+
+    ``func`` runs in a task of its own, which neither a cancelled scope nor a
+    ``Task.cancel()`` of the caller's reaches. A cancelled scope waits for it;
+    a cancelled task leaves at once, and a failure is then logged here, as
+    nobody is left to be told."""
+    keeping = asyncio.create_task(run_in_threadpool(func, *args, **kwargs))
+    _KEEPING.add(keeping)
+    keeping.add_done_callback(_KEEPING.discard)
+    try:
+        with anyio.CancelScope(shield=True):
+            return await asyncio.shield(keeping)
+    except asyncio.CancelledError:
+        keeping.add_done_callback(_log_unheard)
+        raise
+
+
+def _log_unheard(keeping: "asyncio.Task[Any]") -> None:
+    """Log why a record could not be kept once its request had gone."""
+    if keeping.cancelled():
+        logger.error("A record was not kept: the server stopped first")
+    elif (failure := keeping.exception()) is not None:
+        logger.error("A record was not kept: %s: %s", type(failure).__name__, failure)
 
 
 def off_loop(func: Callable[P, R]) -> Callable[P, Awaitable[R]]:

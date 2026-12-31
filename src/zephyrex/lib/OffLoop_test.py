@@ -21,6 +21,7 @@ from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.AbstractExtensionProvider import ability
 from zephyrex.extensions.auth_api_keys.EXT_Auth_APIKeys import EXT_Auth_APIKeys
 from zephyrex.lib import LoopWatchdog as watchdog_module
+from zephyrex.lib import OffLoop as off_loop_module
 from zephyrex.lib.CustomRoute import custom_route, register_custom_routes
 from zephyrex.lib.LoopWatchdog import LoopWatchdog
 from zephyrex.lib.OffLoop import (
@@ -291,6 +292,64 @@ def test_a_record_is_kept_for_a_request_already_given_up():
     asyncio.run(record(call_off_loop, "lost"))
     asyncio.run(record(keep_off_loop, "kept"))
     assert written == ["kept"]
+
+
+def test_a_record_is_kept_when_its_task_is_cancelled():
+    """``Task.cancel()``, before the write's thread has started and while it
+    runs: the request ends at once, and the record is kept all the same."""
+
+    async def cancelled(at_once: bool) -> List[str]:
+        written: List[str] = []
+        started, finish = threading.Event(), threading.Event()
+
+        def write() -> None:
+            started.set()
+            finish.wait(5)
+            written.append("kept")
+
+        request = asyncio.create_task(keep_off_loop(write))
+        await asyncio.sleep(0)  # it waits for the write, not yet begun
+        if not at_once:
+            assert await asyncio.to_thread(started.wait, 5)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        assert not written
+        finish.set()
+        for _ in range(500):
+            if written:
+                break
+            await asyncio.sleep(0.01)
+        return written
+
+    assert asyncio.run(cancelled(at_once=True)) == ["kept"]
+    assert asyncio.run(cancelled(at_once=False)) == ["kept"]
+
+
+def test_a_failed_write_nobody_waits_for_is_logged(monkeypatch):
+    logged: List[str] = []
+    monkeypatch.setattr(
+        off_loop_module.logger,
+        "error",
+        lambda message, *args: logged.append(message % args),
+    )
+
+    async def abandoned() -> None:
+        def write() -> None:
+            raise ValueError("no such row")
+
+        request = asyncio.create_task(keep_off_loop(write))
+        await asyncio.sleep(0)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        for _ in range(500):
+            if logged:
+                break
+            await asyncio.sleep(0.01)
+
+    asyncio.run(abandoned())
+    assert logged == ["A record was not kept: ValueError: no such row"]
 
 
 def test_what_is_kept_runs_on_a_worker_thread_and_answers():

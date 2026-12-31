@@ -35,7 +35,8 @@ import asyncio
 import base64
 import binascii
 import json
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
@@ -305,10 +306,21 @@ class PrimedStream:
     first: dict[str, Any]
     rest: AsyncIterator[dict[str, Any]]
 
-    async def __aiter__(self) -> AsyncIterator[dict[str, Any]]:
-        yield self.first
-        async for event in self.rest:
-            yield event
+    async def __aiter__(self) -> AsyncGenerator[dict[str, Any], None]:
+        try:
+            yield self.first
+            async for event in self.rest:
+                yield event
+        finally:
+            # A reader that stops early ends the provider's stream now, not
+            # when it is collected, so what it used is recorded.
+            await _closed(self.rest)
+
+
+async def _closed(events: AsyncIterator[dict[str, Any]]) -> None:
+    close = getattr(events, "aclose", None)
+    if close is not None:
+        await close()
 
 
 def sse_data(line: str) -> str | None:
@@ -413,20 +425,20 @@ class AbstractAIProvider(AbstractStaticProvider):
     ) -> AsyncIterator[dict[str, Any]]:
         """:meth:`complete_stream` with its input checked first and its
         tokens recorded when the final event arrives, as :meth:`chat`
-        records them."""
-        async for event in cls.complete_stream(
+        records them (:func:`metered`)."""
+        asked = checked_messages(messages)
+        events = cls.complete_stream(
             instance,
-            checked_messages(messages),
+            asked,
             checked_tools(tools),
             max_tokens,
             temperature,
             params=checked_params(params),
-        ):
-            if "finish_reason" in event:
-                await keep_off_loop(
-                    record_usage, instance, event.get("usage") or {}, requester_id
-                )
-            yield event
+        )
+        letters = sum(len(message["content"] or "") for message in asked)
+        async with aclosing(metered(instance, letters, requester_id, events)) as told:
+            async for event in told:
+                yield event
 
     @classmethod
     async def open_stream(
@@ -522,19 +534,20 @@ class AbstractAIProvider(AbstractStaticProvider):
         params: dict[str, Any] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """:meth:`continue_text_stream`, its tokens recorded when the final
-        event arrives."""
-        async for event in cls.continue_text_stream(
+        event arrives (:func:`metered`)."""
+        asked = checked_prompt(prompt)
+        events = cls.continue_text_stream(
             instance,
-            checked_prompt(prompt),
+            asked,
             max_tokens,
             temperature,
             params=checked_params(params),
-        ):
-            if "finish_reason" in event:
-                await keep_off_loop(
-                    record_usage, instance, event.get("usage") or {}, requester_id
-                )
-            yield event
+        )
+        async with aclosing(
+            metered(instance, len(asked), requester_id, events)
+        ) as told:
+            async for event in told:
+                yield event
 
     @classmethod
     async def open_text_stream(
@@ -783,6 +796,45 @@ def record_usage(
             )
 
 
+def estimated_tokens(letters: int) -> int:
+    """About how many tokens ``letters`` characters of text are."""
+    return (letters + 3) // 4
+
+
+async def metered(
+    instance: ProviderInstanceModel,
+    asked: int,
+    requester_id: str | None,
+    events: AsyncIterator[dict[str, Any]],
+) -> AsyncGenerator[dict[str, Any], None]:
+    """``events``, their usage recorded when the final one arrives. A stream
+    that ends before it (the reader left, or the provider failed midway) has
+    still cost what it wrote, and never says how much: what is recorded then
+    is an estimate from the ``asked`` characters of text sent and those
+    received. Nothing is recorded for one that wrote nothing."""
+    written = 0
+    ended = False
+    try:
+        async for event in events:
+            if "finish_reason" in event:
+                ended = True
+                await keep_off_loop(
+                    record_usage, instance, event.get("usage") or {}, requester_id
+                )
+            else:
+                written += len(event.get("content") or "")
+                written += len(event.get("reasoning") or "")
+            yield event
+    finally:
+        await _closed(events)
+        if written and not ended:
+            usage = {
+                "input_tokens": estimated_tokens(asked),
+                "output_tokens": estimated_tokens(written),
+            }
+            await keep_off_loop(record_usage, instance, usage, requester_id)
+
+
 def served(
     instance: ProviderInstanceModel,
     answer: dict[str, Any],
@@ -938,7 +990,8 @@ class EXT_AI(AbstractStaticExtension):
         final ``{"finish_reason", "usage", "model", "tool_calls"}``. The
         rotation moves on to the next instance only until the first delta
         arrives; after that, a failure ends the stream (it raises there).
-        Usage is recorded when the final event arrives."""
+        Usage is recorded when the final event arrives, or estimated for a
+        stream that ends before it (:func:`metered`)."""
         primed: PrimedStream = await cls.rotate_capable(
             CHAT,
             "open_stream",
@@ -951,8 +1004,9 @@ class EXT_AI(AbstractStaticExtension):
             as_user=as_user,
             instance_ids=instance_ids,
         )
-        async for event in primed:
-            yield event
+        async with aclosing(primed.__aiter__()) as events:
+            async for event in events:
+                yield event
 
     @classmethod
     @ability("complete_text", server_only=("as_user", "instance_ids", "params"))
@@ -1015,8 +1069,9 @@ class EXT_AI(AbstractStaticExtension):
             as_user=as_user,
             instance_ids=instance_ids,
         )
-        async for event in primed:
-            yield event
+        async with aclosing(primed.__aiter__()) as events:
+            async for event in events:
+                yield event
 
     @classmethod
     @ability("decide", server_only=("as_user", "instance_ids", "params"))

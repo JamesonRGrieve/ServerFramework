@@ -7,11 +7,13 @@ delta; a failure after it ends the stream."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any, Dict, List
 
 import pytest
 
+from zephyrex.extensions.ai import EXT_AI as ai_module
 from zephyrex.extensions.ai.EXT_AI import (
     EXT_AI,
     AbstractAIProvider,
@@ -164,6 +166,75 @@ class TestStreams:
         events = await collect(EXT_AI.chat_stream(HI, requester_id=env("SYSTEM_ID")))
         assert "".join(e.get("content", "") for e in events) == "Hello."
         assert [r.path for r in server.requests][-1] == "/ok/chat/completions"
+
+
+class Slow(AbstractAIProvider):
+    """A provider that is still writing when its reader leaves."""
+
+    name = "slow_test"
+    closed: List[bool] = []
+
+    @classmethod
+    async def complete_stream(cls, *args: Any, **kwargs: Any):
+        try:
+            yield {"reasoning": "Hmm."}
+            yield {"content": "Hello"}
+            await asyncio.sleep(60)
+            yield {"finish_reason": "stop", "usage": {"input_tokens": 1}}
+        finally:
+            cls.closed.append(True)
+
+
+class TestAStreamThatEndsEarly:
+    """Its final event, and so its usage, never comes: what it cost is
+    estimated from the text sent and received."""
+
+    ESTIMATE = {"input_tokens": 2, "output_tokens": 3}  # "Hello?", "Hmm.Hello"
+    ASKED = [{"role": "user", "content": "Hello?"}]
+
+    @pytest.fixture
+    def recorded(self, monkeypatch):
+        Slow.closed.clear()
+        calls: List[Any] = []
+        monkeypatch.setattr(
+            ai_module,
+            "record_usage",
+            lambda instance, usage, user: calls.append((instance, usage, user)),
+        )
+        return calls
+
+    async def test_a_reader_that_stops_is_charged_an_estimate(self, recorded):
+        primed = await Slow.open_stream("one", self.ASKED, requester_id="someone")
+        reader = primed.__aiter__()
+        assert await reader.__anext__() == {"reasoning": "Hmm."}
+        assert await reader.__anext__() == {"content": "Hello"}
+        await reader.aclose()
+        assert Slow.closed == [True]
+        assert recorded == [("one", self.ESTIMATE, "someone")]
+
+    async def test_so_is_one_whose_request_is_cancelled(self, recorded):
+        seen: List[Dict[str, Any]] = []
+
+        async def read() -> None:
+            primed = await Slow.open_stream("one", self.ASKED, requester_id="someone")
+            async for event in primed:
+                seen.append(event)
+
+        request = asyncio.create_task(read())
+        while len(seen) < 2:
+            await asyncio.sleep(0)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        for _ in range(500):
+            if recorded:
+                break
+            await asyncio.sleep(0.01)
+        assert recorded == [("one", self.ESTIMATE, "someone")]
+
+    async def test_a_whole_stream_is_charged_what_it_reports_once(self, recorded):
+        await collect(await Whole.open_stream("one", self.ASKED))
+        assert recorded == [("one", {"input_tokens": 2, "output_tokens": 3}, None)]
 
 
 class Whole(AbstractAIProvider):
