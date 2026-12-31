@@ -32,6 +32,7 @@ from zephyrex.extensions.ecommerce.PRV_Shopify import (
     shopify_status,
 )
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
 from zephyrex.testing.factories import create_user
 from zephyrex.testing.QueryProbes import (
     ProbeContext,
@@ -243,6 +244,18 @@ class TestMirror(ExtensionServerMixin):
             ProbeContext(
                 server=server, user=user, team=None, entity=None, headers=auth(user)
             ),
+            database.engine,
+            extension_tables(database.Base.metadata, "ecommerce"),
+        )
+
+    async def test_the_report_ability_reads_only_ones_own_stores(self, server, store):
+        registry = server.app.state.model_registry
+        mirror(registry, store["id"], "order", self._orders())
+        nobody = create_user(server).id
+        assert (await EXT_ECommerce.sales_report(nobody))["orders"] == 0
+        database = registry.database_manager
+        await assert_abilities_flat(
+            {"ecommerce.sales_report": lambda: EXT_ECommerce.sales_report(nobody)},
             database.engine,
             extension_tables(database.Base.metadata, "ecommerce"),
         )

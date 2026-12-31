@@ -46,6 +46,7 @@ from zephyrex.lib import ProviderHTTPClient as guard
 from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Auth import UserModel
 from zephyrex.logic.BLL_Providers import ProviderInstanceManager
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
 from zephyrex.testing.factories import provider_instance_as
 from zephyrex.extensions.conftest import extension_app_lifetime
 
@@ -552,6 +553,36 @@ class TestAbilities:
             ):
                 error = await raises(HTTPException, call)
                 assert error.status_code == 404
+
+    async def test_every_ability_reads_the_same_however_many_servers_there_are(
+        self, owned, extension_app
+    ):
+        """The list is asked by someone with no server: the copies of a
+        server belong to its owner."""
+        owner, stranger, server = owned
+        ref = str(server.id)
+        mcp = EXT_MCPClient
+        database = extension_app.state.model_registry.database_manager
+        tables = database.Base.metadata.tables
+        await assert_abilities_flat(
+            {
+                "mcp_client.list_mcp_servers": lambda: mcp.list_mcp_servers(stranger),
+                "mcp_client.list_tools": lambda: mcp.list_tools(owner, ref),
+                "mcp_client.call_tool": lambda: mcp.call_tool(
+                    owner, ref, "add", {"a": 1, "b": 2}
+                ),
+                "mcp_client.list_resources": lambda: mcp.list_resources(owner, ref),
+                "mcp_client.read_resource": lambda: mcp.read_resource(
+                    owner, ref, "note://greeting"
+                ),
+                "mcp_client.list_prompts": lambda: mcp.list_prompts(owner, ref),
+                "mcp_client.get_prompt": lambda: mcp.get_prompt(
+                    owner, ref, "review", {"language": "Go"}
+                ),
+            },
+            database.engine,
+            [tables["provider_instances"], tables["provider_instance_settings"]],
+        )
 
     async def test_an_ability_names_its_user(self, owned):
         _, _, server = owned
