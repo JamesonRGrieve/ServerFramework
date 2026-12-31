@@ -795,13 +795,53 @@ class TestX509Provider(ExtensionServerMixin):
             extension_tables(registry.database_manager.Base.metadata, "x509_provider"),
         )
 
+    def test_a_crl_reads_only_what_its_ca_revoked(self, server, active, admin_a):
+        """A CRL names every certificate its CA revoked, so it is asked of a
+        new CA that revoked none, while the ones it issued, and those another
+        CA issued and revoked, add up."""
+        revoked = self._issue(server, admin_a).json()["certificate"]["id"]
+        response = server.post(
+            f"{PREFIX}/certificate/{revoked}/revoke",
+            json={"reason": "superseded"},
+            headers=auth(admin_a),
+        )
+        assert response.status_code == 200, response.text
+        made = server.post(
+            f"{PREFIX}/ca/generate",
+            json={"name": f"crl-{uuid.uuid4().hex}", "common_name": "CRL CA"},
+            headers=root_headers(),
+        )
+        assert made.status_code == 200, made.text
+        new = made.json()["fingerprint_sha256"]
+        assert new != active["fingerprint_sha256"]
+        issued = self._issue(server, admin_a).json()["certificate"]
+        assert issued["ca_fingerprint_sha256"] == new
+        assert len(self._crl(server, new)) == 0
+
+        key = "X509AuthorityManager.crl_route"
+        routes = [r for r in iter_custom_routes(server.app) if r.key == key]
+        assert len(routes) == 1
+        database = server.app.state.model_registry.database_manager
+        assert_probes_flat(
+            routes,
+            {key: lambda context: server.get(f"{PREFIX}/crl/{new}")},
+            ProbeContext(
+                server=server,
+                user=admin_a,
+                team=None,
+                entity=None,
+                headers=auth(admin_a),
+            ),
+            database.engine,
+            extension_tables(database.Base.metadata, "x509_provider"),
+        )
+
 
 # Query probes (zephyrex.testing.QueryProbes). The prober issues and revokes
 # its own certificates. Staying in query_probes_pending.json: list_route (every
-# CA), crl_route (every certificate its CA revoked that is still valid), and
-# generate_route and import_route, which add a CA and read every CA (the
-# administrator's few, each with its settings) to place it, so each call grows
-# what the next reads.
+# CA), and generate_route and import_route, which add a CA and read every CA
+# (the administrator's few, each with its settings) to place it, so each call
+# grows what the next reads.
 def _probe_issue(context: ProbeContext) -> Any:
     return context.server.post(
         f"{PREFIX}/certificate/issue",

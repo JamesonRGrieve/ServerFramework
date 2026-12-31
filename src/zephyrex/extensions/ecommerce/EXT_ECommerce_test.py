@@ -32,6 +32,11 @@ from zephyrex.extensions.ecommerce.PRV_Shopify import (
     shopify_status,
 )
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
+from zephyrex.lib.Environment import env
+from zephyrex.logic.BLL_Providers import (
+    ProviderInstanceManager,
+    RotationProviderInstanceManager,
+)
 from zephyrex.testing.AbilityProbes import assert_abilities_flat
 from zephyrex.testing.factories import create_user
 from zephyrex.testing.QueryProbes import (
@@ -142,19 +147,21 @@ class TestMirror(ExtensionServerMixin):
 
     @pytest.fixture
     def store(self, server, admin_a) -> Dict[str, Any]:
-        providers = server.get("/v1/provider", headers=auth(admin_a)).json()[
-            "providers"
-        ]
+        return self._new_store(server, admin_a, f"shop-{uuid.uuid4().hex}")
+
+    @staticmethod
+    def _new_store(server, user, name: str) -> Dict[str, Any]:
+        providers = server.get("/v1/provider", headers=auth(user)).json()["providers"]
         shopify = next(p for p in providers if p["name"] == "shopify")
         response = server.post(
             "/v1/provider/instance",
             json={
                 "provider_instance": {
-                    "name": f"shop-{uuid.uuid4().hex}",
+                    "name": name,
                     "provider_id": shopify["id"],
                 }
             },
-            headers=auth(admin_a),
+            headers=auth(user),
         )
         assert response.status_code == 201, response.text
         created: Dict[str, Any] = response.json()["provider_instance"]
@@ -221,8 +228,7 @@ class TestMirror(ExtensionServerMixin):
 
     def test_the_report_reads_only_ones_own_stores(self, server, store):
         """A report adds up every order of the requester's, so it is asked
-        by someone with none, while others' stores fill up. sync_route stays
-        in query_probes_pending.json: it reads the store itself."""
+        by someone with none, while others' stores fill up."""
         registry = server.app.state.model_registry
         mirror(registry, store["id"], "order", self._orders())
         user = create_user(server)
@@ -259,6 +265,90 @@ class TestMirror(ExtensionServerMixin):
             database.engine,
             extension_tables(database.Base.metadata, "ecommerce"),
         )
+
+    @pytest.fixture
+    def platform(self, monkeypatch) -> None:
+        """Every Shopify store answers with the same two orders, and has no
+        products or returns."""
+
+        async def orders(instance: Any, since: datetime, limit: int) -> Any:
+            return self._orders()
+
+        async def none(instance: Any, *args: Any) -> Any:
+            return []
+
+        monkeypatch.setattr(PRV_Shopify_ECommerce, "orders", staticmethod(orders))
+        monkeypatch.setattr(PRV_Shopify_ECommerce, "products", staticmethod(none))
+        monkeypatch.setattr(PRV_Shopify_ECommerce, "returns", staticmethod(none))
+
+    @staticmethod
+    def _in_rotation(registry, store: Dict[str, Any]) -> None:
+        """Link the store to the extension's rotation, as a boot's seed does."""
+        rotation = EXT_ECommerce.root
+        assert rotation is not None
+        RotationProviderInstanceManager(
+            model_registry=registry, requester_id=env("ROOT_ID")
+        ).create(rotation_id=rotation.target_id, provider_instance_id=store["id"])
+
+    @staticmethod
+    def _sync(server, user, store: Dict[str, Any]) -> Any:
+        synced = server.post(
+            "/v1/store_order/sync",
+            json={"provider_instance_id": store["id"], "days": 7},
+            headers=auth(user),
+        )
+        assert synced.status_code == 200, synced.text
+        assert synced.json()["synced"] == {"order": 2, "product": 0, "return": 0}
+        return synced
+
+    def test_a_sync_reads_only_its_own_store(self, server, admin_a, store, platform):
+        """However many stores there are, and orders in them."""
+        registry = server.app.state.model_registry
+        self._in_rotation(registry, store)
+        other = self._new_store(server, create_user(server), f"o-{uuid.uuid4().hex}")
+        mirror(registry, other["id"], "order", self._orders())
+        key = "StoreOrderManager.sync_route"
+        routes = [r for r in iter_custom_routes(server.app) if r.key == key]
+        assert len(routes) == 1
+        database = registry.database_manager
+        metadata = database.Base.metadata
+        assert_probes_flat(
+            routes,
+            {key: lambda context: self._sync(server, admin_a, store)},
+            ProbeContext(
+                server=server,
+                user=admin_a,
+                team=None,
+                entity=None,
+                headers=auth(admin_a),
+            ),
+            database.engine,
+            [
+                metadata.tables["provider_instances"],
+                *extension_tables(metadata, "ecommerce"),
+            ],
+        )
+
+    def test_a_store_is_looked_up_by_id_then_by_name(
+        self, server, admin_a, admin_b, platform
+    ):
+        """The other store is the older one: stores are listed oldest first."""
+        registry = server.app.state.model_registry
+        other = self._new_store(server, admin_b, f"shop-{uuid.uuid4().hex}")
+        store = self._new_store(server, admin_a, f"shop-{uuid.uuid4().hex}")
+        ProviderInstanceManager(
+            model_registry=registry, requester_id=admin_b.id
+        ).update(other["id"], name=store["id"])
+        self._in_rotation(registry, store)
+        self._sync(server, admin_a, store)
+        assert set(self._store_orders(registry, admin_a, store)[0]) == {"1001", "1002"}
+        assert self._store_orders(registry, admin_b, other) == ({}, 0)
+        assert EXT_ECommerce.instance_id(store["id"]) == store["id"]
+        assert EXT_ECommerce.instance_id(store["name"]) == store["id"]
+
+    def test_a_store_that_is_not_there_is_refused(self, server):
+        with pytest.raises(InvalidInputExternalError, match="no store"):
+            EXT_ECommerce.instance_id(str(uuid.uuid4()))
 
     def test_another_user_cannot_sync_the_store(self, server, admin_b, store):
         response = server.post(

@@ -10,10 +10,8 @@
     "RoomManager.events_route",
     "SamlIdentityProviderManager.list_enabled_route",
     "ScimLinkManager.reconcile_route",
-    "StoreOrderManager.sync_route",
     "VTTEventsManager.events_route",
     "VTTStreamManager.stream_route",
-    "X509AuthorityManager.crl_route",
     "X509AuthorityManager.generate_route",
     "X509AuthorityManager.import_route",
     "X509AuthorityManager.list_route"

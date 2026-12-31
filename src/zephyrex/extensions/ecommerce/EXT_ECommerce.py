@@ -31,6 +31,8 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, ClassVar, Dict, List, Optional, Set
 
+from fastapi import HTTPException
+
 from zephyrex.extensions.AbstractExtensionProvider import (
     AbstractStaticExtension,
     AbstractStaticProvider,
@@ -62,6 +64,7 @@ RETURN_STATUSES = ("requested", "approved", "rejected", "refunded", "closed", "o
 RETURN_ACTIONS = ("approve", "reject")
 PRODUCT_CHANGES = ("title", "description", "price")
 MAX_QUANTITY = 1_000_000
+NOT_FOUND = 404
 
 
 def money(value: Any) -> Optional[str]:
@@ -327,9 +330,15 @@ class EXT_ECommerce(AbstractStaticExtension):
 
     @classmethod
     def instance_id(cls, store: str) -> str:
-        for instance in cls.instances_of():
-            if store in (instance["id"], instance["name"]):
-                return str(instance["id"])
+        """The id of the store ``store`` names, looked up as a call to it looks
+        it up (:meth:`rotate_on_instance`): by id, then by name."""
+        root = cls.root
+        if root is not None:
+            try:
+                return cls._instance_named(root, store, None)
+            except HTTPException as error:
+                if error.status_code != NOT_FOUND:
+                    raise
         raise InvalidInputExternalError(f"no store {store!r}")
 
     @classmethod
