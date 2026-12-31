@@ -200,16 +200,15 @@ class TestHoldsAreEveryWorkers(RetentionServer):
         [report] = self.worker(server, rows.registration()).run_pass()
         assert report.skipped_due_to_legal_hold == 1 and rows.ids() == ["1"]
 
-    def test_a_hold_put_back_is_seen_by_the_last_read_too(self, server, monkeypatch):
-        """The class has a released hold and one in place. A pass that takes
-        it for released still keeps its rows: it asks again right before."""
+    def test_a_released_hold_does_not_hide_the_one_put_back(self, server):
+        """The class has a released hold and one in place: what a pass reads
+        right before it deletes finds the second."""
         rows = Rows()
         root = env("ROOT_ID")
         service = self.worker(server, rows.registration("case-1"))
         service.release_legal_hold(rows.name, reason="closed", requester_id=root)
         service.reengage_legal_hold(rows.name, requester_id=root)
         assert self.stored(server, rows.name) == 2
-        monkeypatch.setattr(DatabaseHolds, "latest", lambda _holds: {})
         [report] = service.run_pass()
         assert report.errors == [] and report.skipped_due_to_legal_hold == 1
         assert report.purged_count == 0 and rows.ids() == ["1"]
@@ -323,7 +322,7 @@ class TestAHeldUsersRowsAreKept(RetentionServer):
 class TestWhatThePassDoesWhenItCannotTell:
     def test_holds_that_cannot_be_read_delete_nothing(self):
         class Unreadable(MemoryHolds):
-            def latest(self) -> Any:
+            def deleting(self) -> Any:
                 raise RuntimeError("database away")
 
         rows = Rows()
