@@ -15,6 +15,7 @@ pytest_plugins = [
     "conftest_serial",
     "zephyrex.testing.fixtures",
     "zephyrex.testing.hangguard",
+    "zephyrex.testing.completeness",
     "zephyrex.testing.dependencies",
 ]
 

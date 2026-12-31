@@ -10,7 +10,7 @@ Boot uses subprocess isolation (imports ARE the work).
 from __future__ import annotations
 
 import os
-from typing import Optional
+from typing import Any, List, Optional
 
 import pytest
 from pydantic import Field
@@ -47,9 +47,9 @@ os.environ["DATABASE_PATH"] = "{tmp_path}"
 os.environ["SEED_DATA"] = "false"
 from zephyrex.app import instance
 _mhz_before = _read_mhz()
-_t0 = time.perf_counter()
+_t0 = time.process_time()
 instance(extensions="", db_prefix="bench.boot")
-_elapsed = time.perf_counter() - _t0
+_elapsed = time.process_time() - _t0
 _mhz = (_mhz_before + _read_mhz()) / 2.0
 """,
             tolerance=IO_TOLERANCE,
@@ -60,18 +60,30 @@ class TestModelRegistryPerformance:
     def test_registry_commit(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DATABASE_NAME", f"bench_registry_{os.getpid()}")
         monkeypatch.setenv("DATABASE_PATH", str(tmp_path))
+        from zephyrex.app import create_registry_with_db_manager
         from zephyrex.database.DatabaseManager import DatabaseManager
-        from zephyrex.pydantic2.registry import ModelRegistry
         from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
 
+        registries: List[Any] = []
+
         def commit():
+            # Built as the app builds one: a bare ModelRegistry binds no
+            # models, so its commit had nothing to do. Each on a database of
+            # its own, or only the first would create the tables.
             prepare_test_registry()
-            db_mgr = DatabaseManager(db_prefix=_worker_db_prefix("reg"))
-            registry = ModelRegistry()
-            registry.database_manager = db_mgr
+            prefix = _worker_db_prefix(f"reg{len(registries)}")
+            registry = create_registry_with_db_manager(DatabaseManager(prefix), "")
+            registries.append(registry)
             registry.commit()
 
-        ratchet("registry_commit", commit, tolerance=IO_TOLERANCE)
+        try:
+            ratchet("registry_commit", commit, tolerance=IO_TOLERANCE, repeats=3)
+            assert len(registries[0].database_manager.Base.metadata.tables) > 10
+        finally:
+            for registry in registries:
+                registry.unbind_app()
+                registry.database_manager.cleanup_thread()
+                registry.database_manager.dispose_all()
 
 
 class TestSQLAlchemyModelCreation:
@@ -146,9 +158,11 @@ class TestRequestLatency:
         yield TestClient(app)
 
     def test_openapi_generation(self, client):
-        ratchet(
-            "openapi_generation", lambda: client.app.openapi(), tolerance=IO_TOLERANCE
-        )
+        def generate():
+            client.app.openapi_schema = None  # else the first answer is kept
+            assert client.app.openapi()["paths"]
+
+        ratchet("openapi_generation", generate, tolerance=IO_TOLERANCE)
 
     def test_health_check(self, client):
         ratchet(

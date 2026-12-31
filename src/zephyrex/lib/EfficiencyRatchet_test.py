@@ -109,6 +109,36 @@ class TestBaselineFiles:
         assert ".efficiency-baseline.local.json" in ignore.splitlines()
 
 
+class TestPointRatchet:
+    @pytest.fixture(autouse=True)
+    def _tmp_baseline(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(ER, "LOCAL_BASELINE_FILE", tmp_path / "local.json")
+        monkeypatch.setattr(ER, "_read_mhz", lambda: 1.0)
+
+    def test_the_fastest_repeat_is_kept(self, monkeypatch):
+        ticks = iter([0.0, 9.0, 9.0, 11.0, 11.0, 14.0])  # 9, 2 and 3 seconds
+        monkeypatch.setattr(ER.time, "process_time", lambda: next(ticks))
+        ER.ratchet("demo", lambda: None, repeats=3)
+        assert ER._load(ER.LOCAL_BASELINE_FILE) == {"demo": pytest.approx(2.0)}
+
+    def test_waiting_is_not_counted(self):
+        import time
+
+        ER.ratchet("waits", lambda: time.sleep(0.2), repeats=1)
+        assert ER._load(ER.LOCAL_BASELINE_FILE)["waits"] < 0.1
+
+    def test_the_fastest_process_is_kept(self, tmp_path):
+        script = f"""
+from pathlib import Path
+_runs = Path({str(tmp_path)!r}) / "runs"
+_runs.write_text((_runs.read_text() if _runs.exists() else "") + "x")
+_elapsed = {{1: 9.0, 2: 2.0, 3: 3.0}}[len(_runs.read_text())]
+_mhz = 1.0
+"""
+        ER.ratchet_subprocess("demo", script, repeats=3)
+        assert ER._load(ER.LOCAL_BASELINE_FILE) == {"demo": pytest.approx(2.0)}
+
+
 class TestRatchetScalingIntegration:
     @pytest.fixture(autouse=True)
     def _tmp_baseline(self, tmp_path, monkeypatch):

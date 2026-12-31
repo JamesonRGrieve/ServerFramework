@@ -51,6 +51,10 @@ DEFAULT_SCALING_MARGIN = 0.35
 # work itself, since noise only ever adds time.
 DEFAULT_SCALING_REPEATS = 5
 
+# The same for the point ratchets: how often each is timed, fastest kept.
+DEFAULT_REPEATS = 5
+SUBPROCESS_REPEATS = 3
+
 
 def _read_mhz() -> float:
     """CPU base frequency in MHz — stable across P-states and turbo.
@@ -113,24 +117,40 @@ def ratchet(
     *,
     tolerance: float = DEFAULT_TOLERANCE,
     iterations: int = 1,
+    repeats: int = DEFAULT_REPEATS,
 ) -> None:
     """Time *fn*, normalize by base MHz, ratchet.
+
+    The time is this process's CPU time (every thread: a test client serves
+    its requests on another one), and the fastest of ``repeats``: wall time
+    also counts whatever else the machine is running. ``fn`` must do the
+    whole work each time it is called, not answer from a cache.
 
     For sub-millisecond operations, pass ``iterations`` > 1 to loop the
     function and divide, pushing the measurement above context-switch noise.
     """
     mhz = _read_mhz()
-    start = time.perf_counter()
-    for _ in range(iterations):
-        fn()
-    elapsed = (time.perf_counter() - start) / iterations
+    samples = []
+    for _ in range(repeats):
+        start = time.process_time()
+        for _ in range(iterations):
+            fn()
+        samples.append((time.process_time() - start) / iterations)
+    elapsed = min(samples)
     _check(key, elapsed * mhz, elapsed, mhz, tolerance)
 
 
 def ratchet_subprocess(
-    key: str, script: str, *, tolerance: float = DEFAULT_TOLERANCE, timeout: float = 30
+    key: str,
+    script: str,
+    *,
+    tolerance: float = DEFAULT_TOLERANCE,
+    timeout: float = 120,
+    repeats: int = SUBPROCESS_REPEATS,
 ) -> None:
-    """Run *script* in a fresh Python process, ratchet the result."""
+    """Run *script* in a fresh Python process, ``repeats`` times, and ratchet
+    the fastest. The script sets ``_elapsed`` (CPU seconds, from
+    ``time.process_time()``) and ``_mhz``."""
     wrapper = (
         textwrap.dedent("""\
         import time, json
@@ -142,17 +162,20 @@ def ratchet_subprocess(
     """)
     )
 
-    result = subprocess.run(
-        [sys.executable, "-c", wrapper],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        cwd=str(_REPO_ROOT),
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"Benchmark subprocess failed:\n{result.stderr}")
+    runs = []
+    for _ in range(repeats):
+        result = subprocess.run(
+            [sys.executable, "-c", wrapper],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            cwd=str(_REPO_ROOT),
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"Benchmark subprocess failed:\n{result.stderr}")
+        runs.append(json.loads(result.stdout.strip().splitlines()[-1]))
 
-    data = json.loads(result.stdout.strip().splitlines()[-1])
+    data = min(runs, key=lambda run: run["elapsed"] * run["mhz"])
     _check(key, data["elapsed"] * data["mhz"], data["elapsed"], data["mhz"], tolerance)
 
 
