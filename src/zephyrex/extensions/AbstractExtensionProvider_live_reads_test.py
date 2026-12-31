@@ -17,11 +17,14 @@ Each probe below uses its own provider, extension or rotation rows (never a
 shared one, which other tests on the worker's database use), deletes one,
 and checks that it no longer counts."""
 
+import threading
 import uuid
 from typing import Any, Dict, List
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.ai.EXT_AI import EXT_AI
@@ -150,6 +153,42 @@ class TestRootReadsCountLiveRows(ExtensionServerMixin):
         with pytest.raises(HTTPException) as refused:
             await EXT_AI.rotate_on_instance(str(probe["instances"][0].id), "nothing")
         assert refused.value.status_code == 404
+
+    async def test_the_instances_are_looked_up_off_the_event_loop(
+        self, probe, model_registry, monkeypatch
+    ):
+        """Every other request on the worker waits for what the loop does."""
+        root = EXT_AI.root
+        assert root is not None
+
+        async def ran(*args: Any, **kwargs: Any) -> Any:
+            return "ran"
+
+        monkeypatch.setattr(root, "arotate", ran)
+        monkeypatch.setattr(
+            EXT_AI, "withheld_instances", classmethod(lambda cls, registry: {"none"})
+        )
+        instance_id = str(probe["instances"][0].id)
+        threads: List[int] = []
+
+        def record(*args: Any) -> None:
+            threads.append(threading.get_ident())
+
+        for call in (
+            lambda: EXT_AI.rotate_provider("nothing"),
+            lambda: EXT_AI.rotate_among([probe["name"]], "nothing"),
+            lambda: EXT_AI.rotate_among(
+                [probe["name"]], "nothing", instance_ids=[instance_id]
+            ),
+            lambda: EXT_AI.rotate_on_instance(instance_id, "nothing"),
+        ):
+            threads.clear()
+            event.listen(Engine, "before_cursor_execute", record)
+            try:
+                assert await call() == "ran"
+            finally:
+                event.remove(Engine, "before_cursor_execute", record)
+            assert threads and threading.get_ident() not in threads
 
     def test_instances_of_lists_no_deleted_providers_instance(
         self, probe, model_registry

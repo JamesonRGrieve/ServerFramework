@@ -32,6 +32,7 @@ from zephyrex.extensions.ExternalErrors import (
     InvalidInputExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies
+from zephyrex.lib.OffLoop import off_loop
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 PRINTER_REQUEST_TIMEOUT_SECONDS = 30.0
@@ -214,7 +215,8 @@ class EXT_FDMSLAPrinting(AbstractStaticExtension):
 
     @classmethod
     @ability("list_printers")
-    async def list_printers(cls) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_printers(cls) -> List[Dict[str, Any]]:
         """The configured printers: id, name, and which API each speaks."""
         return cls.instances_of()
 

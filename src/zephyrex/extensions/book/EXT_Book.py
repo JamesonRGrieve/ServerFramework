@@ -19,6 +19,7 @@ from zephyrex.extensions.book.BLL_Book import BookChapterManager, BookManager
 from zephyrex.extensions.book.Export import FORMATS, render
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
+from zephyrex.lib.OffLoop import off_loop
 
 
 def _fields(**values: Any) -> Dict[str, Any]:
@@ -72,7 +73,8 @@ class EXT_Book(AbstractStaticExtension):
 
     @classmethod
     @ability("create_book")
-    async def create_book(
+    @off_loop
+    def create_book(
         cls,
         requester_id: str,
         title: str,
@@ -95,7 +97,8 @@ class EXT_Book(AbstractStaticExtension):
 
     @classmethod
     @ability("update_book")
-    async def update_book(
+    @off_loop
+    def update_book(
         cls,
         requester_id: str,
         book_id: str,
@@ -122,7 +125,8 @@ class EXT_Book(AbstractStaticExtension):
 
     @classmethod
     @ability("delete_book")
-    async def delete_book(cls, requester_id: str, book_id: str) -> Dict[str, Any]:
+    @off_loop
+    def delete_book(cls, requester_id: str, book_id: str) -> Dict[str, Any]:
         """Delete a book and its chapters."""
         books, chapters = cls._books(requester_id), cls._chapters(requester_id)
         books.get(id=book_id)
@@ -133,7 +137,8 @@ class EXT_Book(AbstractStaticExtension):
 
     @classmethod
     @ability("get_book")
-    async def get_book(cls, requester_id: str, book_id: str) -> Dict[str, Any]:
+    @off_loop
+    def get_book(cls, requester_id: str, book_id: str) -> Dict[str, Any]:
         """A book with its chapters in order and its word count."""
         books = cls._books(requester_id)
         book = books.get(id=book_id).model_dump(mode="json")
@@ -149,7 +154,8 @@ class EXT_Book(AbstractStaticExtension):
 
     @classmethod
     @ability("add_chapter")
-    async def add_chapter(
+    @off_loop
+    def add_chapter(
         cls,
         requester_id: str,
         book_id: str,
@@ -170,7 +176,8 @@ class EXT_Book(AbstractStaticExtension):
 
     @classmethod
     @ability("update_chapter")
-    async def update_chapter(
+    @off_loop
+    def update_chapter(
         cls,
         requester_id: str,
         chapter_id: str,
@@ -187,13 +194,15 @@ class EXT_Book(AbstractStaticExtension):
 
     @classmethod
     @ability("delete_chapter")
-    async def delete_chapter(cls, requester_id: str, chapter_id: str) -> Dict[str, Any]:
+    @off_loop
+    def delete_chapter(cls, requester_id: str, chapter_id: str) -> Dict[str, Any]:
         cls._chapters(requester_id).delete(chapter_id)
         return {"id": chapter_id, "deleted": True}
 
     @classmethod
     @ability("export_book")
-    async def export_book(
+    @off_loop
+    def export_book(
         cls, requester_id: str, book_id: str, format: str = "markdown"
     ) -> Dict[str, Any]:
         """The book as Markdown or HTML text, or as an EPUB in base64."""

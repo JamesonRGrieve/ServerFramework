@@ -31,6 +31,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.lib.Dependencies import Dependencies
+from zephyrex.lib.OffLoop import off_loop
 from zephyrex.lib.ProviderHTTPClient import path_segment
 from zephyrex.lib.SignedValues import signing_key
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel, ask_once
@@ -176,7 +177,8 @@ class EXT_LangGraph(AbstractStaticExtension):
 
     @classmethod
     @ability("list_langgraph_servers")
-    async def list_langgraph_servers(cls, requester_id: str) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_langgraph_servers(cls, requester_id: str) -> List[Dict[str, Any]]:
         """The LangGraph servers the user can see: id, name and provider."""
         return cls.instances_of(requester_id)
 

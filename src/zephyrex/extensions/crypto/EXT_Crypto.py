@@ -31,6 +31,7 @@ from zephyrex.extensions.ExternalErrors import (
     PermanentExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies
+from zephyrex.lib.OffLoop import off_loop
 from zephyrex.lib.ProviderHTTPClient import SSRFGuardError, validate_outbound_url
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 from zephyrex.lib.ValidationErrors import field_error
@@ -237,7 +238,8 @@ class EXT_Crypto(AbstractStaticExtension):
 
     @classmethod
     @ability("list_wallets")
-    async def list_wallets(cls) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_wallets(cls) -> List[Dict[str, Any]]:
         """The configured wallets: id, name and chain."""
         return cls.instances_of()
 

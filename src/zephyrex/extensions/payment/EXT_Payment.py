@@ -61,6 +61,7 @@ from zephyrex.extensions.ExternalErrors import (
     TransientExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies
+from zephyrex.lib.OffLoop import off_loop
 from zephyrex.lib.SignedRequests import lower_case_headers
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
@@ -725,7 +726,8 @@ class EXT_Payment(AbstractStaticExtension):
 
     @classmethod
     @ability("payment_list")
-    async def payment_list(cls, requester_id: str) -> List[Dict[str, Any]]:
+    @off_loop
+    def payment_list(cls, requester_id: str) -> List[Dict[str, Any]]:
         """The requester's payments as last recorded."""
         return [_row(record) for record in cls._payments(requester_id).list()]
 
@@ -858,7 +860,8 @@ class EXT_Payment(AbstractStaticExtension):
 
     @classmethod
     @ability("subscription_list")
-    async def subscription_list(cls, requester_id: str) -> List[Dict[str, Any]]:
+    @off_loop
+    def subscription_list(cls, requester_id: str) -> List[Dict[str, Any]]:
         return [_row(record) for record in cls._subscriptions(requester_id).list()]
 
     @classmethod

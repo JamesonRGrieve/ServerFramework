@@ -28,6 +28,7 @@ from typing import (
 )
 
 from fastapi import APIRouter, HTTPException, status
+from starlette.concurrency import run_in_threadpool
 from zephyrex.lib.OrderedSet import OrderedSet
 
 try:
@@ -2664,14 +2665,23 @@ class AbstractStaticExtension(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=f"No {cls.name} provider is configured",
             )
-        withheld = cls.withheld_instances(root.model_registry)
-        if withheld:
-            kwargs["provider_instance_ids"] = [
-                str(entry.provider_instance_id)
-                for entry in root._get_ordered_rotation_provider_instances()
-                if str(entry.provider_instance_id) not in withheld
-            ]
+        allowed = await run_in_threadpool(cls._not_withheld, root)
+        if allowed is not None:
+            kwargs["provider_instance_ids"] = allowed
         return await root.arotate(cls.provider_call(method_name), *args, **kwargs)
+
+    @classmethod
+    def _not_withheld(cls, root: Any) -> Optional[List[str]]:
+        """The instances of the root rotation that may be used, in order;
+        ``None`` when none is withheld."""
+        withheld = cls.withheld_instances(root.model_registry)
+        if not withheld:
+            return None
+        return [
+            str(entry.provider_instance_id)
+            for entry in root._get_ordered_rotation_provider_instances()
+            if str(entry.provider_instance_id) not in withheld
+        ]
 
     @classmethod
     def withheld_instances(cls, model_registry: Any) -> frozenset[str]:
@@ -2730,7 +2740,9 @@ class AbstractStaticExtension(
                 detail=f"No {cls.name} provider is configured",
             )
         if as_user is not None or instance_ids is not None:
-            chain = cls._chain_for(root, provider_names, as_user, instance_ids)
+            chain = await run_in_threadpool(
+                cls._chain_for, root, provider_names, as_user, instance_ids
+            )
             if not chain:
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -2742,23 +2754,9 @@ class AbstractStaticExtension(
                 provider_instance_chain=chain,
                 **kwargs,
             )
-        from zephyrex.logic.BLL_Providers import (
-            ProviderInstanceManager,
-            ProviderManager,
+        instance_ids = await run_in_threadpool(
+            cls._instance_ids_among, root, provider_names
         )
-
-        # Live rows only: a ROOT read also returns deleted providers and
-        # instances, and a deleted instance is never rotated onto.
-        registry = root.model_registry
-        withheld = cls.withheld_instances(registry)
-        providers = ProviderManager.trusted(registry)
-        instances = ProviderInstanceManager.trusted(registry)
-        instance_ids = [
-            instance.id
-            for name in provider_names
-            for instance in instances.list(provider_id=providers.get(name=name).id)
-        ]
-        instance_ids = [i for i in instance_ids if str(i) not in withheld]
         if not instance_ids:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -2770,6 +2768,27 @@ class AbstractStaticExtension(
             provider_instance_ids=instance_ids,
             **kwargs,
         )
+
+    @classmethod
+    def _instance_ids_among(cls, root: Any, provider_names: List[str]) -> List[str]:
+        """Every live instance of the providers named that is not withheld."""
+        from zephyrex.logic.BLL_Providers import (
+            ProviderInstanceManager,
+            ProviderManager,
+        )
+
+        # Live rows only: a ROOT read also returns deleted providers and
+        # instances, and a deleted instance is never rotated onto.
+        registry = root.model_registry
+        withheld = cls.withheld_instances(registry)
+        providers = ProviderManager.trusted(registry)
+        instances = ProviderInstanceManager.trusted(registry)
+        return [
+            instance.id
+            for name in provider_names
+            for instance in instances.list(provider_id=providers.get(name=name).id)
+            if str(instance.id) not in withheld
+        ]
 
     # The order a user's chain takes its instances in: their own first, then
     # their teams', then the operator's system ones. Root ones never serve a user.
@@ -2918,6 +2937,21 @@ class AbstractStaticExtension(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=f"No {cls.name} provider is configured",
             )
+        instance_id = await run_in_threadpool(
+            cls._instance_named, root, instance_ref, requester_id
+        )
+        return await root.arotate(
+            cls.provider_call(method_name),
+            *args,
+            provider_instance_ids=[instance_id],
+            **kwargs,
+        )
+
+    @classmethod
+    def _instance_named(
+        cls, root: Any, instance_ref: str, requester_id: Optional[str]
+    ) -> str:
+        """The id of the instance :meth:`rotate_on_instance` was asked for."""
         from zephyrex.logic.BLL_Providers import ProviderManager
 
         # Live providers only: a deleted provider's instances serve no one.
@@ -2944,12 +2978,7 @@ class AbstractStaticExtension(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"{cls.name} has no instance {instance_ref!r}",
             )
-        return await root.arotate(
-            cls.provider_call(method_name),
-            *args,
-            provider_instance_ids=[matches[0].id],
-            **kwargs,
-        )
+        return str(matches[0].id)
 
     @classmethod
     def instances_of(cls, requester_id: Optional[str] = None) -> List[Dict[str, Any]]:

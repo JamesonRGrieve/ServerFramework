@@ -41,6 +41,7 @@ from zephyrex.extensions.ExternalErrors import (
     PermanentExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies
+from zephyrex.lib.OffLoop import off_loop
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 ECOMMERCE_REQUEST_TIMEOUT_SECONDS = 30.0
@@ -345,7 +346,8 @@ class EXT_ECommerce(AbstractStaticExtension):
 
     @classmethod
     @ability("list_stores")
-    async def list_stores(cls) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_stores(cls) -> List[Dict[str, Any]]:
         """The configured stores: id, name and platform."""
         return cls.instances_of()
 
@@ -460,7 +462,8 @@ class EXT_ECommerce(AbstractStaticExtension):
 
     @classmethod
     @ability("sales_report")
-    async def sales_report(
+    @off_loop
+    def sales_report(
         cls, requester_id: str, days: int = DEFAULT_DAYS, store: Optional[str] = None
     ) -> Dict[str, Any]:
         """Sales across the stores the user can see (or one), from the

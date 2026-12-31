@@ -50,6 +50,7 @@ from zephyrex.extensions.ExternalErrors import (
     TransientExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies, PIP_Dependency
+from zephyrex.lib.OffLoop import off_loop
 from zephyrex.lib.ProviderHTTPClient import SSRFGuardError
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
@@ -316,7 +317,8 @@ class EXT_MCPClient(AbstractStaticExtension):
 
     @classmethod
     @ability("list_mcp_servers")
-    async def list_mcp_servers(cls, requester_id: str) -> List[Dict[str, Any]]:
+    @off_loop
+    def list_mcp_servers(cls, requester_id: str) -> List[Dict[str, Any]]:
         """The MCP servers the user can see: id, name, and how each is
         reached."""
         return cls.instances_of(requester_id)

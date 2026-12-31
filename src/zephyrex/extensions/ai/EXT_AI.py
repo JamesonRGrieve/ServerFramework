@@ -62,6 +62,7 @@ from zephyrex.extensions.ExternalErrors import (
 )
 from zephyrex.lib.Dependencies import Dependencies
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import off_loop
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 AI_REQUEST_TIMEOUT_SECONDS = 120.0
@@ -815,7 +816,8 @@ class EXT_AI(AbstractStaticExtension):
 
     @classmethod
     @ability("list_ai_models", authority="open")
-    async def list_ai_models(cls) -> list[dict[str, Any]]:
+    @off_loop
+    def list_ai_models(cls) -> list[dict[str, Any]]:
         """The configured model instances: id, name and provider."""
         return cls.instances_of()
 
@@ -1257,7 +1259,8 @@ class EXT_AI(AbstractStaticExtension):
 
     @classmethod
     @ability("ai_usage")
-    async def ai_usage(cls) -> list[dict[str, Any]]:
+    @off_loop
+    def ai_usage(cls) -> list[dict[str, Any]]:
         """Tokens used per model instance: input and output totals."""
         from zephyrex.logic.BLL_Providers import ProviderInstanceUsageManager
 

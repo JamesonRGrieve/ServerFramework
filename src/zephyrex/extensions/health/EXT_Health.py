@@ -25,6 +25,7 @@ from zephyrex.extensions.health.BLL_Health import (
 )
 from zephyrex.extensions.health.Summary import summarize
 from zephyrex.lib.Dependencies import Dependencies
+from zephyrex.lib.OffLoop import off_loop
 
 # kind -> (its manager, the field that dates a record)
 KINDS: Mapping[str, Tuple[Type[Any], str]] = {
@@ -91,7 +92,8 @@ class EXT_Health(AbstractStaticExtension):
 
     @classmethod
     @ability("log_activity")
-    async def log_activity(
+    @off_loop
+    def log_activity(
         cls,
         requester_id: str,
         performed_at: datetime,
@@ -116,7 +118,8 @@ class EXT_Health(AbstractStaticExtension):
 
     @classmethod
     @ability("log_meal")
-    async def log_meal(
+    @off_loop
+    def log_meal(
         cls,
         requester_id: str,
         eaten_at: datetime,
@@ -141,7 +144,8 @@ class EXT_Health(AbstractStaticExtension):
 
     @classmethod
     @ability("log_weight")
-    async def log_weight(
+    @off_loop
+    def log_weight(
         cls,
         requester_id: str,
         measured_at: datetime,
@@ -158,7 +162,8 @@ class EXT_Health(AbstractStaticExtension):
 
     @classmethod
     @ability("log_sleep")
-    async def log_sleep(
+    @off_loop
+    def log_sleep(
         cls,
         requester_id: str,
         bedtime: datetime,
@@ -171,7 +176,8 @@ class EXT_Health(AbstractStaticExtension):
 
     @classmethod
     @ability("check_in")
-    async def check_in(
+    @off_loop
+    def check_in(
         cls,
         requester_id: str,
         checked_at: datetime,
@@ -191,7 +197,8 @@ class EXT_Health(AbstractStaticExtension):
 
     @classmethod
     @ability("list_health_records")
-    async def list_health_records(
+    @off_loop
+    def list_health_records(
         cls, requester_id: str, kind: str, start: datetime, end: datetime
     ) -> List[Dict[str, Any]]:
         """One kind of record (activity, meal, weight, sleep, check_in) in a period,
@@ -203,7 +210,8 @@ class EXT_Health(AbstractStaticExtension):
 
     @classmethod
     @ability("delete_health_record")
-    async def delete_health_record(
+    @off_loop
+    def delete_health_record(
         cls, requester_id: str, kind: str, record_id: str
     ) -> Dict[str, Any]:
         cls._manager(requester_id, kind).delete(record_id)
@@ -211,7 +219,8 @@ class EXT_Health(AbstractStaticExtension):
 
     @classmethod
     @ability("health_summary")
-    async def health_summary(
+    @off_loop
+    def health_summary(
         cls, requester_id: str, start: datetime, end: datetime
     ) -> Dict[str, Any]:
         """Activity, nutrition, weight change, sleep and mood over a period."""
