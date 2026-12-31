@@ -9,10 +9,13 @@ while polled, and holds the polled run to a small multiple of the inline one."""
 from __future__ import annotations
 
 import contextvars
+import gc
 import threading
 import time
 import uuid
-from typing import Any, List
+from typing import Any, Iterator, List
+
+import pytest
 
 from zephyrex.logic.BLL_Auth import TeamManager
 
@@ -39,7 +42,21 @@ def _threaded(
     return thread
 
 
-def test_background_writes_are_not_stalled_by_polling(server, admin_a):
+@pytest.fixture
+def no_collection() -> Iterator[None]:
+    """A full collection stops every thread, for about 3 s in a worker late
+    in its shard: longer than the stall this test looks for, and no lock."""
+    collecting = gc.isenabled()
+    gc.collect()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if collecting:
+            gc.enable()
+
+
+def test_background_writes_are_not_stalled_by_polling(server, admin_a, no_collection):
     registry = server.app.state.model_registry
     headers = {"Authorization": f"Bearer {admin_a.jwt}"}
     watched = server.post(
