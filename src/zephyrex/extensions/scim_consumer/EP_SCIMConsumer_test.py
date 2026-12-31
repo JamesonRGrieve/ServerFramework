@@ -1093,6 +1093,7 @@ class TestListingReads(ScimServer):
         )
         self.provision(server, idp, f"{prefix}-b", displayName="ann")
         self.provision(server, idp, f"{prefix}-É", emails=[{"value": "e@example.com"}])
+        self.provision(server, idp, displayName=f"{prefix} \u212aelvin")
         everyone = self.list(server, idp, count=200)["Resources"]
         email = first["emails"][0]["value"]
         for text, some in (
@@ -1105,6 +1106,7 @@ class TestListingReads(ScimServer):
             (f'userName eq "{email}"', False),
             (f'userName eq "{prefix}-é"', True),
             ('displayName eq "ANN"', True),
+            (f'displayName eq "{prefix} kelvin"', True),
             (f'displayName eq "ann" and userName ew "-b"', True),
             (f'displayName eq "ann" and not (userName eq "{prefix}-a")', True),
             (f'userName eq "{prefix}-a" or displayName eq "ann"', True),
@@ -1129,6 +1131,21 @@ class TestListingReads(ScimServer):
             page = self.list(server, idp, filter=text, count=200)
             assert [r["id"] for r in page["Resources"]] == expected, text
             assert page["totalResults"] == len(expected), text
+
+    def test_a_filter_finds_nothing_of_another_connection(self, server, root, idp):
+        user = self.provision(server, idp, externalId=unique("ext"))
+        group = self.group(server, idp, unique("Theirs"), externalId=unique("ext"))
+        other = self.register(server, root)
+        for connection, total in ((idp, 1), (other, 0)):
+            for kind, held, names in (
+                ("Users", user, ("id", "externalId", "userName")),
+                ("Groups", group, ("id", "externalId", "displayName")),
+            ):
+                for name in names:
+                    text = f'{name} eq "{held[name]}"'
+                    page = self.list(server, connection, kind, filter=text)
+                    assert page["totalResults"] == total, text
+                    assert len(page["Resources"]) == total, text
 
     def test_an_account_without_a_user_name_is_found_by_its_email(
         self, server, registry, idp

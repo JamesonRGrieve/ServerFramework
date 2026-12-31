@@ -719,7 +719,16 @@ class ScimDirectory:
             columns = {"displayname": (rows.name,)}
         if attribute not in columns:
             return None
-        holds = or_(*(func.lower(c) == value.lower() for c in columns[attribute]))
+        lowered = value.lower()
+
+        def folded(column: Any) -> Any:
+            # The Kelvin sign is the one letter beyond ASCII that Python
+            # lower-cases to an ASCII one; SQLite leaves it as it is.
+            if "k" in lowered:
+                column = func.replace(column, "\u212a", "k")
+            return func.lower(column)
+
+        holds = or_(*(folded(c) == lowered for c in columns[attribute]))
         return links.local_id.in_(select(rows.id).where(holds))
 
     def resource(self, resource_type: str, local_id: str) -> Dict[str, Any]:
