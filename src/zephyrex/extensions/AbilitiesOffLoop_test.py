@@ -35,16 +35,7 @@ OPERATIONS = {"get", "list", "create", "update", "delete", "search"}
 
 # Coroutine methods still to fix, as "<extension> <Class>.<method>". Only
 # ever shortened.
-PENDING: FrozenSet[str] = frozenset(
-    {
-        # These choose the channel's main device from who is connected, which
-        # only the loop changes: on a thread, two devices joining at once
-        # could both become main. They need a lock for each channel first.
-        "live_sync LiveSyncManager._stream",
-        "live_sync LiveSyncManager.events_route",
-        "live_sync LiveSyncManager.post_route",
-    }
-)
+PENDING: FrozenSet[str] = frozenset()
 
 
 def _is_ability(function: Function) -> bool:

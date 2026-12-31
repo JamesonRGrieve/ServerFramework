@@ -6,11 +6,14 @@ being private to their user, and the HTTP refusals."""
 
 import asyncio
 import json
+import threading
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.live_sync import BLL_LiveSync
@@ -159,6 +162,47 @@ class TestLiveSync(ExtensionServerMixin):
 
         await phone.close()
         await laptop.close()
+
+    async def test_of_devices_joining_at_once_one_is_main(
+        self, model_registry, admin_a
+    ):
+        """Each looks for a main device on a thread of its own, and none sees
+        what another has not yet written: they take turns."""
+        names = [f"device-{n}" for n in range(6)]
+        joined = await asyncio.gather(
+            *(self._join(model_registry, admin_a, "prompter-rush", n) for n in names)
+        )
+        manager = self._manager(model_registry, admin_a)
+        devices = manager._devices("prompter-rush", set(names))
+        assert len(devices) == len(names)
+        assert sum(bool(d.is_main) for d in devices) == 1
+        for device in joined:
+            await device.close()
+        assert not HUB._choosing, "a channel's lock outlives its use"
+
+    async def test_the_loop_runs_no_query(self, model_registry, admin_a):
+        """Joining, sending, claiming and leaving query on worker threads:
+        every other request on the worker waits for what the loop does."""
+        managers = [self._manager(model_registry, admin_a) for _ in range(2)]
+        threads: list[int] = []
+
+        def record(*args: Any) -> None:
+            threads.append(threading.get_ident())
+
+        event.listen(Engine, "before_cursor_execute", record)
+        try:
+            response = await managers[0].events_route(
+                request=open_request(None), channel="prompter-loop", client_id="laptop"
+            )
+            device = Device(response.body_iterator)
+            assert await device.presence()
+            await managers[1].post_route(
+                channel="prompter-loop", body=LivePost(client_id="laptop", type="claim")
+            )
+            await device.close()
+        finally:
+            event.remove(Engine, "before_cursor_execute", record)
+        assert threads and threading.get_ident() not in threads
 
     # The query probe below takes a fresh channel each call, so it says nothing
     # of the prober's own old devices on one; this test does.

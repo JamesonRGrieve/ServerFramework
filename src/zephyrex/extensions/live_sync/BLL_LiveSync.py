@@ -34,6 +34,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, ClassVar
+from weakref import WeakValueDictionary
 
 import anyio
 from fastapi import HTTPException, Request
@@ -46,6 +47,7 @@ from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env, env_int
 from zephyrex.lib.EventStream import event_stream
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -206,6 +208,11 @@ class LiveHub:
     _streams: dict[tuple[str, str], dict[str, _Subscriber]] = field(
         default_factory=dict
     )
+    # Held while a channel's main device is chosen, as that is several reads
+    # and writes on worker threads. Kept only while someone holds or waits.
+    _choosing: WeakValueDictionary[tuple[str, str], asyncio.Lock] = field(
+        default_factory=WeakValueDictionary
+    )
     # Subscribed on the first join; ``follow`` keeps it on the active bus,
     # off any bus swapped out since.
     _following: Any = None
@@ -213,6 +220,14 @@ class LiveHub:
     def _ensure_bus_subscription(self) -> None:
         if self._following is None:
             self._following = follow(LiveMessageEvent, self.deliver)
+
+    def choosing(self, user_id: str, channel: str) -> asyncio.Lock:
+        """The channel's lock in this process: of two devices joining at
+        once, the second sees whether the first became main."""
+        lock = self._choosing.get((user_id, channel))
+        if lock is None:
+            lock = self._choosing[(user_id, channel)] = asyncio.Lock()
+        return lock
 
     def connected(self, user_id: str, channel: str) -> set[str]:
         return set(self._streams.get((user_id, channel), {}))
@@ -421,8 +436,14 @@ class LiveSyncManager(AbstractBLLManager, RouterMixin):
         )
 
     async def _announce(self, channel: str) -> None:
-        devices = self.device_list(channel).model_dump()["devices"]
+        listed = await call_off_loop(self.device_list, channel)
+        devices = listed.model_dump()["devices"]
         await self._publish(channel, "", PRESENCE_TYPE, {"devices": devices})
+
+    def _hand_over(self, channel: str, client_id: str) -> None:
+        """Another connected device becomes main, if the one that left was."""
+        if any(d.is_main for d in self._devices(channel, {client_id})):
+            self._set_main(channel, None)
 
     async def _stream(
         self,
@@ -458,14 +479,12 @@ class LiveSyncManager(AbstractBLLManager, RouterMixin):
             # A disconnect cancels the stream, and anyio re-raises that at every
             # await in a cancelled scope: shield the hand-over announcement. A
             # device that rejoined is still here: its new stream announces itself.
-            rejoined = client_id in HUB.connected(self._user_id, channel)
             with anyio.CancelScope(shield=True):
+                async with HUB.choosing(self._user_id, channel):
+                    rejoined = client_id in HUB.connected(self._user_id, channel)
+                    if not rejoined:
+                        await call_off_loop(self._hand_over, channel, client_id)
                 if not rejoined:
-                    was_main = any(
-                        d.is_main for d in self._devices(channel, {client_id})
-                    )
-                    if was_main:
-                        self._set_main(channel, None)
                     await self._announce(channel)
 
     @custom_route(
@@ -492,8 +511,9 @@ class LiveSyncManager(AbstractBLLManager, RouterMixin):
         except TooManyStreams as refused:
             raise HTTPException(status_code=429, detail=str(refused)) from None
         try:
-            self._register(channel, client_id, label)
-        except Exception:
+            async with HUB.choosing(self._user_id, channel):
+                await call_off_loop(self._register, channel, client_id, label)
+        except BaseException:  # a client that left meanwhile too
             HUB.leave(self._user_id, channel, client_id, queue)
             raise
         return event_stream(self._stream(request, channel, client_id, queue))
@@ -516,12 +536,15 @@ class LiveSyncManager(AbstractBLLManager, RouterMixin):
                 detail=f"A message's data may be at most {MAX_MESSAGE_BYTES} bytes",
             )
         joined = body.client_id in HUB.connected(self._user_id, channel)
-        if not joined and not self._devices(channel, {body.client_id}):
+        if not joined and not await call_off_loop(
+            self._devices, channel, {body.client_id}
+        ):
             raise HTTPException(
                 status_code=409, detail="Join the channel before sending to it"
             )
         if body.type == CLAIM_TYPE:
-            self._set_main(channel, body.client_id)
+            async with HUB.choosing(self._user_id, channel):
+                await call_off_loop(self._set_main, channel, body.client_id)
             await self._announce(channel)
             return LivePosted(delivered=True)
         await self._publish(channel, body.client_id, body.type, body.data)
