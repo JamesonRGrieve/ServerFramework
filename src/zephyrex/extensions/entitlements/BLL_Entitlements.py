@@ -244,8 +244,12 @@ def _purchase_plans_of(
     user_ids: Sequence[str], model_registry: Any
 ) -> Dict[str, List[Plan]]:
     """The plans each of ``user_ids``' succeeded, not fully refunded product
-    payments buy, in one read."""
+    payments buy, in one read: of the payments for products that grant a
+    plan, since units (seats) are bought again and again and grant none."""
     plans: Dict[str, List[Plan]] = {str(u): [] for u in user_ids}
+    granting = [product.id for product in PRODUCTS.values() if product.plan]
+    if not granting:
+        return plans
     try:
         from zephyrex.extensions.payment.BLL_Payment import PaymentModel
     except ImportError:
@@ -258,7 +262,7 @@ def _purchase_plans_of(
             filters=[
                 db.user_id.in_(list(plans)),
                 db.status == SUCCEEDED,
-                db.product_id.isnot(None),
+                db.product_id.in_(granting),
                 db.deleted_at.is_(None),
             ],
             return_type="dto",

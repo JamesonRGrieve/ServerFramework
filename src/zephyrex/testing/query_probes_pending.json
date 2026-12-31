@@ -2,9 +2,6 @@
   "about": "Framework custom routes with no query probe yet (zephyrex.testing.QueryProbes), as Manager.method. This list only shrinks: a route that gains a probe in its EP test is removed here (the test fails while both name it), and a new framework custom route needs a probe, not an entry here.",
   "pending": [
     "ConversationManager.events_route",
-    "ERPWebhookManager.deliver_route",
-    "EntitlementSeatManager.products_route",
-    "EntitlementSeatManager.purchase_route",
     "LdapLoginManager.directories_route",
     "LiveSyncManager.events_route",
     "OauthProtocolManager.jwks_route",

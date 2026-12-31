@@ -90,9 +90,9 @@ def plans():
 
 # Query probes (zephyrex.testing.QueryProbes). The world's copies are more
 # seats between two others: a prober with a plan and no seat out reads its own
-# plan and seats, and gives its one seat and takes it back in each call.
-# purchase_route stays pending: it pays a provider; products_route reads no
-# table.
+# plan and seats, and gives its one seat and takes it back in each call. It
+# also buys team seats (the charge is a stand-in, the payment row is real), and
+# the copies are more of those: they buy no plan, so no plan lookup reads them.
 def _probe_plan(context: ProbeContext) -> Any:
     return context.server.get("/v1/entitlement", headers=context.headers)
 
@@ -130,11 +130,29 @@ def _probe_give(context: ProbeContext) -> Any:
     return given
 
 
+def _probe_products(context: ProbeContext) -> Any:
+    return context.server.get("/v1/entitlement/products")
+
+
+def _probe_purchase(context: ProbeContext) -> Any:
+    return context.server.post(
+        "/v1/entitlement/purchase",
+        json={
+            "product_id": TEAM_SEAT.id,
+            "payment_method_id": "cnon:card-nonce-ok",
+            "subject_id": f"team-{context.user.id}",
+        },
+        headers=context.headers,
+    )
+
+
 QUERY_PROBES = {
     "EntitlementSeatManager.current_route": _probe_plan,
     "EntitlementSeatManager.seats_route": _probe_seats,
     "EntitlementSeatManager.give_seat_route": _probe_give,
     "EntitlementSeatManager.take_back_seat_route": _probe_take_back,
+    "EntitlementSeatManager.products_route": _probe_products,
+    "EntitlementSeatManager.purchase_route": _probe_purchase,
 }
 
 
@@ -187,9 +205,12 @@ class TestEntitlements(ExtensionServerMixin):
         body: Dict[str, Any] = response.json()
         return body
 
-    def test_query_probes_flat_with_unrelated_data(self, server):
+    def test_query_probes_flat_with_unrelated_data(self, server, monkeypatch):
         """One's plan and seats take the same work however many seats others
-        give one another."""
+        give one another, and however many units one has bought."""
+        from zephyrex.extensions.payment.BLL_Payment import PaymentModel
+
+        self._charge_succeeds(server, monkeypatch)
         giver, prober = self._new_user(server), self._new_user(server)
         for user, mate in (
             (giver, self._teammate_of(server, giver)),
@@ -209,12 +230,18 @@ class TestEntitlements(ExtensionServerMixin):
         routes = [r for r in iter_custom_routes(server.app) if r.key in QUERY_PROBES]
         assert {route.key for route in routes} == set(QUERY_PROBES)
         database = server.app.state.model_registry.database_manager
+        # The payments the copies are made from: the prober's own units.
+        bought = _probe_purchase(context)
+        assert bought.status_code == 200, bought.text
         assert_probes_flat(
             routes,
             QUERY_PROBES,
             context,
             database.engine,
-            extension_tables(database.Base.metadata, "entitlements"),
+            [
+                PaymentModel.DB(database.Base).__table__,
+                *extension_tables(database.Base.metadata, "entitlements"),
+            ],
         )
 
     def test_everyone_starts_on_the_free_plan(self, server, user_b):
@@ -510,6 +537,16 @@ class TestEntitlements(ExtensionServerMixin):
     def test_a_payment_for_an_unregistered_product_buys_nothing(self, server):
         buyer = self._new_user(server)
         self._paid(server, buyer.id, "retired_product")
+        assert self._plan(server, buyer)["plan"] == "basic"
+
+    def test_a_payment_grants_its_plan_only_while_the_product_is_sold(
+        self, server, monkeypatch
+    ):
+        buyer = self._new_user(server)
+        self._paid(server, buyer.id, PLUS_FOREVER.id)
+        assert self._plan(server, buyer)["plan"] == "plus"
+        # Only units are sold now: no product grants a plan.
+        monkeypatch.delitem(Plans.PRODUCTS, PLUS_FOREVER.id)
         assert self._plan(server, buyer)["plan"] == "basic"
 
     def test_a_purchase_of_an_unknown_product_is_refused(self, server, user_b):

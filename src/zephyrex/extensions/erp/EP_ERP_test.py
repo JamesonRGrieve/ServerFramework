@@ -270,9 +270,8 @@ class TestWebhookRoute(ERPServerMixin):
 
 # Query probes (zephyrex.testing.QueryProbes) against the fake Frappe site.
 # The ERP extension keeps no tables: what its routes read is the provider
-# instance and its settings, so the probes grow those. The webhook route
-# (ERPWebhookManager.deliver_route) stays pending: its call is a signed
-# delivery, not a user's.
+# instance and its settings, so the probes grow those. A webhook also reads
+# who subscribes to its event, so its probe grows subscriptions to another one.
 def _probe_ref(context: ProbeContext, doctype: str = "Customer") -> Dict[str, Any]:
     return {"provider_instance_id": context.extra["instance"], "doctype": doctype}
 
@@ -382,7 +381,23 @@ def _probe_cancel(context: ProbeContext) -> Any:
     return _probe_action(context, "cancel", submitted.json())
 
 
+def _probe_deliver(context: ProbeContext) -> Any:
+    # A new document each call: the same signature twice is a replay (401).
+    body, headers = webhook_request(
+        WEBHOOK_SECRET,
+        {
+            "event": "on_trash",
+            "doctype": "Customer",
+            "name": f"CUST-{uuid.uuid4().hex[:6]}",
+        },
+    )
+    return context.server.post(
+        f"{ERP}/webhook/{context.extra['instance']}", content=body, headers=headers
+    )
+
+
 QUERY_PROBES = {
+    "ERPWebhookManager.deliver_route": _probe_deliver,
     "ERPManager.doctypes_route": _probe_doctypes,
     "ERPManager.schema_route": _probe_schema,
     "ERPManager.list_documents_route": _probe_list,
@@ -400,20 +415,33 @@ class TestERPQueryProbes(ERPServerMixin):
         self, server, model_registry, operator, admin_a
     ):
         """Each ERP route reads its own instance and settings, however many
-        other instances and settings there are."""
+        other instances and settings there are, and a webhook reads no
+        subscription to another event."""
+        WebhookSubscriptionManager(
+            requester_id=admin_a.id, model_registry=model_registry
+        ).create(
+            target_url="https://hooks.example.com/other",
+            event_types="erp.on_cancel",
+            secret=uuid.uuid4().hex,
+        )
         routes = [
             route
             for route in iter_custom_routes(server.app)
-            if route.manager.__name__ == "ERPManager"
+            if route.manager.__name__ in ("ERPManager", "ERPWebhookManager")
         ]
         assert {route.key for route in routes} >= set(QUERY_PROBES)
         metadata = model_registry.database_manager.Base.metadata
         tables = [
             table
             for table in metadata.sorted_tables
-            if table.name in ("provider_instances", "provider_instance_settings")
+            if table.name
+            in (
+                "provider_instances",
+                "provider_instance_settings",
+                "webhook_subscriptions",
+            )
         ]
-        assert len(tables) == 2, [t.name for t in tables]
+        assert len(tables) == 3, [t.name for t in tables]
         assert_probes_flat(
             routes,
             QUERY_PROBES,
