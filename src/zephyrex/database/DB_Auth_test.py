@@ -70,6 +70,10 @@ class TestUser(AbstractDBTest):
     }
     unique_fields = ["email"]
 
+    def _show_to_prober(self, server, row, team_id):
+        # A user sees the people they share a team with, and no one else.
+        add_user_to_team(server, row["id"], team_id, env("USER_ROLE_ID"))
+
     def _get_user_as(self, requester_id: str, user_id: str):
         return UserModel.DB(self.model_registry.DB.manager.Base).get(
             requester_id=requester_id,

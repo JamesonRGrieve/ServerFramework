@@ -159,7 +159,7 @@ The `generate_search_test_parameters()` method:
 
 #### `test_scalability_list_n_factor(request, server, metric)`
 - Parametrized over `metric ∈ {TIME, QUERY_COUNT, MEMORY}`.
-- Runs on every subclass; `scalability_profile` (a `ScalabilityProfile` from `lib.Scalability`) sets the sizes and metrics. On a database too full of rows everyone sees, it runs on a new server instead (`testing/scalability.py`); skipped only when the list shows none of the rows it seeds.
+- Runs on every subclass; `scalability_profile` (a `ScalabilityProfile` from `lib.Scalability`) sets the sizes and metrics. On a database too full of rows everyone sees, it runs on a new server instead (`testing/scalability.py`); skipped only when the list shows none of the rows it seeds: override `_show_to_prober(server, row, team_id)` to let the probe's user see them.
 - Seeds N entities at each `n` in `scalability_profile.n_values`, then calls `manager.list()` and asserts the observed Big-O exponent stays within the per-metric threshold.
 - Defaults: `k ≤ 1.4` for time/memory, `k ≤ 0.4` for query count (catches N+1 in resolver chains and hook-storm regressions).
 - See [LIB.Scalability.md](../lib/LIB.Scalability.md).

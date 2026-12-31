@@ -17,7 +17,17 @@ from zephyrex.pydantic2.strawberry import convert_field_name
 
 from zephyrex.extensions.auth_invitations.BLL_Invitations import InvitationModel
 from zephyrex.logic.BLL_Auth import RoleModel, TeamModel, UserManager, UserModel
-from zephyrex.testing.factories import TEST_PASSWORD, current_if_match, if_match_of
+from zephyrex.pydantic2.fastapi.limits import MAX_PAGE_SIZE
+from zephyrex.testing.factories import (
+    TEST_PASSWORD,
+    add_user_to_team,
+    create_team,
+    create_user,
+    current_if_match,
+    generate_test_email,
+    if_match_of,
+)
+from zephyrex.testing.scalability import ListProbe
 
 # Module scope, so the lambdas in class bodies below can reach it.
 faker = lazy_faker()
@@ -868,6 +878,32 @@ class TestUserAndSessionEndpoints(AbstractEPTest):
                 "last_name": self.faker.last_name(),
                 "_test_password": password,  # Store for test verification
             }
+
+    def _list_probe(self, server: Any) -> ListProbe:
+        """The people of a team: ``GET /v1/user`` is the signed-in user
+        alone, and this is the one list of people the API has."""
+        owner = create_user(server, email=generate_test_email("scalability"))
+        team = create_team(server, owner.id, name=f"Scalability {uuid.uuid4().hex}")
+        endpoint = f"/v1/team/{team.id}/user"
+        headers = self._get_appropriate_headers(owner.jwt)
+
+        def seed(index: int) -> None:
+            person = create_user(server, email=generate_test_email(f"member_{index}"))
+            add_user_to_team(server, person.id, team.id, env("USER_ROLE_ID"))
+
+        def list_response() -> Any:
+            response = server.get(
+                endpoint, headers=headers, params={"limit": MAX_PAGE_SIZE}
+            )
+            assert response.status_code == 200, response.text
+            return response
+
+        return ListProbe(
+            seed=seed,
+            listed=lambda: len(list_response().json()["user_teams"]),
+            list_rows=list_response,
+            engine=server.app.state.model_registry.database_manager.engine,
+        )
 
     def get_delete_endpoint(
         self, resource_id: str, parent_ids: Optional[Dict[str, str]] = None

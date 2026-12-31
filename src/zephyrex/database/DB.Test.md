@@ -46,7 +46,7 @@ parent_entities = [...]                # Parent entity dependencies
 - `test_CRUD_delete()` - Soft deletion with access control
 - `test_CRUD_soft_delete()` - Deleted entity accessibility for ROOT_ID
 - `test_ORM_*()` - Direct SQLAlchemy operations for comparison
-- `test_scalability_list_n_factor(metric)` - Big-O assertion (parametrized over `TIME`/`QUERY_COUNT`/`MEMORY`); skipped unless the subclass sets `scalability_profile`. Catches N+1 and super-linear regressions in `sqlalchemy_model.list()`. See [LIB.Scalability.md](../lib/LIB.Scalability.md).
+- `test_scalability_list_n_factor(metric)` - Big-O assertion (parametrized over `TIME`/`QUERY_COUNT`/`MEMORY`); runs on every subclass. Catches N+1 and super-linear regressions in `sqlalchemy_model.list()`. See [LIB.Scalability.md](../lib/LIB.Scalability.md).
 
 ### AbstractDatabaseEntity Testing (`AbstractDatabaseEntity_test.py`)
 Unit tests for the core database entity functionality:
@@ -194,7 +194,7 @@ class TestEntityName(AbstractDBTest):
         self.ensure_model(server)  # Automatically determines sqlalchemy_model
 ```
 
-### Scalability Opt-In
+### Scalability Profile
 ```python
 from zephyrex.lib.Scalability import ScalabilityProfile, ScalingMetric
 
@@ -205,7 +205,7 @@ class TestEntityName(AbstractDBTest):
         metrics=[ScalingMetric.TIME, ScalingMetric.QUERY_COUNT],
     )
 ```
-The inherited `test_scalability_list_n_factor` seeds N entities at each step and asserts `sqlalchemy_model.list()` stays within the per-metric Big-O bound. Defaults: `k ≤ 1.4` for time/memory, `k ≤ 0.4` for query count (catches N+1).
+It runs without a profile too; set one to change the sizes or metrics. Where creating a row is not enough for its creator to see it, override `_show_to_prober(server, row, team_id)` (as `TestUser` does), or the probe skips. The inherited `test_scalability_list_n_factor` seeds N entities at each step and asserts `sqlalchemy_model.list()` stays within the per-metric Big-O bound. Defaults: `k ≤ 1.4` for time/memory, `k ≤ 0.4` for query count (catches N+1).
 
 ### Parent Entity Pattern
 ```python

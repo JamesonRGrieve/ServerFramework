@@ -1600,6 +1600,12 @@ class AbstractBLLTest(AbstractTest):
             request, server, metric, self.scalability_profile, self._list_probe
         )
 
+    def _show_to_prober(self, server: Any, row: Any, team_id: str) -> None:
+        """Let the scaling probe's user, who admins ``team_id``, see ``row``.
+
+        Creating a row or owning its team is enough for most tables. Override
+        this where it isn't, or the list stays empty and the probe skips."""
+
     def _list_probe(self, server: Any) -> ListProbe:
         """``class_under_test(...).list()`` on ``server``, for a new user."""
         model_registry = server.app.state.model_registry
@@ -1609,13 +1615,15 @@ class AbstractBLLTest(AbstractTest):
         team = create_team(server, prober.id, name=f"Scalability {uuid.uuid4().hex}")
 
         def seed(index: int) -> None:
+            key = f"scalability_seed_{index}"
             self._create(
                 prober.id,
                 team.id,
-                key=f"scalability_seed_{index}",
+                key=key,
                 server=server,
                 model_registry=model_registry,
             )
+            self._show_to_prober(server, self.tracked_entities[key], team.id)
 
         requester = self._effective_requester(prober.id)
 

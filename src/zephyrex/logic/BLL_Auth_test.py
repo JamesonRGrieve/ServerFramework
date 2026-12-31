@@ -130,6 +130,10 @@ class TestUserManager(AbstractBLLTest):
         """Class method to create a user for use as a parent entity in other tests."""
         return create_test_user(model_registry, **kwargs)
 
+    def _show_to_prober(self, server, row, team_id):
+        # A user sees the people they share a team with, and no one else.
+        add_user_to_team(server, row.id, team_id, env("USER_ROLE_ID"))
+
     def _create(
         self, user_id, team_id, key="default", server=None, model_registry=None
     ):

@@ -90,7 +90,7 @@ class TestItemEndpoints(AbstractEPTest):
 
 ### Scalability Tests
 
-`test_scalability_GET_list_n_factor` is parametrized over `metric ∈ {TIME, QUERY_COUNT, MEMORY}` and skipped unless the subclass sets `scalability_profile`:
+`test_scalability_GET_list_n_factor` is parametrized over `metric ∈ {TIME, QUERY_COUNT, MEMORY}` and runs on every subclass. Set `scalability_profile` to change its sizes or metrics, and override `_list_probe` where the resource's list is served elsewhere:
 
 ```python
 from zephyrex.lib.Scalability import ScalabilityProfile, ScalingMetric

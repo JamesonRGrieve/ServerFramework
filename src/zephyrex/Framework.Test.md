@@ -174,7 +174,7 @@ Extension Test → Provider Test (inherits DB + server)
 
 ### Scalability Testing (Big-O assertion)
 
-`lib.Scalability` provides parameterized Big-O assertions consumed by all three layered abstract tests. Every `AbstractDBTest`, `AbstractBLLTest`, and `AbstractEPTest` subclass inherits a `test_scalability_*_n_factor` method parametrized over `{TIME, QUERY_COUNT, MEMORY}`. The test is skipped unless the subclass opts in via `scalability_profile`:
+`lib.Scalability` provides parameterized Big-O assertions consumed by all three layered abstract tests. Every `AbstractDBTest`, `AbstractBLLTest`, and `AbstractEPTest` subclass inherits a `test_scalability_*_n_factor` method parametrized over `{TIME, QUERY_COUNT, MEMORY}`. It runs on every subclass; set `scalability_profile` to change its sizes or metrics:
 
 ```python
 from zephyrex.lib.Scalability import ScalabilityProfile, ScalingMetric
