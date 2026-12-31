@@ -26,13 +26,17 @@ from zephyrex.extensions.audit_retention.BLL_RetentionArchive import (
 from zephyrex.extensions.audit_retention.BLL_RetentionArchive_test import (
     ArchiveServer,
 )
+from zephyrex.extensions.audit_retention.BLL_RetentionHolds import DatabaseHolds
 from zephyrex.extensions.audit_retention.BLL_RetentionPolicy import RetentionPolicy
 from zephyrex.extensions.audit_retention.BLL_RetentionService import (
     RetentionRegistration,
     RetentionService,
     make_retention_scheduled_service,
 )
-from zephyrex.extensions.audit_retention.EXT_AuditRetention import EXT_AuditRetention
+from zephyrex.extensions.audit_retention.EXT_AuditRetention import (
+    RETENTION_SERVICE_ID_SETTING,
+    EXT_AuditRetention,
+)
 from zephyrex.extensions.audit_retention.LegalHolds_test import (
     SERVICE_ID,
     RetentionServer,
@@ -45,7 +49,9 @@ from zephyrex.logic.AbstractService import ServiceRegistry
 from zephyrex.logic.BLL_Auth.user import UserModel
 from zephyrex.logic.RequestAuth import remember_authentication, request_auth_scope
 from zephyrex.logic.RootAccess import db_for, root_delete
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
 from zephyrex.testing.factories import create_user
+from zephyrex.testing.WorldCopy import extension_tables
 
 Row = Dict[str, Any]
 WHEN = "2026-01-02T03:04:05"
@@ -296,6 +302,49 @@ class TestInTheCloudStore(ArchiveServer):
             return row
         finally:
             session.close()
+
+    async def test_every_ability_reads_the_same_however_many_holds_there_are(
+        self, server, case, set_env
+    ) -> None:
+        """The copies are holds and archives of the same class: the class's
+        latest hold is shown, however often it was held before."""
+        root, retention = env("ROOT_ID"), EXT_AuditRetention
+        registry = server.app.state.model_registry
+        service = RetentionService(
+            [case.registration],
+            holds=DatabaseHolds(lambda: registry),
+            archives=case.archives,
+        )
+        service.place_legal_hold(case.name, reason="case-1", requester_id=root)
+        scheduled: Any = make_retention_scheduled_service(
+            service_id=SERVICE_ID, interval_seconds=86400, registrations=[]
+        )
+        scheduled.retention_service = service
+        ServiceRegistry.register(SERVICE_ID, scheduled)
+        set_env(RETENTION_SERVICE_ID_SETTING, SERVICE_ID)
+        metadata = registry.database_manager.Base.metadata
+        try:
+            await assert_abilities_flat(
+                {
+                    "audit_retention.retention_policy": lambda: (
+                        retention.retention_policy(root)
+                    ),
+                    "audit_retention.legal_hold": lambda: retention.legal_hold(root),
+                    "audit_retention.retention_archive": lambda: (
+                        retention.retention_archive(
+                            root, action="verify", archive_id=case.id
+                        )
+                    ),
+                },
+                registry.database_manager.engine,
+                [
+                    metadata.tables["provider_instances"],
+                    metadata.tables["provider_instance_settings"],
+                    *extension_tables(metadata, "audit_retention"),
+                ],
+            )
+        finally:
+            ServiceRegistry._services.pop(SERVICE_ID, None)
 
     def test_a_file_comes_back_from_the_store(self, case, tmp_path) -> None:
         case.hold()

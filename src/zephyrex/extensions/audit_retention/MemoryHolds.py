@@ -8,7 +8,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import FrozenSet, Iterator, List
+from typing import Dict, FrozenSet, Iterator, List, Set, Tuple
 
 from zephyrex.extensions.audit_retention.BLL_RetentionHolds import (
     Hold,
@@ -26,8 +26,20 @@ class MemoryHolds:
     def _held(self, class_name: str) -> bool:
         return any(h.class_name == class_name and h.in_place for h in self.rows)
 
-    def history(self) -> List[Hold]:
-        return list(self.rows)
+    def latest(self) -> Dict[str, Hold]:
+        latest: Dict[str, Hold] = {}
+        for hold in self.rows:
+            known = latest.get(hold.class_name)
+            if known is None or hold.in_place or not known.in_place:
+                latest[hold.class_name] = hold
+        return latest
+
+    def declared(self) -> Set[Tuple[str, str]]:
+        return {
+            (hold.class_name, hold.code_reason)
+            for hold in self.rows
+            if hold.code_reason is not None
+        }
 
     def place(self, class_name: str, reason: str, by: str) -> Hold:
         if self._held(class_name):

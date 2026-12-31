@@ -214,14 +214,23 @@ class TestHoldsAreEveryWorkers(RetentionServer):
         assert gone.value.status_code == 404
         service.reengage_legal_hold(rows.name, requester_id=root)
         registry = server.app.state.model_registry
-        history = [
-            hold
-            for hold in DatabaseHolds(lambda: registry).history()
-            if hold.class_name == rows.name
-        ]
-        assert [hold.in_place for hold in history] == [False, True]
-        assert history[0].release_reason == "closed"
-        assert history[0].released_by == root
+        holds = DatabaseHolds(lambda: registry)
+        assert holds.latest()[rows.name].in_place
+        assert self.stored(server, rows.name) == 2
+        service.release_legal_hold(rows.name, reason="settled", requester_id=root)
+        last = holds.latest()[rows.name]
+        assert (last.release_reason, last.released_by) == ("settled", root)
+        db = db_for(AuditRetentionHoldModel, registry)
+        session = registry.DB.session()
+        try:
+            reasons = session.execute(
+                select(db.release_reason)
+                .where(db.class_name == rows.name)
+                .order_by(db.created_at)
+            ).scalars()
+            assert list(reasons) == ["closed", "settled"]
+        finally:
+            session.close()
 
     def test_no_generic_route_reaches_the_table(self, server):
         paths = " ".join(server.get("/openapi.json").json()["paths"])
@@ -285,7 +294,7 @@ class TestAHeldUsersRowsAreKept(RetentionServer):
 class TestWhatThePassDoesWhenItCannotTell:
     def test_holds_that_cannot_be_read_delete_nothing(self):
         class Unreadable(MemoryHolds):
-            def history(self) -> Any:
+            def latest(self) -> Any:
                 raise RuntimeError("database away")
 
         rows = Rows()

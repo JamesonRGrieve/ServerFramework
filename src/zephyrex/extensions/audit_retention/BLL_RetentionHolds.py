@@ -31,15 +31,15 @@ from typing import (
     Dict,
     FrozenSet,
     Iterator,
-    List,
     Optional,
     Protocol,
+    Set,
     Tuple,
 )
 
 from fastapi import HTTPException
 from pydantic import Field
-from sqlalchemy import select, update
+from sqlalchemy import case, func, select, update
 
 from zephyrex.logic.AbstractLogicManager import (
     ApplicationModel,
@@ -123,8 +123,11 @@ class Holds(Protocol):
     """Where the retention service keeps and reads holds. Each read raises
     when it cannot tell, and the service then deletes nothing."""
 
-    def history(self) -> List[Hold]:
-        """Every hold ever placed, oldest first."""
+    def latest(self) -> Dict[str, Hold]:
+        """Each class's hold in place, or else the last one placed."""
+
+    def declared(self) -> Set[Tuple[str, str]]:
+        """The class and reason of every hold ever recorded from code."""
 
     def place(self, class_name: str, reason: str, by: str) -> Hold:
         """Hold the class; 409 when it is held already."""
@@ -177,14 +180,32 @@ class DatabaseHolds:
         finally:
             session.close()
 
-    def history(self) -> List[Hold]:
+    @contextmanager
+    def _reading(self) -> Iterator[Tuple[Any, Any]]:
+        """The table and a session of its own."""
         registry = self._registry
-        db = db_for(AuditRetentionHoldModel, registry)
         session = registry.DB.session()
         try:
-            rows = session.execute(select(db).order_by(db.created_at, db.id)).scalars()
-            return [
-                Hold(
+            yield db_for(AuditRetentionHoldModel, registry), session
+        finally:
+            session.close()
+
+    def latest(self) -> Dict[str, Hold]:
+        with self._reading() as (db, session):
+            place = func.row_number().over(
+                partition_by=db.class_name,
+                order_by=(
+                    case((db.released_at.is_(None), 0), else_=1),
+                    db.created_at.desc(),
+                    db.id.desc(),
+                ),
+            )
+            ranked = select(db.id, place.label("place")).subquery()
+            rows = session.execute(
+                select(db).join(ranked, ranked.c.id == db.id).where(ranked.c.place == 1)
+            ).scalars()
+            return {
+                row.class_name: Hold(
                     class_name=row.class_name,
                     reason=row.reason,
                     placed_by=row.created_by_user_id,
@@ -195,9 +216,18 @@ class DatabaseHolds:
                     release_reason=row.release_reason,
                 )
                 for row in rows
-            ]
-        finally:
-            session.close()
+            }
+
+    def declared(self) -> Set[Tuple[str, str]]:
+        with self._reading() as (db, session):
+            found = select(db.class_name, db.code_reason).distinct()
+            rows = session.execute(found.where(db.code_reason.is_not(None)))
+            return {(name, reason) for name, reason in rows}
+
+    def _classes_held(self) -> FrozenSet[str]:
+        with self._reading() as (db, session):
+            held = select(db.class_name).where(db.released_at.is_(None)).distinct()
+            return frozenset(session.execute(held).scalars())
 
     def place(self, class_name: str, reason: str, by: str) -> Hold:
         with self._writing() as (db, session):
@@ -264,21 +294,10 @@ class DatabaseHolds:
         try:
             if session.get_bind().dialect.name == "postgresql":
                 lock_holds(session)
-            classes = frozenset(h.class_name for h in self.history() if h.in_place)
-            yield classes, held_users(registry)
+            yield self._classes_held(), held_users(registry)
         finally:
             session.rollback()
             session.close()
-
-
-def latest_by_class(history: List[Hold]) -> Dict[str, Hold]:
-    """Each class's hold in place, or else the last one released."""
-    latest: Dict[str, Hold] = {}
-    for hold in history:
-        known = latest.get(hold.class_name)
-        if known is None or hold.in_place or not known.in_place:
-            latest[hold.class_name] = hold
-    return latest
 
 
 __all__ = [
@@ -288,6 +307,5 @@ __all__ = [
     "Holds",
     "InPlace",
     "held_already",
-    "latest_by_class",
     "not_held",
 ]

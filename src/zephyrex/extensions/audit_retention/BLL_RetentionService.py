@@ -69,7 +69,6 @@ from zephyrex.extensions.audit_retention.BLL_RetentionHolds import (
     Hold,
     Holds,
     InPlace,
-    latest_by_class,
     not_held,
 )
 from zephyrex.extensions.audit_retention.BLL_RetentionPolicy import (
@@ -252,8 +251,10 @@ class RetentionService:
     def record_declared_holds(self) -> None:
         """Record each hold the code declares, the first time it is seen:
         from then on only a release lifts it, not a deploy that drops it."""
+        if not any(reg.policy.legal_hold is not None for reg in self._registrations):
+            return
         # Read first: recording takes the lock that deleting takes.
-        seen = {(hold.class_name, hold.code_reason) for hold in self._holds.history()}
+        seen = self._holds.declared()
         for reg in self._registrations:
             declared = reg.policy.legal_hold
             if declared is None or (reg.name, declared) in seen:
@@ -263,7 +264,7 @@ class RetentionService:
 
     def _latest(self) -> Dict[str, Hold]:
         self.record_declared_holds()
-        return latest_by_class(self._holds.history())
+        return self._holds.latest()
 
     def policies(self, *, requester_id: str) -> List[Dict[str, Any]]:
         """Each registered class: how long its rows are kept, whether they
