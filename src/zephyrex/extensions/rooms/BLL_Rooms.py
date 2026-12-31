@@ -452,16 +452,16 @@ class RoomManager(AbstractBLLManager, RouterMixin):
         since: Optional[str] = None,
     ) -> StreamingResponse:
         room = _valid_room(room_type, room_id)
-        self._require_view(room)
+        await call_off_loop(self._require_view, room)
         cursor = request.headers.get("last-event-id") or since
         # Join before reading the log, so nothing published in between is lost;
         # the stream drops a live change it has already replayed.
         stream_id, queue = HUB.join(room)
         try:
-            replay, reset = self._after(
-                room, cursor, REPLAY_LIMIT, overflow_resets=True
+            replay, reset = await call_off_loop(
+                self._after, room, cursor, REPLAY_LIMIT, overflow_resets=True
             )
-        except Exception:
+        except BaseException:  # a client that left while the log was read too
             HUB.leave(room, stream_id)
             raise
         return event_stream(

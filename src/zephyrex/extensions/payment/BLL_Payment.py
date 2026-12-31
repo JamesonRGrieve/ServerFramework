@@ -44,6 +44,7 @@ from zephyrex.extensions.privacy.Erasure import register_eraser
 from zephyrex.extensions.privacy.Export import register_exporter
 from zephyrex.logic.RootAccess import live_rows
 from zephyrex.lib.Environment import env
+from zephyrex.lib.OffLoop import call_off_loop, keep_off_loop
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -354,7 +355,7 @@ async def refreshed(
             )
             current.append(record)
             continue
-        current.append(subscriptions.mirror(record, answer))
+        current.append(await keep_off_loop(subscriptions.mirror, record, answer))
     return current
 
 
@@ -369,14 +370,19 @@ async def refresh_named(
     manager_class: Type[MirrorManager] = (
         PaymentManager if kind == "payment" else PaymentSubscriptionManager
     )
-    manager = extension.as_requester(manager_class, str(env("ROOT_ID")))
-    records = manager.list(
-        provider_instance_id=event["provider_instance_id"], external_id=object_id
+    manager = await call_off_loop(
+        extension.as_requester, manager_class, str(env("ROOT_ID"))
+    )
+    records = await call_off_loop(
+        manager.list,
+        provider_instance_id=event["provider_instance_id"],
+        external_id=object_id,
     )
     if not records:
         return None
     record = records[0]
-    manager.mirror(record, await extension.refresh_record(kind, record))
+    answer = await extension.refresh_record(kind, record)
+    await keep_off_loop(manager.mirror, record, answer)
     return str(record.id)
 
 

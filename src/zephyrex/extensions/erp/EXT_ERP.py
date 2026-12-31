@@ -32,6 +32,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 )
 from zephyrex.extensions.ExternalErrors import PermanentExternalError
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 ERP_REQUEST_TIMEOUT_SECONDS = 30.0
@@ -228,7 +229,9 @@ class EXT_ERP(AbstractStaticExtension):
         cls, requester_id: str, provider_instance_id: str
     ) -> List[Dict[str, Any]]:
         """Every DocType the instance's account is shown."""
-        documents = cls._documents(requester_id, provider_instance_id)
+        documents = await call_off_loop(
+            cls._documents, requester_id, provider_instance_id
+        )
         return [info.model_dump() for info in await documents.doctypes()]
 
     @classmethod
@@ -238,7 +241,9 @@ class EXT_ERP(AbstractStaticExtension):
     ) -> Dict[str, Any]:
         """A DocType's fields, child tables and JSON Schema, as the site
         describes it now."""
-        documents = cls._documents(requester_id, provider_instance_id)
+        documents = await call_off_loop(
+            cls._documents, requester_id, provider_instance_id
+        )
         described: Dict[str, Any] = (await documents.schema(doctype)).described()
         return described
 
@@ -260,7 +265,9 @@ class EXT_ERP(AbstractStaticExtension):
         child tables come with ``erp_get``)."""
         from zephyrex.extensions.erp.BLL_ERP import ListQuery
 
-        documents = cls._documents(requester_id, provider_instance_id)
+        documents = await call_off_loop(
+            cls._documents, requester_id, provider_instance_id
+        )
         found = await documents.list(
             ListQuery.checked(
                 doctype, fields, filters, or_filters, order_by, start, page_length
@@ -274,7 +281,9 @@ class EXT_ERP(AbstractStaticExtension):
         cls, requester_id: str, provider_instance_id: str, doctype: str, name: str
     ) -> Dict[str, Any]:
         """One document with its child tables."""
-        documents = cls._documents(requester_id, provider_instance_id)
+        documents = await call_off_loop(
+            cls._documents, requester_id, provider_instance_id
+        )
         found: Dict[str, Any] = (await documents.get(doctype, name)).model_dump()
         return found
 
@@ -288,7 +297,9 @@ class EXT_ERP(AbstractStaticExtension):
         data: Dict[str, Any],
     ) -> Dict[str, Any]:
         """A new document, as the ERP saved it."""
-        documents = cls._documents(requester_id, provider_instance_id)
+        documents = await call_off_loop(
+            cls._documents, requester_id, provider_instance_id
+        )
         made: Dict[str, Any] = (await documents.create(doctype, data)).model_dump()
         return made
 
@@ -305,7 +316,9 @@ class EXT_ERP(AbstractStaticExtension):
     ) -> Dict[str, Any]:
         """Save ``data`` onto a document read at ``if_match`` (its
         ``updated_at``); 412 when it has changed since."""
-        documents = cls._documents(requester_id, provider_instance_id)
+        documents = await call_off_loop(
+            cls._documents, requester_id, provider_instance_id
+        )
         saved: Dict[str, Any] = (
             await documents.update(doctype, name, data, if_match)
         ).model_dump()
@@ -321,7 +334,9 @@ class EXT_ERP(AbstractStaticExtension):
         name: str,
         if_match: Optional[str] = None,
     ) -> Dict[str, Any]:
-        documents = cls._documents(requester_id, provider_instance_id)
+        documents = await call_off_loop(
+            cls._documents, requester_id, provider_instance_id
+        )
         await documents.delete(doctype, name, if_match)
         return {"doctype": doctype, "name": name, "deleted": True}
 
@@ -336,7 +351,9 @@ class EXT_ERP(AbstractStaticExtension):
         if_match: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Submit a draft of a submittable DocType."""
-        documents = cls._documents(requester_id, provider_instance_id)
+        documents = await call_off_loop(
+            cls._documents, requester_id, provider_instance_id
+        )
         submitted: Dict[str, Any] = (
             await documents.submit(doctype, name, if_match)
         ).model_dump()
@@ -353,7 +370,9 @@ class EXT_ERP(AbstractStaticExtension):
         if_match: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Cancel a submitted document."""
-        documents = cls._documents(requester_id, provider_instance_id)
+        documents = await call_off_loop(
+            cls._documents, requester_id, provider_instance_id
+        )
         cancelled: Dict[str, Any] = (
             await documents.cancel(doctype, name, if_match)
         ).model_dump()

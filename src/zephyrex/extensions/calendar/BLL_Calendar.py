@@ -56,6 +56,7 @@ from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.logic.UserVisibility import require_visible_user
 from zephyrex.logic.RootAccess import create_as, live_rows, root_delete, root_update
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.Preconditions import check_route_row
 from zephyrex.lib.SecretEncryption import decrypt_secret, encrypt_secret
 from zephyrex.logic.AbstractLogicManager import (
@@ -400,7 +401,8 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
         expose_in=(ExposeIn.REST,),
     )
     async def connect_route(self, body: NewAccount) -> AccountView:
-        if len(self._accounts(self._me, limit=MAX_ACCOUNTS)) >= MAX_ACCOUNTS:
+        held = await call_off_loop(self._accounts, self._me, limit=MAX_ACCOUNTS)
+        if len(held) >= MAX_ACCOUNTS:
             raise HTTPException(
                 status_code=422, detail=f"At most {MAX_ACCOUNTS} calendars"
             )
@@ -444,7 +446,8 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
             ) from err
         # Direct write (no manager hooks): the encrypted secret is
         # server-held and not in the Create body; the account is the caller's.
-        account = CalendarAccountModel.DB(self.model_registry.DB.manager.Base).create(
+        account = await call_off_loop(
+            CalendarAccountModel.DB(self.model_registry.DB.manager.Base).create,
             requester_id=self._me,
             model_registry=self.model_registry,
             return_type="dto",
@@ -587,7 +590,7 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
     async def _busy(
         self, user_id: str, start: datetime, end: datetime
     ) -> Tuple[List[Interval], PersonRead]:
-        accounts = self._accounts(user_id)
+        accounts = await call_off_loop(self._accounts, user_id)
         found = await asyncio.gather(
             *(on_account(a, self.model_registry, "busy", start, end) for a in accounts),
             return_exceptions=True,
@@ -622,7 +625,7 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
         expose_in=(ExposeIn.REST,),
     )
     async def free_route(self, body: FreeRequest) -> FreeTime:
-        people = self._people(body.user_ids)
+        people = await call_off_loop(self._people, body.user_ids)
         try:
             where, opens, closes = (
                 zone(body.timezone),
@@ -670,7 +673,7 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
         expose_in=(ExposeIn.REST,),
     )
     async def book_route(self, body: BookRequest) -> Booked:
-        people = self._people(body.user_ids)
+        people = await call_off_loop(self._people, body.user_ids)
         try:
             fields = event_fields(
                 body.title,
@@ -683,7 +686,9 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
             )
         except InvalidInputExternalError as err:
             raise HTTPException(status_code=422, detail=str(err)) from err
-        lets_me = self._shares_to_me([u for u in people if u != self._me])
+        lets_me = await call_off_loop(
+            self._shares_to_me, [u for u in people if u != self._me]
+        )
         bookable = [
             user for user in people if user == self._me or lets_me.get(user, False)
         ]
@@ -691,7 +696,7 @@ class CalendarManager(AbstractBLLManager, RouterMixin):
         failed: List[str] = []
         not_booked = [user for user in people if user not in bookable]
         for user in bookable:
-            accounts = self._accounts(user, limit=1)
+            accounts = await call_off_loop(self._accounts, user, limit=1)
             if not accounts:
                 not_booked.append(user)
                 continue

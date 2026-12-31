@@ -22,7 +22,7 @@ from zephyrex.extensions.ai_memories.BLL_AI_Memories import (
 )
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
-from zephyrex.lib.OffLoop import off_loop
+from zephyrex.lib.OffLoop import call_off_loop, off_loop
 
 
 def memory_entry(memory: Any) -> Dict[str, Any]:
@@ -98,9 +98,8 @@ class EXT_AI_Memories(AbstractStaticExtension):
         conversation_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Keep ``content`` as one of the agent's long-term memories."""
-        kept = await cls.memories(requester_id).keep(
-            agent_id, _content(content), key, conversation_id
-        )
+        memories = await call_off_loop(cls.memories, requester_id)
+        kept = await memories.keep(agent_id, _content(content), key, conversation_id)
         return memory_entry(kept)
 
     @classmethod
@@ -109,7 +108,8 @@ class EXT_AI_Memories(AbstractStaticExtension):
         cls, requester_id: str, agent_id: str, query: str, limit: int = 5
     ) -> List[Dict[str, Any]]:
         """The agent's memories most related to ``query``."""
-        found = await cls.memories(requester_id).recall(agent_id, query, _limit(limit))
+        memories = await call_off_loop(cls.memories, requester_id)
+        found = await memories.recall(agent_id, query, _limit(limit))
         return [memory_entry(m) for m in found]
 
     @classmethod

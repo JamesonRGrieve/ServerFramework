@@ -19,7 +19,7 @@ from zephyrex.extensions.ai_chains.BLL_AI_Chains import (
 )
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
-from zephyrex.lib.OffLoop import off_loop
+from zephyrex.lib.OffLoop import call_off_loop, off_loop
 
 
 def _row(model: Any) -> Dict[str, Any]:
@@ -85,7 +85,8 @@ class EXT_AI_Chains(AbstractStaticExtension):
         finished run (succeeded, failed or cancelled)."""
         if inputs is not None and not isinstance(inputs, dict):
             raise InvalidInputExternalError("inputs is an object of variables")
-        return _row(await cls.chains(requester_id).run(chain_id, inputs))
+        chains = await call_off_loop(cls.chains, requester_id)
+        return _row(await chains.run(chain_id, inputs))
 
     @classmethod
     @ability("list_chains")

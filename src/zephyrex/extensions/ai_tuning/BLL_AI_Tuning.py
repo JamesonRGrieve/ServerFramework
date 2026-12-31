@@ -60,7 +60,7 @@ from zephyrex.extensions.ExternalErrors import (
     RateLimitExternalError,
 )
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
-from zephyrex.lib.OffLoop import call_off_loop
+from zephyrex.lib.OffLoop import call_off_loop, keep_off_loop
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
     ApplicationModel,
@@ -368,7 +368,7 @@ class TuningJobManager(AbstractBLLManager, RouterMixin):
             checked.hyperparameters,
             checked.seed,
         )
-        return await call_off_loop(
+        return await keep_off_loop(
             self.create,
             **job,
             provider=provider.name,
@@ -436,14 +436,14 @@ class TuningJobManager(AbstractBLLManager, RouterMixin):
             self._job_account, job_id, edit=True
         )
         job = await provider.get_job(instance, record.provider_job_id)
-        return await call_off_loop(self.mirror, record, job)
+        return await keep_off_loop(self.mirror, record, job)
 
     async def cancel(self, job_id: str) -> Any:
         record, provider, instance = await call_off_loop(
             self._job_account, job_id, edit=True
         )
         job = await provider.cancel_job(instance, record.provider_job_id)
-        return await call_off_loop(self.mirror, record, job)
+        return await keep_off_loop(self.mirror, record, job)
 
     async def events(
         self, job_id: str, after: Optional[str], limit: int

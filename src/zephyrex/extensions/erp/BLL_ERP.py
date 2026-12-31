@@ -79,6 +79,7 @@ from zephyrex.lib.ContentNegotiation import skip_negotiation
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.InboundSecurity import rate_limit
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.Preconditions import (
     IF_MATCH_HEADER,
     IfMatch,
@@ -1093,7 +1094,7 @@ class ERPManager(AbstractBLLManager, RouterMixin):
         summary="Every DocType the instance's account is shown",
     )
     async def doctypes_route(self, body: ERPInstanceRef) -> ERPDocTypeList:
-        documents = self._documents(body.provider_instance_id)
+        documents = await call_off_loop(self._documents, body.provider_instance_id)
         return ERPDocTypeList(doctypes=await documents.doctypes())
 
     @custom_route(
@@ -1107,7 +1108,8 @@ class ERPManager(AbstractBLLManager, RouterMixin):
         summary="A DocType's fields, child tables and JSON Schema",
     )
     async def schema_route(self, body: ERPDocTypeRef) -> ERPDocTypeSchema:
-        schema = await self._documents(body.provider_instance_id).schema(body.doctype)
+        documents = await call_off_loop(self._documents, body.provider_instance_id)
+        schema = await documents.schema(body.doctype)
         return ERPDocTypeSchema.model_validate(schema.described())
 
     @custom_route(
@@ -1130,7 +1132,8 @@ class ERPManager(AbstractBLLManager, RouterMixin):
             body.start,
             body.page_length,
         )
-        found = await self._documents(body.provider_instance_id).list(query)
+        documents = await call_off_loop(self._documents, body.provider_instance_id)
+        found = await documents.list(query)
         return ERPDocumentList(
             documents=found, start=query.start, page_length=query.page_length
         )
@@ -1148,7 +1151,7 @@ class ERPManager(AbstractBLLManager, RouterMixin):
     async def get_document_route(
         self, body: ERPDocumentRef, response: Response
     ) -> ERPDocument:
-        documents = self._documents(body.provider_instance_id)
+        documents = await call_off_loop(self._documents, body.provider_instance_id)
         return _versioned(response, await documents.get(body.doctype, body.name))
 
     @custom_route(
@@ -1163,7 +1166,7 @@ class ERPManager(AbstractBLLManager, RouterMixin):
     async def create_document_route(
         self, body: ERPCreateInput, response: Response
     ) -> ERPDocument:
-        documents = self._documents(body.provider_instance_id)
+        documents = await call_off_loop(self._documents, body.provider_instance_id)
         return _versioned(response, await documents.create(body.doctype, body.data))
 
     @custom_route(
@@ -1178,7 +1181,7 @@ class ERPManager(AbstractBLLManager, RouterMixin):
     async def update_document_route(
         self, body: ERPUpdateInput, request: Request, response: Response
     ) -> ERPDocument:
-        documents = self._documents(body.provider_instance_id)
+        documents = await call_off_loop(self._documents, body.provider_instance_id)
         saved = await documents.update(
             body.doctype, body.name, body.data, _if_match(request, body)
         )
@@ -1196,7 +1199,7 @@ class ERPManager(AbstractBLLManager, RouterMixin):
     async def delete_document_route(
         self, body: ERPActionInput, request: Request
     ) -> ERPDeleted:
-        documents = self._documents(body.provider_instance_id)
+        documents = await call_off_loop(self._documents, body.provider_instance_id)
         await documents.delete(body.doctype, body.name, _if_match(request, body))
         return ERPDeleted(doctype=body.doctype, name=body.name, deleted=True)
 
@@ -1212,7 +1215,7 @@ class ERPManager(AbstractBLLManager, RouterMixin):
     async def submit_document_route(
         self, body: ERPActionInput, request: Request, response: Response
     ) -> ERPDocument:
-        documents = self._documents(body.provider_instance_id)
+        documents = await call_off_loop(self._documents, body.provider_instance_id)
         submitted = await documents.submit(
             body.doctype, body.name, _if_match(request, body)
         )
@@ -1230,7 +1233,7 @@ class ERPManager(AbstractBLLManager, RouterMixin):
     async def cancel_document_route(
         self, body: ERPActionInput, request: Request, response: Response
     ) -> ERPDocument:
-        documents = self._documents(body.provider_instance_id)
+        documents = await call_off_loop(self._documents, body.provider_instance_id)
         cancelled = await documents.cancel(
             body.doctype, body.name, _if_match(request, body)
         )
@@ -1272,12 +1275,14 @@ class ERPWebhookManager(AbstractBLLManager, RouterMixin):
             MAX_WEBHOOK_BYTES,
             f"A webhook is at most {MAX_WEBHOOK_BYTES} bytes",
         )
-        return receive_webhook(
+        accepted: ERPWebhookAccepted = await call_off_loop(
+            receive_webhook,
             self.model_registry,
             provider_instance_id,
             lower_case_headers(request.headers.items()),
             body,
         )
+        return accepted
 
 
 # An ERP has no session here: a webhook is authenticated by its signature

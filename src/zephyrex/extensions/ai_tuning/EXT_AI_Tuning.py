@@ -32,7 +32,7 @@ from zephyrex.extensions.ai_tuning.TuningProvider import (
     dataset_lines,
 )
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
-from zephyrex.lib.OffLoop import off_loop
+from zephyrex.lib.OffLoop import call_off_loop, off_loop
 
 
 def _row(model: Any) -> Dict[str, Any]:
@@ -102,7 +102,8 @@ class EXT_AI_Tuning(AbstractStaticExtension):
     ) -> Dict[str, Any]:
         """Upload the dataset(s) to the account and start a job tuning
         ``base_model`` on them: the job as recorded."""
-        job = await cls.jobs(requester_id).submit(
+        jobs = await call_off_loop(cls.jobs, requester_id)
+        job = await jobs.submit(
             provider_instance_id=provider_instance_id,
             base_model=base_model,
             training_data=training_data,
@@ -133,13 +134,15 @@ class EXT_AI_Tuning(AbstractStaticExtension):
     @ability("refresh_tuning_job")
     async def refresh_tuning_job(cls, requester_id: str, job_id: str) -> Dict[str, Any]:
         """The job as the provider reports it now, recorded."""
-        return _row(await cls.jobs(requester_id).refresh(job_id))
+        jobs = await call_off_loop(cls.jobs, requester_id)
+        return _row(await jobs.refresh(job_id))
 
     @classmethod
     @ability("cancel_tuning_job")
     async def cancel_tuning_job(cls, requester_id: str, job_id: str) -> Dict[str, Any]:
         """Cancel the job at the provider: the job as recorded."""
-        return _row(await cls.jobs(requester_id).cancel(job_id))
+        jobs = await call_off_loop(cls.jobs, requester_id)
+        return _row(await jobs.cancel(job_id))
 
     @classmethod
     @ability("tuning_job_events")
@@ -151,7 +154,8 @@ class EXT_AI_Tuning(AbstractStaticExtension):
         limit: int = 20,
     ) -> Dict[str, Any]:
         """The job's events from the provider, newest first."""
-        return _row(await cls.jobs(requester_id).events(job_id, after, limit))
+        jobs = await call_off_loop(cls.jobs, requester_id)
+        return _row(await jobs.events(job_id, after, limit))
 
     @classmethod
     @ability("tuning_job_checkpoints")
@@ -163,7 +167,8 @@ class EXT_AI_Tuning(AbstractStaticExtension):
         limit: int = 10,
     ) -> Dict[str, Any]:
         """The job's checkpoints; each ``model`` is usable as a model."""
-        return _row(await cls.jobs(requester_id).checkpoints(job_id, after, limit))
+        jobs = await call_off_loop(cls.jobs, requester_id)
+        return _row(await jobs.checkpoints(job_id, after, limit))
 
     @classmethod
     @ability("list_provider_tuning_jobs")
@@ -176,8 +181,5 @@ class EXT_AI_Tuning(AbstractStaticExtension):
     ) -> Dict[str, Any]:
         """Every job on an account the user may use, as the provider lists
         them, jobs not made here included."""
-        return _row(
-            await cls.jobs(requester_id).provider_jobs(
-                provider_instance_id, after, limit
-            )
-        )
+        jobs = await call_off_loop(cls.jobs, requester_id)
+        return _row(await jobs.provider_jobs(provider_instance_id, after, limit))

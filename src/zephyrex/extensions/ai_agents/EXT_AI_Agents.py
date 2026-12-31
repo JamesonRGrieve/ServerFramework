@@ -27,7 +27,7 @@ from zephyrex.extensions.ai_agents.BLL_AI_Agents import (
 )
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency, PIP_Dependency
-from zephyrex.lib.OffLoop import off_loop
+from zephyrex.lib.OffLoop import call_off_loop, off_loop
 
 # The executor performs these itself (see AgentTurnExecutor); they are
 # abilities so an agent can be granted them and a turn's activities typed.
@@ -169,7 +169,8 @@ class EXT_AI_Agents(AbstractStaticExtension):
     ) -> Dict[str, Any]:
         """Run one turn of an agent now, handed ``payload``; the finished
         turn."""
-        return _row(await cls.agents(requester_id).take_turn(agent_id, payload))
+        agents = await call_off_loop(cls.agents, requester_id)
+        return _row(await agents.take_turn(agent_id, payload))
 
     @classmethod
     @ability("schedule_task")

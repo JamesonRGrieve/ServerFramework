@@ -78,6 +78,7 @@ from zephyrex.lib.Environment import env_int
 from zephyrex.lib.EventStream import event_stream
 from zephyrex.lib.FileFields import FileField
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.Preconditions import expect_route_record
 from zephyrex.lib.RecordTarget import can_edit
 from zephyrex.lib.Rooms import room_of
@@ -904,7 +905,7 @@ class ConversationManager(AbstractBLLManager, RouterMixin):
     ) -> StreamingResponse:
         # Only someone who can read the conversation follows it: anyone else
         # gets the same 404 as for a conversation that doesn't exist.
-        self.get(id=conversation_id)
+        await call_off_loop(self.get, id=conversation_id)
         user_id = str(self.requester.id)
         queue = FEED.join(conversation_id, user_id)
         return event_stream(
@@ -1427,11 +1428,15 @@ class MessageManager(AbstractBLLManager, RouterMixin):
     )
     async def voice_route(self, body: VoiceMessageRequest) -> MessageModel:
         # The caller must be able to post before any audio leaves the server.
-        ConversationManager(
-            requester_id=self.requester.id, model_registry=self.model_registry
-        ).get(id=body.conversation_id)
+        conversations = await call_off_loop(
+            ConversationManager,
+            requester_id=self.requester.id,
+            model_registry=self.model_registry,
+        )
+        await call_off_loop(conversations.get, id=body.conversation_id)
         text = await _transcribe(body.audio_base64, body.filename, self.requester.id)
-        message: MessageModel = self.create(
+        message: MessageModel = await call_off_loop(
+            self.create,
             conversation_id=body.conversation_id,
             content=text,
             parent_id=body.parent_id,

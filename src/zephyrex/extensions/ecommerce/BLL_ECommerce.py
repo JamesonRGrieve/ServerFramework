@@ -35,6 +35,7 @@ from zephyrex.logic.BLL_Providers import (
     instance_owner,
 )
 from zephyrex.lib.Environment import env
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.pydantic2.fastapi import RouterMixin
 from zephyrex.pydantic2.fastapi.types import RouteType
 from zephyrex.pydantic2.registry import BaseModel
@@ -207,12 +208,15 @@ class StoreOrderManager(AbstractBLLManager, RouterMixin):
     async def sync_route(self, body: SyncRequest) -> SyncResponse:
         from zephyrex.extensions.ecommerce.EXT_ECommerce import EXT_ECommerce
 
-        # The caller must be able to see the store.
-        ProviderInstanceManager(
-            model_registry=self.model_registry, requester_id=self.requester.id
-        ).get(id=body.provider_instance_id)
+        await call_off_loop(self._require_store, body.provider_instance_id)
         synced = await EXT_ECommerce.sync(body.provider_instance_id, body.days)
         return SyncResponse(store=body.provider_instance_id, synced=synced["synced"])
+
+    def _require_store(self, store: str) -> None:
+        """404 unless the caller can see the store."""
+        ProviderInstanceManager(
+            model_registry=self.model_registry, requester_id=self.requester.id
+        ).get(id=store)
 
     @custom_route(
         method="GET",

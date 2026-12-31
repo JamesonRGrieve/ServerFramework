@@ -11,6 +11,7 @@ import threading
 import time
 from typing import Any, Dict, List
 
+import anyio
 import httpx
 import pytest
 from fastapi import APIRouter, FastAPI
@@ -22,7 +23,12 @@ from zephyrex.extensions.auth_api_keys.EXT_Auth_APIKeys import EXT_Auth_APIKeys
 from zephyrex.lib import LoopWatchdog as watchdog_module
 from zephyrex.lib.CustomRoute import custom_route, register_custom_routes
 from zephyrex.lib.LoopWatchdog import LoopWatchdog
-from zephyrex.lib.OffLoop import call_off_loop, off_loop, runs_on_loop
+from zephyrex.lib.OffLoop import (
+    call_off_loop,
+    keep_off_loop,
+    off_loop,
+    runs_on_loop,
+)
 from zephyrex.logic.AbstractLogicManager import AbstractBLLManager
 from zephyrex.pydantic2.fastapi.router import generate_routers_from_model_registry
 
@@ -270,3 +276,25 @@ class TestOffLoopDecorator:
         answer = await method("user-1", label="y")
         assert answer["thread"] != threading.get_ident()
         assert (answer["who"], answer["label"]) == ("user-1", "y")
+
+
+def test_a_record_is_kept_for_a_request_already_given_up():
+    """What a provider has done is recorded even when the client has left:
+    a plain ``call_off_loop`` never starts in a cancelled scope."""
+    written: List[str] = []
+
+    async def record(how: Any, what: str) -> None:
+        with anyio.CancelScope() as request:
+            request.cancel()
+            await how(written.append, what)
+
+    asyncio.run(record(call_off_loop, "lost"))
+    asyncio.run(record(keep_off_loop, "kept"))
+    assert written == ["kept"]
+
+
+def test_what_is_kept_runs_on_a_worker_thread_and_answers():
+    async def kept() -> str:
+        return await keep_off_loop(lambda: threading.current_thread().name)
+
+    assert asyncio.run(kept()) != threading.main_thread().name

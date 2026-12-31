@@ -50,6 +50,7 @@ from zephyrex.lib.ContentNegotiation import skip_negotiation
 from zephyrex.lib.CustomRoute import ExposeIn, custom_route
 from zephyrex.lib.Environment import env
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import keep_off_loop
 from zephyrex.lib.RecordTarget import can_edit as _can_edit
 from zephyrex.lib.RecordTarget import can_view as _can_view
 from zephyrex.lib.RequestBody import capped_body
@@ -274,7 +275,7 @@ class AssetManager(AbstractBLLManager, RouterMixin):
         if (
             quota is not None
             and not quota_exempt(str(self.requester.id))
-            and self.stored_bytes() + len(content) > quota
+            and await run_in_threadpool(self.stored_bytes) + len(content) > quota
         ):
             raise HTTPException(
                 status_code=413,
@@ -306,19 +307,28 @@ class AssetManager(AbstractBLLManager, RouterMixin):
                     type(error).__name__,
                     error,
                 )
-        asset = self.create(
+        # The file is stored: its record is kept even for a client that left.
+        asset = await keep_off_loop(
+            self._record_upload,
+            kept,
             encrypted=encrypted,
             preview_path=preview_path,
             name=cleaned,
             content_type=content_type,
             size=len(content),
-            # Of an encrypted file, the hash of what it encrypts to: its own
-            # would tell whoever reads the database which known file it is.
-            sha256=hashlib.sha256(kept).hexdigest(),
             provider=str(stored["provider"]),
             path=str(stored.get("path", path)),
         )
         return AssetUploaded(asset=asset)
+
+    def _record_upload(self, kept: bytes, **fields: Any) -> AssetModel:
+        """The asset of a stored file. Of an encrypted file, the hash is of
+        what it encrypts to (``kept``): its own would tell whoever reads the
+        database which known file it is."""
+        asset: AssetModel = self.create(
+            sha256=hashlib.sha256(kept).hexdigest(), **fields
+        )
+        return asset
 
     def stored_bytes(self) -> int:
         """How many bytes the requester's own uploads hold now, summed by the
@@ -368,7 +378,7 @@ class AssetManager(AbstractBLLManager, RouterMixin):
     )
     async def content_route(self, asset_id: str, download: bool = False) -> Response:
         """``?download=true``: a picture too is saved, not shown."""
-        asset = self.readable(asset_id)
+        asset = await run_in_threadpool(self.readable, asset_id)
         from zephyrex.extensions.cloud.EXT_Cloud import EXT_Cloud
 
         content = await EXT_Cloud.download_file(asset.provider, asset.path)
@@ -393,7 +403,7 @@ class AssetManager(AbstractBLLManager, RouterMixin):
         expose_in=(ExposeIn.REST,),
     )
     async def preview_route(self, asset_id: str) -> Response:
-        asset = self.readable(asset_id)
+        asset = await run_in_threadpool(self.readable, asset_id)
         if not asset.preview_path:
             raise HTTPException(status_code=404, detail="This file has no preview")
         from zephyrex.extensions.cloud.EXT_Cloud import EXT_Cloud

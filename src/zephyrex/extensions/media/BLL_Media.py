@@ -58,6 +58,7 @@ from zephyrex.logic.RootAccess import (
     root_update,
 )
 from zephyrex.lib.Logging import logger
+from zephyrex.lib.OffLoop import call_off_loop
 from zephyrex.lib.Preconditions import check_route_row
 from zephyrex.logic.AbstractLogicManager import (
     AbstractBLLManager,
@@ -608,11 +609,18 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
         expose_in=(ExposeIn.REST,),
     )
     async def add_title_route(self, list_id: str, body: NewTitle) -> TitleEntry:
+        await call_off_loop(self._require_room, list_id, body.media_id)
+        found = _item(await _asked(EXT_Media.get_media_info(body.media_id)))
+        added: TitleEntry = await call_off_loop(self._add_wanted, list_id, found)
+        return added
+
+    def _require_room(self, list_id: str, media_id: str) -> None:
+        """The requester's list, with room for a title not yet on it."""
         self._list(list_id)
         titles = self._rows(
             WatchListTitleModel, lambda db: [db.watch_list_id == list_id]
         )
-        if any(title.media_id == body.media_id for title in titles):
+        if any(title.media_id == media_id for title in titles):
             raise HTTPException(
                 status_code=409, detail="That title is already on the list"
             )
@@ -620,7 +628,9 @@ class WatchListManager(AbstractBLLManager, RouterMixin):
             raise HTTPException(
                 status_code=422, detail=f"A list holds at most {MAX_TITLES} titles"
             )
-        found = _item(await _asked(EXT_Media.get_media_info(body.media_id)))
+
+    def _add_wanted(self, list_id: str, found: Any) -> TitleEntry:
+        """The title, on the list and wanted by the requester."""
         title = self._add(
             WatchListTitleModel,
             watch_list_id=list_id,

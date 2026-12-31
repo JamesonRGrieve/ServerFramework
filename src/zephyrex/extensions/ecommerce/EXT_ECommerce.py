@@ -41,7 +41,7 @@ from zephyrex.extensions.ExternalErrors import (
     PermanentExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies
-from zephyrex.lib.OffLoop import off_loop
+from zephyrex.lib.OffLoop import keep_off_loop, off_loop
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 ECOMMERCE_REQUEST_TIMEOUT_SECONDS = 30.0
@@ -311,14 +311,19 @@ class EXT_ECommerce(AbstractStaticExtension):
     @classmethod
     async def _mirrored(cls, store: str, kind: str, method: str, *args: Any) -> Any:
         """A store's answer (one record or a list), mirrored locally."""
-        from zephyrex.extensions.ecommerce.BLL_ECommerce import mirror
-
         found = await cls.rotate_on_instance(store, method, *args)
         records = found if isinstance(found, list) else [found]
+        await keep_off_loop(cls._keep, store, kind, records)
+        return found
+
+    @classmethod
+    def _keep(cls, store: str, kind: str, records: List[Any]) -> None:
+        """Write a store's records to the local mirror, in a running app."""
+        from zephyrex.extensions.ecommerce.BLL_ECommerce import mirror
+
         root = cls.root
         if root is not None:
             mirror(root.model_registry, cls.instance_id(store), kind, records)
-        return found
 
     @classmethod
     def instance_id(cls, store: str) -> str:

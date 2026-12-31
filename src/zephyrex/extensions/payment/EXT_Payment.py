@@ -61,7 +61,7 @@ from zephyrex.extensions.ExternalErrors import (
     TransientExternalError,
 )
 from zephyrex.lib.Dependencies import Dependencies
-from zephyrex.lib.OffLoop import off_loop
+from zephyrex.lib.OffLoop import call_off_loop, keep_off_loop, off_loop
 from zephyrex.lib.SignedRequests import lower_case_headers
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
@@ -609,6 +609,28 @@ class EXT_Payment(AbstractStaticExtension):
         user = users.get(id=requester_id)
         return user, linked_customer(user)
 
+    @classmethod
+    def _payer(cls, requester_id: str) -> Tuple[Any, Optional[Tuple[str, str]]]:
+        """The requester's payments, and their customer link."""
+        return cls._payments(requester_id), cls._link(requester_id)[1]
+
+    @classmethod
+    def _subscriber(cls, requester_id: str) -> Tuple[Any, Optional[Tuple[str, str]]]:
+        """The requester's subscriptions, and their customer link."""
+        return cls._subscriptions(requester_id), cls._link(requester_id)[1]
+
+    @classmethod
+    def _payment(cls, requester_id: str, payment_id: str) -> Tuple[Any, Any]:
+        """The requester's payments, and the one named."""
+        payments = cls._payments(requester_id)
+        return payments, payments.get(id=payment_id)
+
+    @classmethod
+    def _subscription(cls, requester_id: str, subscription_id: str) -> Tuple[Any, Any]:
+        """The requester's subscriptions, and the one named."""
+        subscriptions = cls._subscriptions(requester_id)
+        return subscriptions, subscriptions.get(id=subscription_id)
+
     # Customers.
 
     @classmethod
@@ -621,7 +643,7 @@ class EXT_Payment(AbstractStaticExtension):
         caller names."""
         from zephyrex.extensions.payment.BLL_Payment import link_customer
 
-        user, link = cls._link(requester_id)
+        user, link = await call_off_loop(cls._link, requester_id)
         if link is not None:
             found: Dict[str, Any] = await cls.rotate_on_instance(
                 link[0], "get_customer", link[1]
@@ -636,14 +658,19 @@ class EXT_Payment(AbstractStaticExtension):
         made: Dict[str, Any] = await cls.rotate_capable(
             "customer_create", "create_customer", request
         )
-        link_customer(requester_id, made["provider_instance_id"], made["customer_id"])
+        await keep_off_loop(
+            link_customer,
+            requester_id,
+            made["provider_instance_id"],
+            made["customer_id"],
+        )
         return made
 
     @classmethod
     @ability("customer_get")
     async def customer_get(cls, requester_id: str) -> Dict[str, Any]:
         """The requester's customer record, as the provider has it."""
-        _, link = cls._link(requester_id)
+        _, link = await call_off_loop(cls._link, requester_id)
         if link is None:
             raise HTTPException(status_code=404, detail="No customer record yet")
         found: Dict[str, Any] = await cls.rotate_on_instance(
@@ -689,8 +716,7 @@ class EXT_Payment(AbstractStaticExtension):
             customer_ip=checked_ip(customer_ip),
             metadata=checked_metadata(metadata),
         )
-        payments = cls._payments(requester_id)
-        _, link = cls._link(requester_id)
+        payments, link = await call_off_loop(cls._payer, requester_id)
         answer: Dict[str, Any]
         if link is not None:
             answer = await cls.rotate_on_instance(
@@ -702,7 +728,8 @@ class EXT_Payment(AbstractStaticExtension):
             answer = await cls.rotate_capable(
                 "payment_create", "create_payment", request
             )
-        record = payments.record(
+        record = await keep_off_loop(
+            payments.record,
             answer,
             description=request.description,
             product_id=checked_text(product_id, "product_id"),
@@ -717,12 +744,11 @@ class EXT_Payment(AbstractStaticExtension):
     @ability("payment_get")
     async def payment_get(cls, requester_id: str, payment_id: str) -> Dict[str, Any]:
         """One of the requester's payments, read again from the provider."""
-        payments = cls._payments(requester_id)
-        record = payments.get(id=payment_id)
+        payments, record = await call_off_loop(cls._payment, requester_id, payment_id)
         answer = await cls.rotate_on_instance(
             record.provider_instance_id, "get_payment", record.external_id
         )
-        return _row(payments.mirror(record, answer))
+        return _row(await keep_off_loop(payments.mirror, record, answer))
 
     @classmethod
     @ability("payment_list")
@@ -749,7 +775,9 @@ class EXT_Payment(AbstractStaticExtension):
     ) -> Dict[str, Any]:
         """Capture an authorized payment (all of it, or ``amount``):
         ROOT or SYSTEM only."""
-        payments, record = cls._merchant_record(requester_id, payment_id)
+        payments, record = await call_off_loop(
+            cls._merchant_record, requester_id, payment_id
+        )
         action = MoneyAction(
             currency=record.currency,
             idempotency_key=new_idempotency_key(),
@@ -759,7 +787,7 @@ class EXT_Payment(AbstractStaticExtension):
         answer = await cls.rotate_on_instance(
             record.provider_instance_id, "capture_payment", record.external_id, action
         )
-        return _row(payments.mirror(record, answer))
+        return _row(await keep_off_loop(payments.mirror, record, answer))
 
     @classmethod
     @ability("payment_refund")
@@ -774,7 +802,9 @@ class EXT_Payment(AbstractStaticExtension):
         """Refund a payment (what is left of it, or ``amount``): ROOT or
         SYSTEM only. The refund, and the payment as the provider has it
         after."""
-        payments, record = cls._merchant_record(requester_id, payment_id)
+        payments, record = await call_off_loop(
+            cls._merchant_record, requester_id, payment_id
+        )
         action = MoneyAction(
             currency=record.currency,
             idempotency_key=new_idempotency_key(),
@@ -788,7 +818,8 @@ class EXT_Payment(AbstractStaticExtension):
         answer = await cls.rotate_on_instance(
             record.provider_instance_id, "get_payment", record.external_id
         )
-        return {"refund": refund, "payment": _row(payments.mirror(record, answer))}
+        mirrored = await keep_off_loop(payments.mirror, record, answer)
+        return {"refund": refund, "payment": _row(mirrored)}
 
     # Subscriptions.
 
@@ -805,8 +836,7 @@ class EXT_Payment(AbstractStaticExtension):
         plan variation, a PayPal plan): on the account holding their
         customer record, or where the provider needs none (PayPal, whose
         ``approval_url`` the payer then follows)."""
-        subscriptions = cls._subscriptions(requester_id)
-        _, link = cls._link(requester_id)
+        subscriptions, link = await call_off_loop(cls._subscriber, requester_id)
         request = SubscriptionRequest(
             plan_id=str(checked_text(plan_id, "plan_id") or ""),
             user_id=requester_id,
@@ -841,7 +871,7 @@ class EXT_Payment(AbstractStaticExtension):
                     status_code=409,
                     detail="Make a customer record first (customer_create)",
                 ) from exc
-        record = subscriptions.record(answer)
+        record = await keep_off_loop(subscriptions.record, answer)
         return {**_row(record), "approval_url": answer.get("approval_url")}
 
     @classmethod
@@ -851,12 +881,13 @@ class EXT_Payment(AbstractStaticExtension):
     ) -> Dict[str, Any]:
         """One of the requester's subscriptions, read again from the
         provider."""
-        subscriptions = cls._subscriptions(requester_id)
-        record = subscriptions.get(id=subscription_id)
+        subscriptions, record = await call_off_loop(
+            cls._subscription, requester_id, subscription_id
+        )
         answer = await cls.rotate_on_instance(
             record.provider_instance_id, "get_subscription", record.external_id
         )
-        return _row(subscriptions.mirror(record, answer))
+        return _row(await keep_off_loop(subscriptions.mirror, record, answer))
 
     @classmethod
     @ability("subscription_list")
@@ -871,15 +902,16 @@ class EXT_Payment(AbstractStaticExtension):
     ) -> Dict[str, Any]:
         """Cancel one of the requester's subscriptions, at the end of the
         period paid for or (``at_period_end=False``) now."""
-        subscriptions = cls._subscriptions(requester_id)
-        record = subscriptions.get(id=subscription_id)
+        subscriptions, record = await call_off_loop(
+            cls._subscription, requester_id, subscription_id
+        )
         answer = await cls.rotate_on_instance(
             record.provider_instance_id,
             "cancel_subscription",
             record.external_id,
             bool(at_period_end),
         )
-        return _row(subscriptions.mirror(record, answer))
+        return _row(await keep_off_loop(subscriptions.mirror, record, answer))
 
     @classmethod
     @ability("subscription_status")
@@ -888,8 +920,10 @@ class EXT_Payment(AbstractStaticExtension):
         again from its provider (the last record where one cannot be)."""
         from zephyrex.extensions.payment.BLL_Payment import refreshed
 
-        subscriptions = cls._subscriptions(requester_id)
-        records = await refreshed(subscriptions, subscriptions.list())
+        subscriptions = await call_off_loop(cls._subscriptions, requester_id)
+        records = await refreshed(
+            subscriptions, await call_off_loop(subscriptions.list)
+        )
         return {
             "active": any(record.active for record in records),
             "subscriptions": [_row(record) for record in records],

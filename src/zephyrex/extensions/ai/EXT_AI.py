@@ -62,7 +62,7 @@ from zephyrex.extensions.ExternalErrors import (
 )
 from zephyrex.lib.Dependencies import Dependencies
 from zephyrex.lib.Logging import logger
-from zephyrex.lib.OffLoop import off_loop
+from zephyrex.lib.OffLoop import keep_off_loop, off_loop
 from zephyrex.logic.BLL_Providers import ProviderInstanceModel
 
 AI_REQUEST_TIMEOUT_SECONDS = 120.0
@@ -423,7 +423,9 @@ class AbstractAIProvider(AbstractStaticProvider):
             params=checked_params(params),
         ):
             if "finish_reason" in event:
-                record_usage(instance, event.get("usage") or {}, requester_id)
+                await keep_off_loop(
+                    record_usage, instance, event.get("usage") or {}, requester_id
+                )
             yield event
 
     @classmethod
@@ -504,7 +506,9 @@ class AbstractAIProvider(AbstractStaticProvider):
             temperature,
             params=checked_params(params),
         )
-        record_usage(instance, answer.get("usage") or {}, requester_id)
+        await keep_off_loop(
+            record_usage, instance, answer.get("usage") or {}, requester_id
+        )
         return answer
 
     @classmethod
@@ -527,7 +531,9 @@ class AbstractAIProvider(AbstractStaticProvider):
             params=checked_params(params),
         ):
             if "finish_reason" in event:
-                record_usage(instance, event.get("usage") or {}, requester_id)
+                await keep_off_loop(
+                    record_usage, instance, event.get("usage") or {}, requester_id
+                )
             yield event
 
     @classmethod
@@ -615,7 +621,9 @@ class AbstractAIProvider(AbstractStaticProvider):
             temperature,
             params=checked_params(params),
         )
-        record_usage(instance, answer.get("usage") or {}, requester_id)
+        await keep_off_loop(
+            record_usage, instance, answer.get("usage") or {}, requester_id
+        )
         return answer
 
     @classmethod
@@ -684,7 +692,8 @@ class AbstractAIProvider(AbstractStaticProvider):
     ) -> dict[str, Any]:
         """:meth:`embed`, recorded against ``instance`` and the user named
         by ``requester_id`` (as :meth:`chat` records its tokens)."""
-        return served(instance, await cls.embed(instance, texts), requester_id)
+        answer = await cls.embed(instance, texts)
+        return await keep_off_loop(served, instance, answer, requester_id)
 
     @classmethod
     async def image_for(
@@ -695,7 +704,8 @@ class AbstractAIProvider(AbstractStaticProvider):
         requester_id: str | None = None,
     ) -> dict[str, Any]:
         """:meth:`image`, recorded as :meth:`embed_for` records."""
-        return served(instance, await cls.image(instance, prompt, size), requester_id)
+        answer = await cls.image(instance, prompt, size)
+        return await keep_off_loop(served, instance, answer, requester_id)
 
     @classmethod
     async def transcribe_for(
@@ -708,7 +718,7 @@ class AbstractAIProvider(AbstractStaticProvider):
     ) -> dict[str, Any]:
         """:meth:`transcribe`, recorded as :meth:`embed_for` records."""
         answer = await cls.transcribe(instance, audio, filename, language)
-        return served(instance, answer, requester_id)
+        return await keep_off_loop(served, instance, answer, requester_id)
 
     @classmethod
     async def transcribe_timed_for(
@@ -721,7 +731,7 @@ class AbstractAIProvider(AbstractStaticProvider):
     ) -> dict[str, Any]:
         """:meth:`transcribe_timed`, recorded as :meth:`embed_for` records."""
         answer = await cls.transcribe_timed(instance, audio, filename, language)
-        return served(instance, answer, requester_id)
+        return await keep_off_loop(served, instance, answer, requester_id)
 
     @classmethod
     async def speak_for(
@@ -732,7 +742,8 @@ class AbstractAIProvider(AbstractStaticProvider):
         requester_id: str | None = None,
     ) -> dict[str, Any]:
         """:meth:`speak`, recorded as :meth:`embed_for` records."""
-        return served(instance, await cls.speak(instance, text, voice), requester_id)
+        answer = await cls.speak(instance, text, voice)
+        return await keep_off_loop(served, instance, answer, requester_id)
 
     @classmethod
     def model(cls, instance: ProviderInstanceModel) -> str:

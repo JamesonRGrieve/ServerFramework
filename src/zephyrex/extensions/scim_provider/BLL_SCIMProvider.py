@@ -195,12 +195,12 @@ class ScimLinkManager(AbstractBLLManager, RouterMixin):
         from zephyrex.extensions.scim_provider.EXT_SCIMProvider import EXT_SCIMProvider
 
         # The caller must be able to see the target (404 otherwise).
-        await call_off_loop(
-            ProviderInstanceManager(
-                model_registry=self.model_registry, requester_id=self.requester.id
-            ).get,
-            id=body.provider_instance_id,
+        targets = await call_off_loop(
+            ProviderInstanceManager,
+            model_registry=self.model_registry,
+            requester_id=self.requester.id,
         )
+        await call_off_loop(targets.get, id=body.provider_instance_id)
         summary = await EXT_SCIMProvider.reconcile(
             self.model_registry, body.provider_instance_id
         )

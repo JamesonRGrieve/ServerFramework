@@ -21,7 +21,7 @@ from zephyrex.extensions.AbstractExtensionProvider import (
 from zephyrex.extensions.oauth_consumer.ConnectedAccounts import may_use
 from zephyrex.lib.Dependencies import Dependencies, EXT_Dependency
 from zephyrex.lib.Logging import logger
-from zephyrex.lib.OffLoop import off_loop
+from zephyrex.lib.OffLoop import call_off_loop, off_loop
 
 SIGN_IN_INSTANCE_DEFAULT = "authentik"
 
@@ -217,7 +217,9 @@ class EXT_OAuthConsumer(AbstractStaticExtension):
             current_access_token,
         )
 
-        manager = cls.as_requester(OAuthIdentityManager, requester_id)
+        manager = await call_off_loop(
+            cls.as_requester, OAuthIdentityManager, requester_id
+        )
         token = await current_access_token(manager, identity_id)
         return token.model_dump(mode="json")
 

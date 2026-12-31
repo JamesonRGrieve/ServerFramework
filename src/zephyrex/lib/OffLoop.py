@@ -13,6 +13,7 @@ import functools
 import inspect
 from typing import Any, Awaitable, Callable, ParamSpec, TypeVar
 
+import anyio
 from starlette.concurrency import run_in_threadpool
 
 P = ParamSpec("P")
@@ -35,6 +36,16 @@ async def call_off_loop(func: Callable[..., Any], *args: Any, **kwargs: Any) -> 
     if inspect.isawaitable(result):
         result = await result
     return result
+
+
+async def keep_off_loop(func: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
+    """Run a synchronous ``func`` on a worker thread even when the request
+    has just been given up. For the write that records what another service
+    has already done (a payment taken, an account made there): on the loop it
+    followed the answer at once, but waiting for a thread is a point where a
+    client's disconnect would otherwise stop it, and the record be lost."""
+    with anyio.CancelScope(shield=True):
+        return await run_in_threadpool(func, *args, **kwargs)
 
 
 def off_loop(func: Callable[P, R]) -> Callable[P, Awaitable[R]]:
