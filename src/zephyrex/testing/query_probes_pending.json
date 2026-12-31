@@ -6,7 +6,6 @@
     "LiveSyncManager.events_route",
     "OauthProtocolManager.jwks_route",
     "OauthProtocolManager.rotate_keys_route",
-    "PrivacyExportManager.export_route",
     "RadiusLoginManager.servers_route",
     "RoomManager.events_route",
     "SamlIdentityProviderManager.list_enabled_route",

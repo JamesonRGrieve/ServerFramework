@@ -1,21 +1,30 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Every extension that erases a user's data exports it too, so the two
 cannot drift; in an app with them all, each exporter runs and returns the
-user's own live rows: not another user's, not a deleted one, no secret."""
+user's own live rows: not another user's, not a deleted one, no secret. What
+an export reads doesn't grow with what other users have."""
 
 import importlib
 import os
 import re
-from datetime import datetime, timezone
+import uuid
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import insert, select
 
 from zephyrex.extensions.privacy import Erasure, Export
 from zephyrex.logic.RootAccess import db_for
 from zephyrex.testing.factories import create_user
+from zephyrex.testing.QueryProbes import (
+    ProbeContext,
+    assert_probes_flat,
+    iter_custom_routes,
+)
+from zephyrex.testing.WorldCopy import extension_tables
 
 EXTENSIONS = Path(__file__).resolve().parent.parent
 _ERASER = re.compile(r"""^register_eraser\(\s*["']([a-z_]+)["']""", re.M)
@@ -81,7 +90,12 @@ def server(request: pytest.FixtureRequest) -> Any:
 
     prepare_test_registry()
     worker = os.environ.get("PYTEST_XDIST_WORKER", "")
-    names = ["privacy", *sorted(set(ERASING) - {"privacy"}), *CORE_COMPANION_EXTENSIONS]
+    names = [
+        "privacy",
+        *sorted(set(ERASING) - {"privacy"}),
+        "conversations",  # exports, and has no eraser
+        *CORE_COMPANION_EXTENSIONS,
+    ]
     app = build_for(
         request,
         db_prefix=f"test.privacy_exporters.{worker}",
@@ -169,3 +183,69 @@ def test_sessions_export_without_their_secrets(server: Any) -> None:
     sessions = _export(server, user)["auth_session"]["sessions"]
     for row in sessions:
         assert not set(secret) & set(row)
+
+
+# -- What an export reads ------------------------------------------------------
+
+
+def _filled(conn: Any, column: Any, user_id: str, made: Dict[str, str]) -> Any:
+    """A value for ``column`` in a row that is ``user_id``'s."""
+    if column.name.endswith("user_id") and not column.name.startswith("deleted_by"):
+        return user_id
+    if column.nullable:
+        return None
+    for key in column.foreign_keys:
+        target = key.column.table
+        return made.get(target.name) or conn.execute(select(key.column)).scalar()
+    kind = column.type.python_type
+    if kind is str:
+        return str(uuid.uuid4())[: getattr(column.type, "length", None)]
+    now = datetime.now(timezone.utc)
+    return {datetime: now, date: now.date()}.get(kind) or kind()
+
+
+def _fill(engine: Any, tables: List[Any], user_id: str) -> None:
+    """A row of ``user_id``'s in each of ``tables``, in dependency order."""
+    made: Dict[str, str] = {}
+    with engine.begin() as conn:
+        for table in tables:
+            row = {c.name: _filled(conn, c, user_id, made) for c in table.columns}
+            conn.execute(insert(table), [row])
+            made[table.name] = row["id"]
+
+
+def _probe_export(context: ProbeContext) -> Any:
+    return context.server.get("/v1/privacy/export", headers=context.headers)
+
+
+QUERY_PROBES = {"PrivacyExportManager.export_route": _probe_export}
+
+
+def test_query_probes_flat_with_unrelated_data(server: Any) -> None:
+    """An export reads the user's own rows in every section, however many
+    everyone else has: another user has one in every table of every
+    extension that exports."""
+    prober, other = create_user(server), create_user(server)
+    sections = set(_export(server, create_user(server))) - {Export.ACCOUNT}
+    assert {"conversations", *ERASING} <= sections
+    database = _registry(server).database_manager
+    metadata = database.Base.metadata
+    exporting = {t.name for name in sections for t in extension_tables(metadata, name)}
+    tables = [table for table in metadata.sorted_tables if table.name in exporting]
+    assert {"messages", "payments", "gifts"} <= exporting
+    _fill(database.engine, tables, other.id)
+    routes = [r for r in iter_custom_routes(server.app) if r.key in QUERY_PROBES]
+    assert {route.key for route in routes} == set(QUERY_PROBES)
+    assert_probes_flat(
+        routes,
+        QUERY_PROBES,
+        ProbeContext(
+            server=server,
+            user=prober,
+            team=None,
+            entity=None,
+            headers={"Authorization": f"Bearer {prober.jwt}"},
+        ),
+        database.engine,
+        tables,
+    )
