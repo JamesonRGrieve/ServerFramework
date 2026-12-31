@@ -394,3 +394,42 @@ def test_no_disposed_app_outlives_the_next_boot(tmp_path: Any) -> None:
         gc.collect()
         alive = sum(ref() is not None for ref in apps)
         assert alive <= 1, f"{alive} disposed apps alive after boot {i + 1}"
+
+
+def test_a_later_apps_statements_do_not_keep_a_disposed_app(tmp_path: Any) -> None:
+    """zxs-full-83: with no collection between two boots, the disposed app's
+    classes were still there when the next app compiled its reads, and its
+    statement cache kept them: a worker that boots an app per extension kept
+    every one. The test above collects in between, which hid it."""
+    import gc
+    import weakref
+
+    from sqlalchemy import select
+
+    from zephyrex.logic.BLL_Auth import UserModel
+    from zephyrex.testing.apps import boot
+    from zephyrex.testing.fixtures import dispose_test_app
+
+    collecting = gc.isenabled()
+    gc.disable()
+    try:
+        app = boot("meta_logging", tmp_path / "first", "first")
+        gone = weakref.ref(app.state.model_registry)
+        dispose_test_app(app)
+        del app
+        later = boot("meta_logging", tmp_path / "later", "later")
+        try:
+            registry = later.state.model_registry
+            users = UserModel.DB(registry.DB.manager.Base)
+            session = registry.DB.session()
+            try:
+                session.execute(select(users.id).limit(1)).all()
+            finally:
+                session.close()
+            gc.collect()
+            assert gone() is None, "the later app keeps the disposed one"
+        finally:
+            dispose_test_app(later)
+    finally:
+        if collecting:
+            gc.enable()

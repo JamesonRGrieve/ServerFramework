@@ -202,6 +202,14 @@ def dispose_test_app(app) -> None:
     db_manager = registry.database_manager
     db_manager.cleanup_thread()
     db_manager.dispose_all()
+    # Every read hides soft-deleted rows with a loader criteria on
+    # SoftDeleteMixin, and SQLAlchemy compiles that against each mapped
+    # subclass in the process: the statement cache of the next app kept this
+    # one's mappers, and all they reach, unless a collection came first
+    # (a worker passed 10 GB, zxs-full-83). A disposed class is not mapped.
+    base = getattr(db_manager, "_base", None)
+    if base is not None:
+        base.registry.dispose()
     from zephyrex.app import release_app_caches
 
     release_app_caches()
