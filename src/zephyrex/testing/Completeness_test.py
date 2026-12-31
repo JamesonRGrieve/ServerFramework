@@ -142,23 +142,40 @@ def test_one_held_test_alone_does_not_wait_for_ever(tmp_path: Path) -> None:
     assert _passed(result) == 2
 
 
+# Crashes its worker the first time only: xdist runs a crashed worker's
+# unfinished tests again, the crashing one too, so one that always crashed
+# would use up every restart and end the session. It waits first, since a
+# crash can take the last reports with it.
+_CRASHES_ONCE = """
+
+def test_crash():
+    import os
+    from pathlib import Path
+
+    crashed = Path("crashed")
+    if not crashed.exists():
+        crashed.touch()
+        time.sleep(1)
+        os._exit(3)
+"""
+
+
 def test_the_held_tests_survive_a_crashed_worker(tmp_path: Path) -> None:
-    # It waits first: a crash can take the last reports with it.
-    crash = "\n\ndef test_crash():\n    import os\n    time.sleep(1)\n    os._exit(3)\n"
-    crashing = _module(3) + crash
     result = _run(
         tmp_path,
         {
             "Efficiency_test.py": _HELD,
-            "crash_test.py": crashing,
+            "crash_test.py": _module(3) + _CRASHES_ONCE,
             "other_test.py": _module(4),
         },
         *("-p", "conftest_serial", "-n", "2", "--dist", "loadscope"),
     )
-    assert "NO RESULT" not in result.stdout
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert _passed(result) == 3 + 4 + 4
-    assert "1 failed" in result.stdout
+    output = result.stdout + result.stderr
+    assert "NO RESULT" not in output, output
+    assert result.returncode == 1, output
+    assert "1 failed" in output, output
+    # The crash is reported as the failure; run again, that test passes.
+    assert _passed(result) == 4 + 4 + 4, output
 
 
 # A scheduler that loses a test, as the suite's own did.
