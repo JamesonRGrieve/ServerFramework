@@ -1727,7 +1727,6 @@ def usable_instance(
       ``providers`` (any loaded provider class when None) or lacks
       ``capability``."""
     from zephyrex.database.StaticPermissions import PermissionType
-    from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 
     # 404 for an instance the requester cannot see.
     ProviderInstanceManager(
@@ -1749,9 +1748,23 @@ def usable_instance(
         ProviderInstanceManager.trusted(model_registry).get(id=instance_id),
         from_attributes=True,
     )
+    provider = ProviderManager.trusted(model_registry).get(id=instance.provider_id)
+    return _serving_class(model_registry, instance, provider, providers, capability)
+
+
+def _serving_class(
+    model_registry: Any,
+    instance: "ProviderInstanceModel",
+    provider: Any,
+    providers: Optional[Sequence[Any]],
+    capability: Optional[str],
+) -> Tuple[Any, "ProviderInstanceModel"]:
+    """:func:`usable_instance` once the live ``instance`` and its live
+    ``provider`` are read and the requester may use them."""
+    from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
+
     if instance.enabled is False:
         raise InvalidInputExternalError("This account is disabled")
-    provider = ProviderManager.trusted(model_registry).get(id=instance.provider_id)
     kind = capability or "usable"
     candidates = (
         [c for c in providers if c.name == provider.name]
@@ -1764,7 +1777,7 @@ def usable_instance(
         if capability is not None and capability not in candidate._abilities:
             break
         return candidate, instance
-    raise InvalidInputExternalError(f"{instance_id} is not a {kind} account")
+    raise InvalidInputExternalError(f"{instance.id} is not a {kind} account")
 
 
 def usable_instances(
@@ -1777,25 +1790,51 @@ def usable_instances(
     spend: bool = False,
 ) -> List[Tuple[Any, "ProviderInstanceModel"]]:
     """Those of ``instance_ids`` that :func:`usable_instance` would return, in
-    order; any other error still raises."""
+    order; any other error still raises. Three queries however many there
+    are, and under ``spend`` one more for each."""
+    from zephyrex.database.StaticPermissions import PermissionType
     from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 
+    asked = [str(instance_id) for instance_id in instance_ids]
+    if not asked:
+        return []
+    own = ProviderInstanceManager(
+        model_registry=model_registry, requester_id=requester_id
+    )
+    seen = [str(i.id) for i in own.list(filters=[own.DB.id.in_(sorted(set(asked)))])]
+    if not seen:
+        return []
+    # Live rows only, as in usable_instance: ROOT's own read has deleted ones.
+    trusted = ProviderInstanceManager.trusted(model_registry)
+    live = {
+        str(row.id): ProviderInstanceModel.model_validate(row, from_attributes=True)
+        for row in trusted.list(filters=[trusted.DB.id.in_(seen)])
+    }
+    kinds = ProviderManager.trusted(model_registry)
+    provider_ids = sorted({str(i.provider_id) for i in live.values()})
+    provider_of = {
+        str(row.id): row for row in kinds.list(filters=[kinds.DB.id.in_(provider_ids)])
+    }
     usable = []
-    for instance_id in instance_ids:
+    for instance_id in asked:
+        instance = live.get(instance_id)
+        provider = provider_of.get(str(instance.provider_id)) if instance else None
+        if instance is None or provider is None:
+            continue
+        if spend and not holds_instance(
+            model_registry,
+            requester_id,
+            instance_id,
+            PermissionType.EDIT,
+            PermissionType.EXECUTE,
+        ):
+            continue
         try:
             usable.append(
-                usable_instance(
-                    model_registry,
-                    requester_id,
-                    instance_id,
-                    providers=providers,
-                    capability=capability,
-                    spend=spend,
+                _serving_class(
+                    model_registry, instance, provider, providers, capability
                 )
             )
-        except HTTPException as error:
-            if error.status_code not in (403, 404):
-                raise
         except InvalidInputExternalError:
             continue
     return usable

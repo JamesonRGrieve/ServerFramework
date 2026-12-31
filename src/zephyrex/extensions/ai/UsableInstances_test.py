@@ -6,7 +6,7 @@ Real instances of the AI extension's OpenAI-compatible provider, real
 permission grants; nothing is called upstream."""
 
 import uuid
-from typing import Any
+from typing import Any, List
 
 import pytest
 from fastapi import HTTPException
@@ -16,11 +16,13 @@ from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.ai.EXT_AI import CHAT, EXT_AI
 from zephyrex.extensions.ExternalErrors import InvalidInputExternalError
 from zephyrex.lib.Environment import env
+from zephyrex.lib.QueryBudget import collect_reports, query_scope
 from zephyrex.logic.BLL_Providers import (
     ProviderInstanceManager,
     ProviderInstanceModel,
     ProviderManager,
 )
+from zephyrex.testing.QueryProbes import ProbeWork
 
 PROVIDER = "openai_compatible"
 
@@ -152,3 +154,40 @@ class TestUsableInstance(ExtensionServerMixin):
             capability=CHAT,
         )
         assert [live.id for _, live in usable] == [last.id, first.id]
+
+    @pytest.mark.parametrize("reader", ["owner", "root"])
+    def test_the_plural_never_returns_a_deleted_one(
+        self, admin_a, model_registry, reader
+    ):
+        gone = instance_of(model_registry, admin_a.id)
+        ProviderInstanceManager(
+            requester_id=admin_a.id, model_registry=model_registry
+        ).delete(gone.id)
+        requester = admin_a.id if reader == "owner" else env("ROOT_ID")
+        assert helpers().usable_instances(model_registry, requester, [gone.id]) == []
+
+    def test_the_plural_spends_only_where_the_user_may(
+        self, admin_a, admin_b, model_registry
+    ):
+        seen, used = (instance_of(model_registry, admin_a.id) for _ in range(2))
+        grant(model_registry, seen.id, admin_b.id, can_view=True)
+        grant(model_registry, used.id, admin_b.id, can_view=True, can_execute=True)
+        ids = [seen.id, used.id]
+        for spend, expected in ((False, ids), (True, [used.id])):
+            usable = helpers().usable_instances(
+                model_registry, admin_b.id, ids, spend=spend
+            )
+            assert [live.id for _, live in usable] == expected
+
+    def test_the_plural_reads_no_more_for_more_instances(self, admin_a, model_registry):
+        """It read each instance three times over, one after another."""
+        ids = [instance_of(model_registry, admin_a.id).id for _ in range(5)]
+
+        def statements(asked: List[str]) -> int:
+            with collect_reports() as reports, query_scope("usable", mode="log"):
+                usable = helpers().usable_instances(model_registry, admin_a.id, asked)
+            assert [live.id for _, live in usable] == asked
+            return ProbeWork.of(reports).statements
+
+        statements(ids)
+        assert 0 < statements(ids) <= statements(ids[:1])
