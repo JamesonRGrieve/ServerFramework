@@ -61,7 +61,8 @@ async def keep_off_loop(func: Callable[P, R], *args: P.args, **kwargs: P.kwargs)
     name = getattr(func, "__qualname__", type(func).__name__)
     try:
         with anyio.CancelScope(shield=True):
-            return await asyncio.shield(keeping)
+            await asyncio.shield(keeping)
+        return keeping.result()
     except asyncio.CancelledError:
         keeping.add_done_callback(functools.partial(_log_unheard, name))
         raise

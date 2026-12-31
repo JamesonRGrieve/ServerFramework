@@ -224,8 +224,12 @@ class TestAStreamThatEndsEarly:
     async def test_so_is_one_whose_request_is_cancelled(self, recorded):
         seen: List[Dict[str, Any]] = []
 
+        instance: Any = "one"
+
         async def read() -> None:
-            primed = await Slow.open_stream("one", self.ASKED, requester_id="someone")
+            primed = await Slow.open_stream(
+                instance, self.ASKED, requester_id="someone"
+            )
             async for event in primed:
                 seen.append(event)
 
