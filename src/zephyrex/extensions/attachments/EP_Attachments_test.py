@@ -15,6 +15,7 @@ from PIL import Image
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
 
+from zephyrex.database import StaticPermissions
 from zephyrex.extensions.AbstractEXTTest import ExtensionServerMixin
 from zephyrex.extensions.attachments.EXT_Attachments import EXT_Attachments
 from zephyrex.extensions.cloud.EXT_Cloud import EXT_Cloud
@@ -319,10 +320,17 @@ class TestAttachments(ExtensionServerMixin):
         assert len(listed.json()["attachments"]) == 2
 
     def test_a_records_files_are_read_in_one_query_however_many(
-        self, server: Any, admin_a: Any, table: Dict[str, Any]
+        self,
+        server: Any,
+        admin_a: Any,
+        table: Dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """The listing read each attachment's file on its own: a query per
         attachment of the record."""
+        # Whom the explicit noes name is kept for a second: a listing within
+        # it asks one query fewer than one after it (zxs-full-83).
+        monkeypatch.setattr(StaticPermissions, "DENIALS_SEEN_TTL_SECONDS", 0.0)
 
         def statements_to_list() -> int:
             seen: List[str] = []
