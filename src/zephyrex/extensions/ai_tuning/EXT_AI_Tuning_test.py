@@ -25,6 +25,8 @@ from zephyrex.extensions.ai_tuning.BLL_AI_Tuning import (
 )
 from zephyrex.extensions.ai_tuning.EXT_AI_Tuning import EXT_AI_Tuning
 from zephyrex.extensions.ai_tuning.PRV_OpenAI_Tuning import PRV_OpenAI_Tuning
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
+from zephyrex.testing.factories import create_user
 from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
     live,
     stand_in,
@@ -869,6 +871,47 @@ class TestTuning(ExtensionServerMixin):
                 admin_b.id, account["id"], "gpt-4o-mini-2024-07-18", DATASET
             )
         assert raised.value.status_code == 404
+
+    async def test_every_ability_reads_the_same_however_many_jobs_there_are(
+        self, server, openai, admin_a
+    ):
+        """The list is asked by someone with no job: the copies of a job
+        belong to its owner."""
+        _, account = openai
+        owner, ref, tuning = admin_a.id, account["id"], EXT_AI_Tuning
+        checkpoints = tuning.tuning_job_checkpoints
+        at_provider = tuning.list_provider_tuning_jobs
+        nobody = create_user(server).id
+        base = "gpt-4o-mini-2024-07-18"
+        job = (await tuning.create_tuning_job(owner, ref, base, DATASET))["id"]
+        database = server.app.state.model_registry.database_manager
+        metadata = database.Base.metadata
+        await assert_abilities_flat(
+            {
+                "ai_tuning.create_tuning_job": lambda: tuning.create_tuning_job(
+                    owner, ref, base, DATASET
+                ),
+                "ai_tuning.list_tuning_jobs": lambda: tuning.list_tuning_jobs(nobody),
+                "ai_tuning.get_tuning_job": lambda: tuning.get_tuning_job(owner, job),
+                "ai_tuning.refresh_tuning_job": lambda: tuning.refresh_tuning_job(
+                    owner, job
+                ),
+                "ai_tuning.cancel_tuning_job": lambda: tuning.cancel_tuning_job(
+                    owner, job
+                ),
+                "ai_tuning.tuning_job_events": lambda: tuning.tuning_job_events(
+                    owner, job
+                ),
+                "ai_tuning.tuning_job_checkpoints": lambda: checkpoints(owner, job),
+                "ai_tuning.list_provider_tuning_jobs": lambda: at_provider(owner, ref),
+            },
+            database.engine,
+            [
+                metadata.tables["provider_instances"],
+                metadata.tables["provider_instance_settings"],
+                *extension_tables(metadata, "ai_tuning"),
+            ],
+        )
 
     async def test_abilities_need_a_requester(self, server):
         with pytest.raises(HTTPException) as raised:

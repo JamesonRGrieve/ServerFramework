@@ -31,6 +31,7 @@ from zephyrex.extensions.langgraph.EXT_LangGraph import (
 from zephyrex.extensions.langgraph.PRV_LangGraph_Server import PRV_LangGraph_Server
 from zephyrex.lib.Environment import env
 from zephyrex.logic.BLL_Auth import UserModel
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
 from zephyrex.testing.factories import provider_instance_as
 from zephyrex.testing.network import (  # noqa: F401 - stand_in is a fixture
     StandIn,
@@ -371,3 +372,55 @@ class TestAbilities:
                 await call
             assert refused.value.status_code == 404
         assert len(stand_in.to(HOST)) == 1
+
+    async def test_every_ability_reads_the_same_however_many_servers_there_are(
+        self,
+        extension_app: Any,
+        rotation_over: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        stand_in: StandIn,
+    ) -> None:
+        """The list is asked by someone with no server: the copies of a
+        server belong to its owner."""
+        registry = extension_app.state.model_registry
+        owner, stranger = (a_user(registry) for _ in range(2))
+        server = provider_instance_as(
+            registry,
+            PRV_LangGraph_Server.name,
+            {"url": URL},
+            requester_id=owner,
+            scope="user",
+            api_key=KEY,
+        )
+        monkeypatch.setattr(
+            EXT_LangGraph, "_root_rotation_cache", rotation_over(server)
+        )
+        thread = f"/threads/{THREAD}"
+        mine = a_thread({module.MARK: thread_mark(owner)})
+        state = {"values": SAID, "interrupts": []}
+        stand_in.on(HOST, httpx.Response(200, json=[]), "/assistants/search")
+        stand_in.on(HOST, httpx.Response(200, json={"thread_id": THREAD}), "/threads")
+        stand_in.on(HOST, mine, thread)
+        stand_in.on(HOST, httpx.Response(200, json=state), f"{thread}/state")
+        stand_in.on(HOST, httpx.Response(200, json=SAID), f"{thread}/runs/wait")
+        ref, graph = str(server.id), EXT_LangGraph
+        servers, start = graph.list_langgraph_servers, graph.start_langgraph_thread
+        database = registry.database_manager
+        tables = database.Base.metadata.tables
+        await assert_abilities_flat(
+            {
+                "langgraph.list_langgraph_servers": lambda: servers(stranger),
+                "langgraph.list_langgraph_agents": lambda: graph.list_langgraph_agents(
+                    owner, ref
+                ),
+                "langgraph.start_langgraph_thread": lambda: start(owner, ref),
+                "langgraph.run_langgraph_agent": lambda: graph.run_langgraph_agent(
+                    owner, ref, "mailer", message="Hello", thread_id=THREAD
+                ),
+                "langgraph.read_langgraph_thread": lambda: graph.read_langgraph_thread(
+                    owner, ref, THREAD
+                ),
+            },
+            database.engine,
+            [tables["provider_instances"], tables["provider_instance_settings"]],
+        )
