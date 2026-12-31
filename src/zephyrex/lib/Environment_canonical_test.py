@@ -340,6 +340,23 @@ def test_a_refused_boot_leaves_no_database_open(production_app):
     assert leaks.module_leaks(before) == {}
 
 
+def test_a_refused_boot_leaves_nothing_registered(production_app):
+    """A refused boot's GraphQL manager stayed subscribed to the process-wide
+    contribution registry, which kept all the boot had built; and its
+    registry must not be the attached one."""
+    from zephyrex.pydantic2.registry import ModelRegistry
+    from zephyrex.pydantic2.strawberry.contributions import (
+        gql_contribution_registry,
+    )
+
+    subscribers = gql_contribution_registry()._rebuild_subscribers
+    before, attached = list(subscribers), ModelRegistry.attached()
+    with pytest.raises((ValueError, RuntimeError), match="CORS"):
+        production_app({"APP_ENV": "prod"})
+    assert subscribers == before
+    assert ModelRegistry.attached() in (attached, None)
+
+
 def test_a_failing_cleanup_does_not_hide_the_boot_error(monkeypatch):
     """The cleanup of a refused boot logs its own error and returns, so the
     boot's exception is the one the caller sees."""

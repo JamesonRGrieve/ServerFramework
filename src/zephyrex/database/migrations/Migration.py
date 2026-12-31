@@ -615,6 +615,12 @@ class MigrationManager:
     @staticmethod
     def _dispose_db_manager(db_manager) -> None:
         try:
+            # A registry committed on it (table ownership's, a standalone
+            # one) has a GraphQL manager listening process-wide.
+            base = getattr(db_manager, "_base", None)
+            registry = getattr(base, "_model_registry", None)
+            if registry is not None:
+                registry.unbind_app()
             db_manager.cleanup_thread()
             db_manager.dispose_all()
         except Exception as e:  # disposal never hides the caller's outcome

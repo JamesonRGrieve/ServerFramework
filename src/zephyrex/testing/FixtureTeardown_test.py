@@ -396,6 +396,64 @@ def test_no_disposed_app_outlives_the_next_boot(tmp_path: Any) -> None:
         assert alive <= 1, f"{alive} disposed apps alive after boot {i + 1}"
 
 
+def test_a_disposed_app_leaves_the_test_caches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """zxs-full-86: an extension's cached root rotation, the registry JWT
+    helpers mint sessions with, and SQLAlchemy's cache of analysed lambdas
+    each kept disposed apps. Another app's rotation stays cached."""
+    from types import SimpleNamespace
+
+    from sqlalchemy.sql import lambdas
+
+    from zephyrex.extensions.email.EXT_EMail import EXT_EMail
+    from zephyrex.extensions.payment.EXT_Payment import EXT_Payment
+    from zephyrex.pydantic2.registry import ModelRegistry
+    from zephyrex.testing import fixtures
+
+    monkeypatch.setattr(ModelRegistry, "_attached", None)
+    gone = _bound_registry([], "gone")
+    other = SimpleNamespace(model_registry=object())
+    monkeypatch.setattr(
+        EXT_EMail, "_root_rotation_cache", SimpleNamespace(model_registry=gone)
+    )
+    monkeypatch.setattr(EXT_Payment, "_root_rotation_cache", other)
+    monkeypatch.setattr(fixtures, "_TEST_MODEL_REGISTRY", gone)
+    lambdas._closure_per_cache_key[("probe",)] = cast(Any, gone)
+
+    fixtures.dispose_test_app(gone.app)
+
+    assert EXT_EMail._root_rotation_cache is None
+    assert EXT_Payment._root_rotation_cache is other
+    assert fixtures.get_test_model_registry() is None
+    assert len(lambdas._closure_per_cache_key) == 0
+
+
+# Filled by the first test of the class below and read by the second.
+_finished: List[Any] = []
+
+
+class TestAFinishedTestsInstance:
+    """zxs-full-86: pytest keeps each test's instance until the session ends,
+    and every attribute a test set on it: mostly an app's registry."""
+
+    def test_puts_something_on_itself(self) -> None:
+        import weakref
+
+        class Kept:
+            pass
+
+        self.kept = Kept()
+        _finished.append(weakref.ref(self.kept))
+
+    def test_is_let_go(self) -> None:
+        import gc
+
+        assert len(_finished) == 1, "runs after the test above, in order"
+        gc.collect()
+        assert _finished[0]() is None, "pytest still holds the finished test"
+
+
 def test_a_later_apps_statements_do_not_keep_a_disposed_app(tmp_path: Any) -> None:
     """zxs-full-83: with no collection between two boots, the disposed app's
     classes were still there when the next app compiled its reads, and its

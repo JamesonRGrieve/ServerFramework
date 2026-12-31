@@ -213,6 +213,45 @@ def dispose_test_app(app) -> None:
     from zephyrex.app import release_app_caches
 
     release_app_caches()
+    _release_test_caches(registry)
+
+
+def _release_test_caches(registry) -> None:
+    """Drop what else in the process holds a disposed app's registry
+    (zxs-full-86 found each of these keeping finished apps)."""
+    from sqlalchemy.sql import lambdas
+
+    from zephyrex.extensions.AbstractExtensionProvider import AbstractStaticExtension
+
+    if get_test_model_registry() is registry:
+        _set_test_model_registry(None)
+    # An extension class caches the root rotation it last looked up.
+    pending = [AbstractStaticExtension]
+    while pending:
+        extension = pending.pop()
+        pending.extend(extension.__subclasses__())
+        cached = vars(extension).get("_root_rotation_cache")
+        if getattr(cached, "model_registry", None) is registry:
+            extension._root_rotation_cache = None
+    # SQLAlchemy caches the soft-delete criterion per mapped class. Private
+    # API, looked up by name; FixtureTeardown_test fails if it is renamed.
+    lambda_cache = getattr(lambdas, "_closure_per_cache_key", None)
+    if lambda_cache is not None:
+        lambda_cache.clear()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item):
+    """Let go of a finished test's class instance. pytest keeps it on the
+    item until the session ends, and with it whatever the test put on
+    ``self``: a server, a session, a model registry. Each kept a finished
+    app alive (zxs-full-86). Asked for again, pytest makes a new one."""
+    try:
+        return (yield)
+    finally:
+        if isinstance(item.parent, pytest.Class):
+            for kept in ("_instance", "_obj"):
+                vars(item).pop(kept, None)
 
 
 def remove_test_database(app) -> None:

@@ -836,6 +836,9 @@ def test_a_closed_migration_manager_leaves_no_database_open(tmp_path, monkeypatc
     and SQLite files open for the life of the process."""
     from zephyrex.database.migrations.Migration import MigrationManager
     from zephyrex.pydantic2.sqlalchemy import prepare_test_registry
+    from zephyrex.pydantic2.strawberry.contributions import (
+        gql_contribution_registry,
+    )
     from zephyrex.testing import leaks
 
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path))
@@ -847,9 +850,13 @@ def test_a_closed_migration_manager_leaves_no_database_open(tmp_path, monkeypatc
         "file_path": str(tmp_path / "test.audit_ownership.closing.database.db"),
     }
     before = leaks.open_sqlite_files()
+    # Nor a GraphQL manager listening process-wide, which kept each registry.
+    subscribers = gql_contribution_registry()._rebuild_subscribers
+    listening = list(subscribers)
 
     with MigrationManager(test_mode=True, custom_db_info=info) as mgr:
         assert mgr.table_ownership_rows(["metadata"])
+        assert subscribers == listening
         # The audit's registry is released when the audit returns.
         assert mgr._owned_db_managers == []
         mgr._commit_standalone_registry(["metadata"])
@@ -858,6 +865,7 @@ def test_a_closed_migration_manager_leaves_no_database_open(tmp_path, monkeypatc
 
     assert mgr._owned_db_managers == []
     assert mgr._db_manager is None
+    assert subscribers == listening
     held = {
         path: count
         for path, count in leaks.module_leaks(before).items()

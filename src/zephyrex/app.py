@@ -321,6 +321,7 @@ def instance(
 
     with environment_overrides(prepare_overrides(db_prefix, extensions)):
         db_manager = DatabaseManager(db_prefix)
+        instance_model_registry = None
         try:
             instance_model_registry = create_registry_with_db_manager(
                 db_manager, extensions
@@ -339,13 +340,19 @@ def instance(
             # A refused boot (StartupError, the CORS gate, anything build_app
             # raises) would otherwise keep its engines, pooled connections and
             # SQLite files open for the life of the process.
-            _dispose_failed_boot(db_manager)
+            _dispose_failed_boot(db_manager, instance_model_registry)
             raise
 
 
-def _dispose_failed_boot(db_manager: DatabaseManager) -> None:
+def _dispose_failed_boot(
+    db_manager: DatabaseManager, registry: Optional[ModelRegistry] = None
+) -> None:
     """Release what a boot that raised opened; never mask its exception."""
     try:
+        if registry is not None:
+            # Its GraphQL manager stayed in the process-wide contribution
+            # registry, and kept all the refused boot had built.
+            registry.unbind_app()
         db_manager.cleanup_thread()
         db_manager.dispose_all()
         release_app_caches()
