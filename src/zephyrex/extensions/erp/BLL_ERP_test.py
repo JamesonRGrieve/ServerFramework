@@ -49,6 +49,7 @@ from zephyrex.logic.BLL_Providers import (
     reads_environment_settings,
     root_instance_name,
 )
+from zephyrex.testing.AbilityProbes import assert_abilities_flat
 
 INVOICE = {
     "customer": "Acme",
@@ -442,6 +443,50 @@ class TestDocuments(ERPServerMixin):
         )
         with _Refused(404):
             await EXT_ERP.erp_doctypes(admin_b.id, str(mine.id))
+
+    async def test_every_ability_reads_the_same_however_many_instances_there_are(
+        self, model_registry, frappe, operator, admin_a
+    ):
+        """A document can be deleted, submitted and cancelled only once: each
+        of a probe's four calls takes one of its own."""
+        user, ref, erp = admin_a.id, str(operator.id), EXT_ERP
+        customer, invoice = "Customer", "Sales Invoice"
+        named = {"customer_name": "Probe"}
+
+        async def names(doctype: str, data: Dict[str, Any]) -> List[str]:
+            made = [await erp.erp_create(user, ref, doctype, data) for _ in range(4)]
+            return [document["name"] for document in made]
+
+        kept, *_ = await names(customer, named)
+        doomed = await names(customer, named)
+        drafts, submitted = [await names(invoice, INVOICE) for _ in range(2)]
+        for name in submitted:
+            await erp.erp_submit(user, ref, invoice, name, "*")
+        database = model_registry.database_manager
+        tables = database.Base.metadata.tables
+        await assert_abilities_flat(
+            {
+                "erp.erp_doctypes": lambda: erp.erp_doctypes(user, ref),
+                "erp.erp_schema": lambda: erp.erp_schema(user, ref, invoice),
+                "erp.erp_list": lambda: erp.erp_list(user, ref, customer),
+                "erp.erp_get": lambda: erp.erp_get(user, ref, customer, kept),
+                "erp.erp_create": lambda: erp.erp_create(user, ref, customer, named),
+                "erp.erp_update": lambda: erp.erp_update(
+                    user, ref, customer, kept, {"credit_limit": 100}, "*"
+                ),
+                "erp.erp_delete": lambda: erp.erp_delete(
+                    user, ref, customer, doomed.pop(), "*"
+                ),
+                "erp.erp_submit": lambda: erp.erp_submit(
+                    user, ref, invoice, drafts.pop(), "*"
+                ),
+                "erp.erp_cancel": lambda: erp.erp_cancel(
+                    user, ref, invoice, submitted.pop(), "*"
+                ),
+            },
+            database.engine,
+            [tables["provider_instances"], tables["provider_instance_settings"]],
+        )
 
 
 class TestVersions(ERPServerMixin):
