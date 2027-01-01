@@ -14,7 +14,7 @@ from typing import Any, Dict, FrozenSet, List
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import insert, inspect, select
+from sqlalchemy import insert, inspect, select, update
 
 from zephyrex.extensions.privacy import Erasure, Export
 from zephyrex.logic.RootAccess import db_for
@@ -247,6 +247,15 @@ def test_query_probes_flat_with_unrelated_data(server: Any) -> None:
     tables = [table for table in metadata.sorted_tables if table.name in exporting]
     assert {"messages", "payments", "gifts"} <= exporting
     _fill(database.engine, tables, other.id)
+    # A copied row keeps its user, so copies of the prober's own session would
+    # be theirs to export. Sign-in finds the session by its key, not its user.
+    sessions = metadata.tables["sessions"]
+    with database.engine.begin() as conn:
+        conn.execute(
+            update(sessions)
+            .where(sessions.c.user_id == prober.id)
+            .values(user_id=other.id)
+        )
     routes = [r for r in iter_custom_routes(server.app) if r.key in QUERY_PROBES]
     assert {route.key for route in routes} == set(QUERY_PROBES)
     assert_probes_flat(
